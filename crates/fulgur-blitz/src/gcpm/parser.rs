@@ -4492,4 +4492,70 @@ mod tests {
         // immediately (the coverage target), and no PageSettingsRule is stored.
         assert_no_page_settings("@page { size: ; }");
     }
+
+    // ── position: running() with non-ident argument (lines 655, 671) ─────────
+
+    #[test]
+    fn test_running_non_ident_arg_is_ignored() {
+        // `running(123)` — the argument is a number, not an ident, so
+        // `input.expect_ident()?` inside parse_nested_block fails (line 655).
+        // The outer try_parse rolls back and returns Err, taking the else branch
+        // that drains remaining tokens (line 671).  No running element is stored.
+        let css = r#"
+            .header { position: running(123); }
+        "#;
+        let ctx = parse_gcpm(css);
+        assert!(
+            ctx.running_mappings.is_empty(),
+            "running_mappings should be empty for non-ident arg"
+        );
+    }
+
+    #[test]
+    fn test_running_empty_arg_is_ignored() {
+        // `running()` — the argument block is empty, so `input.expect_ident()?`
+        // returns Err (line 655, exhausted input).  Same drain path as above.
+        let css = r#"
+            .header { position: running(); }
+        "#;
+        let ctx = parse_gcpm(css);
+        assert!(
+            ctx.running_mappings.is_empty(),
+            "running_mappings should be empty for empty running()"
+        );
+    }
+
+    // ── string-set: parse failure drains tokens (line 691) ───────────────────
+
+    #[test]
+    fn test_string_set_no_value_after_name_is_ignored() {
+        // `string-set: chapter` — name is parsed successfully but no value
+        // tokens follow, so `values.is_empty()` is true and
+        // `parse_string_set_value` returns Err (line 901).  The else branch
+        // drains remaining tokens (line 691) and no entry is stored.
+        let css = r#"
+            h1 { string-set: chapter; }
+        "#;
+        let ctx = parse_gcpm(css);
+        assert!(
+            ctx.string_set_mappings.is_empty(),
+            "string_set_mappings should be empty when no value follows name"
+        );
+    }
+
+    #[test]
+    fn test_string_set_name_only_no_quotes_is_ignored() {
+        // `string-set: title 42` — the value `42` is a number token; it falls
+        // through the match arms without pushing a value.  After try_parse the
+        // inner loop sees exhausted input and breaks (line 862).  `values` is
+        // still empty → Err (line 901) → drain (line 691), nothing stored.
+        let css = r#"
+            h2 { string-set: title 42; }
+        "#;
+        let ctx = parse_gcpm(css);
+        assert!(
+            ctx.string_set_mappings.is_empty(),
+            "string_set_mappings should be empty for unrecognised value token"
+        );
+    }
 }
