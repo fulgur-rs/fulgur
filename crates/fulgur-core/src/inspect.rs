@@ -3884,6 +3884,235 @@ mod tests {
         );
     }
 
+    // --- Line 309: canonical_object_id returns None for too-deep chain ---
+
+    /// A `/Contents` entry that sits behind a reference chain longer than
+    /// [`MAX_PDF_PARENT_DEPTH`] is silently skipped by `gather_page_content`:
+    /// `canonical_object_id` exhausts its hop budget and returns `None`.
+    ///
+    /// The page is still counted (the page tree walk is independent of content
+    /// decoding), but no text is extracted because the content entry was skipped.
+    #[test]
+    fn content_entry_behind_deep_reference_chain_is_skipped() {
+        use lopdf::{Document, Object, Stream, dictionary};
+
+        let mut doc = Document::with_version("1.5");
+        let pages_id = doc.new_object_id();
+        let resources_id = doc.add_object(dictionary! {
+            "Font" => dictionary! {
+                "F1" => dictionary! {
+                    "Type" => "Font",
+                    "Subtype" => "Type1",
+                    "BaseFont" => "Courier",
+                },
+            },
+        });
+        // A real content stream with extractable text, hidden behind a chain.
+        let stream_id = doc.add_object(Stream::new(
+            dictionary! {},
+            b"BT /F1 12 Tf 1 0 0 1 10 800 Tm (Hidden) Tj ET".to_vec(),
+        ));
+        // Build MAX_PDF_PARENT_DEPTH + 1 reference links pointing at the stream.
+        // canonical_object_id can follow at most MAX_PDF_PARENT_DEPTH hops,
+        // so the extra link causes it to return None.
+        let mut chain_tip = stream_id;
+        for _ in 0..=MAX_PDF_PARENT_DEPTH {
+            chain_tip = doc.add_object(Object::Reference(chain_tip));
+        }
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "Contents" => chain_tip,
+            "Resources" => resources_id,
+            "MediaBox" => vec![
+                Object::Integer(0), Object::Integer(0),
+                Object::Integer(595), Object::Integer(842),
+            ],
+        });
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![Object::Reference(page_id)],
+                "Count" => Object::Integer(1),
+            }),
+        );
+        let catalog_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+        doc.trailer.set("Root", Object::Reference(catalog_id));
+        let mut buf = Vec::new();
+        doc.save_to(&mut buf).unwrap();
+
+        let result = inspect_bytes(&buf);
+        assert_eq!(result.pages, 1, "page must still be counted");
+        assert!(
+            result.text_items.is_empty(),
+            "content behind a too-deep chain must not be extracted, got {:?}",
+            result.text_items
+        );
+    }
+
+    // --- Lines 715/727: resolve_page_resources edge cases ---
+
+    /// When following the `/Parent` chain leads to an object that is not a
+    /// dictionary (e.g., a stream), `resolve_page_resources` returns `None` and
+    /// the page is skipped by the image pass.
+    ///
+    /// This covers line 715: `_ => return None` inside `resolve_page_resources`.
+    #[test]
+    fn resolve_page_resources_returns_none_when_ancestor_is_not_dict() {
+        use lopdf::{Document, Object, Stream, dictionary};
+
+        let mut doc = Document::with_version("1.5");
+        let pages_id = doc.new_object_id();
+        // A stream where a /Pages node is expected; `resolve_page_resources`
+        // reaches this after following /Parent from the page and returns None.
+        let stream_id =
+            doc.add_object(Stream::new(dictionary! { "Type" => "XObject" }, Vec::new()));
+        // Page has no /Resources so the function follows /Parent, arriving at
+        // the stream object above.
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => Object::Reference(stream_id),
+            "MediaBox" => vec![
+                Object::Integer(0), Object::Integer(0),
+                Object::Integer(595), Object::Integer(842),
+            ],
+        });
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![Object::Reference(page_id)],
+                "Count" => Object::Integer(1),
+            }),
+        );
+        let catalog_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+        doc.trailer.set("Root", Object::Reference(catalog_id));
+
+        assert!(
+            resolve_page_resources(&doc, page_id).is_none(),
+            "non-dict ancestor must cause resolve_page_resources to return None"
+        );
+    }
+
+    /// A page whose `/Resources` entry dereferences to a non-dictionary value
+    /// (here an integer) causes `resolve_page_resources` to skip that entry
+    /// and fall through to the `/Parent` walk.
+    ///
+    /// This covers line 727: the closing `}` of the inner `if let` in
+    /// `resolve_page_resources` when dereference yields a non-Dictionary.
+    #[test]
+    fn resolve_page_resources_skips_non_dict_resources_entry() {
+        use lopdf::{Document, Object, Stream, dictionary};
+
+        let mut doc = Document::with_version("1.5");
+        let pages_id = doc.new_object_id();
+        // /Resources on the page is an integer, not a dictionary: dereference
+        // succeeds but returns a non-Dictionary, so the inner `if let` fails
+        // (line 727 fires) and the walk continues to /Parent.
+        // The parent also has no valid /Resources, so the function returns None.
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "Resources" => Object::Integer(42),
+            "MediaBox" => vec![
+                Object::Integer(0), Object::Integer(0),
+                Object::Integer(595), Object::Integer(842),
+            ],
+        });
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![Object::Reference(page_id)],
+                "Count" => Object::Integer(1),
+            }),
+        );
+        let catalog_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+        doc.trailer.set("Root", Object::Reference(catalog_id));
+        let _ = doc.add_object(Stream::new(dictionary! {}, Vec::new())); // keep doc valid
+
+        assert!(
+            resolve_page_resources(&doc, page_id).is_none(),
+            "non-dict Resources must not be returned"
+        );
+    }
+
+    // --- Lines 867/869: collect_image_xobjects edge cases ---
+
+    /// When an `/XObject` entry in a resources dictionary dereferences to
+    /// something that is not a stream (e.g., a plain dictionary), it is silently
+    /// skipped.  This covers line 867: the closing `}` of the inner `if let`
+    /// in `collect_image_xobjects` when dereference does not yield a Stream.
+    #[test]
+    fn collect_image_xobjects_skips_non_stream_xobject_entry() {
+        use lopdf::{Document, Object, dictionary};
+
+        let mut doc = Document::with_version("1.5");
+        // An XObject that is a plain dictionary, not a stream.
+        let not_a_stream = doc.add_object(Object::Dictionary(
+            dictionary! { "Type" => "XObject", "Subtype" => "Image" },
+        ));
+        let resources = dictionary! {
+            "XObject" => dictionary! {
+                "Im0" => Object::Reference(not_a_stream),
+            },
+        };
+        let mut budget = usize::MAX;
+        let (images, within_budget) = collect_image_xobjects(&doc, &resources, &mut budget);
+        assert!(
+            images.is_empty(),
+            "non-stream XObject entry must be skipped"
+        );
+        assert!(within_budget);
+    }
+
+    /// When the `/XObject` value in a resources dictionary dereferences to
+    /// something that is not a dictionary (e.g., an integer), `collect_image_xobjects`
+    /// skips the whole XObject scan.  This covers line 869: the closing `}` of the
+    /// outer `if let` in `collect_image_xobjects` when dereference does not yield
+    /// a Dictionary.
+    #[test]
+    fn collect_image_xobjects_skips_non_dict_xobjects_entry() {
+        use lopdf::{Document, Object, dictionary};
+        let resources = dictionary! {
+            "XObject" => Object::Integer(99),
+        };
+        let doc = Document::with_version("1.5");
+        let mut budget = usize::MAX;
+        let (images, within_budget) = collect_image_xobjects(&doc, &resources, &mut budget);
+        assert!(images.is_empty(), "/XObject = integer must yield no images");
+        assert!(within_budget);
+    }
+
+    // --- Lines 1044-1046: `Do` operator edge cases in image pass ---
+
+    /// A `Do` operator whose name is not in the page's image XObject map is
+    /// silently skipped.  Covers line 1044: the name operand resolves but the
+    /// name does not appear in `image_xobjects`.
+    ///
+    /// Also exercises the adjacent lines 1045 and 1046 via two further `Do`
+    /// variants in the same content stream.
+    #[test]
+    fn image_pass_do_operator_edge_cases_produce_no_items() {
+        // Three Do variants that must all be skipped:
+        // 1. /Unknown — name not in image_xobjects  → line 1044
+        // 2. `42 Do` — non-name operand             → line 1045
+        // 3. `Do`    — no operands at all            → line 1046
+        //
+        // The page carries /Im0 (a real image XObject) so collect_image_xobjects
+        // finds at least one entry and the content pass is entered.
+        // No /Im0 Do appears in the content, so no image items are emitted.
+        let content = b"/Unknown Do\n42 Do\nDo\n".to_vec();
+        let result = inspect_bytes(&make_pdf_with_image_and_raw_content(content));
+        assert!(
+            result.images.is_empty(),
+            "Do with wrong/non-name/no operand must yield no image items, got {:?}",
+            result.images
+        );
+        assert_eq!(result.pages, 1);
+    }
+
     // --- Content decode failure ---
 
     /// 完全に不正なバイト列を含むコンテントストリームは gracefully にスキップされ、
