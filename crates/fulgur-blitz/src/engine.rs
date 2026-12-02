@@ -2213,4 +2213,104 @@ mod tests {
             .expect("bookmarks + target-refs render should succeed");
         assert!(pdf.starts_with(b"%PDF"));
     }
+
+    // ── Deprecated API 後方互換 (engine.rs:917, 923) ─────────────────────────
+
+    #[test]
+    #[allow(deprecated)]
+    fn render_html_deprecated_produces_valid_pdf() {
+        // render_html は render の renamed alias (since 0.19.0)。
+        // 後方互換性を確認し、LLVM が lines 917-919 をカバーするようにする。
+        let engine = Engine::builder().build();
+        #[allow(deprecated)]
+        let pdf = engine
+            .render_html("<html><body><p>hello from render_html</p></body></html>")
+            .expect("render_html should succeed");
+        assert!(pdf.starts_with(b"%PDF"), "render_html must return a PDF");
+    }
+
+    #[test]
+    #[allow(deprecated)]
+    fn render_html_to_file_deprecated_writes_valid_pdf() {
+        // render_html_to_file は render_file の renamed alias (since 0.19.0)。
+        // 後方互換性を確認し、LLVM が lines 923-925 をカバーするようにする。
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("compat.pdf");
+        Engine::builder()
+            .build()
+            .render_html_to_file("<html><body><p>compat</p></body></html>", &path)
+            .expect("render_html_to_file should succeed");
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(
+            bytes.starts_with(b"%PDF"),
+            "render_html_to_file must write a PDF"
+        );
+    }
+
+    // ── PDF/UA: 言語なしエラー + HTML lang フォールバック (engine.rs:791-799) ──
+
+    #[test]
+    fn pdf_ua_without_lang_anywhere_returns_descriptive_error() {
+        // PDF/UA が有効で Config::lang も <html lang> も設定されていない場合、
+        // render は "PDF/UA requires a document language" エラーを返す (engine.rs:797-799)。
+        let result = Engine::builder()
+            .pdf_ua(true)
+            .build()
+            .render("<html><body><p>no language set</p></body></html>");
+        let err = result.expect_err("expected error when PDF/UA has no language");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("PDF/UA"),
+            "error message must mention PDF/UA, got: {msg}"
+        );
+        assert!(
+            msg.contains("language") || msg.contains("lang"),
+            "error message must mention language, got: {msg}"
+        );
+    }
+
+    #[test]
+    fn pdf_ua_with_html_lang_attribute_succeeds() {
+        // <html lang="en"> があれば Config::lang なしでも PDF/UA レンダリングが成功する。
+        // engine は HTML から言語を抽出し Cow::Owned の Config に格納する (engine.rs:791-792)。
+        // PDF/UA-1 は他にタイトルとアウトラインも要求するため、.title() と <h1> を添える。
+        let pdf = Engine::builder()
+            .pdf_ua(true)
+            .tagged(true)
+            .title("Test")
+            .build()
+            .render(r#"<html lang="en"><body><h1>Heading</h1><p>has lang attr</p></body></html>"#)
+            .expect("PDF/UA with <html lang> should succeed");
+        assert!(pdf.starts_with(b"%PDF"));
+    }
+
+    #[test]
+    fn lang_from_html_attribute_used_when_config_lang_unset() {
+        // Config::lang が None のとき <html lang="fr"> から言語が補われる。
+        // lang != config.lang なので Cow::Owned 分岐 (engine.rs:791) に入り
+        // 一時的な Config コピーが作られる。エラーなく PDF が生成されることで確認。
+        let pdf = Engine::builder()
+            .build()
+            .render(r#"<html lang="fr"><body><p>Bonjour</p></body></html>"#)
+            .expect("HTML lang fallback should produce a valid PDF");
+        assert!(pdf.starts_with(b"%PDF"));
+    }
+
+    // ── EngineBuilder::build(): base_path + assets の組み合わせ (engine.rs:1453) ─
+
+    #[test]
+    fn builder_base_path_and_assets_together_produces_pdf() {
+        // base_path と assets を両方設定すると build() 内で canonical_directory_url
+        // が呼ばれ、Some の場合 bundle.set_base_url が呼ばれる (engine.rs:1451-1453)。
+        // /tmp は必ず存在するディレクトリなので canonical_directory_url が Some を返す。
+        let mut bundle = AssetBundle::new();
+        bundle.add_css("body { color: navy; }");
+        let pdf = Engine::builder()
+            .base_path("/tmp")
+            .assets(bundle)
+            .build()
+            .render("<html><body><p>base+assets</p></body></html>")
+            .expect("base_path + assets render should succeed");
+        assert!(pdf.starts_with(b"%PDF"));
+    }
 }
