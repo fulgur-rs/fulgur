@@ -2288,12 +2288,20 @@ mod tests {
     fn lang_from_html_attribute_used_when_config_lang_unset() {
         // Config::lang が None のとき <html lang="fr"> から言語が補われる。
         // lang != config.lang なので Cow::Owned 分岐 (engine.rs:791) に入り
-        // 一時的な Config コピーが作られる。エラーなく PDF が生成されることで確認。
+        // 一時的な Config コピーが作られる。エラーなく PDF が生成され、
+        // かつ /Lang エントリに "fr" が記録されることで確認。
         let pdf = Engine::builder()
             .build()
             .render(r#"<html lang="fr"><body><p>Bonjour</p></body></html>"#)
             .expect("HTML lang fallback should produce a valid PDF");
         assert!(pdf.starts_with(b"%PDF"));
+        // PDF バイト列内に "/Lang (fr)" が含まれることで、lang フォールバックが
+        // 実際に XMP メタデータとして記録されたことを確認する。
+        let pdf_text = String::from_utf8_lossy(&pdf);
+        assert!(
+            pdf_text.contains("/Lang (fr)"),
+            "PDF must contain /Lang (fr) to confirm HTML lang attribute was used"
+        );
     }
 
     // ── EngineBuilder::build(): base_path + assets の組み合わせ (engine.rs:1453) ─
