@@ -226,7 +226,7 @@ fn extract_body_offset_pt(doc: &HtmlDocument) -> (crate::units::Pt, crate::units
 /// Return `true` when the root `<html>` element has `direction: rtl`.
 /// Used by `render_v2` to determine which page is the first `:left` page
 /// (CSS Paged Media §5: RTL docs start on a `:left` page, LTR on `:right`).
-fn extract_root_dir_rtl(doc: &HtmlDocument) -> bool {
+pub(crate) fn extract_root_dir_rtl(doc: &HtmlDocument) -> bool {
     use ::style::properties::longhands::direction::computed_value::T as Dir;
     let base = doc.deref();
     base.get_node(doc.root_element().id)

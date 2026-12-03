@@ -234,40 +234,8 @@ impl Engine {
         // the @page margin. With the viewport corrected to the resolved
         // content area, `100vh` resolves to the actual content box used by
         // pagination / fixed-element layout / margin-box rendering.
-        let (resolved_page_size, resolved_page_margin, resolved_landscape) =
-            crate::gcpm::page_settings::resolve_page_settings(
-                &gcpm.page_settings,
-                1,
-                0,
-                &self.config,
-                false, // RTL not yet known at viewport setup; LTR assumed
-            );
-        let resolved_page_size = if resolved_landscape {
-            resolved_page_size.landscape()
-        } else {
-            resolved_page_size
-        };
-        // Clamp to non-negative — defensive against pathological CSS like
-        // `@page { margin: 1000mm }` where margins exceed the page size.
-        // Without the clamp the resulting negative value would silently flip
-        // sign across `as u32` (saturating to 0 for Stylo's viewport) but
-        // remain negative when fed to Taffy / `viewport_size_px`, causing
-        // divergence between the layers (CodeRabbit on PR #338).
-        let resolved_content_width_pt =
-            (resolved_page_size.width - resolved_page_margin.left - resolved_page_margin.right)
-                .max(0.0);
-        let resolved_content_height_pt =
-            (resolved_page_size.height - resolved_page_margin.top - resolved_page_margin.bottom)
-                .max(0.0);
-        // Compute the px-space content box once and reuse the same f32
-        // values for every downstream consumer (Stylo viewport,
-        // `relayout_position_fixed`, the pagination fragmenter, the v2
-        // ConvertContext) so they all see an identical content area.
-        // `set_viewport_size_px` truncates to u32 internally for Blitz's
-        // `Viewport.window_size`; Taffy keeps the f32 sub-pixel precision
-        // it needs for its layout cache.
-        let resolved_content_width_px = resolved_content_width_pt.as_pt().in_px().to_f32();
-        let resolved_content_height_px = resolved_content_height_pt.as_pt().in_px().to_f32();
+        let (mut resolved_content_width_px, mut resolved_content_height_px) =
+            first_page_content_box_px(&gcpm.page_settings, &self.config, false);
         crate::blitz_adapter::set_viewport_size_px(
             &mut doc,
             resolved_content_width_px,
@@ -509,6 +477,12 @@ impl Engine {
             };
 
         crate::blitz_adapter::resolve(&mut doc);
+        (resolved_content_width_px, resolved_content_height_px) = relayout_for_rtl_first_page(
+            &mut doc,
+            &gcpm.page_settings,
+            &self.config,
+            (resolved_content_width_px, resolved_content_height_px),
+        );
 
         // The `@page` size / margin and resolved content box were computed
         // earlier (right after `extract_gcpm_from_inline_styles`) so the
@@ -549,6 +523,7 @@ impl Engine {
         // See docs/plans/2026-04-20-css-multicol-design.md and
         // docs/plans/2026-04-21-fulgur-v7a-column-rule.md.
         let multicol_geometry = crate::multicol_layout::run_pass(doc.deref_mut(), &column_styles);
+        crate::blitz_adapter::mirror_rtl_table_columns(&mut doc);
 
         // Run the pagination_layout fragmenter (fulgur-4cbc). Walks
         // body's children's existing `final_layout` (populated by
@@ -961,6 +936,7 @@ impl Engine {
         let column_styles =
             crate::blitz_adapter::extract_column_style_table(&doc, &link_column_css);
         let multicol_geometry = crate::multicol_layout::run_pass(doc.deref_mut(), &column_styles);
+        crate::blitz_adapter::mirror_rtl_table_columns(&mut doc);
         let pagination_geometry = crate::pagination_layout::run_pass_with_break_styles(
             doc.deref_mut(),
             self.config.content_height().as_pt().in_px(),
@@ -1028,6 +1004,7 @@ impl Engine {
         let column_styles =
             crate::blitz_adapter::extract_column_style_table(&doc, &link_column_css);
         let multicol_geometry = crate::multicol_layout::run_pass(doc.deref_mut(), &column_styles);
+        crate::blitz_adapter::mirror_rtl_table_columns(&mut doc);
         let mut pagination_geometry = crate::pagination_layout::run_pass_with_break_styles(
             doc.deref_mut(),
             self.config.content_height().as_pt().in_px(),
@@ -1104,6 +1081,63 @@ use crate::blitz_adapter::get_attr;
 use crate::gcpm::target_ref::{AnchorEntry, AnchorMap, fragment_id_from_href, page_for_node};
 use crate::pagination_layout::PaginationGeometryTable;
 use blitz_dom::BaseDocument;
+
+/// The first page's content box in CSS px, for the viewport and every
+/// layout pass that needs the page area.
+///
+/// Clamped to non-negative: with pathological CSS like
+/// `@page { margin: 1000mm }` a negative value would saturate to 0 in
+/// Stylo's `u32` viewport but stay negative for Taffy and
+/// `viewport_size_px`, so the layers would disagree (CodeRabbit on PR #338).
+/// `set_viewport_size_px` truncates to `u32` for Blitz's
+/// `Viewport.window_size`; the callers keep the `f32` values so Taffy has
+/// the sub-pixel precision it needs for its layout cache.
+fn first_page_content_box_px(
+    rules: &[crate::gcpm::PageSettingsRule],
+    config: &Config,
+    first_page_is_left: bool,
+) -> (f32, f32) {
+    let (page_size, margin, landscape) =
+        crate::gcpm::page_settings::resolve_page_settings(rules, 1, 0, config, first_page_is_left);
+    let page_size = if landscape {
+        page_size.landscape()
+    } else {
+        page_size
+    };
+    let width_pt = (page_size.width - margin.left - margin.right).max(0.0);
+    let height_pt = (page_size.height - margin.top - margin.bottom).max(0.0);
+    (
+        width_pt.as_pt().in_px().to_f32(),
+        height_pt.as_pt().in_px().to_f32(),
+    )
+}
+
+/// Lay the document out again at the first page's content box when its
+/// root element is right-to-left, and return the content box in use.
+///
+/// The viewport is sized before the first `resolve()`, when the root's
+/// computed `direction` is not known yet, so it assumes the first page is
+/// a `:right` page. CSS Paged Media §5 makes it a `:left` page in a
+/// right-to-left document, and rendering picks page sides from the root's
+/// computed `direction` too, so when `:left` and `:right` give different
+/// content boxes the layout is redone at the `:left` one. Only the root
+/// element counts: a `dir="rtl"` table or section does not change sides.
+fn relayout_for_rtl_first_page(
+    doc: &mut blitz_html::HtmlDocument,
+    rules: &[crate::gcpm::PageSettingsRule],
+    config: &Config,
+    ltr_content_box: (f32, f32),
+) -> (f32, f32) {
+    if !crate::convert::extract_root_dir_rtl(doc) {
+        return ltr_content_box;
+    }
+    let rtl_content_box = first_page_content_box_px(rules, config, true);
+    if rtl_content_box != ltr_content_box {
+        crate::blitz_adapter::set_viewport_size_px(doc, rtl_content_box.0, rtl_content_box.1);
+        crate::blitz_adapter::resolve(doc);
+    }
+    rtl_content_box
+}
 
 fn build_anchor_map(
     doc: &BaseDocument,

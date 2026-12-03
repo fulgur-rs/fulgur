@@ -194,6 +194,14 @@ Supported:
 - A table does not start on a page that has room for the repeated band
   but not for the first body row — an orphaned header carries no
   information and the same header is redrawn on the next page anyway.
+- Right-to-left tables. In a table whose `direction` is `rtl` (set with
+  `dir="rtl"` on the table or an ancestor, or with the `direction`
+  property) the first column is on the right, per CSS 2.1 §17.5.
+  `blitz-dom` 0.2.4 lays tables out as Taffy grids, which ignore
+  `direction`, so fulgur mirrors the cells inside the table's content box
+  after layout. Its user-agent stylesheet also maps the `dir` attribute to
+  `direction`, which the Blitz one does not do. Regression coverage lives
+  in `crates/fulgur/tests/table_direction_test.rs`.
 
 Not supported:
 
