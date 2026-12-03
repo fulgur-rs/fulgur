@@ -656,7 +656,9 @@ pub fn set_viewport_size_px(doc: &mut HtmlDocument, width_px: f32, height_px: f3
 /// the left. CSS 2.1 §17.5 puts it on the right. Column widths do not depend
 /// on the direction, so mirroring each cell's `x` inside the table's
 /// content box (between its start and end padding edges) gives the
-/// right-to-left layout. Cells hold their own content in cell-relative
+/// right-to-left layout. A `position: relative` offset is part of the
+/// cell's `x` but belongs to the cell, not its column, so it keeps its
+/// physical direction. Cells hold their own content in cell-relative
 /// coordinates, so their subtrees need no change.
 ///
 /// Mirroring is its own inverse, so this must run exactly once, after the
@@ -698,8 +700,9 @@ pub fn mirror_rtl_table_columns(doc: &mut HtmlDocument) {
         let final_axis = mirror_axis(&table.final_layout);
         for cell_id in cells {
             if let Some(cell) = doc.get_node_mut(cell_id) {
-                mirror_x(&mut cell.unrounded_layout, unrounded_axis);
-                mirror_x(&mut cell.final_layout, final_axis);
+                let offset = relative_x_offset(cell);
+                mirror_x(&mut cell.unrounded_layout, unrounded_axis, offset);
+                mirror_x(&mut cell.final_layout, final_axis, offset);
             }
         }
     }
@@ -713,8 +716,34 @@ fn mirror_axis(layout: &taffy::Layout) -> f32 {
     start + end
 }
 
-fn mirror_x(layout: &mut taffy::Layout, axis: f32) {
-    layout.location.x = axis - layout.location.x - layout.size.width;
+/// Mirror a cell's column slot and put its relative offset back on top.
+fn mirror_x(layout: &mut taffy::Layout, axis: f32, relative_offset: f32) {
+    layout.location.x = axis - layout.location.x - layout.size.width + 2.0 * relative_offset;
+}
+
+/// The horizontal `position: relative` offset Taffy added to a grid item's
+/// `x`: `left`, else minus `right`, with percentages of the item's grid
+/// area, which for a table cell is the cell's own width.
+fn relative_x_offset(cell: &blitz_dom::Node) -> f32 {
+    use ::style::computed_values::position::T as Position;
+    use ::style::values::computed::Length;
+    use ::style::values::generics::position::GenericInset;
+
+    let Some(styles) = cell.primary_styles() else {
+        return 0.0;
+    };
+    if styles.clone_position() != Position::Relative {
+        return 0.0;
+    }
+    let basis = Length::new(cell.unrounded_layout.size.width);
+    let resolve = |inset: &::style::values::computed::position::Inset| match inset {
+        GenericInset::LengthPercentage(lp) => Some(lp.resolve(basis).px()),
+        _ => None,
+    };
+    let position = styles.get_position();
+    resolve(&position.left)
+        .or_else(|| resolve(&position.right).map(|right| -right))
+        .unwrap_or(0.0)
 }
 
 /// Re-run Taffy layout on every `position: fixed` subtree using the page area

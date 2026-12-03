@@ -153,3 +153,32 @@ fn rtl_repeated_header_is_mirrored_on_every_page() {
         assert_eq!((x, width), (250.0, 50.0), "header cell on page {page}");
     }
 }
+
+#[test]
+fn rtl_relative_cell_offsets_keep_their_physical_direction() {
+    let html = format!(
+        "<!doctype html><html><head>{STYLE}</head><body>\
+         <table dir=rtl><tr><td id=a>1</td>\
+         <td id=b style=\"position: relative; left: 10px\">2</td>\
+         <td id=c style=\"position: relative; right: 10%\">3</td></tr></table>\
+         </body></html>"
+    );
+    let layout = layout(&html);
+    assert_eq!(fragments(&layout, "a"), vec![(0, 250.0, 50.0)]);
+    assert_eq!(fragments(&layout, "b"), vec![(0, 160.0, 100.0)]);
+    assert_eq!(fragments(&layout, "c"), vec![(0, -15.0, 150.0)]);
+}
+
+#[test]
+fn ltr_relative_cell_offsets_are_unchanged() {
+    let html = format!(
+        "<!doctype html><html><head>{STYLE}</head><body>\
+         <table><tr><td id=a>1</td>\
+         <td id=b style=\"position: relative; left: 10px\">2</td>\
+         <td id=c style=\"position: relative; right: 10%\">3</td></tr></table>\
+         </body></html>"
+    );
+    let layout = layout(&html);
+    assert_eq!(x_of(&layout, "b"), 60.0);
+    assert_eq!(x_of(&layout, "c"), 135.0);
+}
