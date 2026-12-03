@@ -140,3 +140,49 @@ fn css_page_size_keyword_is_case_insensitive_and_takes_orientation() {
 fn css_page_size_unknown_keyword_still_falls_back_to_a4() {
     assert_eq!(render_with_page_size("banana"), render_with_page_size("A4"));
 }
+
+fn layout_width_of(html: &str, dom_id: &str) -> f32 {
+    let layout = Engine::builder().build().layout(html).expect("layout");
+    let node_id = layout
+        .drawables
+        .block_styles
+        .iter()
+        .find(|(_, b)| b.id.as_deref().map(|s| s.as_str()) == Some(dom_id))
+        .map(|(id, _)| *id)
+        .unwrap_or_else(|| panic!("no block drawable with id={dom_id}"));
+    layout.geometry[&node_id].fragments[0].width.to_f32()
+}
+
+fn left_right_page_document(html_attrs: &str) -> String {
+    format!(
+        r#"<!doctype html><html {html_attrs}><head><style>
+            @page {{ margin: 0; }}
+            @page :right {{ size: 200mm 100mm; }}
+            @page :left {{ size: 100mm 100mm; }}
+            body {{ margin: 0; }}
+            #full {{ width: 100%; height: 10px; background: #ccc; }}
+        </style></head><body><div id="full"></div></body></html>"#
+    )
+}
+
+#[test]
+fn ltr_first_page_is_laid_out_at_the_right_page_width() {
+    let width = layout_width_of(&left_right_page_document(""), "full");
+    assert!((width - 200.0 / 25.4 * 96.0).abs() < 1.0, "width = {width}");
+}
+
+#[test]
+fn rtl_first_page_is_laid_out_at_the_left_page_width() {
+    let width = layout_width_of(&left_right_page_document("dir=rtl"), "full");
+    assert!((width - 100.0 / 25.4 * 96.0).abs() < 1.0, "width = {width}");
+}
+
+#[test]
+fn rtl_table_direction_does_not_pick_the_first_page_side() {
+    let html = left_right_page_document("").replace(
+        r#"<div id="full"></div>"#,
+        r#"<div id="full"></div><table dir="rtl"><tr><td>1</td></tr></table>"#,
+    );
+    let width = layout_width_of(&html, "full");
+    assert!((width - 200.0 / 25.4 * 96.0).abs() < 1.0, "width = {width}");
+}
