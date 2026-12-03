@@ -3913,4 +3913,242 @@ mod tests {
         );
         assert_eq!(result.pages, 1, "page must still be counted");
     }
+
+    // --- Form XObject / "Do" operator edge cases ---
+
+    /// Build a minimal PDF whose `/XObject` resource dictionary contains both an
+    /// Image XObject (`Im0`, `Subtype = "Image"`) and a Form XObject (`Fm0`,
+    /// `Subtype = "Form"`).  Having the Image XObject ensures `image_xobjects` is
+    /// non-empty so the content stream is processed; having the Form XObject
+    /// ensures the `if subtype == "Image"` false branch fires.
+    fn make_pdf_with_image_and_form_xobjects(raw_content: Vec<u8>) -> Vec<u8> {
+        use lopdf::{Document, Object, Stream, dictionary};
+
+        let mut doc = Document::with_version("1.5");
+        let pages_id = doc.new_object_id();
+        let image_id = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => Object::Integer(4),
+                "Height" => Object::Integer(4),
+                "ColorSpace" => "DeviceGray",
+                "BitsPerComponent" => Object::Integer(8),
+            },
+            vec![0u8; 16],
+        ));
+        let form_id = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Form",
+            },
+            vec![],
+        ));
+        let resources_id = doc.add_object(dictionary! {
+            "XObject" => dictionary! {
+                "Im0" => Object::Reference(image_id),
+                "Fm0" => Object::Reference(form_id),
+            },
+        });
+        let content_id = doc.add_object(Stream::new(dictionary! {}, raw_content));
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "Contents" => content_id,
+            "Resources" => resources_id,
+            "MediaBox" => vec![
+                Object::Integer(0),
+                Object::Integer(0),
+                Object::Integer(595),
+                Object::Integer(842),
+            ],
+        });
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![Object::Reference(page_id)],
+                "Count" => Object::Integer(1),
+            }),
+        );
+        let catalog_id = doc.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+        });
+        doc.trailer.set("Root", Object::Reference(catalog_id));
+
+        let mut buf = Vec::new();
+        doc.save_to(&mut buf).unwrap();
+        buf
+    }
+
+    /// A Form XObject in the resource dict is skipped during collection
+    /// (`Subtype ≠ "Image"` branch in `collect_image_xobjects`).
+    /// A "Do" that references the Form name then hits the `image_xobjects.get(name)`
+    /// None branch in `extract_image_items` because the Form was not collected.
+    /// The Image XObject keeps `image_xobjects` non-empty so the content is processed.
+    #[test]
+    fn do_operator_referencing_form_xobject_produces_no_image_item() {
+        // "/Fm0 Do" references the Form XObject by name; it must not produce an ImageItem.
+        let content = b"q 50 0 0 50 0 0 cm /Fm0 Do Q\n".to_vec();
+        let result = inspect_bytes(&make_pdf_with_image_and_form_xobjects(content));
+        assert!(
+            result.images.is_empty(),
+            "Do referencing a Form XObject must not produce an ImageItem"
+        );
+    }
+
+    /// An XObject entry that is a direct non-stream object (Integer) in the
+    /// `/XObject` dict exercises the `if let Ok((_, Stream(xobj)))` false branch
+    /// in `collect_image_xobjects` (the dereference returns Ok but not a Stream).
+    #[test]
+    fn xobject_non_stream_entry_does_not_panic() {
+        use lopdf::{Document, Object, Stream, dictionary};
+
+        let mut doc = Document::with_version("1.5");
+        let pages_id = doc.new_object_id();
+        // "Bad" is a direct Integer — dereference returns Ok(None, Integer) which
+        // is not a Stream, exercising the if-let false branch at collect_image_xobjects.
+        // "Im0" is a real Image XObject so the page is not short-circuited.
+        let image_id = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject", "Subtype" => "Image",
+                "Width" => Object::Integer(1), "Height" => Object::Integer(1),
+                "ColorSpace" => "DeviceGray", "BitsPerComponent" => Object::Integer(8),
+            },
+            vec![0u8],
+        ));
+        let resources_id = doc.add_object(dictionary! {
+            "XObject" => dictionary! {
+                "Im0" => Object::Reference(image_id),
+                "Bad" => Object::Integer(42),
+            },
+        });
+        let content = b"q 50 0 0 50 0 0 cm /Im0 Do Q\n".to_vec();
+        let content_id = doc.add_object(Stream::new(dictionary! {}, content));
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "Contents" => content_id,
+            "Resources" => resources_id,
+            "MediaBox" => vec![
+                Object::Integer(0), Object::Integer(0),
+                Object::Integer(595), Object::Integer(842),
+            ],
+        });
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![Object::Reference(page_id)],
+                "Count" => Object::Integer(1),
+            }),
+        );
+        let catalog_id = doc.add_object(dictionary! {
+            "Type" => "Catalog", "Pages" => pages_id,
+        });
+        doc.trailer.set("Root", Object::Reference(catalog_id));
+        let mut buf = Vec::new();
+        doc.save_to(&mut buf).unwrap();
+
+        // The non-stream entry must be silently skipped; the real image is still found.
+        let result = inspect_bytes(&buf);
+        assert_eq!(result.images.len(), 1, "real image must still be collected");
+    }
+
+    /// An `/XObject` resource that is a direct non-dict object (Integer) exercises
+    /// the `if let Ok((_, Dictionary(xobjects)))` false branch in
+    /// `collect_image_xobjects` (line 869).
+    #[test]
+    fn xobject_resource_non_dict_does_not_panic() {
+        use lopdf::{Document, Object, Stream, dictionary};
+
+        let mut doc = Document::with_version("1.5");
+        let pages_id = doc.new_object_id();
+        // Resources has XObject = Integer(1), not a Dictionary.
+        // dereference returns Ok(None, Integer(1)) which is not a Dictionary,
+        // so the whole XObject scan is skipped.
+        let resources_id = doc.add_object(dictionary! {
+            "XObject" => Object::Integer(1),
+        });
+        let content = b"BT ET\n".to_vec();
+        let content_id = doc.add_object(Stream::new(dictionary! {}, content));
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "Contents" => content_id,
+            "Resources" => resources_id,
+            "MediaBox" => vec![
+                Object::Integer(0), Object::Integer(0),
+                Object::Integer(595), Object::Integer(842),
+            ],
+        });
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![Object::Reference(page_id)],
+                "Count" => Object::Integer(1),
+            }),
+        );
+        let catalog_id = doc.add_object(dictionary! {
+            "Type" => "Catalog", "Pages" => pages_id,
+        });
+        doc.trailer.set("Root", Object::Reference(catalog_id));
+        let mut buf = Vec::new();
+        doc.save_to(&mut buf).unwrap();
+
+        // No images found; must not panic.
+        let result = inspect_bytes(&buf);
+        assert!(
+            result.images.is_empty(),
+            "must not collect images from invalid XObject dict"
+        );
+    }
+
+    /// "Do" operator with a non-Name operand (Integer) exercises the
+    /// `obj_as_name_str` None branch in `extract_image_items`.
+    #[test]
+    fn do_operator_with_non_name_operand_produces_no_image_item() {
+        // `1 Do` — the operand is Integer(1), not a Name; `obj_as_name_str` returns None.
+        let content = b"q 1 0 0 1 10 700 cm 1 Do Q\n".to_vec();
+        let result = inspect_bytes(&make_pdf_with_image_and_raw_content(content));
+        assert!(
+            result.images.is_empty(),
+            "Do with a non-Name operand must produce no ImageItem"
+        );
+    }
+
+    /// "Do" operator with no operands exercises the `operands.first()` None branch
+    /// in `extract_image_items`.
+    #[test]
+    fn do_operator_with_no_operands_produces_no_image_item() {
+        // `Do` with an empty operand list; `op.operands.first()` returns None.
+        let content = b"q 1 0 0 1 10 700 cm Do Q\n".to_vec();
+        let result = inspect_bytes(&make_pdf_with_image_and_raw_content(content));
+        assert!(
+            result.images.is_empty(),
+            "Do with no operands must produce no ImageItem"
+        );
+    }
+
+    // --- "Tf" operator with insufficient operands ---
+
+    /// "Tf" with only one operand (name but no size) exercises the false branch
+    /// of the `if let (Some(_), Some(_))` guard in `extract_text_items`.
+    /// Must not panic; subsequent text operators should still run.
+    #[test]
+    fn tf_operator_with_one_operand_does_not_panic() {
+        // `/F1 Tf` — name supplied but size missing; the if-let guard is not satisfied.
+        let content = b"BT /F1 Tf 1 0 0 1 10 700 Tm (hello) Tj ET\n".to_vec();
+        let _ = inspect_bytes(&make_pdf_with_raw_content(content));
+    }
+
+    /// "Tf" with zero operands also exercises the false branch of the guard.
+    #[test]
+    fn tf_operator_with_no_operands_does_not_panic() {
+        // `Tf` with no operands; both `operands.first()` and `operands.get(1)` are None.
+        let content = b"BT Tf 1 0 0 1 10 700 Tm (hello) Tj ET\n".to_vec();
+        let _ = inspect_bytes(&make_pdf_with_raw_content(content));
+    }
 }
