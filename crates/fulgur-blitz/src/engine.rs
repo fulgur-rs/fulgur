@@ -549,6 +549,7 @@ impl Engine {
         // See docs/plans/2026-04-20-css-multicol-design.md and
         // docs/plans/2026-04-21-fulgur-v7a-column-rule.md.
         let multicol_geometry = crate::multicol_layout::run_pass(doc.deref_mut(), &column_styles);
+        crate::blitz_adapter::mirror_rtl_table_columns(&mut doc);
 
         // Run the pagination_layout fragmenter (fulgur-4cbc). Walks
         // body's children's existing `final_layout` (populated by
@@ -961,6 +962,7 @@ impl Engine {
         let column_styles =
             crate::blitz_adapter::extract_column_style_table(&doc, &link_column_css);
         let multicol_geometry = crate::multicol_layout::run_pass(doc.deref_mut(), &column_styles);
+        crate::blitz_adapter::mirror_rtl_table_columns(&mut doc);
         let pagination_geometry = crate::pagination_layout::run_pass_with_break_styles(
             doc.deref_mut(),
             self.config.content_height().as_pt().in_px(),
@@ -1028,6 +1030,7 @@ impl Engine {
         let column_styles =
             crate::blitz_adapter::extract_column_style_table(&doc, &link_column_css);
         let multicol_geometry = crate::multicol_layout::run_pass(doc.deref_mut(), &column_styles);
+        crate::blitz_adapter::mirror_rtl_table_columns(&mut doc);
         let mut pagination_geometry = crate::pagination_layout::run_pass_with_break_styles(
             doc.deref_mut(),
             self.config.content_height().as_pt().in_px(),
