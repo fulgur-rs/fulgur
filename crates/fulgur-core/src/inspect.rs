@@ -3913,4 +3913,218 @@ mod tests {
         );
         assert_eq!(result.pages, 1, "page must still be counted");
     }
+
+    // --- coverage/inspect-2026-12-04: 未カバーの production 分岐を補完 ---
+
+    /// `Tf` オペレータにオペランドが 1 つしかない（サイズが欠損）場合、
+    /// `if let (Some(name_obj), Some(size)) = (...)` ガードが失敗して
+    /// line 562 の closing `}` を通過し、パニックせず処理が継続する。
+    #[test]
+    fn tf_operator_with_one_operand_is_ignored_without_panic() {
+        // `/F1 Tf` — 名前のみ、サイズなし。
+        let content = b"BT /F1 Tf ET\n".to_vec();
+        let result = inspect_bytes(&make_pdf_with_raw_content(content));
+        // Tj がないのでテキストアイテムは空。クラッシュしないことを確認する。
+        assert!(result.text_items.is_empty());
+        assert_eq!(result.pages, 1);
+    }
+
+    /// `Tf` にオペランドがゼロ個の場合も同様に無視される。
+    #[test]
+    fn tf_operator_with_no_operands_is_ignored_without_panic() {
+        // `Tf` のみ — オペランドなし。
+        let content = b"BT Tf ET\n".to_vec();
+        let result = inspect_bytes(&make_pdf_with_raw_content(content));
+        assert!(result.text_items.is_empty());
+        assert_eq!(result.pages, 1);
+    }
+
+    /// `resolve_page_resources` に Dictionary でないオブジェクトを指す
+    /// page_id を渡すと `None` が返る（line 715: `_ => return None`）。
+    #[test]
+    fn resolve_page_resources_non_dict_page_object_returns_none() {
+        use lopdf::{Document, Object};
+        let mut doc = Document::new();
+        // Integer は Dictionary ではないので `_ => return None` を通る。
+        doc.objects.insert((1, 0), Object::Integer(42));
+        assert!(
+            resolve_page_resources(&doc, (1, 0)).is_none(),
+            "non-Dictionary page object must return None"
+        );
+    }
+
+    /// ページに `/Resources` がインラインで（参照ではなく）埋め込まれている場合、
+    /// `doc.dereference` は `(None, Dictionary)` を返し、
+    /// `ResourcesOrigin::DirectIn` を選択する（line 727）。
+    /// テキストが正しく抽出できることで分岐が通過したことを確認する。
+    #[test]
+    fn inspect_with_inline_resources_dict_extracts_text() {
+        use lopdf::content::{Content, Operation};
+        use lopdf::{Document, Object, Stream, dictionary};
+
+        let mut doc = Document::with_version("1.5");
+        let pages_id = doc.new_object_id();
+
+        let content = Content {
+            operations: vec![
+                Operation::new("BT", vec![]),
+                Operation::new(
+                    "Tf",
+                    vec![Object::Name(b"F1".to_vec()), Object::Integer(12)],
+                ),
+                Operation::new(
+                    "Tm",
+                    vec![
+                        Object::Real(1.0),
+                        Object::Real(0.0),
+                        Object::Real(0.0),
+                        Object::Real(1.0),
+                        Object::Real(72.0),
+                        Object::Real(720.0),
+                    ],
+                ),
+                Operation::new("Tj", vec![Object::string_literal("DirectResources")]),
+                Operation::new("ET", vec![]),
+            ],
+        };
+        let content_id = doc.add_object(Stream::new(dictionary! {}, content.encode().unwrap()));
+
+        // /Resources をインライン Dictionary として埋め込む（参照にしない）。
+        // dereference は (None, Dictionary) を返すので DirectIn(page_id) になる。
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "Contents" => content_id,
+            "Resources" => dictionary! {
+                "Font" => dictionary! {
+                    "F1" => dictionary! {
+                        "Type" => "Font",
+                        "Subtype" => "Type1",
+                        "BaseFont" => "Courier",
+                    },
+                },
+            },
+            "MediaBox" => vec![
+                Object::Integer(0),
+                Object::Integer(0),
+                Object::Integer(595),
+                Object::Integer(842),
+            ],
+        });
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![Object::Reference(page_id)],
+                "Count" => Object::Integer(1),
+            }),
+        );
+        let catalog_id = doc.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+        });
+        doc.trailer.set("Root", Object::Reference(catalog_id));
+
+        let mut buf = Vec::new();
+        doc.save_to(&mut buf).unwrap();
+
+        let result = inspect_bytes(&buf);
+        assert_eq!(
+            result.text_items.len(),
+            1,
+            "expected one text item from page with inline Resources dict"
+        );
+        assert_eq!(result.text_items[0].text, "DirectResources");
+    }
+
+    /// `/XObject` の値が Dictionary でない（例: Name オブジェクト）場合、
+    /// `collect_image_xobjects` は空の map を返す（line 869 の else パス）。
+    #[test]
+    fn collect_image_xobjects_xobject_value_not_a_dict_returns_empty() {
+        use lopdf::{Document, Object, dictionary};
+        let doc = Document::new();
+        // /XObject の値が Name → dereference は Name を返し Dictionary にマッチしない。
+        let resources = dictionary! {
+            "XObject" => Object::Name(b"notadict".to_vec()),
+        };
+        let mut budget = MAX_PDF_INSPECT_CONTENT_TOTAL_BYTES;
+        let (xobjects, within_budget) = collect_image_xobjects(&doc, &resources, &mut budget);
+        assert!(
+            xobjects.is_empty(),
+            "non-dict XObject value must produce empty xobjects"
+        );
+        assert!(within_budget);
+    }
+
+    /// `/XObject` エントリが Stream でないオブジェクト（例: Dictionary）を参照している場合、
+    /// `collect_image_xobjects` はそのエントリをスキップする（line 867 の else パス）。
+    #[test]
+    fn collect_image_xobjects_xobject_entry_not_a_stream_is_skipped() {
+        use lopdf::{Document, Object, dictionary};
+        let mut doc = Document::new();
+        // Stream ではなく Dictionary を挿入する。
+        doc.objects.insert(
+            (5, 0),
+            Object::Dictionary(dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Form",
+            }),
+        );
+        let resources = dictionary! {
+            "XObject" => dictionary! {
+                "Fm0" => Object::Reference((5, 0)),
+            },
+        };
+        let mut budget = MAX_PDF_INSPECT_CONTENT_TOTAL_BYTES;
+        let (xobjects, within_budget) = collect_image_xobjects(&doc, &resources, &mut budget);
+        assert!(
+            xobjects.is_empty(),
+            "non-stream XObject entry must be skipped"
+        );
+        assert!(within_budget);
+    }
+
+    /// `Do` オペレータに名前がない（オペランドなし）場合、画像アイテムを生成しない
+    /// （line 1046 の else パス: `operands.first()` が None）。
+    #[test]
+    fn image_do_operator_with_no_operands_produces_no_image_item() {
+        // `Do` だけで先行オペランドがない。
+        let content = b"q 1 0 0 1 10 10 cm Do Q\n".to_vec();
+        let result = inspect_bytes(&make_pdf_with_image_and_raw_content(content));
+        assert!(
+            result.images.is_empty(),
+            "Do with no operands must not produce an image item"
+        );
+        assert_eq!(result.pages, 1);
+    }
+
+    /// `Do` オペレータのオペランドが Name でない場合（例: Integer）、
+    /// `obj_as_name_str` が None を返し画像アイテムを生成しない
+    /// （line 1045 の else パス）。
+    #[test]
+    fn image_do_operator_with_non_name_operand_produces_no_image_item() {
+        // `1 Do` — Integer オペランド。
+        let content = b"q 1 0 0 1 10 10 cm 1 Do Q\n".to_vec();
+        let result = inspect_bytes(&make_pdf_with_image_and_raw_content(content));
+        assert!(
+            result.images.is_empty(),
+            "Do with non-Name operand must not produce an image item"
+        );
+        assert_eq!(result.pages, 1);
+    }
+
+    /// `Do` オペレータが XObject マップにない名前を参照する場合、
+    /// `image_xobjects.get(name)` が None を返し画像アイテムを生成しない
+    /// （line 1044 の else パス）。
+    #[test]
+    fn image_do_operator_with_unknown_xobject_name_produces_no_image_item() {
+        // `/Unknown` は XObject マップに存在しない。
+        let content = b"q 1 0 0 1 10 10 cm /Unknown Do Q\n".to_vec();
+        let result = inspect_bytes(&make_pdf_with_image_and_raw_content(content));
+        assert!(
+            result.images.is_empty(),
+            "Do with unknown XObject name must not produce an image item"
+        );
+        assert_eq!(result.pages, 1);
+    }
 }
