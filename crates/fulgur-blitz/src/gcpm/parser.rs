@@ -4492,4 +4492,89 @@ mod tests {
         // immediately (the coverage target), and no PageSettingsRule is stored.
         assert_no_page_settings("@page { size: ; }");
     }
+
+    // ── position: running(<non-ident>) — error branch (line 671) ─────────────
+
+    #[test]
+    fn test_position_running_non_ident_arg_ignored() {
+        // `position: running(123)` — the nested-block `expect_ident()` fails
+        // because `123` is a Number token, so `try_parse` returns Err and the
+        // `else` branch at line 671 drains the input.  No running mapping must
+        // be stored and no panic must occur.
+        let css = "h1 { position: running(123); }";
+        let ctx = parse_gcpm(css);
+        assert!(
+            ctx.running_mappings.is_empty(),
+            "non-ident running() arg must not produce a mapping"
+        );
+    }
+
+    // ── string-set: name only, no values — error branch (line 691) ───────────
+
+    #[test]
+    fn test_string_set_name_only_no_values_ignored() {
+        // `string-set: title` — the name parses but `parse_string_set_value`
+        // finds no value tokens and returns Err (line 900 guard: values empty).
+        // The `else` branch at line 691 drains the remaining input.
+        // No string_set_mapping must be stored.
+        let css = "h1 { string-set: title; }";
+        let ctx = parse_gcpm(css);
+        assert!(
+            ctx.string_set_mappings.is_empty(),
+            "string-set with only a name and no values must not produce a mapping"
+        );
+    }
+
+    // ── string-set: content() / attr() with empty parens — lines 875, 883 ────
+
+    #[test]
+    fn test_string_set_content_empty_parens_skipped() {
+        // `content()` with no argument — `expect_ident()` inside the nested
+        // block returns Err (line 875), so the loop breaks via line 896.
+        // No mapping must be stored.
+        let css = "h1 { string-set: title content(); }";
+        let ctx = parse_gcpm(css);
+        assert!(
+            ctx.string_set_mappings.is_empty(),
+            "string-set with content() and no arg must not produce a mapping"
+        );
+    }
+
+    #[test]
+    fn test_string_set_attr_empty_parens_skipped() {
+        // `attr()` with no argument — `expect_ident()` inside the nested block
+        // returns Err (line 883), so the loop breaks via line 896.
+        // No mapping must be stored.
+        let css = "h1 { string-set: title attr(); }";
+        let ctx = parse_gcpm(css);
+        assert!(
+            ctx.string_set_mappings.is_empty(),
+            "string-set with attr() and no arg must not produce a mapping"
+        );
+    }
+
+    // ── counter-reset last-declaration-wins retain closure (line 708) ─────────
+
+    #[test]
+    fn test_counter_reset_duplicate_last_wins() {
+        // Two `counter-reset` declarations in the same rule: the second must
+        // replace the first via the `retain` closure at line 708 that drops
+        // prior ops with the same discriminant before extending.
+        // The final ops must reflect only the second declaration.
+        let css = "h1 { counter-reset: ch 0; counter-reset: ch 1; }";
+        let ctx = parse_gcpm(css);
+        assert_eq!(
+            ctx.counter_mappings.len(),
+            1,
+            "both counter-reset decls must collapse into one CounterMapping"
+        );
+        assert_eq!(
+            ctx.counter_mappings[0].ops,
+            vec![CounterOp::Reset {
+                name: "ch".into(),
+                value: 1,
+            }],
+            "second counter-reset must win over the first"
+        );
+    }
 }
