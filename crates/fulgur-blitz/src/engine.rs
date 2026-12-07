@@ -2213,4 +2213,50 @@ mod tests {
             .expect("bookmarks + target-refs render should succeed");
         assert!(pdf.starts_with(b"%PDF"));
     }
+
+    // ── 非推奨エイリアス render_html / render_html_to_file ──────────────────
+
+    #[test]
+    fn deprecated_render_html_still_works() {
+        #[allow(deprecated)]
+        let pdf = Engine::builder()
+            .build()
+            .render_html("<html><body><p>test</p></body></html>")
+            .unwrap();
+        assert!(pdf.starts_with(b"%PDF"));
+    }
+
+    #[test]
+    fn deprecated_render_html_to_file_still_works() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("out.pdf");
+        #[allow(deprecated)]
+        Engine::builder()
+            .build()
+            .render_html_to_file("<html><body><p>test</p></body></html>", &path)
+            .unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(bytes.starts_with(b"%PDF"));
+    }
+
+    // ── PDF/UA: lang 未設定時はエラー ─────────────────────────────────────────
+
+    #[test]
+    fn render_pdf_ua_without_lang_errors() {
+        let err = Engine::builder()
+            .pdf_ua(true)
+            .build()
+            .render("<p>no lang</p>")
+            .unwrap_err();
+        assert!(err.to_string().contains("language"));
+    }
+
+    // ── <html lang="..."> が Cow::Owned config override をトリガー ───────────
+
+    #[test]
+    fn render_with_html_lang_attribute_produces_pdf() {
+        let html = r#"<html lang="en"><body><p>test</p></body></html>"#;
+        let pdf = Engine::builder().build().render(html).unwrap();
+        assert!(pdf.starts_with(b"%PDF"));
+    }
 }
