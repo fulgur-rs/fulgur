@@ -3774,4 +3774,125 @@ mod tests {
         clear_subtree_cache_inner(&mut doc, 9_999_999, 0);
         // No panic ⇒ the absent-node guard fired correctly.
     }
+
+    // --- FulgurLayoutTree trait-delegation smoke tests ---
+    //
+    // `FulgurLayoutTree` wraps `BaseDocument` and delegates
+    // `TraversePartialTree::child_ids` and `CacheTree` to it.
+    // The multicol production path calls `compute_root_layout` on
+    // each multicol subtree root, so Taffy dispatches the multicol
+    // container's own layout but its children's traversal happens
+    // inside `BaseDocument`; `child_ids` on the wrapper and the
+    // wrapper's `CacheTree` methods for non-multicol nodes are not
+    // reached on the hot path.  The tests below call them directly.
+
+    #[test]
+    fn fulgur_tree_traverse_child_ids_delegates_to_base_doc() {
+        let html = r#"<!doctype html><html><body><p>one</p><p>two</p><p>three</p></body></html>"#;
+        let mut doc = crate::blitz_adapter::parse(html, 400.0, &[]);
+        crate::blitz_adapter::resolve(&mut doc);
+
+        // body's node id is needed; walk the tree to find it.
+        let body_id = {
+            let root = doc.root_element().id;
+            let root_node = doc.get_node(root).unwrap();
+            *root_node
+                .children
+                .iter()
+                .find(|&&id| {
+                    doc.get_node(id)
+                        .and_then(|n| n.element_data())
+                        .is_some_and(|ed| ed.name.local.as_ref() == "body")
+                })
+                .expect("body must exist")
+        };
+        let nid = NodeId::from(body_id);
+
+        let column_styles = crate::column_css::ColumnStyleTable::new();
+        let tree = FulgurLayoutTree::new(&mut doc, &column_styles);
+
+        let ids: Vec<NodeId> = TraversePartialTree::child_ids(&tree, nid).collect();
+        assert!(
+            !ids.is_empty(),
+            "child_ids for body should yield at least one child"
+        );
+        // child_count and get_child_id are only called via Taffy's traversal
+        // in the existing tests; child_ids is the uncovered path.
+    }
+
+    #[test]
+    fn fulgur_tree_cache_tree_get_clear_store_delegates_to_base_doc() {
+        let html = r#"<!doctype html><html><body><p style="height:20px">hello</p></body></html>"#;
+        let mut doc = crate::blitz_adapter::parse(html, 400.0, &[]);
+        crate::blitz_adapter::resolve(&mut doc);
+
+        // Pick the <p> node (a non-multicol leaf so the cache slot is free
+        // to manipulate without interfering with the multicol dispatch).
+        let p_id = {
+            let root = doc.root_element().id;
+            fn find_p(doc: &blitz_dom::BaseDocument, id: usize) -> Option<usize> {
+                let n = doc.get_node(id)?;
+                if n.element_data()
+                    .is_some_and(|ed| ed.name.local.as_ref() == "p")
+                {
+                    return Some(id);
+                }
+                for &c in &n.children {
+                    if let Some(found) = find_p(doc, c) {
+                        return Some(found);
+                    }
+                }
+                None
+            }
+            find_p(&doc, root).expect("<p> must exist")
+        };
+        let nid = NodeId::from(p_id);
+
+        let known = taffy::Size {
+            width: Some(400.0),
+            height: None,
+        };
+        let avail = taffy::Size {
+            width: AvailableSpace::Definite(400.0),
+            height: AvailableSpace::MaxContent,
+        };
+        let run_mode = taffy::RunMode::PerformLayout;
+
+        let column_styles = crate::column_css::ColumnStyleTable::new();
+        let mut tree = FulgurLayoutTree::new(&mut doc, &column_styles);
+
+        // cache_clear must not panic.
+        CacheTree::cache_clear(&mut tree, nid);
+
+        // After clear, cache_get returns None.
+        let result = CacheTree::cache_get(&tree, nid, known, avail, run_mode);
+        assert!(
+            result.is_none(),
+            "cache_get should return None after cache_clear"
+        );
+
+        // cache_store + cache_get round-trip.
+        let stored = taffy::LayoutOutput::from_sizes_and_baselines(
+            taffy::Size {
+                width: 400.0,
+                height: 20.0,
+            },
+            taffy::Size {
+                width: 400.0,
+                height: 20.0,
+            },
+            taffy::Point::NONE,
+        );
+        CacheTree::cache_store(&mut tree, nid, known, avail, run_mode, stored);
+        let retrieved = CacheTree::cache_get(&tree, nid, known, avail, run_mode);
+        assert!(
+            retrieved.is_some(),
+            "cache_get should return the stored output after cache_store"
+        );
+        assert_eq!(
+            retrieved.unwrap().size.height,
+            20.0,
+            "retrieved height must match stored value"
+        );
+    }
 }
