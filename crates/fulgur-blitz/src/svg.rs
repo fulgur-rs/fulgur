@@ -27,6 +27,114 @@ pub(crate) fn sandboxed_options() -> usvg::Options<'static> {
     }
 }
 
+/// The fonts `<text>` inside an inline `<svg>` resolves against: the
+/// system's, as Blitz's own parse of the same element does, or with
+/// `EngineBuilder::system_fonts(false)` only the bundled ones, so that the
+/// output does not depend on the host.
+pub(crate) struct SvgFonts<'a> {
+    system: bool,
+    bundled: &'a [Arc<Vec<u8>>],
+    bundled_db: std::cell::OnceCell<Arc<usvg::fontdb::Database>>,
+}
+
+impl<'a> SvgFonts<'a> {
+    pub(crate) fn new(system: bool, bundled: &'a [Arc<Vec<u8>>]) -> Self {
+        Self {
+            system,
+            bundled,
+            bundled_db: std::cell::OnceCell::new(),
+        }
+    }
+
+    /// The font database, loaded on first use: the system's once per
+    /// process, the bundled fonts once per document.
+    fn database(&self) -> Arc<usvg::fontdb::Database> {
+        static SYSTEM: std::sync::LazyLock<Arc<usvg::fontdb::Database>> =
+            std::sync::LazyLock::new(|| {
+                let mut db = usvg::fontdb::Database::new();
+                db.load_system_fonts();
+                set_generic_families(&mut db);
+                Arc::new(db)
+            });
+        if self.system {
+            return SYSTEM.clone();
+        }
+        let load = || {
+            let mut db = usvg::fontdb::Database::new();
+            for font in self.bundled {
+                db.load_font_source(usvg::fontdb::Source::Binary(font.clone()));
+            }
+            // The generic families can only be a bundled font.
+            let first = db
+                .faces()
+                .next()
+                .and_then(|face| face.families.first())
+                .map(|(name, _)| name.clone());
+            if let Some(name) = first {
+                db.set_sans_serif_family(name.clone());
+                db.set_serif_family(name.clone());
+                db.set_monospace_family(name.clone());
+                db.set_cursive_family(name.clone());
+                db.set_fantasy_family(name);
+            }
+            Arc::new(db)
+        };
+        self.bundled_db.get_or_init(load).clone()
+    }
+
+    /// [`sandboxed_options`] with these fonts.
+    pub(crate) fn sandboxed_options(&self) -> usvg::Options<'static> {
+        let fontdb = self.database();
+        // usvg falls back to this family when the named one is missing.
+        let font_family = fontdb.family_name(&usvg::fontdb::Family::Serif).to_string();
+        usvg::Options {
+            fontdb,
+            font_family: if self.system {
+                usvg::Options::default().font_family
+            } else {
+                font_family
+            },
+            ..sandboxed_options()
+        }
+    }
+}
+
+/// Points fontdb's generic families at the fonts the system configures for
+/// them. fontdb's defaults are fixed names (`Arial`, `Times New Roman`,
+/// `Courier New`, ...); where those are not installed, as on most Linux
+/// systems, `<text font-family="sans-serif">` found no font and was dropped.
+/// fontique asks the platform (fontconfig on Linux), as Blitz does for HTML
+/// text, so SVG and HTML text use the same faces.
+fn set_generic_families(db: &mut usvg::fontdb::Database) {
+    use parley::fontique::{Collection, CollectionOptions, GenericFamily};
+    let mut collection = Collection::new(CollectionOptions {
+        shared: false,
+        system_fonts: true,
+    });
+    let mut resolve = |generic: GenericFamily| -> Option<String> {
+        collection
+            .generic_families(generic)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .find_map(|id| collection.family_name(id).map(str::to_owned))
+    };
+    if let Some(name) = resolve(GenericFamily::SansSerif) {
+        db.set_sans_serif_family(name);
+    }
+    if let Some(name) = resolve(GenericFamily::Serif) {
+        db.set_serif_family(name);
+    }
+    if let Some(name) = resolve(GenericFamily::Monospace) {
+        db.set_monospace_family(name);
+    }
+    if let Some(name) = resolve(GenericFamily::Cursive) {
+        db.set_cursive_family(name);
+    }
+    if let Some(name) = resolve(GenericFamily::Fantasy) {
+        db.set_fantasy_family(name);
+    }
+}
+
 /// An inline `<svg>` element rendered as vector graphics.
 #[derive(Clone)]
 pub struct SvgRender {
@@ -303,6 +411,22 @@ mod tests {
     }
 
     #[test]
+    fn generic_families_resolve_to_installed_fonts() {
+        let opts = SvgFonts::new(true, &[]).sandboxed_options();
+        if opts.fontdb.faces().next().is_none() {
+            return; // no system fonts at all
+        }
+        let query = usvg::fontdb::Query {
+            families: &[usvg::fontdb::Family::SansSerif],
+            ..Default::default()
+        };
+        assert!(
+            opts.fontdb.query(&query).is_some(),
+            "sans-serif must map to a font that is installed"
+        );
+    }
+
+    #[test]
     fn test_height_returns_configured_height() {
         let svg = SvgRender::new(parse_tree(), 100.0, 50.0);
         assert_eq!(svg.height, 50.0);
@@ -543,5 +667,21 @@ mod tests {
             sanitize_svg_payload(TEST_PNG_1X1),
             SvgPayload::Unchanged
         ));
+    }
+
+    #[test]
+    fn svg_fonts_without_system_fonts_are_the_bundled_ones() {
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="90" height="20"><text y="15" font-family="Nope, sans-serif">Hi</text></svg>"#;
+        let has_text = |fonts: &SvgFonts<'_>| {
+            let tree = usvg::Tree::from_str(svg, &fonts.sandboxed_options()).unwrap();
+            tree.root().abs_bounding_box().width() > 1.0
+        };
+        assert!(!has_text(&SvgFonts::new(false, &[])));
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../examples/.fonts/NotoSans-Bold.ttf"
+        );
+        let font = [Arc::new(std::fs::read(path).unwrap())];
+        assert!(has_text(&SvgFonts::new(false, &font)));
     }
 }
