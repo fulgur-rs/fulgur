@@ -595,3 +595,41 @@ fn an_inline_block_link_is_clickable_over_its_whole_box() {
     assert_eq!(heights.len(), 1, "{heights:?}");
     assert!(heights[0] > 50.0, "{heights:?}");
 }
+
+#[test]
+fn an_empty_heading_does_not_count_for_the_heading_order() {
+    // It is left out of the structure tree.
+    assert_eq!(ua_error("<h2></h2><h1>Start</h1>"), None);
+    // One whose text is in a block inside it is in the tree.
+    let err = ua_error("<h2><div>Text</div></h2><h1>Start</h1>").expect("starts at h2");
+    assert!(err.contains("first heading is h2"), "{err}");
+}
+
+#[test]
+fn inline_aria_hidden_text_is_an_artifact() {
+    let pdf = render_ua(&format!(
+        "{PAGE}<h1>T</h1><p>A<span aria-hidden=\"true\">decor</span>B</p>"
+    ))
+    .expect("PDF/UA");
+    let doc = load(&pdf);
+    let paragraph = struct_elements(&doc)
+        .into_iter()
+        .find(|(_, d)| name_of(d, b"S").as_deref() == Some("P"))
+        .expect("a P");
+    // The text before and after, without the hidden run between them.
+    assert_eq!(kids(paragraph.1).len(), 2);
+    let content = doc.get_and_decode_page_content(doc.page_iter().next().unwrap());
+    let artifacts = content
+        .expect("content")
+        .operations
+        .iter()
+        .filter(|op| op.operator == "BMC")
+        .count();
+    assert_eq!(artifacts, 1);
+    // A link keeps its Link element, which its annotation needs.
+    let pdf = render_ua(&format!(
+        "{PAGE}<h1>T</h1><p>A <a href=\"https://example.com\" aria-hidden=\"true\">x</a></p>"
+    ))
+    .expect("PDF/UA");
+    assert_each_annotation_in_one_link(&pdf);
+}

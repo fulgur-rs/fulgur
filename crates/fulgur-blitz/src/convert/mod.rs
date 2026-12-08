@@ -128,6 +128,8 @@ pub struct ConvertContext<'a> {
     /// the emitted PDF (LinkCollector dedupes by `Arc::ptr_eq`). A single
     /// long-lived cache guarantees pointer identity across the whole tree.
     pub(crate) link_cache: LinkCache,
+    /// The fonts `<text>` in an inline `<svg>` can use.
+    pub(crate) svg_fonts: crate::svg::SvgFonts<'a>,
     /// Initial CB approximation: page area dimensions in CSS px.
     /// `position: fixed` resolves its containing block against the viewport
     /// (CSS 2.1 §10.1.5). See `positioned::resolve_cb_for_absolute`.
@@ -158,6 +160,7 @@ pub fn dom_to_drawables(
     doc: &HtmlDocument,
     ctx: &mut ConvertContext<'_>,
 ) -> crate::drawables::Drawables {
+    let _data_urls = DataUrlScope::enter();
     // Snapshot the bookmark map up-front so deletions from
     // `ctx.bookmark_by_node` later in the pipeline (none in convert today,
     // but kept for symmetry with engine-level callers) don't perturb the
@@ -234,7 +237,7 @@ fn extract_body_offset_pt(doc: &HtmlDocument) -> (crate::units::Pt, crate::units
 /// Return `true` when the root `<html>` element has `direction: rtl`.
 /// Used by `render_v2` to determine which page is the first `:left` page
 /// (CSS Paged Media §5: RTL docs start on a `:left` page, LTR on `:right`).
-fn extract_root_dir_rtl(doc: &HtmlDocument) -> bool {
+pub(crate) fn extract_root_dir_rtl(doc: &HtmlDocument) -> bool {
     use ::style::properties::longhands::direction::computed_value::T as Dir;
     let base = doc.deref();
     base.get_node(doc.root_element().id)
@@ -721,8 +724,7 @@ fn semantic_role(
 ) -> SemanticRole {
     use crate::tagging::PdfTag;
     let name: &str = &elem.name.local;
-    let hidden =
-        get_attr(elem, "aria-hidden").is_some_and(|v| v.trim().eq_ignore_ascii_case("true"));
+    let hidden = is_aria_hidden(elem);
     let display_none = node
         .primary_styles()
         .is_some_and(|s| s.clone_display().is_none());
@@ -1651,11 +1653,52 @@ pub(crate) fn image_bytes(assets: Option<&AssetBundle>, src: &str) -> Option<Arc
         .get(..5)
         .is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"))
     {
-        let url = data_url::DataUrl::process(src).ok()?;
-        let (body, _fragment) = url.decode_to_vec().ok()?;
-        return Some(Arc::new(body));
+        return DATA_URLS.with_borrow_mut(|cache| match cache {
+            Some(cache) => match cache.get(src) {
+                Some(image) => image.clone(),
+                None => {
+                    let image = decode_data_url(src);
+                    cache.insert(src.to_string(), image.clone());
+                    image
+                }
+            },
+            None => decode_data_url(src),
+        });
     }
     assets?.get_image(src).cloned()
+}
+
+fn decode_data_url(src: &str) -> Option<Arc<Vec<u8>>> {
+    let url = data_url::DataUrl::process(src).ok()?;
+    let (body, _fragment) = url.decode_to_vec().ok()?;
+    Some(Arc::new(body))
+}
+
+type DataUrlCache = HashMap<String, Option<Arc<Vec<u8>>>>;
+
+thread_local! {
+    /// The decoded `data:` URLs of the document being converted, see
+    /// [`DataUrlScope`].
+    static DATA_URLS: std::cell::RefCell<Option<DataUrlCache>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// While alive, [`image_bytes`] decodes each `data:` URL once and shares the
+/// bytes: a background or list marker set by one rule is the same image for
+/// every element it applies to. One document is converted on one thread;
+/// the cache goes with the scope.
+struct DataUrlScope(Option<DataUrlCache>);
+
+impl DataUrlScope {
+    fn enter() -> Self {
+        Self(DATA_URLS.replace(Some(HashMap::new())))
+    }
+}
+
+impl Drop for DataUrlScope {
+    fn drop(&mut self) {
+        DATA_URLS.set(self.0.take());
+    }
 }
 
 /// Check if a node is a non-visual element (head, script, style, etc.)
@@ -1747,6 +1790,36 @@ fn get_inline_figure(doc: &BaseDocument, node_id: usize) -> Option<usize> {
         node = current.parent_node();
     }
     None
+}
+
+/// Whether the text node `node_id` is in an inline element with
+/// `aria-hidden="true"`, up to the inline root (which is left out of the
+/// structure tree as a whole when it is hidden itself).
+fn in_inline_aria_hidden(doc: &BaseDocument, node_id: usize) -> bool {
+    use ::style::values::specified::box_::{DisplayInside, DisplayOutside};
+    let mut node = doc.get_node(crate::blitz_adapter::bid(node_id));
+    for _ in 0..crate::MAX_DOM_DEPTH {
+        let Some(current) = node else { break };
+        if let Some(elem) = current.element_data() {
+            let inline = current.primary_styles().is_some_and(|s| {
+                let display = s.clone_display();
+                display.outside() == DisplayOutside::Inline
+                    && display.inside() == DisplayInside::Flow
+            });
+            if !inline {
+                break;
+            }
+            if is_aria_hidden(elem) {
+                return true;
+            }
+        }
+        node = current.parent_node();
+    }
+    false
+}
+
+fn is_aria_hidden(elem: &blitz_dom::node::ElementData) -> bool {
+    get_attr(elem, "aria-hidden").is_some_and(|v| v.trim().eq_ignore_ascii_case("true"))
 }
 
 /// Get text-decoration properties from a DOM node's computed styles.
@@ -1877,6 +1950,7 @@ mod semantics_tests {
             multicol_geometry,
             pagination_geometry,
             link_cache: Default::default(),
+            svg_fonts: crate::svg::SvgFonts::new(true, &[]),
             viewport_size_px: Some((595.0, 842.0)),
         };
         let d = super::dom_to_drawables(&doc, &mut ctx);
@@ -2780,6 +2854,16 @@ mod utility_fn_tests {
     }
 
     #[test]
+    fn image_bytes_shares_a_data_url_within_a_document() {
+        let src = "data:text/plain,shared";
+        let scope = DataUrlScope::enter();
+        let first = image_bytes(None, src).unwrap();
+        assert!(Arc::ptr_eq(&first, &image_bytes(None, src).unwrap()));
+        drop(scope);
+        assert!(!Arc::ptr_eq(&first, &image_bytes(None, src).unwrap()));
+    }
+
+    #[test]
     fn image_bytes_looks_up_other_references_in_the_bundle() {
         let mut bundle = AssetBundle::new();
         bundle.add_image("logo.png", vec![1, 2, 3]);
@@ -3093,6 +3177,7 @@ mod edge_case_tests {
             multicol_geometry,
             pagination_geometry,
             link_cache: Default::default(),
+            svg_fonts: crate::svg::SvgFonts::new(true, &[]),
             viewport_size_px: Some((595.0, 842.0)),
         };
         super::dom_to_drawables(&doc, &mut ctx)

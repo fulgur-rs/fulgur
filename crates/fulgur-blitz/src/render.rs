@@ -41,18 +41,11 @@ pub fn render_v2(
             "PDF/UA and PDF/A cannot be combined".into(),
         ));
     }
-    if config.pdf_ua
-        && let Some(problem) = heading_level_problem(drawables)
-    {
-        return Err(Error::PdfGeneration(format!(
-            "cannot write PDF/UA-1: {problem}"
-        )));
-    }
     let mut document = if config.effective_tagging() {
         let configuration = if config.pdf_ua {
             Configuration::new_with_validator(Validator::UA1)
         } else {
-            pdf_a_configuration(config)
+            pdf_a_configuration(config).unwrap_or(serialize_settings.configuration)
         };
         krilla::Document::new_with(SerializeSettings {
             enable_tagging: true,
@@ -61,7 +54,7 @@ pub fn render_v2(
         })
     } else {
         krilla::Document::new_with(SerializeSettings {
-            configuration: pdf_a_configuration(config),
+            configuration: pdf_a_configuration(config).unwrap_or(serialize_settings.configuration),
             ..serialize_settings
         })
     };
@@ -451,6 +444,13 @@ pub fn render_v2(
     if let Some(tc) = tag_collector {
         let mut tree = TagTree::new().with_lang(config.lang.clone());
         build_struct_tree(tc, drawables, &link_annot_ids, &mut tree);
+        if config.pdf_ua
+            && let Some(problem) = heading_level_problem(&tree)
+        {
+            return Err(Error::PdfGeneration(format!(
+                "cannot write PDF/UA-1: {problem}"
+            )));
+        }
         for id in margin_link_annot_ids {
             tree.push(Node::Group(annotation_only_link([id])));
         }
@@ -499,20 +499,18 @@ pub fn render_v2(
 
 /// The krilla configuration for `config.pdf_a`: its validator, or the
 /// default configuration when no PDF/A level is set.
-fn pdf_a_configuration(config: &Config) -> Configuration {
+fn pdf_a_configuration(config: &Config) -> Option<Configuration> {
     use crate::PdfA;
-    match config.pdf_a {
-        None => Configuration::new(),
-        Some(level) => Configuration::new_with_validator(match level {
-            PdfA::A1b => Validator::A1_B,
-            PdfA::A2b => Validator::A2_B,
-            PdfA::A2u => Validator::A2_U,
-            PdfA::A2a => Validator::A2_A,
-            PdfA::A3b => Validator::A3_B,
-            PdfA::A3u => Validator::A3_U,
-            PdfA::A3a => Validator::A3_A,
-        }),
-    }
+    let level = config.pdf_a?;
+    Some(Configuration::new_with_validator(match level {
+        PdfA::A1b => Validator::A1_B,
+        PdfA::A2b => Validator::A2_B,
+        PdfA::A2u => Validator::A2_U,
+        PdfA::A2a => Validator::A2_A,
+        PdfA::A3b => Validator::A3_B,
+        PdfA::A3u => Validator::A3_U,
+        PdfA::A3a => Validator::A3_A,
+    }))
 }
 
 /// Explains why a document cannot be written as `standard` (PDF/A or
@@ -1119,7 +1117,7 @@ fn para_has_link_runs(entry: &crate::drawables::ParagraphEntry) -> bool {
 
 /// Whether a paragraph is tagged run by run instead of as one sequence:
 /// when it has links (each gets its own `Link` element), inline boxes, text
-/// in another language or lines not drawn in reading order. An inline box
+/// in another language, `aria-hidden` text (an artifact) or lines not drawn in reading order. An inline box
 /// (an inline `<svg>` or `<img>`, an inline-block) is tagged as its own
 /// element, a `Figure` with its alt text, which krilla cannot open inside
 /// the paragraph's sequence. Text in another language (`<span lang="de">`)
@@ -1133,7 +1131,7 @@ fn para_uses_run_tagging(entry: &crate::drawables::ParagraphEntry) -> bool {
                 || line.items.iter().any(|item| match item {
                     crate::paragraph::LineItem::InlineBox(_) => true,
                     crate::paragraph::LineItem::Text(run) => {
-                        run.lang.is_some() || run.figure.is_some()
+                        run.lang.is_some() || run.figure.is_some() || run.hidden
                     }
                     crate::paragraph::LineItem::Image(_) => false,
                 })
@@ -1210,44 +1208,36 @@ fn extract_heading_title(para: &crate::drawables::ParagraphEntry) -> String {
 /// as an outline: the first heading is `h1`, and a heading is at most one
 /// level deeper than the one before it (`h1` then `h3` skips a level).
 /// Returns what is wrong, naming the heading, or `None`.
-fn heading_level_problem(drawables: &Drawables) -> Option<String> {
-    let mut headings: Vec<(usize, u8, usize)> = drawables
-        .semantics
-        .iter()
-        .filter_map(|(&id, entry)| match entry.tag {
-            crate::tagging::PdfTag::H { level } => Some((id, level)),
-            _ => None,
-        })
-        // A heading that is not drawn is not read either.
-        .filter(|(id, _)| drawables.paragraphs.get(id).is_none_or(|p| p.visible))
-        .map(|(id, level)| {
-            let order = drawables.semantic_order.get(&id).copied().unwrap_or(id);
-            (order, level, id)
-        })
-        .collect();
-    headings.sort();
-    let text = |id: usize| {
-        drawables
-            .paragraphs
-            .get(&id)
-            .and_then(heading_title_of)
-            .map(|t| format!(" (\"{}\")", t.trim()))
-            .unwrap_or_default()
-    };
-    let mut previous: Option<u8> = None;
-    for &(_, level, id) in &headings {
+fn heading_level_problem(tree: &TagTree) -> Option<String> {
+    /// The headings in reading order. Walks the finished tree, so a heading
+    /// that draws nothing and was left out of it does not count.
+    fn collect(nodes: &[Node], out: &mut Vec<(u16, String)>) {
+        for node in nodes {
+            let Node::Group(group) = node else { continue };
+            if let krilla::tagging::TagKind::Hn(heading) = &group.tag {
+                let text = heading
+                    .title()
+                    .map(|t| format!(" (\"{}\")", t.trim()))
+                    .unwrap_or_default();
+                out.push((heading.level().get(), text));
+            }
+            collect(&group.children, out);
+        }
+    }
+    let mut headings = Vec::new();
+    collect(&tree.children, &mut headings);
+    let mut previous: Option<u16> = None;
+    for (level, text) in headings {
         match previous {
             None if level != 1 => {
                 return Some(format!(
-                    "the first heading is h{level}{}; the first heading must be h1",
-                    text(id)
+                    "the first heading is h{level}{text}; the first heading must be h1"
                 ));
             }
             Some(prev) if level > prev + 1 => {
                 return Some(format!(
-                    "headings skip a level: h{prev} is followed by h{level}{}; use h{} \
+                    "headings skip a level: h{prev} is followed by h{level}{text}; use h{} \
                      there (and style it to look as needed)",
-                    text(id),
                     prev + 1
                 ));
             }
@@ -4590,6 +4580,7 @@ impl<'a> MarginBoxRenderer<'a> {
                     multicol_geometry: crate::multicol_layout::MulticolGeometryTable::new(),
                     pagination_geometry: geometry,
                     link_cache: Default::default(),
+                    svg_fonts: crate::svg::SvgFonts::new(self.system_fonts, self.font_data),
                     viewport_size_px: None,
                 };
                 let drawables = crate::convert::dom_to_drawables(&render_doc, &mut dummy_ctx);
@@ -5598,6 +5589,7 @@ mod tests {
             from_paragraph_text: false,
             inline_backgrounds: Default::default(),
             figure: None,
+            hidden: false,
         }
     }
 
@@ -9091,6 +9083,7 @@ mod struct_tree_tests {
             from_paragraph_text: false,
             inline_backgrounds: Default::default(),
             figure: None,
+            hidden: false,
         };
         crate::drawables::ParagraphEntry {
             lines: vec![crate::paragraph::ShapedLine {

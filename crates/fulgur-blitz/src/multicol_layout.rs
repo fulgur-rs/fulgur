@@ -214,9 +214,9 @@ pub(crate) fn partition_children_into_segments(
             if !group.is_empty() {
                 out.push(Segment::ColumnGroup(std::mem::take(&mut group)));
             }
-            out.push(Segment::SpanAll(NodeId::from(child_id)));
+            out.push(Segment::SpanAll(crate::blitz_adapter::taffy_id(child_id)));
         } else {
-            group.push(NodeId::from(child_id));
+            group.push(crate::blitz_adapter::taffy_id(child_id));
         }
     }
     if !group.is_empty() {
@@ -274,6 +274,17 @@ pub struct PagedStart {
 struct Paging {
     first_h: f32,
     page_h: f32,
+}
+
+impl PagedStart {
+    /// The rows of a column set that starts `offset` below the container's
+    /// top: the first one ends at the end of the page the set starts on.
+    fn paging_at(&self, offset: f32) -> Option<Paging> {
+        (self.page_h > 0.0).then(|| Paging {
+            first_h: self.page_h - (self.top_in_page + offset).rem_euclid(self.page_h),
+            page_h: self.page_h,
+        })
+    }
 }
 
 /// One-shot entry used by the render pipeline after `blitz_adapter::resolve`.
@@ -362,7 +373,7 @@ impl<'a> FulgurLayoutTree<'a> {
             multicol_ids.retain(|id| only.contains_key(id));
         }
         for id in multicol_ids.iter().rev() {
-            let node_id = NodeId::from(*id);
+            let node_id = crate::blitz_adapter::taffy_id(*id);
             let prior_layout = self.doc.get_unrounded_layout(node_id);
             let prior_final = self
                 .doc
@@ -401,7 +412,9 @@ impl<'a> FulgurLayoutTree<'a> {
 
     fn is_multicol(&self, node_id: NodeId) -> bool {
         self.doc
-            .get_node(crate::blitz_adapter::bid(usize::from(node_id)))
+            .get_node(crate::blitz_adapter::bid(crate::blitz_adapter::taffy_uid(
+                node_id,
+            )))
             .is_some_and(crate::blitz_adapter::is_multicol_container)
     }
 }
@@ -600,7 +613,9 @@ pub fn compute_multicol_layout(
     // 1. MulticolProps
     let Some(props) = tree
         .doc
-        .get_node(crate::blitz_adapter::bid(usize::from(node_id)))
+        .get_node(crate::blitz_adapter::bid(crate::blitz_adapter::taffy_uid(
+            node_id,
+        )))
         .and_then(crate::blitz_adapter::extract_multicol_props)
     else {
         // Dispatcher already matched, but be defensive.
@@ -713,7 +728,10 @@ pub fn compute_multicol_layout(
     //    return the container's outer (border-box) height. Without this
     //    subtraction, a definite-height multicol with non-zero padding
     //    would double-count its vertical insets and grow too tall.
-    let paged = tree.paged.get(&usize::from(node_id)).copied();
+    let paged = tree
+        .paged
+        .get(&crate::blitz_adapter::taffy_uid(node_id))
+        .copied();
     // A container broken across pages takes the height its pages give it;
     // the definite height here is only the previous pass's result.
     let avail_h = match inputs.available_space.height {
@@ -729,7 +747,7 @@ pub fn compute_multicol_layout(
     // `layout_column_group`).
     let fill = tree
         .column_styles
-        .get(&usize::from(node_id))
+        .get(&crate::blitz_adapter::taffy_uid(node_id))
         .and_then(|p| p.fill)
         .unwrap_or_default();
 
@@ -749,7 +767,9 @@ pub fn compute_multicol_layout(
     //     line heights. See `docs/plans/2026-05-03-multicol-inline-root-split.md`.
     let is_self_inline_root = tree
         .doc
-        .get_node(crate::blitz_adapter::bid(usize::from(node_id)))
+        .get_node(crate::blitz_adapter::bid(crate::blitz_adapter::taffy_uid(
+            node_id,
+        )))
         .map(|n| {
             n.flags.is_inline_root()
                 && n.element_data()
@@ -770,6 +790,7 @@ pub fn compute_multicol_layout(
             inset_left,
             inset_top,
             inset_bottom,
+            paged.and_then(|p| p.paging_at(inset_top)),
         );
     }
 
@@ -786,7 +807,8 @@ pub fn compute_multicol_layout(
     //    math but are NOT forced onto the child's stored layout — we keep
     //    the measured `size.width` so replaced / shrink-to-fit / explicitly
     //    sized children are not stretched to the full track.
-    let segments = partition_children_into_segments(&tree.doc, usize::from(node_id));
+    let segments =
+        partition_children_into_segments(&tree.doc, crate::blitz_adapter::taffy_uid(node_id));
 
     // A column group with floats is measured as part of one block, so that
     // text wraps around the floats: Blitz lays the whole container out as
@@ -822,14 +844,7 @@ pub fn compute_multicol_layout(
             Segment::ColumnGroup(children) => {
                 // The first row of columns ends at the end of the page the
                 // set starts on.
-                let paging = paged.filter(|p| p.page_h > 0.0).map(|p| {
-                    let top = p.top_in_page + inset_top + cursor_y;
-                    let used = top.rem_euclid(p.page_h);
-                    Paging {
-                        first_h: p.page_h - used,
-                        page_h: p.page_h,
-                    }
-                });
+                let paging = paged.and_then(|p| p.paging_at(inset_top + cursor_y));
                 let (group_placements, geometries, seg_h) = layout_column_group(
                     tree,
                     col_w,
@@ -888,7 +903,7 @@ pub fn compute_multicol_layout(
     // key lets convert-side code distinguish "layout hook ran but found
     // nothing balanceable" from "hook never ran".
     tree.geometry.insert(
-        usize::from(node_id),
+        crate::blitz_adapter::taffy_uid(node_id),
         MulticolGeometry {
             groups: group_geometries,
         },
@@ -916,29 +931,7 @@ pub fn compute_multicol_layout(
     let container_h = (cursor_y + inset_top + inset_bottom).max(0.0);
 
     // 7. Container size = width × stacked segment height.
-    taffy::LayoutOutput {
-        size: Size {
-            width: container_w,
-            height: container_h,
-        },
-        scrollable_overflow_rect: taffy::ScrollableOverflow::new(
-            taffy::Rect {
-                left: 0.0,
-                right: container_w,
-                top: 0.0,
-                bottom: container_h,
-            },
-            Point { x: false, y: false },
-        ),
-        baselines: taffy::Baselines::NONE,
-        top_margin: CollapsibleMarginSet::ZERO,
-        bottom_margin: CollapsibleMarginSet::ZERO,
-        margins_can_collapse_through: false,
-        // TODO(blitz-0.3 port): out-of-flow candidates bubbled up from
-        // the column children are dropped here.
-        oof_candidates: taffy::OofCandidates::NONE,
-        oof_positioning_area: None,
-    }
+    container_output(container_w, container_h)
 }
 
 /// Case A handler — multicol container that is itself inline-root.
@@ -968,13 +961,16 @@ fn layout_self_inline_root_container(
     inset_left: f32,
     inset_top: f32,
     inset_bottom: f32,
+    paging: Option<Paging>,
 ) -> taffy::LayoutOutput {
     // 1. Clone the container's parley layout. Drop the doc borrow before
     //    mutating `tree.geometry` below.
     let cloned_layout = {
         let node = tree
             .doc
-            .get_node(crate::blitz_adapter::bid(usize::from(node_id)))
+            .get_node(crate::blitz_adapter::bid(crate::blitz_adapter::taffy_uid(
+                node_id,
+            )))
             .expect("Case A predicate guarantees the node exists");
         let elem = node
             .element_data()
@@ -1016,7 +1012,9 @@ fn layout_self_inline_root_container(
         let original_h = {
             let node = tree
                 .doc
-                .get_node(crate::blitz_adapter::bid(usize::from(node_id)))
+                .get_node(crate::blitz_adapter::bid(crate::blitz_adapter::taffy_uid(
+                    node_id,
+                )))
                 .expect("Case A predicate guarantees the node exists");
             let elem = node
                 .element_data()
@@ -1050,39 +1048,34 @@ fn layout_self_inline_root_container(
             box_splits: Vec::new(),
         };
         tree.geometry.insert(
-            usize::from(node_id),
+            crate::blitz_adapter::taffy_uid(node_id),
             MulticolGeometry {
                 groups: vec![geometry],
             },
         );
         let container_h = (original_h + inset_top + inset_bottom).max(0.0);
-        return taffy::LayoutOutput {
-            size: Size {
-                width: container_w,
-                height: container_h,
-            },
-            scrollable_overflow_rect: taffy::ScrollableOverflow::new(
-                taffy::Rect {
-                    left: 0.0,
-                    right: container_w,
-                    top: 0.0,
-                    bottom: container_h,
-                },
-                Point { x: false, y: false },
-            ),
-            baselines: taffy::Baselines::NONE,
-            top_margin: CollapsibleMarginSet::ZERO,
-            bottom_margin: CollapsibleMarginSet::ZERO,
-            margins_can_collapse_through: false,
-            // TODO(blitz-0.3 port): out-of-flow candidates bubbled up from
-            // the column children are dropped here.
-            oof_candidates: taffy::OofCandidates::NONE,
-            oof_positioning_area: None,
-        };
+        return container_output(container_w, container_h);
     }
 
     // 3. Per-line heights from the rebroken clone.
     let line_heights = crate::blitz_adapter::parley_line_heights(&rebroken);
+    if let Some(paging) = paging {
+        let (groups, content_h) =
+            page_self_inline_root(node_id, &line_heights, col_w, gap, n, fill, paging);
+        let groups = groups
+            .into_iter()
+            .map(|mut group| {
+                group.x_offset = inset_left.as_px();
+                group.y_offset += inset_top.as_px();
+                group
+            })
+            .collect();
+        tree.geometry.insert(
+            crate::blitz_adapter::taffy_uid(node_id),
+            MulticolGeometry { groups },
+        );
+        return container_output(container_w, content_h + inset_top + inset_bottom);
+    }
     let total_h: f32 = line_heights.iter().sum();
 
     // 4. Per-column budget. For Case A there is exactly one paragraph and
@@ -1143,7 +1136,7 @@ fn layout_self_inline_root_container(
     debug_assert_eq!(column_slices.len(), n as usize);
 
     let paragraph_splits = vec![ParagraphSplitEntry {
-        source_node_id: usize::from(node_id),
+        source_node_id: crate::blitz_adapter::taffy_uid(node_id),
         column_slices,
     }];
 
@@ -1181,7 +1174,7 @@ fn layout_self_inline_root_container(
     //    container's NodeId; for Case A the container *is* the source, so
     //    `paragraph_splits[0].source_node_id == node_id`.
     tree.geometry.insert(
-        usize::from(node_id),
+        crate::blitz_adapter::taffy_uid(node_id),
         MulticolGeometry {
             groups: vec![geometry],
         },
@@ -1189,17 +1182,92 @@ fn layout_self_inline_root_container(
 
     let container_h = (max_col_h + inset_top + inset_bottom).max(0.0);
 
+    container_output(container_w, container_h)
+}
+
+/// The column rows, one per page, of a container that is one paragraph and
+/// breaks across pages: its lines are placed like those of a paragraph in a
+/// column group. Returns the rows, in the content-box frame, and the content
+/// height. The first row carries the slices, in its own frame.
+#[allow(clippy::too_many_arguments)]
+fn page_self_inline_root(
+    node_id: NodeId,
+    line_heights: &[f32],
+    col_w: f32,
+    gap: f32,
+    n: u32,
+    fill: crate::column_css::ColumnFill,
+    paging: Paging,
+) -> (Vec<ColumnGroupGeometry>, f32) {
+    let units: Vec<FlowUnit> = line_heights
+        .iter()
+        .map(|&height| FlowUnit {
+            kind: FlowUnitKind::Line(0),
+            height,
+            gap_before: 0.0,
+            lead: 0.0,
+            trail: 0.0,
+            keep_with_previous: false,
+            overhang: 0.0,
+        })
+        .collect();
+    let (tops, rows) = place_rows(&units, n, fill, f32::INFINITY, Some(paging));
+    let mut col_heights = vec![vec![0.0_f32; n as usize]; rows.len()];
+    let mut column_slices = Vec::new();
+    for (slot, first, last) in column_runs(&tops, 0..units.len()) {
+        let (row, col) = ((slot / n) as usize, slot % n);
+        let top = tops[first].1;
+        let height = tops[last].1 + units[last].height - top;
+        col_heights[row][col as usize] = top - rows[row].top + height;
+        column_slices.push(ColumnLineSlice {
+            line_range: first..last + 1,
+            origin: Point {
+                x: (col as f32 * (col_w + gap)).as_px(),
+                y: top.as_px(),
+            },
+            size: Size {
+                width: col_w.as_px(),
+                height: height.as_px(),
+            },
+        });
+    }
+    let content_h = rows
+        .last()
+        .zip(col_heights.last())
+        .map(|(row, heights)| row.top + heights.iter().copied().fold(0.0_f32, f32::max))
+        .unwrap_or(0.0);
+    let mut splits = vec![ParagraphSplitEntry {
+        source_node_id: crate::blitz_adapter::taffy_uid(node_id),
+        column_slices,
+    }];
+    let groups = rows
+        .iter()
+        .zip(&col_heights)
+        .map(|(row, heights)| ColumnGroupGeometry {
+            x_offset: 0.0_f32.as_px(),
+            y_offset: row.top.as_px(),
+            col_w: col_w.as_px(),
+            gap: gap.as_px(),
+            n,
+            col_heights: heights.iter().map(|h| h.as_px()).collect(),
+            paragraph_splits: std::mem::take(&mut splits),
+            box_splits: Vec::new(),
+        })
+        .collect();
+    (groups, content_h)
+}
+
+/// The layout output of a container of this border-box size.
+fn container_output(width: f32, height: f32) -> taffy::LayoutOutput {
+    let height = height.max(0.0);
     taffy::LayoutOutput {
-        size: Size {
-            width: container_w,
-            height: container_h,
-        },
+        size: Size { width, height },
         scrollable_overflow_rect: taffy::ScrollableOverflow::new(
             taffy::Rect {
                 left: 0.0,
-                right: container_w,
+                right: width,
                 top: 0.0,
-                bottom: container_h,
+                bottom: height,
             },
             Point { x: false, y: false },
         ),
@@ -1396,7 +1464,9 @@ fn flow_box(tree: &FulgurLayoutTree<'_>, node_id: NodeId, col_w: f32) -> Option<
 
     let node = tree
         .doc
-        .get_node(crate::blitz_adapter::bid(usize::from(node_id)))?;
+        .get_node(crate::blitz_adapter::bid(crate::blitz_adapter::taffy_uid(
+            node_id,
+        )))?;
     if node.element_data().is_none()
         || crate::blitz_adapter::is_multicol_container(node)
         || crate::blitz_adapter::has_column_span_all(node)
@@ -1422,6 +1492,14 @@ fn flow_box(tree: &FulgurLayoutTree<'_>, node_id: NodeId, col_w: f32) -> Option<
         return None;
     }
     let calc = |val, basis| tree.resolve_calc_value(val, basis);
+    // A min or max height would have to be shared out between the slices,
+    // and flattening a plain box would lose it.
+    let min_height = style.min_size().height;
+    if !(min_height.is_auto() || min_height.resolve_or_zero(Some(1.0), calc) == 0.0)
+        || !style.max_size().height.is_auto()
+    {
+        return None;
+    }
     let padding = style.padding().resolve_or_zero(Some(col_w), calc);
     let border = style.border().resolve_or_zero(Some(col_w), calc);
     let insets_zero = [padding, border]
@@ -1440,10 +1518,6 @@ fn flow_box(tree: &FulgurLayoutTree<'_>, node_id: NodeId, col_w: f32) -> Option<
         .all(|i| matches!(i, ::style::values::computed::image::Image::None));
     if insets_zero && background_transparent && no_background_image {
         return Some(FlowBox::Plain);
-    }
-    // A min or max height would have to be shared out between the slices.
-    if !style.min_size().height.is_auto() || !style.max_size().height.is_auto() {
-        return None;
     }
     let top = border.top + padding.top;
     let bottom = border.bottom + padding.bottom;
@@ -1483,7 +1557,9 @@ fn splittable_line_heights(
 ) -> Option<Vec<f32>> {
     let node = tree
         .doc
-        .get_node(crate::blitz_adapter::bid(usize::from(node_id)))?;
+        .get_node(crate::blitz_adapter::bid(crate::blitz_adapter::taffy_uid(
+            node_id,
+        )))?;
     if !node.flags.is_inline_root() {
         return None;
     }
@@ -1503,7 +1579,9 @@ fn splittable_line_heights(
 fn is_floated(tree: &FulgurLayoutTree<'_>, node_id: NodeId) -> bool {
     use ::style::properties::longhands::float::computed_value::T as Float;
     tree.doc
-        .get_node(crate::blitz_adapter::bid(usize::from(node_id)))
+        .get_node(crate::blitz_adapter::bid(crate::blitz_adapter::taffy_uid(
+            node_id,
+        )))
         .and_then(|n| n.primary_styles())
         .is_some_and(|s| !matches!(s.get_box().slow_clone_float(), Float::None))
 }
@@ -1528,7 +1606,9 @@ fn clear_layout_caches(tree: &mut FulgurLayoutTree<'_>, node_id: NodeId) {
 fn clears_floats(tree: &FulgurLayoutTree<'_>, node_id: NodeId) -> bool {
     use ::style::properties::longhands::clear::computed_value::T as Clear;
     tree.doc
-        .get_node(crate::blitz_adapter::bid(usize::from(node_id)))
+        .get_node(crate::blitz_adapter::bid(crate::blitz_adapter::taffy_uid(
+            node_id,
+        )))
         .and_then(|n| n.primary_styles())
         .is_some_and(|s| !matches!(s.get_box().slow_clone_clear(), Clear::None))
 }
@@ -1730,7 +1810,9 @@ impl ColumnFlow {
 
             let is_inline_root = tree
                 .doc
-                .get_node(crate::blitz_adapter::bid(usize::from(id)))
+                .get_node(crate::blitz_adapter::bid(crate::blitz_adapter::taffy_uid(
+                    id,
+                )))
                 .is_some_and(|n| n.flags.is_inline_root());
             let wrapper = (depth < MAX_FLOW_WRAPPER_DEPTH && !is_inline_root)
                 .then(|| flow_box(tree, id, col_w))
@@ -1845,7 +1927,7 @@ impl ColumnFlow {
 /// running out of columns fails; otherwise the last column takes the rest.
 fn place_units(units: &[FlowUnit], n: u32, budget: f32, strict: bool) -> Option<Vec<(u32, f32)>> {
     const EPSILON: f32 = 0.01;
-    let mut out = Vec::with_capacity(units.len());
+    let mut out = Vec::new();
     let mut col: u32 = 0;
     let mut y: f32 = 0.0;
     let mut col_start = 0;
@@ -2020,6 +2102,7 @@ fn place_rows(
         return (tops, vec![ColumnRow { top: 0.0, budget }]);
     };
 
+    let mut units = units.to_vec();
     let mut tops: Vec<(u32, f32)> = Vec::with_capacity(units.len());
     let mut rows: Vec<ColumnRow> = Vec::new();
     let mut start = 0;
@@ -2029,15 +2112,27 @@ fn place_rows(
         let row = rows.len() as u32;
         let first_row = rows.is_empty();
         // Units after a page break drop the margin before them.
-        let mut rest = units[start..].to_vec();
         if !first_row {
-            rest[0].gap_before = 0.0;
+            units[start].gap_before = 0.0;
         }
+        let rest = &units[start..];
         let out_of_pages = rows.len() >= crate::MAX_PAGES as usize;
-        // The rest fits this page: it is the last row, balanced.
-        let budget = last_row_budget(&rest, room);
-        if out_of_pages || place_units(&rest, n, budget, true).is_some() {
-            let placed = place_units(&rest, n, budget, false).unwrap_or_default();
+        // The rest of a page that has content before the columns: a unit
+        // that does not fit it goes to the next page.
+        let partial_page = first_row && room + EPSILON < paging.page_h;
+        // `place_units` stops once the columns are full, so a page in the
+        // middle does not look at the units of all the pages after it.
+        let fits = place_units(rest, n, room, true).is_some_and(|placed| {
+            !partial_page
+                || placed
+                    .iter()
+                    .zip(rest)
+                    .all(|((_, top), u)| top + u.extent() + u.overhang <= room + EPSILON)
+        });
+        if out_of_pages || fits {
+            // The rest fits this page: it is the last row, balanced.
+            let budget = last_row_budget(rest, room);
+            let placed = place_units(rest, n, budget, false).unwrap_or_default();
             tops.extend(placed.into_iter().map(|(c, y)| (row * n + c, row_top + y)));
             rows.push(ColumnRow {
                 top: row_top,
@@ -2045,7 +2140,7 @@ fn place_rows(
             });
             break;
         }
-        let mut placed = fill_row(&rest, n, room, first_row && room + EPSILON < paging.page_h);
+        let mut placed = fill_row(rest, n, room, partial_page);
         if placed.is_empty() && !first_row {
             // Never stall: a full page takes at least one unit.
             placed.push((0, 0.0));
@@ -2309,7 +2404,7 @@ fn layout_column_group(
                     consumed += height;
                 }
                 box_splits.push(BoxSplitEntry {
-                    source_node_id: usize::from(wrapper.id),
+                    source_node_id: crate::blitz_adapter::taffy_uid(wrapper.id),
                     height: consumed.as_px(),
                     fragments,
                 });
@@ -2476,7 +2571,7 @@ fn layout_column_group(
             })
             .collect();
         paragraph_splits.push(ParagraphSplitEntry {
-            source_node_id: usize::from(paragraph.id),
+            source_node_id: crate::blitz_adapter::taffy_uid(paragraph.id),
             column_slices,
         });
     }
@@ -2564,6 +2659,18 @@ fn slice_lines_by_budget(
         start = end;
     }
     out
+}
+
+/// Whether `node` is a multicol container with only text in it, whose lines
+/// `layout_self_inline_root_container` puts into the columns. One with inline
+/// boxes is drawn as a plain paragraph instead.
+pub(crate) fn flows_own_lines_into_columns(node: &blitz_dom::Node) -> bool {
+    crate::blitz_adapter::is_multicol_container(node)
+        && node.flags.is_inline_root()
+        && node
+            .element_data()
+            .and_then(|e| e.inline_layout_data.as_ref())
+            .is_some_and(|text| parley_layout_is_glyph_run_only(&text.layout))
 }
 
 /// fulgur-6q5 Fix 2: returns true when every line of `layout` contains
@@ -2766,7 +2873,7 @@ mod tests {
 
         // Read back child positions from Taffy storage.
         let mc_ids = collect_multicol_node_ids(&doc);
-        let mc_id = NodeId::from(mc_ids[0]);
+        let mc_id = crate::blitz_adapter::taffy_id(mc_ids[0]);
         let child_count = doc.child_count(mc_id);
         let mut xs_by_child: Vec<f32> = Vec::new();
         for i in 0..child_count {
@@ -2802,7 +2909,7 @@ mod tests {
         crate::blitz_adapter::resolve(&mut doc);
 
         let mc_id_raw = collect_multicol_node_ids(&doc)[0];
-        let mc_node_id = NodeId::from(mc_id_raw);
+        let mc_node_id = crate::blitz_adapter::taffy_id(mc_id_raw);
         let pre_hook_height = doc.get_unrounded_layout(mc_node_id).size.height;
 
         let column_styles = crate::column_css::ColumnStyleTable::new();
@@ -3543,7 +3650,7 @@ mod tests {
 
         // Sanity: two distinct x positions exist after the refactor.
         let mc_id = collect_multicol_node_ids(&doc)[0];
-        let mc_node_id = NodeId::from(mc_id);
+        let mc_node_id = crate::blitz_adapter::taffy_id(mc_id);
         let child_count = doc.child_count(mc_node_id);
         let mut xs: Vec<f32> = (0..child_count)
             .map(|i| {
@@ -3584,7 +3691,7 @@ mod tests {
             html_id,
         )
         .expect("id not found");
-        doc.get_unrounded_layout(NodeId::from(id))
+        doc.get_unrounded_layout(crate::blitz_adapter::taffy_id(id))
     }
 
     #[test]
@@ -4007,7 +4114,7 @@ mod tests {
         crate::blitz_adapter::resolve(&mut doc);
 
         let mc_id = collect_multicol_node_ids(&doc)[0];
-        let mc_node_id = NodeId::from(mc_id);
+        let mc_node_id = crate::blitz_adapter::taffy_id(mc_id);
 
         let column_styles = crate::column_css::ColumnStyleTable::new();
         let geometry_table = run_pass(&mut doc, &column_styles);

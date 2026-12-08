@@ -34,21 +34,62 @@ pub use blitz_dom::node::{ListItemLayoutPosition, Marker};
 pub use blitz_dom::{BaseDocument, Node, NodeData};
 pub use blitz_traits::NodeId as BlitzNodeId;
 
-// Blitz 0.3 replaced `usize` node ids with the versioned `blitz_traits::NodeId`.
-// fulgur keeps `usize` ids (`fulgur_core::tagging::NodeId` is shared with the
-// Raikiri backend) and converts at the Blitz API boundary. The conversion is a
-// lossless round-trip of the raw `u64` (slot index + version) on 64-bit targets.
+// Blitz 0.3 replaced `usize` node ids with the versioned `blitz_traits::NodeId`
+// (slot index in the low 32 bits, version in the high 32). fulgur keeps `usize`
+// ids (`fulgur_core::tagging::NodeId` is shared with the Raikiri backend) and
+// converts at the Blitz and Taffy API boundaries. On 64-bit targets the
+// conversion is the raw `u64`. On 32-bit targets (wasm32) both parts are packed
+// into 30 bits, which stays below the synthetic ids counting down from
+// `usize::MAX / 2`; an id that does not fit panics instead of naming another
+// node.
+
+/// Bits of the slot index and of the version in a packed 32-bit id.
+const PACKED_INDEX_BITS: u32 = 22;
+const PACKED_VERSION_BITS: u32 = 8;
+
+/// Pack a raw Blitz id into 30 bits; `None` when a part does not fit.
+fn pack_id(raw: u64) -> Option<u32> {
+    let (index, version) = (raw as u32, (raw >> 32) as u32);
+    (index < 1 << PACKED_INDEX_BITS && version < 1 << PACKED_VERSION_BITS)
+        .then_some(version << PACKED_INDEX_BITS | index)
+}
+
+/// The raw Blitz id packed by [`pack_id`].
+fn unpack_id(packed: u32) -> u64 {
+    let index = packed & ((1 << PACKED_INDEX_BITS) - 1);
+    u64::from(packed >> PACKED_INDEX_BITS) << 32 | u64::from(index)
+}
 
 /// fulgur `usize` node id → Blitz `NodeId`.
 #[inline(always)]
 pub fn bid(id: usize) -> BlitzNodeId {
-    BlitzNodeId::from_u64(id as u64)
+    if cfg!(target_pointer_width = "64") {
+        BlitzNodeId::from_u64(id as u64)
+    } else {
+        BlitzNodeId::from_u64(unpack_id(id as u32))
+    }
 }
 
 /// Blitz `NodeId` → fulgur `usize` node id.
 #[inline(always)]
 pub fn uid(id: BlitzNodeId) -> usize {
-    id.as_u64() as usize
+    if cfg!(target_pointer_width = "64") {
+        id.as_u64() as usize
+    } else {
+        pack_id(id.as_u64()).expect("node id does not fit a 32-bit target") as usize
+    }
+}
+
+/// fulgur `usize` node id → Taffy `NodeId` (the raw Blitz id).
+#[inline(always)]
+pub(crate) fn taffy_id(id: usize) -> taffy::NodeId {
+    taffy::NodeId::from(bid(id).as_u64())
+}
+
+/// Taffy `NodeId` → fulgur `usize` node id.
+#[inline(always)]
+pub(crate) fn taffy_uid(id: taffy::NodeId) -> usize {
+    uid(BlitzNodeId::from_u64(u64::from(id)))
 }
 
 /// Blitz `NodeId` list (e.g. `Node::children`) → fulgur `usize` ids.
@@ -127,7 +168,6 @@ pub fn parley_line_heights(layout: &parley::Layout<blitz_dom::node::TextBrush>) 
         .collect()
 }
 use blitz_traits::net::NetProvider;
-#[cfg(not(target_arch = "wasm32"))]
 use blitz_traits::net::Url;
 use blitz_traits::shell::{ColorScheme, Viewport};
 use parley::FontContext;
@@ -832,7 +872,7 @@ pub fn relayout_position_fixed(doc: &mut HtmlDocument, viewport_w_px: f32, viewp
     let mut pass = blitz_dom::LayoutPassState::new(doc.deref_mut());
     let base = &mut pass;
     for (id, mode) in fixed_ids.into_iter().zip(inline_modes) {
-        let nid = taffy::NodeId::from(id);
+        let nid = taffy_id(id);
         let width_avail = match mode {
             InlineMode::FillViewport => taffy::AvailableSpace::Definite(viewport_w_px),
             InlineMode::ShrinkToFit { available_w } => {
@@ -2291,13 +2331,16 @@ pub fn element_text(doc: &blitz_dom::BaseDocument, node_id: usize) -> String {
 /// with `currentColor` already resolved) with fulgur's own `usvg` and
 /// sandboxed options instead. Only elements Blitz parsed successfully are
 /// considered, so behaviour matches the old shared-tree path.
-pub fn extract_inline_svg_tree(node: &blitz_dom::Node) -> Option<std::sync::Arc<usvg::Tree>> {
+pub(crate) fn extract_inline_svg_tree(
+    node: &blitz_dom::Node,
+    fonts: &crate::svg::SvgFonts<'_>,
+) -> Option<std::sync::Arc<usvg::Tree>> {
     use blitz_dom::node::ImageData;
     if !matches!(node.element_data()?.image_data()?, ImageData::Svg(_)) {
         return None;
     }
     let source = node.svg_source();
-    usvg::Tree::from_str(&source, &crate::svg::sandboxed_options_with_system_fonts())
+    usvg::Tree::from_str(&source, &fonts.sandboxed_options())
         .ok()
         .map(std::sync::Arc::new)
 }
@@ -3637,21 +3680,17 @@ impl CounterPass {
             let parent_id = doc
                 .get_node(crate::blitz_adapter::bid(node_id))
                 .and_then(|n| n.parent)
-                .unwrap_or(crate::blitz_adapter::bid(
-                    crate::gcpm::counter::COUNTER_ROOT_PARENT,
-                ));
+                .map_or(crate::gcpm::counter::COUNTER_ROOT_PARENT, uid);
             let mut state = self.state.borrow_mut();
             for op in &matched_ops {
                 match op {
                     CounterOp::Reset { name, value } => {
-                        state.reset_in_scope(name, *value, crate::blitz_adapter::uid(parent_id))
+                        state.reset_in_scope(name, *value, parent_id)
                     }
                     CounterOp::Increment { name, value } => {
-                        state.increment_in_scope(name, *value, crate::blitz_adapter::uid(parent_id))
+                        state.increment_in_scope(name, *value, parent_id)
                     }
-                    CounterOp::Set { name, value } => {
-                        state.set_in_scope(name, *value, crate::blitz_adapter::uid(parent_id))
-                    }
+                    CounterOp::Set { name, value } => state.set_in_scope(name, *value, parent_id),
                 }
             }
             drop(state);
@@ -5089,7 +5128,8 @@ mod tests {
                     .map(|_| node)
             })
             .expect("inline svg element");
-        let tree = extract_inline_svg_tree(svg).expect("blitz parsed the inline svg");
+        let tree = extract_inline_svg_tree(svg, &crate::svg::SvgFonts::new(true, &[]))
+            .expect("blitz parsed the inline svg");
         // Only the data URL survives; the two file references are dropped
         // before Blitz hands the subtree to usvg.
         assert_eq!(crate::svg::count_images(tree.root()), 1);
@@ -5126,8 +5166,11 @@ mod tests {
         // The injected markup survives as escaped text, escaped only once.
         assert!(source.contains("&lt;image"), "{source}");
         assert!(!source.contains("&amp;lt;"), "{source}");
-        let tree = extract_inline_svg_tree(doc.get_node(svg_id).unwrap())
-            .expect("blitz parsed the inline svg");
+        let tree = extract_inline_svg_tree(
+            doc.get_node(svg_id).unwrap(),
+            &crate::svg::SvgFonts::new(true, &[]),
+        )
+        .expect("blitz parsed the inline svg");
         assert_eq!(crate::svg::count_images(tree.root()), 0);
     }
 
@@ -10346,5 +10389,21 @@ mod extract_html_title_tests {
             &[],
         );
         assert_eq!(super::extract_html_title(&doc), None);
+    }
+}
+
+#[cfg(test)]
+mod packed_id_tests {
+    use super::{pack_id, unpack_id};
+
+    #[test]
+    fn packed_ids_round_trip_and_refuse_what_does_not_fit() {
+        for raw in [1 << 32, 1 << 32 | 7, 255 << 32 | ((1 << 22) - 1)] {
+            let packed = pack_id(raw).expect("fits");
+            assert_eq!(unpack_id(packed), raw);
+            assert!(packed < 1 << 30, "clear of the synthetic ids");
+        }
+        assert_eq!(pack_id(1 << 32 | 1 << 22), None);
+        assert_eq!(pack_id(256 << 32), None);
     }
 }

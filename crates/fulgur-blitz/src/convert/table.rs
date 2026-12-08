@@ -218,6 +218,7 @@ mod tests {
             multicol_geometry,
             pagination_geometry,
             link_cache: Default::default(),
+            svg_fonts: crate::svg::SvgFonts::new(true, &[]),
             viewport_size_px: Some((595.0, 842.0)),
         };
         let d = crate::convert::dom_to_drawables(&doc, &mut ctx);
@@ -291,6 +292,7 @@ mod tests {
             multicol_geometry,
             pagination_geometry,
             link_cache: Default::default(),
+            svg_fonts: crate::svg::SvgFonts::new(true, &[]),
             viewport_size_px: Some((595.0, 842.0)),
         };
         let d = crate::convert::dom_to_drawables(&doc, &mut ctx);

@@ -259,6 +259,7 @@ pub(super) fn extract_marker_lines(
                         from_paragraph_text: false,
                         inline_backgrounds: Default::default(),
                         figure: None,
+                        hidden: false,
                     }));
                 }
             }
@@ -393,6 +394,7 @@ pub(super) fn shape_marker_with_skrifa(
         from_paragraph_text: false,
         inline_backgrounds: Default::default(),
         figure: None,
+        hidden: false,
     })
 }
 
@@ -530,6 +532,7 @@ mod tests {
             from_paragraph_text: false,
             inline_backgrounds: Default::default(),
             figure: None,
+            hidden: false,
         };
         let line = ShapedLine {
             height: 12.0.as_pt(),
@@ -751,6 +754,7 @@ mod tests {
             from_paragraph_text: false,
             inline_backgrounds: Default::default(),
             figure: None,
+            hidden: false,
         };
         let line = ShapedLine {
             height: 12.0_f32.as_pt(),
@@ -795,6 +799,7 @@ mod tests {
             from_paragraph_text: false,
             inline_backgrounds: Default::default(),
             figure: None,
+            hidden: false,
         };
         let line = ShapedLine {
             height: 12.0_f32.as_pt(),

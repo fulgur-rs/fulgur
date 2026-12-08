@@ -261,6 +261,7 @@ dependencies = [
 [[package]]
 name = "blitz-dom"
 version = "0.3.0-beta.4"
+source = "git+https://github.com/bahadirdogru/blitz?rev=4257684d96ec874d0b8fadb3130aa38a3612bcda#4257684d96ec874d0b8fadb3130aa38a3612bcda"
 dependencies = [
  "accesskit",
  "anyrender",
@@ -311,6 +312,7 @@ dependencies = [
 [[package]]
 name = "blitz-html"
 version = "0.3.0-beta.4"
+source = "git+https://github.com/bahadirdogru/blitz?rev=4257684d96ec874d0b8fadb3130aa38a3612bcda#4257684d96ec874d0b8fadb3130aa38a3612bcda"
 dependencies = [
  "blitz-dom",
  "blitz-traits",
@@ -321,6 +323,7 @@ dependencies = [
 [[package]]
 name = "blitz-traits"
 version = "0.3.0-beta.4"
+source = "git+https://github.com/bahadirdogru/blitz?rev=4257684d96ec874d0b8fadb3130aa38a3612bcda#4257684d96ec874d0b8fadb3130aa38a3612bcda"
 dependencies = [
  "atomic_refcell",
  "bitflags 2.13.2",
@@ -850,6 +853,7 @@ checksum = "be1e0bca6c3637f992fc1cc7cbc52a78c1ef6db076dbf1059c4323d6a2048376"
 [[package]]
 name = "debug_timer"
 version = "0.1.3"
+source = "git+https://github.com/bahadirdogru/blitz?rev=4257684d96ec874d0b8fadb3130aa38a3612bcda#4257684d96ec874d0b8fadb3130aa38a3612bcda"
 
 [[package]]
 name = "derive_more"
@@ -3660,6 +3664,7 @@ dependencies = [
 [[package]]
 name = "stylo_taffy"
 version = "0.3.0-beta.4"
+source = "git+https://github.com/bahadirdogru/blitz?rev=4257684d96ec874d0b8fadb3130aa38a3612bcda#4257684d96ec874d0b8fadb3130aa38a3612bcda"
 dependencies = [
  "bitflags 2.13.2",
  "stylo",

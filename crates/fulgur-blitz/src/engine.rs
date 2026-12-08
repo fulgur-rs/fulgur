@@ -287,39 +287,37 @@ impl Engine {
         // the @page margin. With the viewport corrected to the resolved
         // content area, `100vh` resolves to the actual content box used by
         // pagination / fixed-element layout / margin-box rendering.
-        let (resolved_page_size, resolved_page_margin, resolved_landscape) =
-            crate::gcpm::page_settings::resolve_page_settings(
+        let content_box_px = |rtl: bool| {
+            let (size, margin, landscape) = crate::gcpm::page_settings::resolve_page_settings(
                 &gcpm.page_settings,
                 1,
                 0,
                 &self.config,
-                false, // RTL not yet known at viewport setup; LTR assumed
+                rtl,
             );
-        let resolved_page_size = if resolved_landscape {
-            resolved_page_size.landscape()
-        } else {
-            resolved_page_size
+            let size = if landscape { size.landscape() } else { size };
+            // Clamp to non-negative — defensive against pathological CSS like
+            // `@page { margin: 1000mm }` where margins exceed the page size.
+            // Without the clamp the resulting negative value would silently flip
+            // sign across `as u32` (saturating to 0 for Stylo's viewport) but
+            // remain negative when fed to Taffy / `viewport_size_px`, causing
+            // divergence between the layers (CodeRabbit on PR #338).
+            let width = (size.width - margin.left - margin.right).max(0.0);
+            let height = (size.height - margin.top - margin.bottom).max(0.0);
+            (
+                width.as_pt().in_px().to_f32(),
+                height.as_pt().in_px().to_f32(),
+            )
         };
-        // Clamp to non-negative — defensive against pathological CSS like
-        // `@page { margin: 1000mm }` where margins exceed the page size.
-        // Without the clamp the resulting negative value would silently flip
-        // sign across `as u32` (saturating to 0 for Stylo's viewport) but
-        // remain negative when fed to Taffy / `viewport_size_px`, causing
-        // divergence between the layers (CodeRabbit on PR #338).
-        let resolved_content_width_pt =
-            (resolved_page_size.width - resolved_page_margin.left - resolved_page_margin.right)
-                .max(0.0);
-        let resolved_content_height_pt =
-            (resolved_page_size.height - resolved_page_margin.top - resolved_page_margin.bottom)
-                .max(0.0);
         // Compute the px-space content box once and reuse the same f32
         // values for every downstream consumer (Stylo viewport,
         // `relayout_position_fixed`, the pagination fragmenter, the v2
         // ConvertContext) so they all see an identical content area.
         // `set_viewport_size_px` gives Blitz the exact (fractional) size, so
         // the root is laid out at the page area width, as in Chromium.
-        let resolved_content_width_px = resolved_content_width_pt.as_pt().in_px().to_f32();
-        let resolved_content_height_px = resolved_content_height_pt.as_pt().in_px().to_f32();
+        // The root's direction is not known before the styles are: LTR is
+        // assumed here and corrected after `resolve` below.
+        let (mut resolved_content_width_px, mut resolved_content_height_px) = content_box_px(false);
         crate::blitz_adapter::set_viewport_size_px(
             &mut doc,
             resolved_content_width_px,
@@ -564,13 +562,26 @@ impl Engine {
 
         crate::blitz_adapter::resolve(&mut doc);
 
-        // The `@page` size / margin and resolved content box were computed
-        // earlier (right after `extract_gcpm_from_inline_styles`) so the
-        // first `resolve()` above already cascaded against the corrected
-        // viewport. The bindings — `resolved_page_size`,
-        // `resolved_page_margin`, `resolved_landscape`,
-        // `resolved_content_width_pt` / `_height_pt`, and the px-space
-        // `resolved_content_width_px` / `_height_px` — are reused here for
+        // A right-to-left document starts on a `:left` page. When that page
+        // has another content box, lay the document out again for it: the
+        // renderer and `shrunk_to_fit` use the `:left` page too.
+        if crate::convert::extract_root_dir_rtl(&doc) {
+            let (width, height) = content_box_px(true);
+            if (width, height) != (resolved_content_width_px, resolved_content_height_px) {
+                (resolved_content_width_px, resolved_content_height_px) = (width, height);
+                crate::blitz_adapter::set_viewport_size_px(
+                    &mut doc,
+                    width,
+                    self.config.viewport_height.unwrap_or(height),
+                );
+                crate::blitz_adapter::resolve(&mut doc);
+            }
+        }
+
+        // The content box was computed earlier (right after
+        // `extract_gcpm_from_inline_styles`) so `resolve()` above already
+        // cascaded against the corrected viewport.
+        // `resolved_content_width_px` / `_height_px` are reused here for
         // `relayout_position_fixed`, the pagination fragmenter, and
         // downstream margin-box rendering.
 
@@ -793,6 +804,7 @@ impl Engine {
             multicol_geometry,
             pagination_geometry,
             link_cache: Default::default(),
+            svg_fonts: crate::svg::SvgFonts::new(self.system_fonts, fonts),
             // Use the resolved `@page` content box so percentage-based
             // fixed/abs descendants size against the same viewport that
             // pagination geometry and `relayout_position_fixed` use.
@@ -1083,6 +1095,7 @@ impl Engine {
             multicol_geometry,
             pagination_geometry,
             link_cache: Default::default(),
+            svg_fonts: crate::svg::SvgFonts::new(self.system_fonts, fonts),
             viewport_size_px: Some((
                 self.config.content_width().as_pt().in_px().to_f32(),
                 self.config.content_height().as_pt().in_px().to_f32(),
@@ -1197,6 +1210,7 @@ impl Engine {
             multicol_geometry,
             pagination_geometry,
             link_cache: Default::default(),
+            svg_fonts: crate::svg::SvgFonts::new(self.system_fonts, fonts),
             viewport_size_px: Some((content_w_px, content_h_px)),
         };
         let drawables = crate::convert::dom_to_drawables(&doc, &mut convert_ctx);
@@ -2101,6 +2115,23 @@ mod tests {
             .render("<html><body><p>test</p></body></html>")
             .unwrap();
         assert!(pdf.starts_with(b"%PDF"));
+    }
+
+    #[test]
+    fn serialize_settings_keep_their_pdf_version_without_pdf_a() {
+        use krilla::configure::{Configuration, PdfVersion};
+        for tagged in [false, true] {
+            let pdf = Engine::builder()
+                .tagged(tagged)
+                .serialize_settings(SerializeSettings {
+                    configuration: Configuration::new_with_version(PdfVersion::Pdf20),
+                    ..Default::default()
+                })
+                .build()
+                .render("<html><body><p>test</p></body></html>")
+                .unwrap();
+            assert!(pdf.starts_with(b"%PDF-2.0"), "tagged: {tagged}");
+        }
     }
 
     // ── Builder: build() with assets + base_path triggers base_url setup ──

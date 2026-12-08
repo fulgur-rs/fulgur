@@ -750,6 +750,7 @@ pub(super) fn push_glyph_runs(
     let decoration = get_text_decoration(doc, node_id);
     let inline_backgrounds = get_inline_backgrounds(doc, node_id);
     let figure = get_inline_figure(doc, node_id);
+    let hidden = in_inline_aria_hidden(doc, node_id);
     let link = ctx.link_cache.lookup(doc, node_id);
     let lang = crate::blitz_adapter::effective_lang(doc, node_id, langs)
         .filter(|lang| Some(&**lang) != paragraph_lang);
@@ -824,6 +825,7 @@ pub(super) fn push_glyph_runs(
                     .sum::<crate::units::Pt>();
                 items.push(LineItem::Text(done));
             }
+            let hidden = hidden && glyph_link.is_none();
             current = Some(ShapedGlyphRun {
                 font_data: font_arc.clone(),
                 font_index,
@@ -839,6 +841,7 @@ pub(super) fn push_glyph_runs(
                 from_paragraph_text: true,
                 inline_backgrounds: Arc::clone(&inline_backgrounds),
                 figure,
+                hidden,
             });
         }
         if let Some(run) = current.as_mut() {
@@ -953,6 +956,7 @@ mod tests {
             from_paragraph_text: false,
             inline_backgrounds: Default::default(),
             figure: None,
+            hidden: false,
         })
     }
 

@@ -411,7 +411,7 @@ impl<'a> PaginationLayoutTree<'a> {
         let Some(body_id) = self.body_id else {
             return;
         };
-        let nid = NodeId::from(body_id);
+        let nid = crate::blitz_adapter::taffy_id(body_id);
         let prior_unrounded = self.doc.get_unrounded_layout(nid);
         let prior_final = self
             .doc
@@ -802,11 +802,16 @@ impl<'a> PaginationLayoutTree<'a> {
             // fulgur-k0g0: when `break-inside: avoid` is set, fall
             // through to the block path below so the paragraph emits
             // whole instead of splitting between lines.
-            let line_metrics = if avoid_inside {
-                Vec::new()
-            } else {
-                collect_inline_line_metrics(child)
-            };
+            //
+            // A multicol container that is one paragraph has its lines in
+            // columns, not one below the other: it breaks like any other
+            // multicol container, below.
+            let line_metrics =
+                if avoid_inside || crate::multicol_layout::flows_own_lines_into_columns(child) {
+                    Vec::new()
+                } else {
+                    collect_inline_line_metrics(child)
+                };
             if line_metrics.len() > 1 {
                 // fulgur-s67g Phase 2.2: if the paragraph cannot fit
                 // the remaining space on the current page strip but
@@ -934,8 +939,10 @@ impl<'a> PaginationLayoutTree<'a> {
             let avoid_fits_whole_page = avoid_inside && child_h <= self.page_height_px + 1.0;
             // A multicol container that does not fit the rest of the page
             // breaks across pages, its columns continuing on the next one.
-            let multicol_breaks =
-                is_multicol && !avoid_fits_whole_page && child_h > available_strip + 1.0;
+            let multicol_breaks = is_multicol
+                && !is_transformed(child_node)
+                && !avoid_fits_whole_page
+                && child_h > available_strip + 1.0;
             let needs_recursion = multicol_breaks
                 || has_splittable_children
                     && !is_multicol
@@ -1317,6 +1324,13 @@ fn subtree_has_rendered_content(doc: &BaseDocument, parent_id: usize, depth: usi
     false
 }
 
+/// Whether a box has a `transform`: it paints as one shape (CSS Transforms
+/// §6.1) and is not broken across pages.
+fn is_transformed(node: Option<&blitz_dom::Node>) -> bool {
+    node.and_then(|n| n.primary_styles())
+        .is_some_and(|s| !s.get_box().transform.0.is_empty())
+}
+
 /// Break a multicol container that does not fit the rest of the page
 /// across pages, starting at `page_y` on `page_index`: one fragment per
 /// page, the first ending at the page end. Its descendants go to the page
@@ -1338,6 +1352,13 @@ fn fragment_multicol_container(
     page_y: f32,
     page_height_px: f32,
 ) -> (u32, f32) {
+    // The space before the container can reach the page end: it then starts
+    // at the top of the next page, where `PagedStart` puts its first row.
+    let (page_index, page_y) = if page_height_px > 0.0 && page_y > page_height_px - 0.5 {
+        (page_index + 1, 0.0)
+    } else {
+        (page_index, page_y)
+    };
     let first_h = (page_height_px - page_y).max(0.0).min(height);
     let mut page = page_index;
     let mut push = |page: u32, y: f32, h: f32| {
@@ -3120,7 +3141,11 @@ fn fragment_block_subtree_inner(
         let has_transform = child
             .primary_styles()
             .is_some_and(|s| !s.get_box().transform.0.is_empty());
-        let line_metrics = if avoid_inside || has_transform {
+        // Nor is a multicol container that is one paragraph, as above.
+        let line_metrics = if avoid_inside
+            || has_transform
+            || crate::multicol_layout::flows_own_lines_into_columns(child)
+        {
             Vec::new()
         } else {
             collect_inline_line_metrics(child)
@@ -3422,8 +3447,10 @@ fn fragment_block_subtree_inner(
         let avoid_fits_whole_page = avoid_inside && child_h <= page_height_px + 1.0;
         // As in the body-direct branch: a multicol container that does not
         // fit the rest of the page breaks across pages.
-        let multicol_breaks =
-            is_multicol && !avoid_fits_whole_page && child_page_y + child_h > page_height_px + 1.0;
+        let multicol_breaks = is_multicol
+            && !is_transformed(Some(child))
+            && !avoid_fits_whole_page
+            && child_page_y + child_h > page_height_px + 1.0;
         let needs_recursion = multicol_breaks
             || !child.children.is_empty()
                 && !is_multicol
@@ -5329,7 +5356,7 @@ impl<'d> LayoutPartialTree for PaginationLayoutTree<'d> {
         node_id: NodeId,
         inputs: taffy::tree::LayoutInput,
     ) -> taffy::LayoutOutput {
-        if Some(usize::from(node_id)) == self.body_id {
+        if Some(crate::blitz_adapter::taffy_uid(node_id)) == self.body_id {
             return compute_pagination_layout(self, node_id, inputs);
         }
         // Everything else delegates to Blitz's normal dispatch.

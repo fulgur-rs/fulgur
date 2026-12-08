@@ -223,7 +223,7 @@ fn convert_image(
 /// Convert an inline `<svg>` element into an `SvgEntry`, plus a wrapping
 /// `BlockEntry` when the element has visual styling.
 fn convert_svg(
-    _ctx: &ConvertContext<'_>,
+    ctx: &ConvertContext<'_>,
     node: &Node,
     assets: Option<&AssetBundle>,
     out: &mut crate::drawables::Drawables,
@@ -231,7 +231,7 @@ fn convert_svg(
     let Some(_elem) = node.element_data() else {
         return false;
     };
-    let Some(tree) = extract_inline_svg_tree(node) else {
+    let Some(tree) = extract_inline_svg_tree(node, &ctx.svg_fonts) else {
         return false;
     };
 
@@ -422,6 +422,7 @@ mod tests {
             multicol_geometry,
             pagination_geometry,
             link_cache: Default::default(),
+            svg_fonts: crate::svg::SvgFonts::new(true, &[]),
             viewport_size_px: Some((595.0, 842.0)),
         }
     }

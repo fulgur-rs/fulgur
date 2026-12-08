@@ -9,9 +9,9 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/fulgur-rs/fulgur"
 homepage = "https://github.com/fulgur-rs/fulgur"
 
-# TODO(blitz-master): local Blitz with `LayoutPassState` made public
+# TODO(blitz-master): a fork of Blitz with the open pull requests fulgur needs
 # (branch public-layout-pass). Replace with an upstream rev once merged.
 [patch."https://github.com/DioxusLabs/blitz"]
-blitz-dom = { path = "../blitz/packages/blitz-dom" }
-blitz-html = { path = "../blitz/packages/blitz-html" }
-blitz-traits = { path = "../blitz/packages/blitz-traits" }
+blitz-dom = { git = "https://github.com/bahadirdogru/blitz", rev = "4257684d96ec874d0b8fadb3130aa38a3612bcda" }
+blitz-html = { git = "https://github.com/bahadirdogru/blitz", rev = "4257684d96ec874d0b8fadb3130aa38a3612bcda" }
+blitz-traits = { git = "https://github.com/bahadirdogru/blitz", rev = "4257684d96ec874d0b8fadb3130aa38a3612bcda" }

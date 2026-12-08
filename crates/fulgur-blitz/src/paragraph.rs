@@ -505,6 +505,10 @@ pub struct ShapedGlyphRun {
     /// aria-label="4 of 5 stars">★★★★☆</span>`), when there is one: its text
     /// is the content of that element's `Figure`.
     pub figure: Option<usize>,
+    /// Whether the run is in an inline `aria-hidden` element: it is drawn as
+    /// an artifact, between the tagged text around it. Never set for a
+    /// link's text, whose annotation needs its `Link` element.
+    pub hidden: bool,
 }
 
 /// Vertical alignment for inline replaced elements (images).
@@ -1090,6 +1094,7 @@ struct RegionKey {
     link: Option<usize>,
     lang: Option<Arc<str>>,
     figure: Option<usize>,
+    hidden: bool,
 }
 
 /// The places of a line's items in reading order, when that is not the
@@ -1272,10 +1277,12 @@ impl RunRegionTracker {
             }
             return;
         }
-        use krilla::tagging::{ContentTag, SpanTag};
-        let id = canvas.surface.start_tagged(ContentTag::Span(
-            SpanTag::empty().with_lang(new_key.lang.as_deref()),
-        ));
+        use krilla::tagging::{ArtifactType, ContentTag, SpanTag};
+        let id = canvas.surface.start_tagged(if new_key.hidden {
+            ContentTag::Artifact(ArtifactType::Other)
+        } else {
+            ContentTag::Span(SpanTag::empty().with_lang(new_key.lang.as_deref()))
+        });
         canvas.in_marked_content = true;
         self.open_key = Some(new_key);
         self.open_identifier = Some(id);
@@ -1294,6 +1301,9 @@ impl RunRegionTracker {
             .open_identifier
             .take()
             .expect("open_identifier set whenever open_key is");
+        if key.hidden {
+            return;
+        }
         let item = match (key.link, key.figure) {
             (Some(ptr), _) => crate::draw_primitives::ParagraphRunItem::LinkContent {
                 span_ptr: ptr,
@@ -1364,6 +1374,7 @@ pub fn draw_shaped_lines(
                                 link: link_span_ptr(run.link.as_ref()),
                                 lang: run.lang.clone(),
                                 figure: run.figure,
+                                hidden: run.hidden,
                             },
                         );
                     }
@@ -1454,6 +1465,7 @@ pub fn draw_shaped_lines(
                                 link: link_span_ptr(img.link.as_ref()),
                                 lang: None,
                                 figure: None,
+                                hidden: false,
                             },
                         );
                     }
@@ -2235,6 +2247,7 @@ mod tests {
             from_paragraph_text: false,
             inline_backgrounds: Default::default(),
             figure: None,
+            hidden: false,
         };
         let text = LineItem::Text(glyph_run);
         assert!(format!("{:?}", text).contains("Text"));
@@ -2282,6 +2295,7 @@ mod tests {
             from_paragraph_text: false,
             inline_backgrounds: Default::default(),
             figure: None,
+            hidden: false,
         };
         let mut line = text_line(16.0, 12.0);
         line.items.push(LineItem::Text(run));
@@ -2501,6 +2515,7 @@ mod link_span_tests {
             from_paragraph_text: false,
             inline_backgrounds: Default::default(),
             figure: None,
+            hidden: false,
         };
         assert!(run.link.is_none());
     }
@@ -3166,6 +3181,7 @@ mod draw_decoration_direct_tests {
             from_paragraph_text: false,
             inline_backgrounds: Default::default(),
             figure: None,
+            hidden: false,
         };
 
         let items = vec![

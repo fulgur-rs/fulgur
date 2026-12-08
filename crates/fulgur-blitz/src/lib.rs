@@ -344,6 +344,7 @@ pub use asset::AssetBundle;
 pub use config::{Config, ConfigBuilder, Margin, PageSize, PdfA};
 pub use engine::{Engine, EngineBuilder, LayoutOutput};
 pub use error::{Error, Result};
+#[cfg(not(target_arch = "wasm32"))]
 pub use font_aliases::{FontSubstitutes, set_font_substitutes};
 pub use outline::build_outline;
 
