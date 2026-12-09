@@ -2192,6 +2192,67 @@ mod tests {
         assert!(pdf.starts_with(b"%PDF"));
     }
 
+    // ── render: HTML lang overrides unset config lang (engine.rs:791-794) ───
+
+    #[test]
+    fn render_uses_html_lang_attribute_when_config_lang_is_unset() {
+        // When config.lang is None but <html lang="…"> is present, the resolved
+        // `lang` becomes Some("de") while `self.config.lang` is None — they differ,
+        // so the Cow::Owned(Config { lang, .. }) branch (engine.rs:791-794) fires.
+        let html = r#"<!doctype html><html lang="de"><body><p>Hallo Welt</p></body></html>"#;
+        let pdf = Engine::builder().build().render(html).unwrap();
+        assert!(pdf.starts_with(b"%PDF"));
+    }
+
+    #[test]
+    fn render_html_lang_does_not_override_explicit_config_lang() {
+        // When config.lang is already set, the HTML lang attribute is ignored and
+        // the Cow::Borrowed path (engine.rs:789) is taken.  Verifying both branches
+        // gives complete if-else coverage for the config-lang logic.
+        let html = r#"<!doctype html><html lang="fr"><body><p>Bonjour</p></body></html>"#;
+        let pdf = Engine::builder().lang("en").build().render(html).unwrap();
+        assert!(pdf.starts_with(b"%PDF"));
+    }
+
+    // ── render: PDF/UA error when lang is absent (engine.rs:796-799) ─────────
+
+    #[test]
+    fn render_pdf_ua_without_lang_returns_error() {
+        // pdf_ua=true with no document language (neither config.lang nor <html
+        // lang>) must be rejected with an error (engine.rs:797-799).  The engine
+        // catches this before Krilla to produce a clear diagnostic.
+        let result = Engine::builder()
+            .pdf_ua(true)
+            .title("UA test")
+            .build()
+            .render("<html><body><p>no lang</p></body></html>");
+        assert!(result.is_err(), "pdf_ua without lang must return Err");
+        let msg = result.unwrap_err().to_string();
+        assert!(
+            msg.contains("language"),
+            "error message should mention language: {msg}"
+        );
+    }
+
+    // ── collect_pseudo_text: attr() fallback when attribute is absent (engine.rs:1220) ─
+
+    #[test]
+    fn collect_pseudo_text_uses_fallback_when_attr_is_missing() {
+        // `attr(data-missing)` on an element with no `data-missing` attribute:
+        // `get_attr` returns `None` and the fallback branch (engine.rs:1220)
+        // fills in the empty fallback string.  Requires `target-text(...)` to
+        // trigger `walk_anchors` / `collect_pseudo_text`.
+        let html = r##"<!doctype html><html><head><style>
+          #t::before { content: attr(data-missing) " "; }
+          .ref::after { content: target-text(attr(href), before); }
+        </style></head><body>
+          <p><a class="ref" href="#t"></a></p>
+          <h2 id="t">Title without data-missing attr</h2>
+        </body></html>"##;
+        let pdf = Engine::builder().build().render(html).unwrap();
+        assert!(pdf.starts_with(b"%PDF"));
+    }
+
     // ── (true, true) matchケース: bookmarks AND target-refs同時有効 (engine.rs:427) ─
 
     #[test]
