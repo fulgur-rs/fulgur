@@ -896,7 +896,9 @@ impl<'a> PaginationLayoutTree<'a> {
                     cursor_y,
                     self.page_height_px,
                     0,
-                    cursor_y > 0.0 && !crate::blitz_adapter::is_flex_or_grid_container_node(child),
+                    cursor_y > 0.0
+                        && !crate::blitz_adapter::is_flex_or_grid_container_node(child)
+                        && !clips_overflow(child),
                     &mut remaining_repeat_budget,
                 );
                 page_index = new_page;
@@ -3080,8 +3082,10 @@ fn fragment_block_subtree_inner(
                 child_page_y,
                 page_height_px,
                 depth + 1,
-                if crate::blitz_adapter::is_flex_or_grid_container_node(child) {
-                    initial_page_occupied
+                if clips_overflow(child) {
+                    false
+                } else if crate::blitz_adapter::is_flex_or_grid_container_node(child) {
+                    initial_page_occupied && page_index == page_in
                 } else {
                     child_page_y > page_start_y || (initial_page_occupied && page_index == page_in)
                 },
@@ -5308,6 +5312,52 @@ mod tests {
             bottom <= 100.0,
             "#line should end inside the page, bottom={bottom}"
         );
+    }
+
+    #[test]
+    fn clipping_container_that_fits_is_not_split_by_its_overflow() {
+        // The wrapper fits the 50px left on the page, and `overflow: hidden`
+        // clips its 120px child, so neither moves to page 1 and the wrapper
+        // keeps a single fragment for the clip.
+        let html = r#"
+            <html><body style="margin: 0">
+              <div style="height: 50px"></div>
+              <div id="wrap" style="height: 50px; overflow: hidden"><div style="height: 120px"></div></div>
+            </body></html>
+        "#;
+        let mut doc = parse(html, 400.0);
+        let table = run_pass(&mut doc, 100.0);
+
+        let wrap = &table[&find_by_id(&doc, "wrap").unwrap()].fragments;
+        assert_eq!(implied_page_count(&table), 1);
+        assert_eq!(
+            wrap.len(),
+            1,
+            "the clipping wrapper must not split, got {wrap:?}"
+        );
+        assert_eq!(wrap[0].page_index, 0);
+    }
+
+    #[test]
+    fn flex_after_a_forced_break_does_not_inherit_page_occupancy() {
+        // `break-before: page` already moves the flex container to a fresh
+        // page 1. The spacer above its wrapper on page 0 must not make the
+        // walker cut again and leave page 1 empty.
+        let html = r#"
+            <html><body style="margin: 0">
+              <div style="height: 50px"></div>
+              <div style="padding-top: 10px">
+                <div style="display: flex; break-before: page"><div id="leaf" style="height: 150px; width: 50px"></div></div>
+              </div>
+            </body></html>
+        "#;
+        let mut doc = parse(html, 400.0);
+        let styles = blitz_adapter::extract_column_style_table(&doc, &[]);
+        let table = super::run_pass_with_break_styles(doc.deref_mut(), 100.0_f32.as_px(), &styles);
+
+        let (page, _) = fragment_of(&doc, &table, "leaf");
+        assert_eq!(implied_page_count(&table), 2);
+        assert_eq!(page, 1, "the leaf must open page 1");
     }
 
     /// Find the first element node carrying `id="<id>"`.
