@@ -3948,14 +3948,17 @@ mod tests {
     /// This covers the `"Q" if gs_stack.len() > 1` arm in `extract_text_items`
     /// (pop + font_name/font_size restoration) and verifies that `Tf` inside `q`
     /// updates the saved state via `gs_stack.last_mut()`.
+    ///
+    /// Uses distinct font names (F1 vs F2) and a non-default outer font size (18)
+    /// so a regression that skips save or restore is detectable.
     #[test]
     fn q_saves_and_q_restores_font_state_in_text_pass() {
-        // Phase 1 (before q): F1/12 Tf → "before" at font_size 12
-        // Phase 2 (inside q): F1/24 Tf → "inside" at font_size 24; Q restores
-        // Phase 3 (after Q): no Tf, so font_size reverts to 12 → "after" at 12
+        // Phase 1 (before q): F1/18 Tf → "before" at font "F1", size 18
+        // Phase 2 (inside q): F2/24 Tf → "inside" at font "F2", size 24; Q restores
+        // Phase 3 (after Q): no Tf, so reverts to saved F1/18 → "after" at "F1", size 18
         let content = b"\
-            BT /F1 12 Tf 1 0 0 1 10 700 Tm (before) Tj ET \
-            q BT /F1 24 Tf 1 0 0 1 10 600 Tm (inside) Tj ET Q \
+            BT /F1 18 Tf 1 0 0 1 10 700 Tm (before) Tj ET \
+            q BT /F2 24 Tf 1 0 0 1 10 600 Tm (inside) Tj ET Q \
             BT 1 0 0 1 10 500 Tm (after) Tj ET"
             .to_vec();
         let result = inspect_bytes(&make_pdf_with_raw_content(content));
@@ -3969,19 +3972,28 @@ mod tests {
                 .map(|i| &i.text)
                 .collect::<Vec<_>>()
         );
+        // "before": F1/18 set before q
+        assert_eq!(result.text_items[0].font, "F1", "\"before\" font");
         assert!(
-            (result.text_items[0].font_size - 12.0).abs() < 0.01,
-            "\"before\" font_size should be 12, got {}",
+            (result.text_items[0].font_size - 18.0).abs() < 0.01,
+            "\"before\" font_size should be 18, got {}",
             result.text_items[0].font_size
         );
+        // "inside": F2/24 set inside q
+        assert_eq!(result.text_items[1].font, "F2", "\"inside\" font");
         assert!(
             (result.text_items[1].font_size - 24.0).abs() < 0.01,
             "\"inside\" font_size should be 24, got {}",
             result.text_items[1].font_size
         );
+        // "after": Q restores F1/18; no new Tf in phase 3
+        assert_eq!(
+            result.text_items[2].font, "F1",
+            "\"after\" font should be restored to F1 by Q"
+        );
         assert!(
-            (result.text_items[2].font_size - 12.0).abs() < 0.01,
-            "\"after\" font_size should be restored to 12 by Q, got {}",
+            (result.text_items[2].font_size - 18.0).abs() < 0.01,
+            "\"after\" font_size should be restored to 18 by Q, got {}",
             result.text_items[2].font_size
         );
     }
