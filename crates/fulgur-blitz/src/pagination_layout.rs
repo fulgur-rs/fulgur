@@ -3084,6 +3084,8 @@ fn fragment_block_subtree_inner(
                 depth + 1,
                 if clips_overflow(child) {
                     false
+                } else if has_clipping_ancestor(doc, parent_id) {
+                    initial_page_occupied
                 } else if crate::blitz_adapter::is_flex_or_grid_container_node(child) {
                     initial_page_occupied && page_index == page_in
                 } else {
@@ -4629,6 +4631,26 @@ fn has_contain_size(node: &blitz_dom::Node) -> bool {
 /// NOTE: `contain: size` is deliberately NOT treated as a clip — it sizes the
 /// box without its contents but leaves overflow visible, so a
 /// `contain:size; overflow:visible` box must still let descendants extend.
+/// True when `node_id` or one of its ancestors clips overflow. Content
+/// under a clip stays where it is, so it never takes page occupancy.
+fn has_clipping_ancestor(doc: &BaseDocument, node_id: usize) -> bool {
+    let mut current = Some(node_id);
+    let mut depth = 0;
+    while let Some(id) = current
+        && depth < crate::MAX_DOM_DEPTH
+    {
+        let Some(node) = doc.get_node(id) else {
+            return false;
+        };
+        if clips_overflow(node) {
+            return true;
+        }
+        current = node.parent;
+        depth += 1;
+    }
+    false
+}
+
 fn clips_overflow(node: &blitz_dom::Node) -> bool {
     use ::style::values::computed::Overflow as Ov;
     use ::style::values::specified::box_::{DisplayInside, DisplayOutside};
@@ -5358,6 +5380,29 @@ mod tests {
         let (page, _) = fragment_of(&doc, &table, "leaf");
         assert_eq!(implied_page_count(&table), 2);
         assert_eq!(page, 1, "the leaf must open page 1");
+    }
+
+    #[test]
+    fn block_inside_a_clip_keeps_its_place() {
+        // The clip fits the 50px left on page 0. Blocks inside it must not
+        // take page occupancy, or the 120px leaf moves to page 1 and out of
+        // the clip that should show its top 40px.
+        let html = r#"
+            <html><body style="margin: 0">
+              <div style="height: 50px"></div>
+              <div style="height: 50px; overflow: hidden">
+                <div style="padding-top: 10px">
+                  <div><div id="leaf" style="height: 120px"></div></div>
+                </div>
+              </div>
+            </body></html>
+        "#;
+        let mut doc = parse(html, 400.0);
+        let table = run_pass(&mut doc, 100.0);
+
+        let (page, _) = fragment_of(&doc, &table, "leaf");
+        assert_eq!(implied_page_count(&table), 1);
+        assert_eq!(page, 0, "the clipped leaf must stay on page 0");
     }
 
     /// Find the first element node carrying `id="<id>"`.
