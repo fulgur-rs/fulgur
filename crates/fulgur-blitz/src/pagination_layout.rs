@@ -896,7 +896,7 @@ impl<'a> PaginationLayoutTree<'a> {
                     cursor_y,
                     self.page_height_px,
                     0,
-                    false,
+                    cursor_y > 0.0 && !crate::blitz_adapter::is_flex_or_grid_container_node(child),
                     &mut remaining_repeat_budget,
                 );
                 page_index = new_page;
@@ -1361,6 +1361,13 @@ fn would_split_block_subtree(
     let Some(parent) = doc.get_node(parent_id) else {
         return false;
     };
+    // An inline root lays its children out inside line boxes and paints
+    // them with its own paragraph, so they cannot split as blocks: moving
+    // an atomic inline to the next page leaves the line painted below the
+    // current page's edge.
+    if parent.flags.is_inline_root() {
+        return false;
+    }
     let mut cursor: f32 = 0.0;
     let mut prev_bottom: f32 = 0.0;
     // fulgur-yb27: walk `layout_children` so anonymous block wrappers
@@ -3073,7 +3080,11 @@ fn fragment_block_subtree_inner(
                 child_page_y,
                 page_height_px,
                 depth + 1,
-                initial_page_occupied,
+                if crate::blitz_adapter::is_flex_or_grid_container_node(child) {
+                    initial_page_occupied
+                } else {
+                    child_page_y > page_start_y || (initial_page_occupied && page_index == page_in)
+                },
                 remaining_repeat_budget,
             );
             let occupied_page_extent = if occupied_before_recursion || row_started_on_occupied_strip
@@ -5205,6 +5216,97 @@ mod tests {
             pages,
             vec![0, 0, 1],
             "body page 0, first child page 0, second child page 1, got {pages:?}"
+        );
+    }
+
+    /// Page index and page-local bottom of `id`'s single fragment.
+    fn fragment_of(
+        doc: &blitz_dom::BaseDocument,
+        table: &PaginationGeometryTable,
+        id: &str,
+    ) -> (u32, f32) {
+        let node_id = find_by_id(doc, id).unwrap_or_else(|| panic!("no #{id}"));
+        let fragments = &table[&node_id].fragments;
+        assert_eq!(
+            fragments.len(),
+            1,
+            "#{id} should have a single fragment, got {fragments:?}"
+        );
+        let fragment = &fragments[0];
+        (
+            fragment.page_index,
+            fragment.y.to_f32() + fragment.height.to_f32(),
+        )
+    }
+
+    #[test]
+    fn nested_blocks_past_the_break_move_to_the_next_page() {
+        // The wrappers start at y=90 on a 100px page, so neither 20px
+        // child fits the 10px left. Each child has to move to page 1
+        // instead of staying on page 0 below the page edge.
+        let html = r#"
+            <html><body style="margin: 0">
+              <div style="height: 90px"></div>
+              <div><div id="a" style="height: 20px"></div></div>
+              <div><div id="b" style="height: 20px"></div></div>
+            </body></html>
+        "#;
+        let mut doc = parse(html, 400.0);
+        let table = run_pass(&mut doc, 100.0);
+
+        for id in ["a", "b"] {
+            let (page, bottom) = fragment_of(&doc, &table, id);
+            assert_eq!(page, 1, "#{id} should move to page 1");
+            assert!(
+                bottom <= 100.0,
+                "#{id} should end inside the page, bottom={bottom}"
+            );
+        }
+    }
+
+    #[test]
+    fn nested_block_after_a_sibling_moves_to_the_next_page() {
+        // The container starts at y=60: its first child fills it to
+        // y=90, and the 20px block inside its second child no longer
+        // fits the 10px left.
+        let html = r#"
+            <html><body style="margin: 0">
+              <div style="height: 60px"></div>
+              <div>
+                <div style="height: 30px"></div>
+                <div><div id="c" style="height: 20px"></div></div>
+              </div>
+            </body></html>
+        "#;
+        let mut doc = parse(html, 400.0);
+        let table = run_pass(&mut doc, 100.0);
+
+        let (page, bottom) = fragment_of(&doc, &table, "c");
+        assert_eq!(page, 1, "#c should move to page 1");
+        assert!(
+            bottom <= 100.0,
+            "#c should end inside the page, bottom={bottom}"
+        );
+    }
+
+    #[test]
+    fn inline_root_with_an_atomic_inline_moves_whole_to_the_next_page() {
+        // The line box is painted with its paragraph, so the paragraph
+        // itself has to move with the inline-block it holds.
+        let html = r#"
+            <html><body style="margin: 0">
+              <div style="height: 90px"></div>
+              <div id="line"><span style="display: inline-block; width: 20px; height: 20px"></span></div>
+            </body></html>
+        "#;
+        let mut doc = parse(html, 400.0);
+        let table = run_pass(&mut doc, 100.0);
+
+        let (page, bottom) = fragment_of(&doc, &table, "line");
+        assert_eq!(page, 1, "#line should move to page 1");
+        assert!(
+            bottom <= 100.0,
+            "#line should end inside the page, bottom={bottom}"
         );
     }
 
