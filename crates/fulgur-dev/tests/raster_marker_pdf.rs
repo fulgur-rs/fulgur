@@ -95,13 +95,15 @@ fn color(image: &image::RgbaImage, x: u32, y: u32, expected: [u8; 4], tolerance:
 
 #[test]
 fn outside_png_marker_has_literal_geometry_and_owner_opacity() {
-    let image = raster("li{opacity:.5;overflow:hidden}", false);
-    for (x, y) in [(9, 1), (14, 2)] {
+    let image = raster("li{opacity:.5}", false);
+    for (x, y) in [(5, 14), (12, 16)] {
         color(&image, x, y, [255, 127, 127, 255], 1);
     }
-    for (x, y) in [(7, 1), (16, 1), (10, 5), (30, 1)] {
+    for (x, y) in [(4, 14), (13, 14), (10, 12), (10, 18)] {
         color(&image, x, y, [255, 255, 255, 255], 0);
     }
+    let clipped = raster("li{opacity:.5;overflow:hidden}", false);
+    assert!(clipped.pixels().all(|p| p.0 == [255, 255, 255, 255]));
 }
 
 #[test]
@@ -128,19 +130,20 @@ fn inside_png_marker_reserves_inline_space_and_paints_one_atomic_box() {
 #[test]
 fn marker_alpha_and_ancestor_clip_preserve_the_outside_rectangle() {
     let image = raster("li{opacity:.5}", true);
-    color(&image, 10, 1, [255, 191, 191, 255], 1);
+    color(&image, 10, 15, [255, 191, 191, 255], 1);
     let image = raster_body(
         "",
         false,
         "<div style='margin-left:12px;width:50px;height:20px;overflow:hidden'><ul><li>A</li></ul></div>",
     );
-    color(&image, 21, 1, [255, 0, 0, 255], 0);
+    color(&image, 21, 15, [255, 0, 0, 255], 0);
     let image = raster_body(
-        "li{margin-left:0}",
+        "li{margin-left:10px}",
         false,
         "<div style='margin-left:12px;width:50px;height:20px;overflow:hidden'><ul><li>A</li></ul></div>",
     );
-    color(&image, 2, 1, [255, 255, 255, 255], 0);
+    color(&image, 11, 15, [255, 255, 255, 255], 0);
+    color(&image, 13, 15, [255, 0, 0, 255], 0);
 }
 
 #[test]
@@ -165,7 +168,7 @@ fn only_the_first_fragment_paints_the_marker_and_sources_share_pdf_resources() {
     let body = "<ul><li>AA<br>BB<br>CC<br>DD<br>EE<br>FF<br>GG</li></ul>";
     let (first, bytes) = raster_result_page("", false, body, 1);
     let (second, _) = raster_result_page("", false, body, 2);
-    color(&first, 10, 1, [255, 0, 0, 255], 0);
+    color(&first, 10, 15, [255, 0, 0, 255], 0);
     assert!(second.pixels().all(|p| p.0 == [255, 255, 255, 255]));
     let pdf = lopdf::Document::load_mem(&bytes).unwrap();
     assert!(pdf.get_pages().len() > 1);

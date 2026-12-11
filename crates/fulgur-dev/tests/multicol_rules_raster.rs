@@ -220,7 +220,7 @@ fn fractional_pdf_rule_widths_use_snapped_producer_widths() {
 }
 
 #[test]
-fn outside_pdf_marker_paints_above_wide_rules_without_owner_clipping() {
+fn outside_pdf_marker_paints_above_wide_rules_with_owner_overflow() {
     for overflow in ["", "overflow:hidden"] {
         compare(
             "<div class=mc>A<br>B<br>C<br>D</div>",
@@ -228,7 +228,7 @@ fn outside_pdf_marker_paints_above_wide_rules_without_owner_clipping() {
                 ".mc{{display:list-item;list-style-position:outside;margin-left:40px;height:40px;column-rule:200px solid red;{overflow}}}.mc::marker{{content:'X';color:blue}}"
             ),
             &format!(
-                "<style>.control::marker{{content:'X';color:blue}}</style><div style='position:absolute;left:40px;top:0;width:100px;height:40px'><div style='position:absolute;left:0;top:0;width:100px;height:40px;{overflow}'><div style='position:absolute;left:-50px;top:0;width:200px;height:40px;background:red'></div><div style='position:absolute;left:0;top:0'>A<br>B</div><div style='position:absolute;left:60px;top:0'>C<br>D</div></div><div class=control style='position:absolute;left:0;top:0;width:100px;height:40px;display:list-item;list-style-position:outside'></div></div>"
+                "<style>.control::marker{{content:'X';color:blue}}</style><div style='position:absolute;left:40px;top:0;width:100px;height:40px'><div style='position:absolute;left:0;top:0;width:100px;height:40px;{overflow}'><div style='position:absolute;left:-50px;top:0;width:200px;height:40px;background:red'></div><div style='position:absolute;left:0;top:0'>A<br>B</div><div style='position:absolute;left:60px;top:0'>C<br>D</div><div class=control style='position:absolute;left:0;top:0;width:100px;height:40px;display:list-item;list-style-position:outside'></div></div></div>"
             ),
             "XABCD",
         );
@@ -321,7 +321,7 @@ fn rule_page_slices_match_all_pdf_pages_and_preserve_every_letter_once() {
         &format!("<div class=mc>{letters}</div>"),
         "@page{margin:20px}.mc{height:260px;column-rule:2px solid red}",
     );
-    let reference = "<div style='height:120px;position:relative;break-after:page'><div style='position:absolute;left:49px;top:0;width:2px;height:120px;background:red'></div><div style='position:absolute;left:0;top:0'>A<br>B<br>C<br>D<br>E<br>F</div><div style='position:absolute;left:60px;top:0'>N<br>O<br>P<br>Q<br>R<br>S</div></div><div style='height:120px;position:relative;break-after:page'><div style='position:absolute;left:49px;top:0;width:2px;height:120px;background:red'></div><div style='position:absolute;left:0;top:0'>G<br>H<br>I<br>J<br>K<br>L</div><div style='position:absolute;left:60px;top:0'>T<br>U<br>V<br>W<br>X<br>Y</div></div><div style='height:20px;position:relative'><div style='position:absolute;left:49px;top:0;width:2px;height:20px;background:red'></div><div style='position:absolute;left:0;top:0'>M</div><div style='position:absolute;left:60px;top:0'>Z</div></div>";
+    let reference = "<div style='height:120px;position:relative;break-after:page'><div style='position:absolute;left:49px;top:0;width:2px;height:120px;background:red'></div><div style='position:absolute;left:0;top:0'>A<br>B<br>C<br>D<br>E<br>F</div><div style='position:absolute;left:60px;top:0'>G<br>H<br>I<br>J<br>K<br>L</div></div><div style='height:120px;position:relative;break-after:page'><div style='position:absolute;left:49px;top:0;width:2px;height:120px;background:red'></div><div style='position:absolute;left:0;top:0'>M<br>N<br>O<br>P<br>Q<br>R</div><div style='position:absolute;left:60px;top:0'>S<br>T<br>U<br>V<br>W<br>X</div></div><div style='height:20px;position:relative'><div style='position:absolute;left:49px;top:0;width:2px;height:20px;background:red'></div><div style='position:absolute;left:0;top:0'>Y</div><div style='position:absolute;left:60px;top:0'>Z</div></div>";
     let (expected, reference_text) = raster_pages(reference, "@page{margin:20px}");
     assert_eq!(actual.len(), 3);
     assert_eq!(expected.len(), 3);
