@@ -312,6 +312,7 @@ impl PageSink for PdfSink<'_, '_> {
         let mut index = 0u32;
         let last = ending.page(1).unwrap();
         let pages = [sample.page(0).unwrap(), sample.page(1).unwrap(), last];
+        // Both table paths must validate the same cell styles before replacing runs.
         let frames = pages
             .each_ref()
             .map(|page| fixed_table::frame(page, &initial));
