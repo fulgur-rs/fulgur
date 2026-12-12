@@ -508,7 +508,7 @@ fn replacement_cell_runs_keep_the_sample_page_borders_and_header() {
             .get_pages()
             .into_values()
             .map(|id| {
-                let bytes = parsed.get_page_content(id).unwrap();
+                let bytes = parsed.get_page_content(id);
                 let content = lopdf::content::Content::decode(&bytes).unwrap();
                 let paths: Vec<_> = content
                     .operations

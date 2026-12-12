@@ -1295,6 +1295,7 @@ dependencies = [
  "raikiri-dom",
  "raikiri-html",
  "raikiri-net",
+ "raikiri-style",
  "raikiri-traits",
  "rayon",
  "skrifa 0.47.0",
@@ -3027,7 +3028,8 @@ checksum = "dc33ff2d4973d518d823d61aa239014831e521c75da58e3df4840d3f47749d09"
 [[package]]
 name = "raikiri-dom"
 version = "0.0.7"
-source = "git+https://github.com/fulgur-rs/raikiri.git?rev=9ca1b3d36a0ba1b637e29c703eb421385e92372b#9ca1b3d36a0ba1b637e29c703eb421385e92372b"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f3e7faa221a5f1995e07e882bdadc51c6be84d64b70f5f60c852676bf8e8df11"
 dependencies = [
  "bitflags 2.13.2",
  "cssparser 0.37.0",
@@ -3050,7 +3052,8 @@ dependencies = [
 [[package]]
 name = "raikiri-html"
 version = "0.0.7"
-source = "git+https://github.com/fulgur-rs/raikiri.git?rev=9ca1b3d36a0ba1b637e29c703eb421385e92372b#9ca1b3d36a0ba1b637e29c703eb421385e92372b"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0201190a9b721661431ce1fd77089251493a97acb42f6a3aeb3cb1a078b9c464"
 dependencies = [
  "cssparser 0.37.0",
  "data-url",
@@ -3073,12 +3076,14 @@ dependencies = [
 [[package]]
 name = "raikiri-layout-geometry"
 version = "0.0.7"
-source = "git+https://github.com/fulgur-rs/raikiri.git?rev=9ca1b3d36a0ba1b637e29c703eb421385e92372b#9ca1b3d36a0ba1b637e29c703eb421385e92372b"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "670f5ff3ae9f2d5e702552ed15ab8dded7a36f3410c1e9f68d4be841419e92c5"
 
 [[package]]
 name = "raikiri-layout-style"
 version = "0.0.7"
-source = "git+https://github.com/fulgur-rs/raikiri.git?rev=9ca1b3d36a0ba1b637e29c703eb421385e92372b#9ca1b3d36a0ba1b637e29c703eb421385e92372b"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2312df16dc4273c11ba0b14baa6799ee2317f6f48c558acd31dc5cf97683f771"
 dependencies = [
  "raikiri-layout-geometry",
  "raikiri-style",
@@ -3088,8 +3093,10 @@ dependencies = [
 [[package]]
 name = "raikiri-net"
 version = "0.0.7"
-source = "git+https://github.com/fulgur-rs/raikiri.git?rev=9ca1b3d36a0ba1b637e29c703eb421385e92372b#9ca1b3d36a0ba1b637e29c703eb421385e92372b"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "56f9f81b859d8591cf1c6612de7f3df0e1cf783a5508befbfbeb07937563c7ee"
 dependencies = [
+ "bytes",
  "data-url",
  "image",
  "raikiri-svg",
@@ -3100,7 +3107,8 @@ dependencies = [
 [[package]]
 name = "raikiri-style"
 version = "0.0.7"
-source = "git+https://github.com/fulgur-rs/raikiri.git?rev=9ca1b3d36a0ba1b637e29c703eb421385e92372b#9ca1b3d36a0ba1b637e29c703eb421385e92372b"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e921202f90ec88106e40a800ac5dc992de4043d61b8efdc19708952651895979"
 dependencies = [
  "cssparser 0.37.0",
  "precomputed-hash",
@@ -3114,7 +3122,8 @@ dependencies = [
 [[package]]
 name = "raikiri-svg"
 version = "0.0.7"
-source = "git+https://github.com/fulgur-rs/raikiri.git?rev=9ca1b3d36a0ba1b637e29c703eb421385e92372b#9ca1b3d36a0ba1b637e29c703eb421385e92372b"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7aa84e99adaf3ffca1415cfd8db32adea0996d1f573a156a8c6a4938437cebb0"
 dependencies = [
  "cssparser 0.37.0",
  "raikiri-traits",
@@ -3129,7 +3138,8 @@ dependencies = [
 [[package]]
 name = "raikiri-traits"
 version = "0.0.7"
-source = "git+https://github.com/fulgur-rs/raikiri.git?rev=9ca1b3d36a0ba1b637e29c703eb421385e92372b#9ca1b3d36a0ba1b637e29c703eb421385e92372b"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0e04f0ed359f561dc81391243988c9a826e812b0845a776f74a419406863e162"
 dependencies = [
  "bytes",
  "libc",
@@ -3708,9 +3718,9 @@ checksum = "0fda2ff0d084019ba4d7c6f371c95d8fd75ce3524c3cb8fb653a3023f6323e64"
 
 [[package]]
 name = "shodo"
-version = "0.0.44"
+version = "0.0.47"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "636b49e904e106b2a0e300e041eda0bb7753c132f19817b14f87ccaf837e3224"
+checksum = "d3783c1105bb2feb286ce752e1df6c880ac2ef95cae367c50ba12fdbeb873ad5"
 dependencies = [
  "foldhash 0.2.0",
  "fontique 0.11.1",
