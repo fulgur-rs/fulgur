@@ -838,4 +838,86 @@ mod tests {
             "landscape(false) override must yield portrait for a custom size"
         );
     }
+
+    /// An unrecognised page selector (not `:first`, `:left`, or `:right`) must
+    /// never match any page — the `_ => false` catch-all in `selector_matches`
+    /// must absorb it without panicking or changing the resolved settings.
+    ///
+    /// Tests a table of distinct unknown selectors, including edge cases such
+    /// as an empty string, an uppercase form, and future-CSS-like strings that
+    /// might eventually be valid but are not currently supported.
+    #[test]
+    fn unknown_page_selector_never_matches_any_page() {
+        let config = Config::default();
+        let unknown_margin = PartialMargin::from_uniform(99.0);
+        let default_margin = PartialMargin::from_uniform(10.0);
+
+        let unknown_selectors = [
+            ":blank",
+            ":nth(2)",
+            ":nth-child(2)",
+            "",
+            ":FIRST",
+            ":Left",
+            ":right-page",
+            "first",
+        ];
+
+        for sel in unknown_selectors {
+            let rules = vec![
+                PageSettingsRule {
+                    page_selector: None,
+                    size: None,
+                    margin: default_margin,
+                },
+                PageSettingsRule {
+                    page_selector: Some(sel.into()),
+                    size: None,
+                    margin: unknown_margin,
+                },
+            ];
+            for page_num in [1usize, 2, 3] {
+                let (_, m, _) = resolve_page_settings(&rules, page_num, 10, &config, false);
+                assert!(
+                    (m.top - 10.0).abs() < 0.01,
+                    "selector {sel:?} must never match page {page_num}"
+                );
+            }
+        }
+    }
+
+    /// When a named selector rule matches *and* carries an explicit page size,
+    /// that size must win over the `@page` default (`matched_size` path).
+    ///
+    /// All existing selector tests use `size: None` on the matched rule, leaving
+    /// the `matched_size = rule.size.as_ref()` assignment uncovered. This test
+    /// adds a `:first` rule that also carries a Keyword size to exercise it.
+    #[test]
+    fn selector_matched_rule_with_size_beats_default_at_page() {
+        let config = Config::default();
+        let rules = vec![
+            PageSettingsRule {
+                page_selector: None,
+                size: Some(PageSizeDecl::Keyword("A4".into())),
+                margin: PartialMargin::default(),
+            },
+            PageSettingsRule {
+                page_selector: Some(":first".into()),
+                size: Some(PageSizeDecl::Keyword("letter".into())),
+                margin: PartialMargin::default(),
+            },
+        ];
+        // Page 1: :first matches → matched_size = Letter; must beat the A4 default.
+        let (size_p1, _, _) = resolve_page_settings(&rules, 1, 10, &config, false);
+        assert!(
+            (size_p1.width - PageSize::LETTER.width).abs() < 0.01,
+            "page 1: :first selector size (Letter) must beat the default @page size (A4)"
+        );
+        // Page 2: :first does not match → no matched_size; default A4 applies.
+        let (size_p2, _, _) = resolve_page_settings(&rules, 2, 10, &config, false);
+        assert!(
+            (size_p2.width - PageSize::A4.width).abs() < 0.01,
+            "page 2: no matching selector, default @page size (A4) must apply"
+        );
+    }
 }
