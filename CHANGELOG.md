@@ -2,6 +2,22 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.42.0] - 2026-12-12
+
+<!-- release-notes:auto:begin -->
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+### Bug Fixes
+* fix(release): install fontconfig headers before publishing by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/943
+### Other Changes
+* ストリーミングPDF出力で大きな表のページを逐次描画する by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/992
+* Reuse uniform table pages in streaming PDF output by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/993
+* Shape fixed table cells by column in streaming PDF output by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1014
+
+
+**Full Changelog**: https://github.com/fulgur-rs/fulgur/compare/v0.41.0...v0.42.0
+<!-- release-notes:auto:end -->
+
 ## [0.41.0] - 2026-11-01
 
 <!-- release-notes:auto:begin -->
