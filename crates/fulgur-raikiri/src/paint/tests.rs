@@ -466,6 +466,7 @@ fn replacement_cell_runs_keep_the_sample_page_borders_and_header() {
         .shape_standalone_text("Wide text", &style, Some(130.0), StandaloneAlign::Start)
         .unwrap();
     let mut painted = 0;
+    let mut sample_paths = None;
     for (name, layout) in [("sample", &sample), ("normal", &actual)] {
         let mut pdf = Painter::new(
             &resources,
@@ -502,6 +503,37 @@ fn replacement_cell_runs_keep_the_sample_page_borders_and_header() {
         let parsed = lopdf::Document::load_mem(&bytes).unwrap();
         let pages = parsed.get_pages().keys().copied().collect::<Vec<_>>();
         assert!(pages.len() > 2);
+        // Compare the painted paths on every page independently of text encoding.
+        let paths: Vec<_> = parsed
+            .get_pages()
+            .into_values()
+            .map(|id| {
+                let bytes = parsed.get_page_content(id).unwrap();
+                let content = lopdf::content::Content::decode(&bytes).unwrap();
+                let paths: Vec<_> = content
+                    .operations
+                    .into_iter()
+                    .filter(|op| {
+                        matches!(
+                            op.operator.as_str(),
+                            "m" | "l" | "re" | "h" | "S" | "f" | "f*"
+                        )
+                    })
+                    .map(|op| (op.operator, op.operands))
+                    .collect();
+                assert!(
+                    paths
+                        .iter()
+                        .any(|(op, _)| matches!(op.as_str(), "S" | "f" | "f*"))
+                );
+                paths
+            })
+            .collect();
+        if name == "sample" {
+            sample_paths = Some(paths);
+        } else {
+            assert_eq!(sample_paths.as_ref(), Some(&paths));
+        }
         let text = parsed.extract_text(&pages).unwrap();
         assert_eq!(text.matches("Wide text").count(), 24);
         assert_eq!(text.matches("Header").count(), pages.len());
