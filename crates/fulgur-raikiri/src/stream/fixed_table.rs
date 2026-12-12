@@ -24,7 +24,9 @@ pub(super) fn stage(
     };
     let continuation = !rows.starts_table();
     let pages = [first_page, middle_page, last];
-    let frames = pages.each_ref().map(|page| frame(page, &initial));
+    let frames = pages
+        .each_ref()
+        .map(|page| collect_frame(page, &initial, true));
     let [Some(first), Some(middle), Some(final_page)] = &frames else {
         return Ok(None);
     };
@@ -66,6 +68,7 @@ pub(super) fn stage(
             return Ok(None);
         }
         let mut runs = originals.clone();
+        let mut splits = None;
         for column in 0..columns {
             let width = slots[column].width;
             let positions = (column..cells.len()).step_by(columns);
@@ -79,10 +82,13 @@ pub(super) fn stage(
                 }
                 joined.push_str(&cells[pos].text);
             }
-            let Some(shaped) = doc.shape_standalone_cells(&joined, &slots[column].style, width)
+            let Some(shaped) = doc.shape_standalone_cell_runs(&joined, &slots[column].style, width)
             else {
                 return Ok(None);
             };
+            if shaped.len() != count {
+                return Ok(None);
+            }
             for (cell, pos) in shaped.into_iter().zip(positions) {
                 let run = &mut runs[slots[pos].index];
                 if run.font.id != cell.font
@@ -93,10 +99,17 @@ pub(super) fn stage(
                 {
                     return Ok(None);
                 }
+                if !cell.run_starts.is_empty() {
+                    let starts = splits.get_or_insert_with(|| vec![Vec::new(); originals.len()]);
+                    starts[slots[pos].index] = cell.run_starts;
+                }
                 run.advance = cell.advance;
                 run.glyphs = cell.glyphs;
                 run.text = &cells[pos].text;
             }
+        }
+        if let Some(splits) = splits {
+            runs = split_script_runs(runs, splits);
         }
         if sink.painter.is_none() {
             sink.start(Some(&page), sink.document_url.clone())
@@ -140,10 +153,16 @@ pub(super) struct Frame<'a> {
 }
 
 pub(super) fn frame<'a>(page: &Page<'a>, initial: &ComputedValues) -> Option<Frame<'a>> {
+    collect_frame(page, initial, false)
+}
+
+fn collect_frame<'a>(page: &Page<'a>, initial: &ComputedValues, fixed: bool) -> Option<Frame<'a>> {
     let dom = page.dom();
-    let originals = page.text_runs();
+    let runs = page.text_runs();
+    let mut originals = Vec::with_capacity(runs.len());
+    let mut end = 0;
     let mut cell_runs = std::collections::HashMap::new();
-    for (i, run) in originals.iter().enumerate() {
+    for run in runs {
         let RunSource::Text(node) = run.source else {
             return None;
         };
@@ -157,12 +176,37 @@ pub(super) fn frame<'a>(page: &Page<'a>, initial: &ComputedValues) -> Option<Fra
         ) {
             (Some("thead"), Some("tr"), Some("th" | "td")) => {}
             (Some("tbody"), Some("tr"), Some("td")) => {
-                if cell_runs.insert(cell, i).is_some() {
-                    return None;
+                if let Some(&index) = cell_runs.get(&cell) {
+                    // A change of script can split a single text node into several runs.
+                    // Fixed cells replace the whole line and retain only its first origin.
+                    let first: &PositionedGlyphRun<'_> = originals.get(index)?;
+                    if !fixed
+                        || index + 1 != originals.len()
+                        || run.source != first.source
+                        || run.line != first.line
+                        || run.origin.1 != first.origin.1
+                        || run.text_offset != end
+                        || run.font.id != first.font.id
+                        || run.font_size != first.font_size
+                        || run.color != first.color
+                        || !run.normalized_coords.is_empty()
+                        || !run.variations.is_empty()
+                        || run.synthesis != Default::default()
+                        || !run.decorations.is_empty()
+                        || !run.shadows.is_empty()
+                        || run.transform.is_some()
+                    {
+                        return None;
+                    }
+                    end += run.text.len();
+                    continue;
                 }
+                cell_runs.insert(cell, originals.len());
+                end = run.text.len();
             }
             _ => return None,
         }
+        originals.push(run);
     }
     let widths: std::collections::HashMap<_, _> = page
         .fragments()
@@ -242,4 +286,39 @@ fn cell_style(
         font_size: run.font_size,
         ..Default::default()
     })
+}
+
+// Keep the same PDF text boundaries as ordinary layout, even within one face.
+fn split_script_runs<'a>(
+    runs: Vec<PositionedGlyphRun<'a>>,
+    splits: Vec<Vec<usize>>,
+) -> Vec<PositionedGlyphRun<'a>> {
+    let mut out = Vec::with_capacity(runs.len() + splits.iter().map(Vec::len).sum::<usize>());
+    for (mut run, starts) in runs.into_iter().zip(splits) {
+        if starts.is_empty() {
+            out.push(run);
+            continue;
+        }
+        let glyphs = std::mem::take(&mut run.glyphs);
+        let mut start = 0;
+        let mut pen = 0.;
+        for end in starts.into_iter().chain(std::iter::once(glyphs.len())) {
+            let mut part = run.clone();
+            let offset = glyphs[start].text_range.start;
+            part.text_offset = offset;
+            part.text = &run.text[offset..glyphs[end - 1].text_range.end];
+            part.origin.0 += pen;
+            part.glyphs = glyphs[start..end].to_vec();
+            part.advance = 0.;
+            for glyph in &mut part.glyphs {
+                glyph.text_range.start -= offset;
+                glyph.text_range.end -= offset;
+                part.advance += glyph.advance;
+            }
+            pen += part.advance;
+            out.push(part);
+            start = end;
+        }
+    }
+    out
 }
