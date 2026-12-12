@@ -8,6 +8,8 @@
 //! layout ends, they are drawn on an extra page of the same size, which
 //! [`crate::merge`] then lays under the original page and removes.
 
+mod fixed_table;
+
 use crate::bookmarks::{BookmarkCollector, OutlineBuilder};
 use crate::paint::navigation::PageLink;
 use crate::paint::{
@@ -266,6 +268,14 @@ impl PageSink for PdfSink<'_, '_> {
         })
     }
 
+    fn accepts_fixed_table_pages(&self) -> bool {
+        true
+    }
+
+    fn validates_fixed_table_sample_ranges(&self) -> bool {
+        true
+    }
+
     fn stage_table_page(&mut self, page: StreamPage<'_>) -> std::io::Result<bool> {
         self.page(page, Vec::new())?;
         Ok(true)
@@ -281,7 +291,18 @@ impl PageSink for PdfSink<'_, '_> {
         ending: &raikiri_html::DocumentLayout,
         rows: &mut raikiri_html::TableTextRows<'_>,
     ) -> std::io::Result<Option<u32>> {
-        use raikiri_dom::{Document, StandaloneAlign, StandaloneStyle};
+        if sample.page(0).is_some_and(|page| {
+            page.fragments().any(|fragment| {
+                let node = fragment.node();
+                page.dom().local_name(node) == Some("table")
+                    && page.computed(node).is_some_and(|style| {
+                        style.table_layout == raikiri_style::property::TableLayoutValue::Fixed
+                    })
+            })
+        }) {
+            return fixed_table::stage(self, sample, ending, rows);
+        }
+        use raikiri_dom::{Document, StandaloneAlign};
         use raikiri_html::RunSource;
         use rayon::prelude::*;
         let initial = raikiri_html::computed::ComputedValues::initial();
@@ -290,119 +311,25 @@ impl PageSink for PdfSink<'_, '_> {
         let mut consumed = 0usize;
         let mut index = 0u32;
         let last = ending.page(1).unwrap();
-        let row_count = |p: &raikiri_html::Page<'_>| {
-            let dom = p.dom();
-            p.fragments()
-                .filter(|f| {
-                    dom.local_name(f.node()) == Some("tr")
-                        && dom.parent(f.node()).and_then(|p| dom.local_name(p)) == Some("tbody")
-                })
-                .count()
-        };
         let pages = [sample.page(0).unwrap(), sample.page(1).unwrap(), last];
-        let frames = pages.each_ref().map(|page| {
-            let dom = page.dom();
-            let originals = page.text_runs();
-            let mut cell_runs = std::collections::HashMap::new();
-            for (i, run) in originals.iter().enumerate() {
-                let RunSource::Text(node) = run.source else {
-                    return None;
-                };
-                let cell = dom.parent(node)?;
-                let row = dom.parent(cell)?;
-                let section = dom.parent(row)?;
-                match (
-                    dom.local_name(section),
-                    dom.local_name(row),
-                    dom.local_name(cell),
-                ) {
-                    (Some("thead"), Some("tr"), Some("th" | "td")) => {}
-                    (Some("tbody"), Some("tr"), Some("td")) => {
-                        if cell_runs.insert(cell, i).is_some() {
-                            return None;
-                        }
-                    }
-                    _ => return None,
-                }
-            }
-            let widths: std::collections::HashMap<_, _> = page
-                .fragments()
-                .filter(|f| cell_runs.contains_key(&f.node()))
-                .filter_map(|f| Some((f.node(), f.content_rect()?.width)))
-                .collect();
-            let mut slots = Vec::with_capacity(cell_runs.len());
-            for row in page.fragments().map(|f| f.node()).filter(|&node| {
-                dom.local_name(node) == Some("tr")
-                    && dom.parent(node).and_then(|p| dom.local_name(p)) == Some("tbody")
-            }) {
-                for cell in dom
-                    .children(row)
-                    .filter(|&node| dom.local_name(node).is_some())
-                {
-                    slots.push((cell_runs.remove(&cell)?, cell, *widths.get(&cell)?));
-                }
-            }
-            if !cell_runs.is_empty() {
-                return None;
-            }
-            let mut styles = Vec::with_capacity(slots.len());
-            for (i, parent, _) in &slots {
-                let run = &originals[*i];
-                let cv = page.computed(*parent)?;
-                if cv.text_align != initial.text_align
-                    || cv.direction != initial.direction
-                    || cv.writing_mode != initial.writing_mode
-                    || cv.font_weight != initial.font_weight
-                    || cv.letter_spacing != initial.letter_spacing
-                    || cv.word_spacing != initial.word_spacing
-                    || cv.font_style != initial.font_style
-                    || cv.font_feature_settings != initial.font_feature_settings
-                    || cv.font_variation_settings != initial.font_variation_settings
-                    || cv.font_variant_ligatures != initial.font_variant_ligatures
-                    || cv.font_kerning != initial.font_kerning
-                    || cv.text_transform != initial.text_transform
-                    || cv.text_align_last != initial.text_align_last
-                    || cv.text_indent != initial.text_indent
-                    || cv.hanging_punctuation != initial.hanging_punctuation
-                    || cv.font_variant_caps != initial.font_variant_caps
-                    || cv.font_variant_numeric != initial.font_variant_numeric
-                    || cv.font_variant_position != initial.font_variant_position
-                    || cv.font_variant_east_asian != initial.font_variant_east_asian
-                    || cv.font_language_override != initial.font_language_override
-                    || cv.font_synthesis != initial.font_synthesis
-                    || cv.text_emphasis_style != initial.text_emphasis_style
-                    || cv.text_combine_upright != initial.text_combine_upright
-                    || cv.hyphens != initial.hyphens
-                    || run.text_offset != 0
-                    || cv.line_height != initial.line_height
-                    || !run.decorations.is_empty()
-                    || !run.shadows.is_empty()
-                    || run.transform.is_some()
-                {
-                    return None;
-                }
-                let style = StandaloneStyle {
-                    families: cv.font_family.to_vec(),
-                    font_size: run.font_size,
-                    ..Default::default()
-                };
-                styles.push(style);
-            }
-            Some((row_count(page), originals, slots, styles))
-        });
+        // Both table paths must validate the same cell styles before replacing runs.
+        let frames = pages
+            .each_ref()
+            .map(|page| fixed_table::frame(page, &initial));
         let [Some(first), Some(middle), Some(final_page)] = &frames else {
             return Ok(None);
         };
         while consumed < rows.row_count() {
             let (page, frame) = if index == 0 {
                 (pages[0], first)
-            } else if rows.row_count() - consumed == final_page.0 {
+            } else if rows.row_count() - consumed == final_page.count {
                 (pages[2], final_page)
             } else {
                 (pages[1], middle)
             };
-            let (count, originals, slots, styles) = frame;
-            let count = *count;
+            let count = frame.count;
+            let originals = &frame.originals;
+            let slots = &frame.slots;
             if count == 0 || count > rows.row_count() - consumed {
                 return Ok(None);
             }
@@ -433,7 +360,6 @@ impl PageSink for PdfSink<'_, '_> {
             }
             let shaped: Option<Vec<_>> = cells
                 .par_iter()
-                .zip(styles)
                 .zip(slots)
                 .with_min_len(24)
                 .map_init(
@@ -442,14 +368,14 @@ impl PageSink for PdfSink<'_, '_> {
                         doc.set_font_collection(fonts.clone());
                         doc
                     },
-                    |doc, ((cell, style), (_, _, width))| {
+                    |doc, (cell, slot)| {
                         let shape = doc.shape_standalone_text(
                             &cell.text,
-                            style,
-                            Some(*width),
+                            &slot.style,
+                            Some(slot.width),
                             StandaloneAlign::Start,
                         )?;
-                        (shape.lines().len() == 1 && shape.width() <= *width).then_some(shape)
+                        (shape.lines().len() == 1 && shape.width() <= slot.width).then_some(shape)
                     },
                 )
                 .collect();
@@ -457,8 +383,8 @@ impl PageSink for PdfSink<'_, '_> {
                 return Ok(None);
             };
             let mut runs = originals.clone();
-            for ((i, _, _), shape) in slots.iter().zip(&shaped) {
-                let old = &originals[*i];
+            for (slot, shape) in slots.iter().zip(&shaped) {
+                let old = &originals[slot.index];
                 let RunSource::Text(node) = old.source else {
                     return Ok(None);
                 };
@@ -484,7 +410,7 @@ impl PageSink for PdfSink<'_, '_> {
                 }
                 run.origin = old.origin;
                 run.line = old.line;
-                runs[*i] = run;
+                runs[slot.index] = run;
             }
             if self.painter.is_none() {
                 self.start(Some(&page), self.document_url.clone())
