@@ -353,6 +353,27 @@ impl PageSink for PdfSink<'_, '_> {
                     || cv.direction != initial.direction
                     || cv.writing_mode != initial.writing_mode
                     || cv.font_weight != initial.font_weight
+                    || cv.letter_spacing != initial.letter_spacing
+                    || cv.word_spacing != initial.word_spacing
+                    || cv.font_style != initial.font_style
+                    || cv.font_feature_settings != initial.font_feature_settings
+                    || cv.font_variation_settings != initial.font_variation_settings
+                    || cv.font_variant_ligatures != initial.font_variant_ligatures
+                    || cv.font_kerning != initial.font_kerning
+                    || cv.text_transform != initial.text_transform
+                    || cv.text_align_last != initial.text_align_last
+                    || cv.text_indent != initial.text_indent
+                    || cv.hanging_punctuation != initial.hanging_punctuation
+                    || cv.font_variant_caps != initial.font_variant_caps
+                    || cv.font_variant_numeric != initial.font_variant_numeric
+                    || cv.font_variant_position != initial.font_variant_position
+                    || cv.font_variant_east_asian != initial.font_variant_east_asian
+                    || cv.font_language_override != initial.font_language_override
+                    || cv.font_synthesis != initial.font_synthesis
+                    || cv.text_emphasis_style != initial.text_emphasis_style
+                    || cv.text_combine_upright != initial.text_combine_upright
+                    || cv.hyphens != initial.hyphens
+                    || run.text_offset != 0
                     || cv.line_height != initial.line_height
                     || !run.decorations.is_empty()
                     || !run.shadows.is_empty()

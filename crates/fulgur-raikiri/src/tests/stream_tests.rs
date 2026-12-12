@@ -99,10 +99,16 @@ fn uniform_table_streaming_preserves_every_row_and_replays_wrapped_cells() {
         system_fonts: false,
         ..Default::default()
     };
-    for wrap in [false, true] {
+    for (wrap, spacing) in [
+        (false, "letter-spacing:1px"),
+        (false, "word-spacing:2px"),
+        (false, ""),
+        (true, ""),
+    ] {
         let mut html = String::from(
             "<!doctype html><style>body{font-family:'Noto Sans';font-size:10px}table{width:100%;border-collapse:collapse}td,th{border:1px solid;padding:2px}</style><table><thead><tr><th>Id</th><th>Item</th></tr></thead><tbody>",
         );
+        html.insert_str(html.find("</style>").unwrap(), &format!("td{{{spacing}}}"));
         for i in 0..1800 {
             let extra = if wrap && i == 1600 {
                 "long description ".repeat(16)
@@ -120,7 +126,8 @@ fn uniform_table_streaming_preserves_every_row_and_replays_wrapped_cells() {
         let actual = render_streaming(&path, &Default::default(), &options).unwrap();
         assert_eq!(
             crate::stream::COMPLETED_TABLE_SAMPLES.get() - before,
-            usize::from(!wrap)
+            usize::from(!wrap && spacing.is_empty()),
+            "wrap={wrap}, spacing={spacing}"
         );
         let text_by_page = |bytes: &[u8]| {
             let pdf = lopdf::Document::load_mem(bytes).unwrap();
