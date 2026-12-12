@@ -454,3 +454,6 @@ impl PageSink for PdfSink<'_, '_> {
         Ok(PdfSink::finish(self, summary))
     }
 }
+
+#[cfg(test)]
+mod tests;
