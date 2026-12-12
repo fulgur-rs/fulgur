@@ -814,11 +814,9 @@ fn paint_ordered(
                 }
                 event_clips.push(path.is_some());
             }
-            PaintEvent::PopClip => {
-                if event_clips.pop() == Some(true) {
-                    active.clear(surface);
-                    surface.pop();
-                }
+            PaintEvent::PopClip if event_clips.pop() == Some(true) => {
+                active.clear(surface);
+                surface.pop();
             }
             PaintEvent::PushOpacity(alpha) => {
                 // Clips and opacity groups share the surface stack. Close clips
@@ -1324,15 +1322,17 @@ fn padding(style: &ComputedValues, rect: PaintRect, content: Option<PaintRect>) 
         bottom: rect.y + rect.height - borders.bottom - (content.y + content.height),
         left: content.x - rect.x - borders.left,
     });
-    let px = |value: ComputedLengthPercentageOrCalc, used: Option<f32>| match value {
-        ComputedLengthPercentageOrCalc::Px(px) => px.max(0.0),
+    let px = |value: &raikiri_style::ComputedPadding, used: Option<f32>| match value {
+        raikiri_style::ComputedPadding::Linear(ComputedLengthPercentageOrCalc::Px(px)) => {
+            px.max(0.0)
+        }
         _ => used.unwrap_or_else(|| value.resolve(0.0)).max(0.0),
     };
     Edges {
-        top: px(style.padding.top, used.map(|edges| edges.top)),
-        right: px(style.padding.right, used.map(|edges| edges.right)),
-        bottom: px(style.padding.bottom, used.map(|edges| edges.bottom)),
-        left: px(style.padding.left, used.map(|edges| edges.left)),
+        top: px(&style.padding.top, used.map(|edges| edges.top)),
+        right: px(&style.padding.right, used.map(|edges| edges.right)),
+        bottom: px(&style.padding.bottom, used.map(|edges| edges.bottom)),
+        left: px(&style.padding.left, used.map(|edges| edges.left)),
     }
 }
 
