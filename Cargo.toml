@@ -8,3 +8,11 @@ rust-version = "1.89.0"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/fulgur-rs/fulgur"
 homepage = "https://github.com/fulgur-rs/fulgur"
+
+# Integration only. Remove this patch before merging after the Raikiri release.
+[patch.crates-io]
+raikiri-dom = { git = "https://github.com/fulgur-rs/raikiri.git", rev = "ea1f8bac29371ffb49e24b0b96ec2f8291732556" }
+raikiri-style = { git = "https://github.com/fulgur-rs/raikiri.git", rev = "ea1f8bac29371ffb49e24b0b96ec2f8291732556" }
+raikiri-html = { git = "https://github.com/fulgur-rs/raikiri.git", rev = "ea1f8bac29371ffb49e24b0b96ec2f8291732556" }
+raikiri-net = { git = "https://github.com/fulgur-rs/raikiri.git", rev = "ea1f8bac29371ffb49e24b0b96ec2f8291732556" }
+raikiri-traits = { git = "https://github.com/fulgur-rs/raikiri.git", rev = "ea1f8bac29371ffb49e24b0b96ec2f8291732556" }
