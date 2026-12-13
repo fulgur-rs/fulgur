@@ -160,3 +160,83 @@ fn a_right_to_left_document_is_laid_out_for_its_left_first_page() {
     assert_eq!(width("ltr"), 200.0);
     assert_eq!(width("rtl"), 300.0);
 }
+
+#[test]
+fn a_break_inside_avoid_wrapper_stays_in_one_column() {
+    // Flattened, the two lines would be balanced into a column each.
+    let out = layout(
+        "#c { column-count: 2; column-gap: 0 } #w { break-inside: avoid }\
+         #a, #b { height: 20px; background: #ccc }",
+        "<div style='height: 170px'></div>\
+         <div id=c style='background: #eee'><div id=w><div id=a></div><div id=b></div></div></div>",
+    );
+    // Too tall for the 30px left on the first page, the wrapper moves to
+    // the next one as a whole.
+    assert_eq!(fragments(&out, "a"), [(1, 0.0, 20.0)]);
+    assert_eq!(fragments(&out, "b"), [(1, 20.0, 20.0)]);
+}
+
+/// The words `w0`, `w1`, ... drawn in the PDF of `html`.
+fn drawn_words(html: &str) -> std::collections::BTreeSet<String> {
+    let pdf = Engine::builder().build().render(html).expect("render");
+    let doc = lopdf::Document::load_mem(&pdf).expect("pdf");
+    let pages: Vec<u32> = doc.get_pages().keys().copied().collect();
+    let text = doc.extract_text(&pages).expect("text");
+    text.split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| w.starts_with('w') && w.len() > 1)
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn all_text_of_a_multicol_container_under_a_repeated_table_header_is_drawn() {
+    // The body of the table breaks every 180px, below a 20px header. The
+    // text is one paragraph broken between lines, and blocks of one line.
+    let words: String = (0..600).map(|i| format!("w{i} ")).collect();
+    let paras: String = (600..720).map(|i| format!("<p>w{i}</p>")).collect();
+    for content in [format!("<p>{words}</p>"), words.clone(), paras] {
+        let drawn = drawn_words(&format!(
+            "<!DOCTYPE html><style>@page {{ size: 300px 200px; margin: 0 }}\
+             body {{ margin: 0 }} table {{ border-collapse: collapse; width: 100% }}\
+             td, th {{ padding: 0 }} th {{ height: 20px }}\
+             #c {{ column-count: 2; font-size: 12px; line-height: 20px }} p {{ margin: 0 }}\
+             </style><table><thead><tr><th>head</th></tr></thead>\
+             <tbody><tr><td><div id=c>{content}</div></td></tr></tbody></table>"
+        ));
+        let missing: Vec<&str> = content
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|w| w.starts_with('w') && w.len() > 1 && !drawn.contains(*w))
+            .collect();
+        assert!(missing.is_empty(), "{} missing: {missing:?}", missing.len());
+    }
+}
+
+#[test]
+fn a_forced_break_before_a_spanner_starts_a_new_page() {
+    for (open, close) in [("", ""), ("<section>", "</section>")] {
+        let out = layout(
+            "#c { column-count: 2 } #a, #s, #b { height: 20px; background: #ccc }\
+             #s { column-span: all; break-before: page }",
+            &format!(
+                "{open}<div id=c><div id=a></div><div id=s></div><div id=b></div></div>{close}"
+            ),
+        );
+        assert_eq!(fragments(&out, "a"), [(0, 0.0, 20.0)], "{open}");
+        assert_eq!(fragments(&out, "s"), [(1, 0.0, 20.0)], "{open}");
+        assert_eq!(fragments(&out, "b"), [(1, 20.0, 20.0)], "{open}");
+    }
+}
+
+#[test]
+fn a_forced_break_after_a_spanner_starts_a_new_page() {
+    // The container would not fit the rest of the first page anyway.
+    let out = layout(
+        "#c { column-count: 2 } #a, #s, #b { height: 20px; background: #ccc }\
+         #s { column-span: all; break-after: page }",
+        "<div style='height: 150px'></div>\
+         <div id=c><div id=a></div><div id=s></div><div id=b></div></div>",
+    );
+    assert_eq!(fragments(&out, "a"), [(0, 150.0, 20.0)]);
+    assert_eq!(fragments(&out, "s"), [(0, 170.0, 20.0)]);
+    assert_eq!(fragments(&out, "b"), [(1, 0.0, 20.0)]);
+}

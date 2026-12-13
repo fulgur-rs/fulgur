@@ -506,8 +506,8 @@ pub struct ShapedGlyphRun {
     /// is the content of that element's `Figure`.
     pub figure: Option<usize>,
     /// Whether the run is in an inline `aria-hidden` element: it is drawn as
-    /// an artifact, between the tagged text around it. Never set for a
-    /// link's text, whose annotation needs its `Link` element.
+    /// an artifact, between the tagged text around it. In a link, the link
+    /// keeps its `Link` element for its annotation.
     pub hidden: bool,
 }
 
@@ -1277,6 +1277,14 @@ impl RunRegionTracker {
             }
             return;
         }
+        // Hidden text in a link: the link still needs a `Link` element for
+        // its annotation, which gets one holding only the annotation when
+        // none of its text is tagged.
+        if new_key.hidden
+            && let (Some(ptr), Some(tc)) = (new_key.link, canvas.tag_collector.as_mut())
+        {
+            tc.note_node_link(self.node_id, ptr);
+        }
         use krilla::tagging::{ArtifactType, ContentTag, SpanTag};
         let id = canvas.surface.start_tagged(if new_key.hidden {
             ContentTag::Artifact(ArtifactType::Other)
@@ -1357,11 +1365,19 @@ pub fn draw_shaped_lines(
         let baseline_y = y + line.baseline;
 
         // Inline backgrounds go beneath the line's glyphs.
-        draw_line_backgrounds(canvas, &line.items, x, baseline_y);
+        if canvas.text_filter != crate::draw_primitives::TextFilter::Hidden {
+            draw_line_backgrounds(canvas, &line.items, x, baseline_y);
+        }
         if let Some(tracker) = run_region.as_mut() {
             tracker.begin_line(canvas, &line.items);
         }
         for (index, item) in line.items.iter().enumerate() {
+            let hidden = matches!(item, LineItem::Text(run) if run.hidden);
+            match canvas.text_filter {
+                crate::draw_primitives::TextFilter::Visible if hidden => continue,
+                crate::draw_primitives::TextFilter::Hidden if !hidden => continue,
+                _ => {}
+            }
             if let Some(tracker) = run_region.as_mut() {
                 tracker.begin_item(canvas, index);
             }
@@ -1833,6 +1849,7 @@ mod tests {
                 tag_collector: None,
                 link_run_node_id: None,
                 in_marked_content: false,
+                text_filter: Default::default(),
             };
             // Draw origin (5, 7) pt; rect must land at (5+2, 7+3, 20, 10).
             draw_shaped_lines(&mut canvas, &[line], 5.0_f32.as_pt(), 7.0_f32.as_pt(), None);
@@ -3063,6 +3080,7 @@ mod draw_decoration_direct_tests {
                 tag_collector: None,
                 link_run_node_id: None,
                 in_marked_content: false,
+                text_filter: Default::default(),
             };
             f(&mut canvas);
         }

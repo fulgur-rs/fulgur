@@ -261,18 +261,32 @@ pub fn paginate_with_paged_multicol(
     const MAX_ROUNDS: usize = 4;
     let mut pagination = paginate(doc);
     let mut previous = std::collections::BTreeMap::new();
+    let used_page_names = crate::blitz_adapter::compute_used_page_names(doc, column_styles);
     for _ in 0..MAX_ROUNDS {
         let paged: std::collections::BTreeMap<usize, crate::multicol_layout::PagedStart> =
             multicol_geometry
                 .keys()
                 .filter_map(|&id| {
                     let geom = pagination.get(&id)?;
-                    (!geom.is_repeat && geom.fragments.len() > 1).then(|| {
+                    let breaks = geom.fragments.len() > 1
+                        || crate::multicol_layout::has_forced_spanner_break(doc, column_styles, id);
+                    (!geom.is_repeat && breaks).then(|| {
+                        // In the body of a table with a repeated header the
+                        // pages are shorter by the header, and the body
+                        // breaks in its own coordinates (see
+                        // `fragment_repeating_table`).
+                        let band = repeated_header_bands_above(
+                            doc,
+                            column_styles,
+                            &used_page_names,
+                            id,
+                            page_height_px,
+                        );
                         (
                             id,
                             crate::multicol_layout::PagedStart {
-                                page_h: page_height_px,
-                                top_in_page: geom.fragments[0].y.to_f32(),
+                                page_h: page_height_px - band,
+                                top_in_page: geom.fragments[0].y.to_f32() - band,
                             },
                         )
                     })
@@ -287,6 +301,52 @@ pub fn paginate_with_paged_multicol(
         pagination = paginate(doc);
     }
     pagination
+}
+
+/// Total height of the repeated table headers on each page of `node_id`:
+/// the bands of the tables whose body holds it, as `fragment_repeating_table`
+/// reserves them, outermost first.
+fn repeated_header_bands_above(
+    doc: &BaseDocument,
+    column_styles: &crate::column_css::ColumnStyleTable,
+    used_page_names: &crate::blitz_adapter::UsedPageNameTable,
+    node_id: usize,
+    page_height_px: f32,
+) -> f32 {
+    let mut chain = vec![node_id];
+    let mut node = doc.get_node(crate::blitz_adapter::bid(node_id));
+    while let Some(parent) = node.and_then(|n| n.parent) {
+        if chain.len() >= crate::MAX_DOM_DEPTH {
+            break;
+        }
+        chain.push(crate::blitz_adapter::uid(parent));
+        node = doc.get_node(parent);
+    }
+    let mut bands = Vec::new();
+    for (i, &table_id) in chain.iter().enumerate().skip(1) {
+        if let Some(header) = repeating_table_header(doc, table_id, 1)
+            && header_band_is_repeatable(
+                doc,
+                &header,
+                Some(column_styles),
+                Some(used_page_names),
+                1,
+            )
+            && chain[..i]
+                .iter()
+                .any(|id| header.body_cell_ids.contains(id))
+        {
+            bands.push(header.band_height_px);
+        }
+    }
+    // A band as tall as what is left of the page is not repeated.
+    let mut total = 0.0;
+    for band in bands.into_iter().rev() {
+        if band < page_height_px - total {
+            total += band;
+        }
+    }
+    total
 }
 
 fn run_pass_inner<'a>(
@@ -941,8 +1001,14 @@ impl<'a> PaginationLayoutTree<'a> {
             // breaks across pages, its columns continuing on the next one.
             let multicol_breaks = is_multicol
                 && !is_transformed(child_node)
-                && !avoid_fits_whole_page
-                && child_h > available_strip + 1.0;
+                && (!avoid_fits_whole_page && child_h > available_strip + 1.0
+                    || self.column_styles.is_some_and(|cs| {
+                        crate::multicol_layout::has_forced_spanner_break(
+                            &self.doc,
+                            cs,
+                            crate::blitz_adapter::uid(child_id),
+                        )
+                    }));
             let needs_recursion = multicol_breaks
                 || has_splittable_children
                     && !is_multicol
@@ -3449,8 +3515,10 @@ fn fragment_block_subtree_inner(
         // fit the rest of the page breaks across pages.
         let multicol_breaks = is_multicol
             && !is_transformed(Some(child))
-            && !avoid_fits_whole_page
-            && child_page_y + child_h > page_height_px + 1.0;
+            && (!avoid_fits_whole_page && child_page_y + child_h > page_height_px + 1.0
+                || column_styles.is_some_and(|cs| {
+                    crate::multicol_layout::has_forced_spanner_break(doc, cs, child_id)
+                }));
         let needs_recursion = multicol_breaks
             || !child.children.is_empty()
                 && !is_multicol

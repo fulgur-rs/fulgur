@@ -261,6 +261,7 @@ pub fn render_v2(
                     tag_collector: tag_collector.as_mut(),
                     link_run_node_id: None,
                     in_marked_content: false,
+                    text_filter: Default::default(),
                 };
                 // Root `<html>` + `<body>` background pre-pass. Root
                 // `<html>` / `<body>` backgrounds repeat per page
@@ -367,6 +368,7 @@ pub fn render_v2(
                 tag_collector: None,
                 link_run_node_id: None,
                 in_marked_content: false,
+                text_filter: Default::default(),
             };
             let page_content_width = box_content_width.to_f32();
             let any_margin_box_painted = margin_box_renderer.render_page(
@@ -1168,23 +1170,42 @@ fn run_tag_target(
 ///
 /// Returns the text the paragraph's `Text` runs are drawn from. Every run of
 /// a paragraph shares its whole text, so each text is taken once, not once
-/// per run. Used to populate the `/T` (Title) attribute on heading tags
-/// required by PDF/UA-1.
+/// per run, without the parts drawn by runs in inline `aria-hidden` elements
+/// (artifacts in the content). Used to populate the `/T` (Title) attribute
+/// on heading tags required by PDF/UA-1.
 fn extract_heading_title(para: &crate::drawables::ParagraphEntry) -> String {
-    let mut texts: Vec<&std::sync::Arc<str>> = Vec::new();
+    // Each text, with the byte ranges of it that hidden runs draw.
+    let mut texts: Vec<(&std::sync::Arc<str>, Vec<std::ops::Range<usize>>)> = Vec::new();
     for item in para.lines.iter().flat_map(|line| line.items.iter()) {
-        if let crate::paragraph::LineItem::Text(run) = item
-            && !texts
-                .iter()
-                .any(|text| std::sync::Arc::ptr_eq(text, &run.text))
+        let crate::paragraph::LineItem::Text(run) = item else {
+            continue;
+        };
+        let index = match texts
+            .iter()
+            .position(|(text, _)| std::sync::Arc::ptr_eq(text, &run.text))
         {
-            texts.push(&run.text);
+            Some(index) => index,
+            None => {
+                texts.push((&run.text, Vec::new()));
+                texts.len() - 1
+            }
+        };
+        if run.hidden && run.from_paragraph_text {
+            let start = run.glyphs.iter().map(|g| g.text_range.start).min();
+            let end = run.glyphs.iter().map(|g| g.text_range.end).max();
+            if let (Some(start), Some(end)) = (start, end) {
+                texts[index].1.push(start..end);
+            }
         }
     }
     // An inline box stands in the text as U+FFFC, which is no text.
     texts
         .iter()
-        .flat_map(|text| text.chars())
+        .flat_map(|(text, hidden)| {
+            text.char_indices()
+                .filter(|(i, _)| !hidden.iter().any(|r| r.contains(i)))
+                .map(|(_, c)| c)
+        })
         .filter(|&c| c != '\u{FFFC}')
         .collect()
 }
@@ -1629,25 +1650,49 @@ pub(crate) fn dispatch_fragment(
         } else {
             try_start_tagged(canvas, node_id, drawables)
         };
-        draw_paragraph_v2(
-            canvas,
-            para,
-            x_pt,
-            y_pt,
-            &geom.fragments,
-            page_index,
-            is_split,
-            drawables,
-            geometry,
-            margin_left_pt,
-            margin_top_pt,
-        );
+        // The group is tagged as one sequence, so the text of inline
+        // `aria-hidden` elements is left out of it and drawn after it, alone
+        // and with the same opacity, as an artifact.
+        let split_hidden = group_tag.is_some() && para_has_hidden_runs(para);
+        if split_hidden {
+            canvas.text_filter = crate::draw_primitives::TextFilter::Visible;
+        }
+        let draw = |canvas: &mut crate::draw_primitives::Canvas<'_, '_>| {
+            draw_paragraph_v2(
+                canvas,
+                para,
+                x_pt,
+                y_pt,
+                &geom.fragments,
+                page_index,
+                is_split,
+                drawables,
+                geometry,
+                margin_left_pt,
+                margin_top_pt,
+            )
+        };
+        draw(canvas);
         finish_tagged(canvas, tag_info);
         finish_group_tagged(canvas, group_tag);
         if use_run_tagging {
             canvas.link_run_node_id = None;
         }
+        if split_hidden {
+            canvas.text_filter = crate::draw_primitives::TextFilter::Hidden;
+            canvas.as_artifact(draw);
+            canvas.text_filter = crate::draw_primitives::TextFilter::All;
+        }
     }
+}
+
+/// `entry` has text in an inline `aria-hidden` element.
+fn para_has_hidden_runs(entry: &crate::drawables::ParagraphEntry) -> bool {
+    entry.lines.iter().any(|line| {
+        line.items
+            .iter()
+            .any(|item| matches!(item, crate::paragraph::LineItem::Text(run) if run.hidden))
+    })
 }
 
 /// fulgur-6q5 Task 8: paint a paragraph that `multicol_layout`
@@ -7430,6 +7475,7 @@ mod tests {
                 tag_collector: Some(&mut tc),
                 link_run_node_id: None,
                 in_marked_content: false,
+                text_filter: Default::default(),
             };
             f(&mut canvas);
         }

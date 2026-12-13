@@ -38,14 +38,20 @@ pub use blitz_traits::NodeId as BlitzNodeId;
 // (slot index in the low 32 bits, version in the high 32). fulgur keeps `usize`
 // ids (`fulgur_core::tagging::NodeId` is shared with the Raikiri backend) and
 // converts at the Blitz and Taffy API boundaries. On 64-bit targets the
-// conversion is the raw `u64`. On 32-bit targets (wasm32) both parts are packed
-// into 30 bits, which stays below the synthetic ids counting down from
-// `usize::MAX / 2`; an id that does not fit panics instead of naming another
-// node.
+// conversion is the raw `u64`. On 32-bit targets (wasm32) an id whose slot
+// index and version fit is packed into 30 bits. The version grows by two each
+// time Blitz reuses a slot (layout creates and drops anonymous blocks), so it
+// can outgrow its bits on small documents too: such an id gets a number from a
+// table instead, between `1 << 30` and the synthetic ids counting down from
+// `usize::MAX / 2`.
 
 /// Bits of the slot index and of the version in a packed 32-bit id.
 const PACKED_INDEX_BITS: u32 = 22;
 const PACKED_VERSION_BITS: u32 = 8;
+/// First id handed out by [`IdTable`].
+const TABLE_ID_BASE: u32 = 1 << 30;
+/// Ids from [`IdTable`] stay below this, clear of the synthetic ids.
+const TABLE_ID_END: u32 = (1 << 31) - (1 << 28);
 
 /// Pack a raw Blitz id into 30 bits; `None` when a part does not fit.
 fn pack_id(raw: u64) -> Option<u32> {
@@ -60,13 +66,65 @@ fn unpack_id(packed: u32) -> u64 {
     u64::from(packed >> PACKED_INDEX_BITS) << 32 | u64::from(index)
 }
 
+/// Raw Blitz ids that [`pack_id`] cannot pack, numbered from [`TABLE_ID_BASE`].
+/// A raw id keeps its number for the life of the thread, so the table only
+/// grows with ids that were never seen before.
+#[derive(Default)]
+#[cfg_attr(target_pointer_width = "64", allow(dead_code))]
+struct IdTable {
+    numbers: std::collections::BTreeMap<u64, u32>,
+    raw: Vec<u64>,
+}
+
+#[cfg_attr(target_pointer_width = "64", allow(dead_code))]
+impl IdTable {
+    fn number(&mut self, raw: u64) -> u32 {
+        if let Some(&n) = self.numbers.get(&raw) {
+            return n;
+        }
+        let n = u32::try_from(self.raw.len())
+            .ok()
+            .and_then(|i| TABLE_ID_BASE.checked_add(i))
+            .filter(|&n| n < TABLE_ID_END)
+            .expect("too many node ids for a 32-bit target");
+        self.numbers.insert(raw, n);
+        self.raw.push(raw);
+        n
+    }
+
+    fn raw(&self, n: u32) -> u64 {
+        self.raw[(n - TABLE_ID_BASE) as usize]
+    }
+}
+
+thread_local! {
+    #[cfg_attr(target_pointer_width = "64", allow(dead_code))]
+    static ID_TABLE: std::cell::RefCell<IdTable> = Default::default();
+}
+
+/// A raw Blitz id as a 32-bit fulgur id.
+#[cfg_attr(target_pointer_width = "64", allow(dead_code))]
+fn narrow_id(raw: u64) -> u32 {
+    pack_id(raw).unwrap_or_else(|| ID_TABLE.with(|t| t.borrow_mut().number(raw)))
+}
+
+/// The raw Blitz id of a 32-bit fulgur id from [`narrow_id`].
+#[cfg_attr(target_pointer_width = "64", allow(dead_code))]
+fn widen_id(id: u32) -> u64 {
+    if id >= TABLE_ID_BASE {
+        ID_TABLE.with(|t| t.borrow().raw(id))
+    } else {
+        unpack_id(id)
+    }
+}
+
 /// fulgur `usize` node id → Blitz `NodeId`.
 #[inline(always)]
 pub fn bid(id: usize) -> BlitzNodeId {
     if cfg!(target_pointer_width = "64") {
         BlitzNodeId::from_u64(id as u64)
     } else {
-        BlitzNodeId::from_u64(unpack_id(id as u32))
+        BlitzNodeId::from_u64(widen_id(id as u32))
     }
 }
 
@@ -76,7 +134,7 @@ pub fn uid(id: BlitzNodeId) -> usize {
     if cfg!(target_pointer_width = "64") {
         id.as_u64() as usize
     } else {
-        pack_id(id.as_u64()).expect("node id does not fit a 32-bit target") as usize
+        narrow_id(id.as_u64()) as usize
     }
 }
 
@@ -2258,6 +2316,17 @@ pub fn aria_labelledby_text(
 }
 
 pub fn element_text(doc: &blitz_dom::BaseDocument, node_id: usize) -> String {
+    element_text_inner(doc, node_id, false)
+}
+
+/// [`element_text`] without the text of descendants with
+/// `aria-hidden="true"`, which an accessible name leaves out (accname 1.2
+/// §4.3.2, step 2A).
+pub fn accessible_element_text(doc: &blitz_dom::BaseDocument, node_id: usize) -> String {
+    element_text_inner(doc, node_id, true)
+}
+
+fn element_text_inner(doc: &blitz_dom::BaseDocument, node_id: usize, skip_hidden: bool) -> String {
     fn is_block_boundary_tag(tag: &str) -> bool {
         matches!(
             tag,
@@ -2295,7 +2364,13 @@ pub fn element_text(doc: &blitz_dom::BaseDocument, node_id: usize) -> String {
         }
     }
 
-    fn walk(doc: &blitz_dom::BaseDocument, id: usize, depth: usize, out: &mut String) {
+    fn walk(
+        doc: &blitz_dom::BaseDocument,
+        id: usize,
+        depth: usize,
+        skip_hidden: bool,
+        out: &mut String,
+    ) {
         if depth >= MAX_DOM_DEPTH {
             return;
         }
@@ -2308,16 +2383,28 @@ pub fn element_text(doc: &blitz_dom::BaseDocument, node_id: usize) -> String {
         for &child_id in &node.children {
             if let Some(child) = doc.get_node(child_id) {
                 if let blitz_dom::node::NodeData::Element(el) = &child.data {
+                    if skip_hidden
+                        && get_attr(el, "aria-hidden")
+                            .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"))
+                    {
+                        continue;
+                    }
                     if is_block_boundary_tag(&el.name.local) {
                         push_separator(out);
                     }
                 }
             }
-            walk(doc, crate::blitz_adapter::uid(child_id), depth + 1, out);
+            walk(
+                doc,
+                crate::blitz_adapter::uid(child_id),
+                depth + 1,
+                skip_hidden,
+                out,
+            );
         }
     }
     let mut out = String::new();
-    walk(doc, node_id, 0, &mut out);
+    walk(doc, node_id, 0, skip_hidden, &mut out);
     out
 }
 
@@ -10394,7 +10481,7 @@ mod extract_html_title_tests {
 
 #[cfg(test)]
 mod packed_id_tests {
-    use super::{pack_id, unpack_id};
+    use super::{IdTable, TABLE_ID_BASE, narrow_id, pack_id, unpack_id, widen_id};
 
     #[test]
     fn packed_ids_round_trip_and_refuse_what_does_not_fit() {
@@ -10405,5 +10492,48 @@ mod packed_id_tests {
         }
         assert_eq!(pack_id(1 << 32 | 1 << 22), None);
         assert_eq!(pack_id(256 << 32), None);
+    }
+
+    #[test]
+    fn ids_that_do_not_pack_round_trip_through_the_table() {
+        // A slot reused 128 times has version 257.
+        for raw in [257 << 32 | 3, 1 << 32 | 1 << 22, u64::MAX >> 1, 1 << 32 | 9] {
+            let id = narrow_id(raw);
+            assert_eq!(widen_id(id), raw);
+            assert_eq!(narrow_id(raw), id, "the same number every time");
+            assert!(id < super::TABLE_ID_END);
+        }
+        let mut table = IdTable::default();
+        assert_eq!(table.number(5 << 40), TABLE_ID_BASE);
+        assert_eq!(table.number(6 << 40), TABLE_ID_BASE + 1);
+        assert_eq!(table.number(5 << 40), TABLE_ID_BASE);
+        assert_eq!(table.raw(TABLE_ID_BASE + 1), 6 << 40);
+    }
+
+    #[test]
+    fn reused_anonymous_block_slots_outgrow_the_packed_version() {
+        // Layout creates and drops a whitespace-only anonymous block for each
+        // `<div>` here, reusing one slot, so the block holding `B` ends up
+        // with a version that does not fit the packed 8 bits.
+        use crate::units::F32Units;
+        let html = format!(
+            "<html><body>A<div></div>{}B</body></html>",
+            " <div></div>".repeat(128)
+        );
+        let doc = super::parse_and_layout(&html, 400.0_f32.as_px(), 2000.0_f32.as_px(), &[], true);
+        let mut stack = vec![doc.root_element().id];
+        let mut unpackable = 0;
+        while let Some(id) = stack.pop() {
+            let raw = id.as_u64();
+            unpackable += usize::from(pack_id(raw).is_none());
+            assert_eq!(widen_id(narrow_id(raw)), raw);
+            let node = doc.get_node(id).unwrap();
+            stack.extend(node.children.iter().copied());
+            stack.extend(node.layout_children.borrow().iter().flatten().copied());
+        }
+        assert!(
+            unpackable > 0,
+            "the document should reach a version past 8 bits"
+        );
     }
 }

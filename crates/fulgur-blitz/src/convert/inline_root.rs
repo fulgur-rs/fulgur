@@ -295,7 +295,7 @@ fn link_text_alternative(
     {
         return Some(label);
     }
-    if let Some(text) = non_empty(&crate::blitz_adapter::element_text(doc, id)) {
+    if let Some(text) = non_empty(&crate::blitz_adapter::accessible_element_text(doc, id)) {
         return Some(text);
     }
     if let Some(title) = crate::blitz_adapter::get_attr(el, "title").and_then(non_empty) {
@@ -825,7 +825,6 @@ pub(super) fn push_glyph_runs(
                     .sum::<crate::units::Pt>();
                 items.push(LineItem::Text(done));
             }
-            let hidden = hidden && glyph_link.is_none();
             current = Some(ShapedGlyphRun {
                 font_data: font_arc.clone(),
                 font_index,

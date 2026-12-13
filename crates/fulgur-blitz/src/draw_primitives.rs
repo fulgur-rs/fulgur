@@ -828,6 +828,23 @@ pub struct Canvas<'a, 'b> {
     /// either. A group is only ever opened with the flag set (see
     /// [`draw_with_opacity`]).
     pub in_marked_content: bool,
+    /// Which text runs of a paragraph to draw (see [`TextFilter`]).
+    pub text_filter: TextFilter,
+}
+
+/// Which text runs [`crate::paragraph::draw_shaped_lines`] draws. A
+/// paragraph tagged as one sequence (an opacity group) is drawn twice:
+/// without the runs in inline `aria-hidden` elements, then those runs alone
+/// as an artifact.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TextFilter {
+    #[default]
+    All,
+    /// Everything but the hidden text runs.
+    Visible,
+    /// Only the hidden text runs, without backgrounds, images or inline
+    /// boxes.
+    Hidden,
 }
 
 impl Canvas<'_, '_> {
@@ -3153,6 +3170,7 @@ mod dp_unit_tests {
             tag_collector: None,
             link_run_node_id: None,
             in_marked_content: false,
+            text_filter: Default::default(),
         };
         f(&mut canvas);
     }

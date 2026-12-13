@@ -839,7 +839,8 @@ pub fn compute_multicol_layout(
     let mut cursor_y: f32 = 0.0;
     let mut placements: Vec<(NodeId, Point<f32>, Size<f32>)> = Vec::new();
     let mut group_geometries: Vec<ColumnGroupGeometry> = Vec::new();
-    for (segment, has_floats) in segments.into_iter().zip(float_groups) {
+    let forced_breaks = spanner_page_breaks(tree.column_styles, &segments);
+    for (i, (segment, has_floats)) in segments.into_iter().zip(float_groups).enumerate() {
         match segment {
             Segment::ColumnGroup(children) => {
                 // The first row of columns ends at the end of the page the
@@ -863,6 +864,17 @@ pub fn compute_multicol_layout(
                 cursor_y += seg_h;
             }
             Segment::SpanAll(child_id) => {
+                // A forced page break before or after the spanner moves what
+                // follows to the top of the next page, when the container
+                // is laid out page by page.
+                let (break_before, break_after) = forced_breaks[i];
+                let to_next_page = |y: f32| match paged.and_then(|p| p.paging_at(inset_top + y)) {
+                    Some(p) if p.first_h < p.page_h - 0.5 => y + p.first_h,
+                    _ => y,
+                };
+                if break_before {
+                    cursor_y = to_next_page(cursor_y);
+                }
                 // A spanner keeps its own vertical margins; they separate it
                 // from the column sets before and after it.
                 let (margin_top, margin_bottom) = vertical_margins(tree, child_id, content_w);
@@ -874,6 +886,9 @@ pub fn compute_multicol_layout(
                 };
                 placements.push((child_id, location, output.size));
                 cursor_y += output.size.height + margin_bottom.max(0.0);
+                if break_after {
+                    cursor_y = to_next_page(cursor_y);
+                }
             }
         }
     }
@@ -1470,6 +1485,7 @@ fn flow_box(tree: &FulgurLayoutTree<'_>, node_id: NodeId, col_w: f32) -> Option<
     if node.element_data().is_none()
         || crate::blitz_adapter::is_multicol_container(node)
         || crate::blitz_adapter::has_column_span_all(node)
+        || avoids_break_inside(tree, node_id)
     {
         return None;
     }
@@ -1560,7 +1576,7 @@ fn splittable_line_heights(
         .get_node(crate::blitz_adapter::bid(crate::blitz_adapter::taffy_uid(
             node_id,
         )))?;
-    if !node.flags.is_inline_root() {
+    if !node.flags.is_inline_root() || avoids_break_inside(tree, node_id) {
         return None;
     }
     let layout = &node.element_data()?.inline_layout_data.as_ref()?.layout;
@@ -1573,6 +1589,51 @@ fn splittable_line_heights(
     let heights = crate::blitz_adapter::parley_line_heights(layout);
     let total: f32 = heights.iter().sum();
     (heights.len() > 1 && (total - size.height).abs() <= 0.5).then_some(heights)
+}
+
+/// For each segment, whether a spanner forces a page break before and after
+/// itself. A break at the start or end of the container is left to the
+/// paginator, which breaks around the container.
+fn spanner_page_breaks(
+    column_styles: &crate::column_css::ColumnStyleTable,
+    segments: &[Segment],
+) -> Vec<(bool, bool)> {
+    use crate::draw_primitives::{BreakAfter, BreakBefore};
+    segments
+        .iter()
+        .enumerate()
+        .map(|(i, segment)| {
+            let Segment::SpanAll(id) = segment else {
+                return (false, false);
+            };
+            let props = column_styles.get(&crate::blitz_adapter::taffy_uid(*id));
+            let before = props.is_some_and(|p| p.break_before == Some(BreakBefore::Page));
+            let after = props.is_some_and(|p| p.break_after == Some(BreakAfter::Page));
+            (before && i > 0, after && i + 1 < segments.len())
+        })
+        .collect()
+}
+
+/// The multicol container `container` has a spanner that forces a page
+/// break inside it, so it is broken across pages even when it would fit.
+pub(crate) fn has_forced_spanner_break(
+    doc: &blitz_dom::BaseDocument,
+    column_styles: &crate::column_css::ColumnStyleTable,
+    container: usize,
+) -> bool {
+    let segments = partition_children_into_segments(doc, container);
+    spanner_page_breaks(column_styles, &segments)
+        .iter()
+        .any(|&(before, after)| before || after)
+}
+
+/// `node_id` has `break-inside: avoid`, so it stays one unit in the columns
+/// instead of flowing its children or lines into them.
+fn avoids_break_inside(tree: &FulgurLayoutTree<'_>, node_id: NodeId) -> bool {
+    tree.column_styles
+        .get(&crate::blitz_adapter::taffy_uid(node_id))
+        .and_then(|p| p.break_inside)
+        .is_some_and(|b| matches!(b, crate::draw_primitives::BreakInside::Avoid))
 }
 
 /// `node_id` is floated.

@@ -310,6 +310,94 @@ fn an_inline_svg_in_a_link_paragraph_keeps_its_place() {
     assert_each_annotation_in_one_link(&pdf);
 }
 
+#[test]
+fn inline_aria_hidden_text_in_a_link_is_an_artifact() {
+    let pdf = render_ua(&format!(
+        "{PAGE}<h1>T</h1><p><a href=\"https://example.com\">A<span aria-hidden=\"true\">\
+         decor</span>B</a></p>"
+    ))
+    .expect("PDF/UA");
+    let doc = load(&pdf);
+    // The Link holds the text before and after, and the annotation.
+    let links: Vec<Vec<String>> = struct_elements(&doc)
+        .iter()
+        .filter(|(_, e)| name_of(e, b"S").as_deref() == Some("Link"))
+        .map(|(_, e)| kid_kinds(&doc, e))
+        .collect();
+    assert_eq!(links.len(), 1, "{links:?}");
+    assert_eq!(
+        links[0].iter().filter(|k| *k == "OBJR").count(),
+        1,
+        "{links:?}"
+    );
+    let content = doc.get_and_decode_page_content(doc.page_iter().next().unwrap());
+    let artifacts = content
+        .expect("content")
+        .operations
+        .iter()
+        .filter(|op| op.operator == "BMC")
+        .count();
+    assert_eq!(artifacts, 1);
+    assert_each_annotation_in_one_link(&pdf);
+    // The annotation's description leaves the hidden text out too.
+    let contents: Vec<String> = link_annotations(&doc)
+        .iter()
+        .filter_map(|(_, a)| a.get(b"Contents").ok())
+        .filter_map(|c| lopdf::decode_text_string(c).ok())
+        .collect();
+    assert_eq!(contents, vec!["AB".to_string()]);
+}
+
+#[test]
+fn inline_aria_hidden_text_in_a_translucent_paragraph_is_an_artifact() {
+    let pdf = render_ua(&format!(
+        "{PAGE}<h1>T</h1><p style=\"opacity:.5\">A<span aria-hidden=\"true\">decor</span>B</p>"
+    ))
+    .expect("PDF/UA");
+    let doc = load(&pdf);
+    let page = doc.page_iter().next().unwrap();
+    let ops = doc
+        .get_and_decode_page_content(page)
+        .expect("content")
+        .operations;
+    // The paragraph's group is tagged; the hidden text is a second group,
+    // with the same opacity, in an artifact.
+    let sequence: Vec<&str> = ops
+        .iter()
+        .map(|op| op.operator.as_str())
+        .filter(|op| ["BDC", "BMC", "EMC", "Do"].contains(op))
+        .collect();
+    let groups = sequence.iter().filter(|op| **op == "Do").count();
+    let artifacts = sequence.iter().filter(|op| **op == "BMC").count();
+    assert_eq!((groups, artifacts), (2, 1), "{sequence:?}");
+    // Both groups draw text.
+    let shows_text = |name: &[u8]| {
+        let resources = doc.get_page_resources(page).unwrap();
+        let xobjects = resources
+            .0
+            .unwrap()
+            .get(b"XObject")
+            .unwrap()
+            .as_dict()
+            .unwrap();
+        let stream = doc
+            .get_object(xobjects.get(name).unwrap().as_reference().unwrap())
+            .unwrap()
+            .as_stream()
+            .unwrap();
+        let content =
+            lopdf::content::Content::decode(&stream.decompressed_content().unwrap()).unwrap();
+        content
+            .operations
+            .iter()
+            .any(|op| op.operator == "TJ" || op.operator == "Tj")
+    };
+    for op in ops.iter().filter(|op| op.operator == "Do") {
+        let name = op.operands[0].as_name().unwrap();
+        assert!(shows_text(name), "{}", String::from_utf8_lossy(name));
+    }
+}
+
 // ── headings get a title from their content ─────────────────────────────
 
 #[test]
@@ -320,6 +408,15 @@ fn a_heading_whose_text_is_in_a_flex_item_has_a_title() {
     ))
     .expect("PDF/UA accepts the heading");
     assert_eq!(heading_titles(&load(&pdf)), vec!["Dashboard".to_string()]);
+}
+
+#[test]
+fn a_heading_title_leaves_out_inline_aria_hidden_text() {
+    let pdf = render_ua(&format!(
+        "{PAGE}<h1>A<span aria-hidden=\"true\">decor</span>B</h1><p>Body</p>"
+    ))
+    .expect("PDF/UA accepts the heading");
+    assert_eq!(heading_titles(&load(&pdf)), vec!["AB".to_string()]);
 }
 
 #[test]
