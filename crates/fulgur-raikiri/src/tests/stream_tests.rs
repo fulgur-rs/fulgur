@@ -527,3 +527,44 @@ fn validated_fixed_ranges_preserve_every_row_and_replay_wrapped_cells() {
         assert_eq!(text_by_page(&actual), text_by_page(&expected));
     }
 }
+
+#[test]
+fn fixed_table_reuses_single_lines_across_script_changes() {
+    let mut assets = fulgur_core::AssetBundle::new();
+    assets
+        .add_font_file(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../examples/.fonts/NotoSansJP-Regular.otf"),
+        )
+        .unwrap();
+    let options = RenderOptions {
+        assets: Some(&assets),
+        system_fonts: false,
+        ..Default::default()
+    };
+    let mut html = String::from(
+        "<!doctype html><meta charset=utf-8><style>body{font-family:'Noto Sans JP';font-size:10px}table{width:600px;table-layout:fixed;border-spacing:0}td{height:20px}tr{break-inside:avoid}</style><table><thead><tr><th>Id</th><th>Item</th></tr></thead><tbody>",
+    );
+    for i in 0..1500 {
+        let label = match i % 3 {
+            0 => "かなカナ",
+            1 => "商品番号",
+            _ => "iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii",
+        };
+        html.push_str(&format!("<tr><td>{i}</td><td>{label} {i}</td></tr>"));
+    }
+    html.push_str("</tbody></table>");
+    let (_dir, path) = input(&html);
+    let expected = render_with_options(&path, &Default::default(), &options).unwrap();
+    let before = crate::stream::COMPLETED_TABLE_SAMPLES.get();
+    let actual = render_streaming(&path, &Default::default(), &options).unwrap();
+    assert!(crate::stream::COMPLETED_TABLE_SAMPLES.get() > before);
+    let pages = |bytes: &[u8]| {
+        let pdf = lopdf::Document::load_mem(bytes).unwrap();
+        pdf.get_pages()
+            .keys()
+            .map(|page| pdf.extract_text(&[*page]).unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(pages(&actual), pages(&expected));
+}
