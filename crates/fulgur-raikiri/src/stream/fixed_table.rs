@@ -1,4 +1,6 @@
-//! Reuse fixed-table page geometry only when every replacement fits its original line.
+//! Reuse fixed-table page geometry only when every replacement preserves the sampled line geometry.
+
+mod wrapped;
 
 use super::{LinkTargets, PdfSink, PendingPage, RootSpace};
 use raikiri_dom::{Document, StandaloneStyle};
@@ -13,7 +15,7 @@ pub(super) fn stage(
     let initial = raikiri_html::computed::ComputedValues::initial();
     let fonts = sink.resources.inline_engine_fonts();
     let mut doc = Document::new();
-    doc.set_font_collection(fonts);
+    doc.set_font_collection(fonts.clone());
     let mut queue = std::collections::VecDeque::new();
     let mut consumed = 0usize;
     let mut index = 0u32;
@@ -72,11 +74,24 @@ pub(super) fn stage(
         for column in 0..columns {
             let width = slots[column].width;
             let positions = (column..cells.len()).step_by(columns);
-            let mut joined = String::new();
-            for pos in positions.clone() {
-                if slots[pos].style != slots[column].style || slots[pos].width != width {
+            let n = slots[column].lines;
+            if positions.clone().any(|pos| {
+                slots[pos].style != slots[column].style
+                    || slots[pos].width != width
+                    || slots[pos].lines != n
+            }) {
+                return Ok(None);
+            }
+            if n > 1 {
+                if wrapped::replace_column(&fonts, slots, &cells, positions, &mut runs, &mut splits)
+                    .is_none()
+                {
                     return Ok(None);
                 }
+                continue;
+            }
+            let mut joined = String::new();
+            for pos in positions.clone() {
                 if !joined.is_empty() {
                     joined.push('\n');
                 }
@@ -142,6 +157,7 @@ pub(super) fn stage(
 
 pub(super) struct Slot {
     pub(super) index: usize,
+    lines: usize,
     pub(super) width: f32,
     pub(super) style: StandaloneStyle,
 }
@@ -161,7 +177,8 @@ fn collect_frame<'a>(page: &Page<'a>, initial: &ComputedValues, fixed: bool) -> 
     let runs = page.text_runs();
     let mut originals = Vec::with_capacity(runs.len());
     let mut end = 0;
-    let mut cell_runs = std::collections::HashMap::new();
+    let mut cell_runs: std::collections::HashMap<_, (usize, usize)> =
+        std::collections::HashMap::new();
     for run in runs {
         let RunSource::Text(node) = run.source else {
             return None;
@@ -176,16 +193,22 @@ fn collect_frame<'a>(page: &Page<'a>, initial: &ComputedValues, fixed: bool) -> 
         ) {
             (Some("thead"), Some("tr"), Some("th" | "td")) => {}
             (Some("tbody"), Some("tr"), Some("td")) => {
-                if let Some(&index) = cell_runs.get(&cell) {
+                if let Some((index, lines)) = cell_runs.get_mut(&cell) {
                     // A change of script can split a single text node into several runs.
                     // Fixed cells replace the whole line and retain only its first origin.
-                    let first: &PositionedGlyphRun<'_> = originals.get(index)?;
+                    let first: &PositionedGlyphRun<'_> = originals.last()?;
+                    let next_line =
+                        run.line.index == first.line.index + 1 && run.line.root == first.line.root;
                     if !fixed
-                        || index + 1 != originals.len()
+                        || *index + *lines != originals.len()
                         || run.source != first.source
-                        || run.line != first.line
-                        || run.origin.1 != first.origin.1
-                        || run.text_offset != end
+                        || (!next_line
+                            && (run.line != first.line
+                                || run.origin.1 != first.origin.1
+                                || run.text_offset != end))
+                        || (next_line
+                            && (run.origin.1 <= first.origin.1
+                                || run.origin.0 != originals[*index].origin.0))
                         || run.font.id != first.font.id
                         || run.font_size != first.font_size
                         || run.color != first.color
@@ -198,10 +221,16 @@ fn collect_frame<'a>(page: &Page<'a>, initial: &ComputedValues, fixed: bool) -> 
                     {
                         return None;
                     }
+                    if next_line {
+                        *lines += 1;
+                        end = run.text_offset + run.text.len();
+                        originals.push(run);
+                        continue;
+                    }
                     end += run.text.len();
                     continue;
                 }
-                cell_runs.insert(cell, originals.len());
+                cell_runs.insert(cell, (originals.len(), 1));
                 end = run.text.len();
             }
             _ => return None,
@@ -224,10 +253,23 @@ fn collect_frame<'a>(page: &Page<'a>, initial: &ComputedValues, fixed: bool) -> 
             .children(row)
             .filter(|&node| dom.local_name(node).is_some())
         {
-            let index = cell_runs.remove(&cell)?;
+            let (index, lines) = cell_runs.remove(&cell)?;
             let width = *widths.get(&cell)?;
-            let style = cell_style(page.computed(cell)?, &originals[index], initial)?;
+            let cv = page.computed(cell)?;
+            if lines > 1
+                && (cv.white_space != initial.white_space
+                    || cv.white_space_collapse != initial.white_space_collapse
+                    || cv.text_wrap != initial.text_wrap
+                    || cv.text_wrap_style != initial.text_wrap_style
+                    || cv.word_break != initial.word_break
+                    || cv.line_break != initial.line_break
+                    || cv.overflow_wrap != initial.overflow_wrap)
+            {
+                return None;
+            }
+            let style = cell_style(cv, &originals[index], initial)?;
             slots.push(Slot {
+                lines,
                 index,
                 width,
                 style,
@@ -305,7 +347,7 @@ fn split_script_runs<'a>(
         for end in starts.into_iter().chain(std::iter::once(glyphs.len())) {
             let mut part = run.clone();
             let offset = glyphs[start].text_range.start;
-            part.text_offset = offset;
+            part.text_offset += offset;
             part.text = &run.text[offset..glyphs[end - 1].text_range.end];
             part.origin.0 += pen;
             part.glyphs = glyphs[start..end].to_vec();

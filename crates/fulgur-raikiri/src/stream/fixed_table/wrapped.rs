@@ -1,0 +1,192 @@
+//! Validate a wrapped column in parallel, retaining the sampled page origins.
+use super::Slot;
+use raikiri_dom::Document;
+use raikiri_html::{FontCollection, PositionedGlyphRun, RunSource, TableTextCell};
+use rayon::prelude::*;
+
+pub(super) fn replace_column<'a>(
+    fonts: &FontCollection,
+    slots: &[Slot],
+    cells: &'a [TableTextCell],
+    positions: std::iter::StepBy<std::ops::Range<usize>>,
+    runs: &mut [PositionedGlyphRun<'a>],
+    splits: &mut Option<Vec<Vec<usize>>>,
+) -> Option<()> {
+    let column = positions.clone().next()?;
+    let n = slots[column].lines;
+    let width = slots[column].width;
+    let count = positions.len();
+
+    let inputs: Vec<_> = positions
+        .clone()
+        .map(|pos| cells[pos].text.as_str())
+        .collect();
+    if inputs
+        .iter()
+        .any(|text| text.trim() != *text || !text.chars().all(simple_character))
+    {
+        return None;
+    }
+    // Bound independent shaping contexts even on large thread pools.
+    let size = count.div_ceil(rayon::current_num_threads().min(8));
+    let style = &slots[column].style;
+    let seed = &runs[slots[column].index];
+    let RunSource::Text(node) = seed.source else {
+        return None;
+    };
+    let (root, color) = (seed.line.root, seed.color);
+    let batches = inputs
+        .par_chunks(size)
+        .map(|chunk| {
+            let mut worker = Document::new();
+            worker.set_font_collection(fonts.clone());
+            let shaped = worker.shape_standalone_text(
+                &chunk.join("\n"),
+                style,
+                Some(width),
+                raikiri_dom::StandaloneAlign::Start,
+            )?;
+            if shaped.lines().len() != chunk.len() * n || shaped.width() > width {
+                return None;
+            }
+            let mut glyphs = Vec::new();
+            if !shaped.append_cell_runs((0., 0.), color, root, node, &mut glyphs) {
+                return None;
+            }
+            wrapped_lines(glyphs, chunk, n)
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let run_count = runs.len();
+    let mut iter = batches.into_iter().flatten();
+    for pos in positions {
+        let y0 = runs[slots[pos].index].origin.1;
+        for line in 0..n {
+            let idx = slots[pos].index + line;
+            let run = &mut runs[idx];
+            let WrappedLine {
+                font,
+                size: sz,
+                y,
+                range,
+                advance,
+                data,
+                breaks,
+            } = iter.next()?;
+            if run.font.id != font
+                || run.font_size != sz
+                || run.synthesis != Default::default()
+                || !run.variations.is_empty()
+                || !run.normalized_coords.is_empty()
+                || (y - (run.origin.1 - y0)).abs() > 0.001
+            {
+                return None;
+            }
+            if !breaks.is_empty() {
+                splits.get_or_insert_with(|| vec![Vec::new(); run_count])[idx] = breaks;
+            }
+            run.text_offset = range.start;
+            run.text = &cells[pos].text[range];
+            run.advance = advance;
+            run.glyphs = data;
+        }
+    }
+
+    iter.next().is_none().then_some(())
+}
+
+fn simple_character(c: char) -> bool {
+    c == ' '
+        || c.is_ascii_graphic()
+        || matches!(c, '、' | '。' | 'ぁ'..='ゖ' | 'ァ'..='ヺ' | 'ー' | '一'..='龯')
+}
+
+struct WrappedLine {
+    font: raikiri_dom::FontId,
+    size: f32,
+    y: f32,
+    range: std::ops::Range<usize>,
+    advance: f32,
+    data: Vec<raikiri_dom::Glyph>,
+    breaks: Vec<usize>,
+}
+
+// A paragraph break separates adjacent cells. Check each cell against its
+// own byte range so different line counts cannot cancel out across rows.
+fn wrapped_lines(
+    glyphs: Vec<PositionedGlyphRun<'_>>,
+    chunk: &[&str],
+    n: usize,
+) -> Option<Vec<WrappedLine>> {
+    let mut iter = glyphs.into_iter().peekable();
+    let mut batch = Vec::with_capacity(n * chunk.len());
+    let mut base = 0;
+    for (row, &text) in chunk.iter().enumerate() {
+        let mut last = 0;
+        let mut baseline = 0.;
+        for line in 0..n {
+            let mut pen = 0.;
+            let mut start = None;
+            let mut stop = 0;
+            let mut y = 0.;
+            let mut data = Vec::new();
+            let mut breaks = Vec::new();
+            let mut face = None;
+            while let Some(r) = iter.next_if(|r| r.line.index == row * n + line) {
+                let current = (r.font.id, r.font_size, r.origin.1);
+                if r.glyphs.is_empty()
+                    || r.synthesis != Default::default()
+                    || !r.variations.is_empty()
+                    || !r.normalized_coords.is_empty()
+                    || face.replace(current).is_some_and(|prev| prev != current)
+                {
+                    return None;
+                }
+                if line == 0 && start.is_none() {
+                    baseline = r.origin.1;
+                }
+                y = r.origin.1 - baseline;
+                let offset = r.text_offset.checked_sub(base)?;
+                let first = *start.get_or_insert(offset);
+                let end = offset.checked_add(r.text.len())?;
+                if offset < first || text.get(offset..end) != Some(r.text) {
+                    return None;
+                }
+                if !data.is_empty() {
+                    if offset != stop {
+                        return None;
+                    }
+                    breaks.push(data.len());
+                }
+                stop = end;
+                let shift = r.origin.0 - pen;
+                for mut glyph in r.glyphs {
+                    glyph.text_range.start += offset - first;
+                    glyph.text_range.end += offset - first;
+                    glyph.x_offset += shift;
+                    pen += glyph.advance;
+                    data.push(glyph);
+                }
+            }
+            let first = start?;
+            if (line == 0 && first != 0) || !matches!(text.get(last..first), Some("" | " ")) {
+                return None;
+            }
+            last = stop;
+            let (font, size, _) = face?;
+            batch.push(WrappedLine {
+                font,
+                size,
+                y,
+                range: first..stop,
+                advance: pen,
+                data,
+                breaks,
+            });
+        }
+        if last != text.len() {
+            return None;
+        }
+        base += text.len() + 1;
+    }
+    iter.next().is_none().then_some(batch)
+}
