@@ -10621,7 +10621,7 @@ h2 { string-set: chapter-title content(text); }
         let table = blitz_adapter::extract_column_style_table(&doc, &[]);
         // Verify the break property was actually picked up for this cell.
         assert!(
-            table.get(&h1_id).is_some(),
+            table.contains_key(&h1_id),
             "column_styles must have an entry for #h1 (break-after: page)"
         );
         let geom = super::run_pass_with_break_styles(doc.deref_mut(), 100.0_f32.as_px(), &table);
@@ -10660,7 +10660,7 @@ h2 { string-set: chapter-title content(text); }
         let table = blitz_adapter::extract_column_style_table(&doc, &[]);
         // The break is on the inner div, not on the th itself.
         assert!(
-            table.get(&inner_id).is_some(),
+            table.contains_key(&inner_id),
             "column_styles must record #inner (break-after: page)"
         );
         let geom = super::run_pass_with_break_styles(doc.deref_mut(), 100.0_f32.as_px(), &table);
