@@ -10566,15 +10566,35 @@ h2 { string-set: chapter-title content(text); }
     /// The depth guard (line 1478) returns `false` immediately when
     /// `depth >= MAX_DOM_DEPTH`, regardless of the node's content or
     /// break declarations on its descendants.
+    ///
+    /// Uses an HTML where the **direct child** of `div#d` has `break-after: page`
+    /// so that:
+    /// - at depth `MAX_DOM_DEPTH - 1` the guard does not fire → loop runs →
+    ///   break found → `true`
+    /// - at depth `MAX_DOM_DEPTH` the guard fires before the loop → `false`
+    ///
+    /// Without this input shape (e.g. with `column_styles = None`) removing
+    /// the depth guard would not break the test.
     #[test]
     fn has_forced_break_below_at_max_depth_returns_false() {
-        let doc = parse(
-            r#"<html><body><div id="d"><p>text</p></div></body></html>"#,
-            400.0,
-        );
+        let html = r#"<!doctype html><html><head><style>
+          #child { break-after: page; }
+        </style></head><body>
+          <div id="d"><div id="child">inner</div></div>
+        </body></html>"#;
+        let doc = parse(html, 400.0);
         let div_id = find_by_id(&doc, "d").expect("div#d should exist");
+        let table = blitz_adapter::extract_column_style_table(&doc, &[]);
+
+        // Sanity: without depth guard the break IS detectable.
         assert!(
-            !has_forced_break_below(&doc, div_id, None, crate::MAX_DOM_DEPTH),
+            has_forced_break_below(&doc, div_id, Some(&table), crate::MAX_DOM_DEPTH - 1),
+            "at MAX_DOM_DEPTH-1 the guard must not fire and the break must be found"
+        );
+
+        // Depth guard fires: same HTML, same table, deeper call → false.
+        assert!(
+            !has_forced_break_below(&doc, div_id, Some(&table), crate::MAX_DOM_DEPTH),
             "has_forced_break_below at MAX_DOM_DEPTH must return false without recursing"
         );
     }
