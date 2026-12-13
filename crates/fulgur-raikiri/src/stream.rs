@@ -272,6 +272,10 @@ impl PageSink for PdfSink<'_, '_> {
         true
     }
 
+    fn validates_wrapped_cells(&self) -> bool {
+        true
+    }
+
     fn validates_fixed_table_sample_ranges(&self) -> bool {
         true
     }
