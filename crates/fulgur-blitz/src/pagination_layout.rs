@@ -10560,4 +10560,160 @@ h2 { string-set: chapter-title content(text); }
             "store-only node (not in geom) must not produce a state entry"
         );
     }
+
+    // ── has_forced_break_below (lines 1472-1512) ──────────────────────────────
+
+    /// The depth guard (line 1478) returns `false` immediately when
+    /// `depth >= MAX_DOM_DEPTH`, regardless of the node's content or
+    /// break declarations on its descendants.
+    #[test]
+    fn has_forced_break_below_at_max_depth_returns_false() {
+        let doc = parse(
+            r#"<html><body><div id="d"><p>text</p></div></body></html>"#,
+            400.0,
+        );
+        let div_id = find_by_id(&doc, "d").expect("div#d should exist");
+        assert!(
+            !has_forced_break_below(&doc, div_id, None, crate::MAX_DOM_DEPTH),
+            "has_forced_break_below at MAX_DOM_DEPTH must return false without recursing"
+        );
+    }
+
+    /// The None-node guard (line 1481) returns `false` safely when the
+    /// supplied `node_id` does not correspond to any parsed DOM node.
+    #[test]
+    fn has_forced_break_below_missing_node_returns_false() {
+        let doc = parse("<html><body><div>text</div></body></html>", 400.0);
+        // 1_000_000 is well past any node id a small parse would produce;
+        // doc.get_node(1_000_000) returns None → function returns false.
+        assert!(
+            !has_forced_break_below(&doc, 1_000_000, None, 0),
+            "has_forced_break_below with nonexistent node_id must return false"
+        );
+    }
+
+    // ── header_band_is_repeatable (lines 1443-1470) ───────────────────────────
+
+    /// A `break-after: page` declared directly on the `<th>` is recorded in
+    /// the `ColumnStyleTable`. `header_band_is_repeatable` checks the cell's
+    /// own entry first (line 1452) and returns `false`, so the header does
+    /// not receive `is_repeat = true` in the geometry.
+    #[test]
+    fn header_band_not_repeatable_when_break_after_on_cell() {
+        let html = r#"<!doctype html><html><head><style>
+          html, body { margin: 0; padding: 0; }
+          table { border-spacing: 0; width: 200px; }
+          th, td { height: 30px; padding: 0; box-sizing: border-box; }
+          #h1 { break-after: page; }
+        </style></head><body>
+          <table>
+            <thead><tr><th id="h1">Header</th></tr></thead>
+            <tbody>
+              <tr><td>Row 1</td></tr>
+              <tr><td>Row 2</td></tr>
+              <tr><td>Row 3</td></tr>
+              <tr><td>Row 4</td></tr>
+            </tbody>
+          </table>
+        </body></html>"#;
+        let mut doc = parse(html, 200.0);
+        let h1_id = find_by_id(&doc, "h1").expect("<th id=h1>");
+        let table = blitz_adapter::extract_column_style_table(&doc, &[]);
+        // Verify the break property was actually picked up for this cell.
+        assert!(
+            table.get(&h1_id).is_some(),
+            "column_styles must have an entry for #h1 (break-after: page)"
+        );
+        let geom = super::run_pass_with_break_styles(doc.deref_mut(), 100.0_f32.as_px(), &table);
+        let h1_geom = geom.get(&h1_id).expect("<th#h1> must appear in geometry");
+        assert!(
+            !h1_geom.is_repeat,
+            "header cell with break-after: page must not carry is_repeat=true; h1={h1_geom:?}"
+        );
+    }
+
+    /// A `break-after: page` on a *descendant* of the `<th>` (not the cell
+    /// itself) is found by `has_forced_break_below` traversing the subtree
+    /// (lines 1496-1505). `header_band_is_repeatable` returns `false` (line
+    /// 1466) → the header does not repeat.
+    #[test]
+    fn header_band_not_repeatable_when_break_in_cell_descendant() {
+        let html = r#"<!doctype html><html><head><style>
+          html, body { margin: 0; padding: 0; }
+          table { border-spacing: 0; width: 200px; }
+          th, td { height: 30px; padding: 0; box-sizing: border-box; }
+          #inner { break-after: page; }
+        </style></head><body>
+          <table>
+            <thead><tr><th id="h1"><div id="inner">Header</div></th></tr></thead>
+            <tbody>
+              <tr><td>Row 1</td></tr>
+              <tr><td>Row 2</td></tr>
+              <tr><td>Row 3</td></tr>
+              <tr><td>Row 4</td></tr>
+            </tbody>
+          </table>
+        </body></html>"#;
+        let mut doc = parse(html, 200.0);
+        let h1_id = find_by_id(&doc, "h1").expect("<th id=h1>");
+        let inner_id = find_by_id(&doc, "inner").expect("<div id=inner>");
+        let table = blitz_adapter::extract_column_style_table(&doc, &[]);
+        // The break is on the inner div, not on the th itself.
+        assert!(
+            table.get(&inner_id).is_some(),
+            "column_styles must record #inner (break-after: page)"
+        );
+        let geom = super::run_pass_with_break_styles(doc.deref_mut(), 100.0_f32.as_px(), &table);
+        let h1_geom = geom.get(&h1_id).expect("<th#h1> must appear in geometry");
+        assert!(
+            !h1_geom.is_repeat,
+            "header with break-after on descendant must not repeat; h1={h1_geom:?}"
+        );
+    }
+
+    // ── inline root page-advance (lines 756-758) ─────────────────────────────
+
+    /// fulgur-s67g Phase 2.2 advance branch: when a top-level multi-line
+    /// paragraph cannot fit in the remaining page strip, the fragmenter
+    /// advances `page_index` and resets `cursor_y` to 0 before calling
+    /// `fragment_inline_root`.  The paragraph's first fragment must therefore
+    /// land on page 1 at y≈0, not on page 0 at y=80.
+    #[test]
+    fn inline_root_page_advanced_when_overflow_remaining_strip() {
+        // An 80px block leaves 20px of remaining strip on a 100px page.
+        // 50 short words at a narrow width guarantee many lines so that
+        // para_total_h >> 20px and the advance branch fires.
+        let mut words = String::new();
+        for i in 0..50_u32 {
+            words.push_str(&format!("W{i:03} "));
+        }
+        let html = format!(
+            r#"<!doctype html><html>
+            <body style="margin:0; padding:0; width:200px; font-size:14px; line-height:20px">
+              <div style="height:80px"></div>
+              <p id="para" style="margin:0; width:60px">{words}</p>
+            </body></html>"#
+        );
+        let mut doc = parse(&html, 200.0);
+        let p_id = find_by_id(&doc, "para").expect("<p id=para> must exist");
+
+        let geom = run_pass(&mut doc, 100.0);
+        let p_geom = geom.get(&p_id).expect("<p> must be recorded in geometry");
+
+        assert!(
+            !p_geom.fragments.is_empty(),
+            "paragraph must have at least one fragment: {p_geom:?}"
+        );
+        // The page-advance branch resets cursor_y to 0 and bumps page_index
+        // to 1 before fragment_inline_root runs.  The first (and possibly
+        // only) fragment must start on page 1, not page 0 at y=80.
+        assert_eq!(
+            p_geom.fragments[0].page_index, 1,
+            "paragraph must start on page 1 after page-advance: {p_geom:?}"
+        );
+        assert!(
+            p_geom.fragments[0].y.to_f32() < 1.0,
+            "first fragment y must be ~0 after cursor reset: {p_geom:?}"
+        );
+    }
 }
