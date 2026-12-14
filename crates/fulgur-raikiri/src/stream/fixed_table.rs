@@ -14,8 +14,7 @@ pub(super) fn stage(
 ) -> std::io::Result<Option<u32>> {
     let initial = raikiri_html::computed::ComputedValues::initial();
     let fonts = sink.resources.inline_engine_fonts();
-    let mut doc = Document::new();
-    doc.set_font_collection(fonts.clone());
+
     let mut queue = std::collections::VecDeque::new();
     let mut consumed = 0usize;
     let mut index = 0u32;
@@ -33,126 +32,172 @@ pub(super) fn stage(
         return Ok(None);
     };
     while consumed < rows.row_count() {
-        let (page, frame) = if index == 0 && !continuation {
-            (pages[0], first)
-        } else if rows.ends_table() && rows.row_count() - consumed == final_page.count {
-            (pages[2], final_page)
+        // Keep at most a small window of shaped pages alive. A renderer already
+        // running on a pool worker must never block waiting for that same pool.
+        let parallel = rayon::current_thread_index().is_none() && rayon::current_num_threads() > 1;
+        let limit = if parallel {
+            rayon::current_num_threads().min(4) * 3
         } else {
-            (pages[1], middle)
+            1
         };
-        let Frame {
-            count,
-            originals,
-            slots,
-        } = frame;
-        let count = *count;
-        if count == 0 || count > rows.row_count() - consumed {
-            return Ok(None);
-        }
-        while queue.len() < count {
-            let batch = rows.read_batch()?;
-            if batch.is_empty() {
-                return Ok(None);
-            }
-            queue.extend(batch);
-        }
-        let columns = queue.front().map(Vec::len).unwrap_or(0);
-        if columns == 0 || queue.iter().take(count).any(|row| row.len() != columns) {
-            return Ok(None);
-        }
-        let cells: Vec<_> = queue.drain(..count).flatten().collect();
-        if cells.iter().any(|cell| {
-            cell.text.is_empty() || cell.text.contains(['\n', '\r']) || cell.text.contains("  ")
-        }) {
-            return Ok(None);
-        }
-        if slots.len() != cells.len() {
-            return Ok(None);
-        }
-        let mut runs = originals.clone();
-        let mut splits = None;
-        for column in 0..columns {
-            let width = slots[column].width;
-            let positions = (column..cells.len()).step_by(columns);
-            let n = slots[column].lines;
-            if positions.clone().any(|pos| {
-                slots[pos].style != slots[column].style
-                    || slots[pos].width != width
-                    || slots[pos].lines != n
-            }) {
-                return Ok(None);
-            }
-            if n > 1 {
-                if wrapped::replace_column(&fonts, slots, &cells, positions, &mut runs, &mut splits)
-                    .is_none()
-                {
-                    return Ok(None);
-                }
-                continue;
-            }
-            let mut joined = String::new();
-            for pos in positions.clone() {
-                if !joined.is_empty() {
-                    joined.push('\n');
-                }
-                joined.push_str(&cells[pos].text);
-            }
-            let Some(shaped) = doc.shape_standalone_cell_runs(&joined, &slots[column].style, width)
-            else {
-                return Ok(None);
+        let mut batch = Vec::with_capacity(limit);
+        while consumed < rows.row_count() && batch.len() < limit {
+            let (page, frame) = if consumed == 0 && !continuation {
+                (pages[0], first)
+            } else if rows.ends_table() && rows.row_count() - consumed == final_page.count {
+                (pages[2], final_page)
+            } else {
+                (pages[1], middle)
             };
-            if shaped.len() != count {
+            let count = frame.count;
+            if count == 0 || count > rows.row_count() - consumed {
                 return Ok(None);
             }
-            for (cell, pos) in shaped.into_iter().zip(positions) {
-                let run = &mut runs[slots[pos].index];
-                if run.font.id != cell.font
-                    || run.font_size != cell.font_size
-                    || !run.normalized_coords.is_empty()
-                    || !run.variations.is_empty()
-                    || run.synthesis != Default::default()
-                {
+            while queue.len() < count {
+                let batch = rows.read_batch()?;
+                if batch.is_empty() {
                     return Ok(None);
                 }
-                if !cell.run_starts.is_empty() {
-                    let starts = splits.get_or_insert_with(|| vec![Vec::new(); originals.len()]);
-                    starts[slots[pos].index] = cell.run_starts;
-                }
-                run.advance = cell.advance;
-                run.glyphs = cell.glyphs;
-                run.text = &cells[pos].text;
+                queue.extend(batch);
             }
+            let columns = queue.front().map(Vec::len).unwrap_or(0);
+            if columns == 0 || queue.iter().take(count).any(|row| row.len() != columns) {
+                return Ok(None);
+            }
+            let cells: Vec<raikiri_html::TableTextCell> = queue.drain(..count).flatten().collect();
+
+            batch.push((page, frame, columns, cells));
+            consumed += count;
         }
-        if let Some(splits) = splits {
-            runs = split_script_runs(runs, splits);
+        let fonts = &fonts;
+        // Keep PDF state on the calling thread. Independent one-shot channels
+        // let a later page finish without blocking an earlier one.
+        let accepted = rayon::in_place_scope_fifo(|scope| -> std::io::Result<bool> {
+            let mut pending = Vec::with_capacity(batch.len());
+            for (page, frame, columns, cells) in &batch {
+                let (tx, rx) = std::sync::mpsc::sync_channel(1);
+                pending.push((page, rx));
+                let work = move || {
+                    let _ = tx.send(prepare(fonts, frame, *columns, cells));
+                };
+                if parallel {
+                    scope.spawn_fifo(move |_| work());
+                } else {
+                    work();
+                }
+            }
+            for (page, rx) in pending {
+                let Ok(Some(runs)) = rx.recv() else {
+                    return Ok(false);
+                };
+                if sink.painter.is_none() {
+                    sink.start(Some(page), sink.document_url.clone())
+                        .map_err(std::io::Error::other)?;
+                }
+                let targets = LinkTargets {
+                    base_url: Some(sink.document_url),
+                    document_url: sink.document_url,
+                    anchors: None,
+                };
+                let links = sink
+                    .painter
+                    .as_mut()
+                    .unwrap()
+                    .page_with_runs(page, &[], &targets, &runs)
+                    .map_err(std::io::Error::other)?;
+                sink.pages.push(PendingPage {
+                    page_box: page.geometry().page_box,
+                    margin_boxes: false,
+                    internal_links: links,
+                    space: RootSpace::of_page(page),
+                });
+                index += 1;
+            }
+            Ok(true)
+        })?;
+        if !accepted {
+            return Ok(None);
         }
-        if sink.painter.is_none() {
-            sink.start(Some(&page), sink.document_url.clone())
-                .map_err(std::io::Error::other)?;
-        }
-        let targets = LinkTargets {
-            base_url: Some(sink.document_url),
-            document_url: sink.document_url,
-            anchors: None,
-        };
-        let links = sink
-            .painter
-            .as_mut()
-            .unwrap()
-            .page_with_runs(&page, &[], &targets, &runs)
-            .map_err(std::io::Error::other)?;
-        sink.pages.push(PendingPage {
-            page_box: page.geometry().page_box,
-            margin_boxes: false,
-            internal_links: links,
-            space: RootSpace::of_page(&page),
-        });
-        consumed += count;
-        index += 1;
     }
     #[cfg(test)]
     super::COMPLETED_TABLE_SAMPLES.set(super::COMPLETED_TABLE_SAMPLES.get() + 1);
     Ok(Some(index))
+}
+
+fn prepare<'a>(
+    fonts: &raikiri_html::FontCollection,
+    frame: &Frame<'a>,
+    columns: usize,
+    cells: &'a [raikiri_html::TableTextCell],
+) -> Option<Vec<PositionedGlyphRun<'a>>> {
+    let Frame {
+        count,
+        originals,
+        slots,
+    } = frame;
+    let count = *count;
+    let mut doc = Document::new();
+    doc.set_font_collection(fonts.clone());
+    if cells.iter().any(|cell| {
+        cell.text.is_empty() || cell.text.contains(['\n', '\r']) || cell.text.contains("  ")
+    }) {
+        return None;
+    }
+    if slots.len() != cells.len() {
+        return None;
+    }
+    let mut runs = originals.clone();
+    let mut splits = None;
+    for column in 0..columns {
+        let width = slots[column].width;
+        let positions = (column..cells.len()).step_by(columns);
+        let n = slots[column].lines;
+        if positions.clone().any(|pos| {
+            slots[pos].style != slots[column].style
+                || slots[pos].width != width
+                || slots[pos].lines != n
+        }) {
+            return None;
+        }
+        if n > 1 {
+            wrapped::replace_column(fonts, slots, cells, positions, &mut runs, &mut splits)?;
+            continue;
+        }
+        let mut joined = String::new();
+        for pos in positions.clone() {
+            if !joined.is_empty() {
+                joined.push('\n');
+            }
+            joined.push_str(&cells[pos].text);
+        }
+        let shaped = doc.shape_standalone_cell_runs(&joined, &slots[column].style, width)?;
+        if shaped.len() != count {
+            return None;
+        }
+        for (cell, pos) in shaped.into_iter().zip(positions) {
+            let run = &mut runs[slots[pos].index];
+            if run.font.id != cell.font
+                || run.font_size != cell.font_size
+                || !run.normalized_coords.is_empty()
+                || !run.variations.is_empty()
+                || run.synthesis != Default::default()
+            {
+                return None;
+            }
+            if !cell.run_starts.is_empty() {
+                let starts = splits.get_or_insert_with(|| vec![Vec::new(); originals.len()]);
+                starts[slots[pos].index] = cell.run_starts;
+            }
+            run.advance = cell.advance;
+            run.glyphs = cell.glyphs;
+            run.text = &cells[pos].text;
+        }
+    }
+    if let Some(splits) = splits {
+        runs = split_script_runs(runs, splits);
+    }
+
+    Some(runs)
 }
 
 pub(super) struct Slot {

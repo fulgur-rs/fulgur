@@ -28,7 +28,7 @@ pub(super) fn replace_column<'a>(
         return None;
     }
     // Bound independent shaping contexts even on large thread pools.
-    let size = count.div_ceil(rayon::current_num_threads().min(8));
+    let size = count.div_ceil(rayon::current_num_threads().min(4));
     let style = &slots[column].style;
     let seed = &runs[slots[column].index];
     let RunSource::Text(node) = seed.source else {
