@@ -3913,4 +3913,131 @@ mod tests {
         );
         assert_eq!(result.pages, 1, "page must still be counted");
     }
+
+    // --- resolve_page_resources: non-Dictionary page tree node ---
+
+    /// ページツリーノードが Dictionary でない場合、`resolve_page_resources` は None を返す。
+    /// `get_object(owner_id)` が Dictionary 以外を返したとき `_ => return None` が発火する。
+    #[test]
+    fn resolve_page_resources_returns_none_for_non_dict_node() {
+        use lopdf::{Document, Object};
+
+        let mut doc = Document::with_version("1.5");
+        // An object that is NOT a Dictionary — resolve_page_resources must return None.
+        let int_id = doc.add_object(Object::Integer(42));
+        let result = resolve_page_resources(&doc, int_id);
+        assert!(
+            result.is_none(),
+            "expected None when the page-tree node is not a Dictionary"
+        );
+    }
+
+    // --- gather_page_content: deep reference chain in /Contents ---
+
+    /// `/Contents` の参照チェーンが MAX_PDF_PARENT_DEPTH を超えると
+    /// `canonical_object_id` が None を返し、そのエントリは `continue` でスキップされる。
+    /// 後続の正常なエントリは引き続き処理される。
+    #[test]
+    fn gather_page_content_skips_contents_entry_with_overlong_reference_chain() {
+        use lopdf::{Document, Object, Stream, dictionary};
+
+        let mut doc = Document::with_version("1.5");
+        // Build a chain one hop longer than the budget allows.
+        let stream_id = doc.add_object(Stream::new(dictionary! {}, b"BT ET".to_vec()));
+        let mut chain_id = stream_id;
+        for _ in 0..=MAX_PDF_PARENT_DEPTH {
+            chain_id = doc.add_object(Object::Reference(chain_id));
+        }
+        // A normally reachable second content stream.
+        let real_id = doc.add_object(Stream::new(dictionary! {}, b"BT ET".to_vec()));
+        let pages_id = doc.new_object_id();
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "Contents" => vec![
+                Object::Reference(chain_id),
+                Object::Reference(real_id),
+            ],
+            "MediaBox" => vec![
+                Object::Integer(0), Object::Integer(0),
+                Object::Integer(595), Object::Integer(842),
+            ],
+        });
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![Object::Reference(page_id)],
+                "Count" => Object::Integer(1),
+            }),
+        );
+
+        let mut budget = MAX_PDF_INSPECT_CONTENT_TOTAL_BYTES;
+        let mut cache = DecodedStreams::new();
+        let result = gather_page_content(&doc, page_id, &mut budget, &mut cache);
+        assert!(
+            matches!(result, PageContent::Ready(_)),
+            "page with one over-depth entry and one valid stream must be Ready"
+        );
+    }
+
+    // --- collect_image_xobjects: non-Image XObject subtype ---
+
+    /// Form XObject を含む Resources を持つページは画像アイテムを生成しない。
+    /// `collect_image_xobjects` が `Subtype` = "Form" の XObject を走査し、
+    /// `if subtype == "Image"` の false パスを通る (lines 866–869)。
+    #[test]
+    fn form_xobject_in_resources_produces_no_image_item() {
+        use lopdf::{Document, Object, Stream, dictionary};
+
+        let mut doc = Document::with_version("1.5");
+        let pages_id = doc.new_object_id();
+        let form_id = doc.add_object(Stream::new(
+            dictionary! { "Type" => "XObject", "Subtype" => "Form" },
+            b"".to_vec(),
+        ));
+        let resources_id = doc.add_object(dictionary! {
+            "Font" => dictionary! {
+                "F1" => dictionary! {
+                    "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Courier",
+                },
+            },
+            "XObject" => dictionary! { "Fm0" => Object::Reference(form_id) },
+        });
+        let content_id = doc.add_object(Stream::new(
+            dictionary! {},
+            b"BT /F1 12 Tf 1 0 0 1 10 800 Tm (Form) Tj ET".to_vec(),
+        ));
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "Contents" => content_id,
+            "Resources" => resources_id,
+            "MediaBox" => vec![
+                Object::Integer(0), Object::Integer(0),
+                Object::Integer(595), Object::Integer(842),
+            ],
+        });
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![Object::Reference(page_id)],
+                "Count" => Object::Integer(1),
+            }),
+        );
+        let catalog_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+        doc.trailer.set("Root", Object::Reference(catalog_id));
+        let mut buf = Vec::new();
+        doc.save_to(&mut buf).unwrap();
+
+        let result = inspect_bytes(&buf);
+        assert!(
+            result.images.is_empty(),
+            "Form XObject must not be reported as an image"
+        );
+        assert_eq!(result.pages, 1);
+        assert_eq!(result.text_items.len(), 1);
+        assert_eq!(result.text_items[0].text, "Form");
+    }
 }
