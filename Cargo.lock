@@ -2105,6 +2105,7 @@ dependencies = [
  "once_cell",
  "pdf-writer",
  "png 0.17.16",
+ "rayon",
  "rustc-hash",
  "rustybuzz",
  "siphasher",

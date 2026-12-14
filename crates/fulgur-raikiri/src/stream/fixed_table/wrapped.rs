@@ -13,7 +13,7 @@ pub(super) fn replace_column<'a>(
     splits: &mut Option<Vec<Vec<usize>>>,
 ) -> Option<()> {
     let column = positions.clone().next()?;
-    let n = slots[column].lines;
+    let lengths: Vec<_> = positions.clone().map(|pos| slots[pos].lines).collect();
     let width = slots[column].width;
     let count = positions.len();
 
@@ -37,7 +37,8 @@ pub(super) fn replace_column<'a>(
     let (root, color) = (seed.line.root, seed.color);
     let batches = inputs
         .par_chunks(size)
-        .map(|chunk| {
+        .zip(lengths.par_chunks(size))
+        .map(|(chunk, line_counts)| {
             let mut worker = Document::new();
             worker.set_font_collection(fonts.clone());
             let shaped = worker.shape_standalone_text(
@@ -46,21 +47,21 @@ pub(super) fn replace_column<'a>(
                 Some(width),
                 raikiri_dom::StandaloneAlign::Start,
             )?;
-            if shaped.lines().len() != chunk.len() * n || shaped.width() > width {
+            if shaped.lines().len() != line_counts.iter().sum::<usize>() || shaped.width() > width {
                 return None;
             }
             let mut glyphs = Vec::new();
             if !shaped.append_cell_runs((0., 0.), color, root, node, &mut glyphs) {
                 return None;
             }
-            wrapped_lines(glyphs, chunk, n)
+            wrapped_lines(glyphs, chunk, line_counts)
         })
         .collect::<Option<Vec<_>>>()?;
     let run_count = runs.len();
     let mut iter = batches.into_iter().flatten();
     for pos in positions {
         let y0 = runs[slots[pos].index].origin.1;
-        for line in 0..n {
+        for line in 0..slots[pos].lines {
             let idx = slots[pos].index + line;
             let run = &mut runs[idx];
             let WrappedLine {
@@ -115,12 +116,13 @@ struct WrappedLine {
 fn wrapped_lines(
     glyphs: Vec<PositionedGlyphRun<'_>>,
     chunk: &[&str],
-    n: usize,
+    line_counts: &[usize],
 ) -> Option<Vec<WrappedLine>> {
     let mut iter = glyphs.into_iter().peekable();
-    let mut batch = Vec::with_capacity(n * chunk.len());
+    let mut batch = Vec::with_capacity(line_counts.iter().sum());
     let mut base = 0;
-    for (row, &text) in chunk.iter().enumerate() {
+    let mut start_line = 0;
+    for (&n, &text) in line_counts.iter().zip(chunk) {
         let mut last = 0;
         let mut baseline = 0.;
         for line in 0..n {
@@ -131,7 +133,7 @@ fn wrapped_lines(
             let mut data = Vec::new();
             let mut breaks = Vec::new();
             let mut face = None;
-            while let Some(r) = iter.next_if(|r| r.line.index == row * n + line) {
+            while let Some(r) = iter.next_if(|r| r.line.index == start_line + line) {
                 let current = (r.font.id, r.font_size, r.origin.1);
                 if r.glyphs.is_empty()
                     || r.synthesis != Default::default()
@@ -186,6 +188,7 @@ fn wrapped_lines(
         if last != text.len() {
             return None;
         }
+        start_line += n;
         base += text.len() + 1;
     }
     iter.next().is_none().then_some(batch)

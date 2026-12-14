@@ -31,21 +31,43 @@ pub(super) fn stage(
     let [Some(first), Some(middle), Some(final_page)] = &frames else {
         return Ok(None);
     };
-    while consumed < rows.row_count() {
-        // Keep at most a small window of shaped pages alive. A renderer already
-        // running on a pool worker must never block waiting for that same pool.
-        let parallel = rayon::current_thread_index().is_none() && rayon::current_num_threads() > 1;
-        let limit = if parallel {
-            rayon::current_num_threads().min(4) * 3
-        } else {
-            1
+    let mut cycle = Vec::new();
+    if middle.has_varying_rows() || first.has_varying_rows() {
+        if continuation || !rows.ends_table() {
+            return Ok(None);
+        }
+        let Some(pattern) = repeating_pages(sample, &initial, first, middle) else {
+            return Ok(None);
         };
+        cycle = pattern;
+        // The final page must begin with the row that was pushed off the
+        // preceding template. Its remaining rows use the actual ending layout.
+        let Some(prior) = rows.row_count().checked_sub(first.count + final_page.count) else {
+            return Ok(None);
+        };
+        let next = &cycle[(prior / middle.count) % cycle.len()].1;
+        if !next.same_first_row(final_page) {
+            return Ok(None);
+        }
+    }
+    // Keep at most a small window of shaped pages alive. A renderer already
+    // running on a pool worker must never block waiting for that same pool.
+    let parallel = rayon::current_thread_index().is_none() && rayon::current_num_threads() > 1;
+    let limit = if parallel {
+        rayon::current_num_threads().min(4) * 3
+    } else {
+        1
+    };
+    while consumed < rows.row_count() {
         let mut batch = Vec::with_capacity(limit);
         while consumed < rows.row_count() && batch.len() < limit {
             let (page, frame) = if consumed == 0 && !continuation {
                 (pages[0], first)
             } else if rows.ends_table() && rows.row_count() - consumed == final_page.count {
                 (pages[2], final_page)
+            } else if !cycle.is_empty() {
+                let item = &cycle[(index as usize + batch.len() - 1) % cycle.len()];
+                (item.0, &item.1)
             } else {
                 (pages[1], middle)
             };
@@ -151,15 +173,14 @@ fn prepare<'a>(
     for column in 0..columns {
         let width = slots[column].width;
         let positions = (column..cells.len()).step_by(columns);
-        let n = slots[column].lines;
-        if positions.clone().any(|pos| {
-            slots[pos].style != slots[column].style
-                || slots[pos].width != width
-                || slots[pos].lines != n
-        }) {
+        let wrapped = positions.clone().any(|pos| slots[pos].lines > 1);
+        if positions
+            .clone()
+            .any(|pos| slots[pos].style != slots[column].style || slots[pos].width != width)
+        {
             return None;
         }
-        if n > 1 {
+        if wrapped {
             wrapped::replace_column(fonts, slots, cells, positions, &mut runs, &mut splits)?;
             continue;
         }
@@ -211,6 +232,65 @@ pub(super) struct Frame<'a> {
     pub(super) count: usize,
     pub(super) originals: Vec<PositionedGlyphRun<'a>>,
     pub(super) slots: Vec<Slot>,
+}
+
+impl Frame<'_> {
+    fn columns(&self) -> Option<usize> {
+        let n = self.slots.len().checked_div(self.count)?;
+        (n > 0 && self.slots.len() == n * self.count).then_some(n)
+    }
+    fn has_varying_rows(&self) -> bool {
+        let Some(n) = self.columns() else { return true };
+        self.slots
+            .iter()
+            .zip(self.slots.iter().skip(n))
+            .any(|(a, b)| a.lines != b.lines)
+    }
+    fn same_first_row(&self, other: &Self) -> bool {
+        let Some(n) = self.columns() else {
+            return false;
+        };
+        other.columns() == Some(n)
+            && self.slots[..n].iter().zip(&other.slots).all(|(a, b)| {
+                a.lines == b.lines
+                    && a.width == b.width
+                    && a.style == b.style
+                    && self.originals[a.index].font.id == other.originals[b.index].font.id
+            })
+    }
+}
+
+// Reuse only complete interior pages. Check the first row after a cycle
+// as lookahead so wrapping around cannot silently move a page boundary.
+fn repeating_pages<'a>(
+    sample: &'a raikiri_html::DocumentLayout,
+    initial: &ComputedValues,
+    first: &Frame<'_>,
+    middle: &Frame<'_>,
+) -> Option<Vec<(Page<'a>, Frame<'a>)>> {
+    let mut cycle = Vec::new();
+    for index in 1..sample.pages().len().checked_sub(1)? {
+        let page = sample.page(index as u32)?;
+        let frame = collect_frame(&page, initial, true)?;
+        if frame.count != middle.count || frame.columns()? != middle.columns()? {
+            return None;
+        }
+        let repeats = frame.count == first.count
+            && frame.columns()? == first.columns()?
+            && frame
+                .slots
+                .iter()
+                .zip(&first.slots)
+                .all(|(a, b)| a.lines == b.lines);
+        cycle.push((page, frame));
+        if repeats {
+            let next = collect_frame(&sample.page(index as u32 + 1)?, initial, true)?;
+            if next.same_first_row(middle) {
+                return Some(cycle);
+            }
+        }
+    }
+    None
 }
 
 pub(super) fn frame<'a>(page: &Page<'a>, initial: &ComputedValues) -> Option<Frame<'a>> {

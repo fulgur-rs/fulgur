@@ -606,21 +606,66 @@ fn fixed_table_validates_wrapping_and_replays_a_late_change() {
             html.push_str(&format!("<tr><td>{i}</td><td>{label} {i}</td></tr>"));
         }
         html.push_str("</tbody></table>");
-        let (_dir, path) = input(&html);
-        let expected = render_with_options(&path, &Default::default(), &options).unwrap();
-        let before = crate::stream::COMPLETED_TABLE_SAMPLES.get();
-        let actual = render_streaming(&path, &Default::default(), &options).unwrap();
-        assert_eq!(
-            crate::stream::COMPLETED_TABLE_SAMPLES.get() - before,
-            expected_ranges
+        check_fixed_table(&html, &options, expected_ranges);
+    }
+}
+
+fn check_fixed_table(html: &str, options: &RenderOptions<'_>, expected_ranges: usize) {
+    let (_dir, path) = input(html);
+    let expected = render_with_options(&path, &Default::default(), options).unwrap();
+    let before = crate::stream::COMPLETED_TABLE_SAMPLES.get();
+    let actual = render_streaming(&path, &Default::default(), options).unwrap();
+    assert_eq!(
+        crate::stream::COMPLETED_TABLE_SAMPLES.get() - before,
+        expected_ranges
+    );
+    let pages = |bytes: &[u8]| {
+        let pdf = lopdf::Document::load_mem(bytes).unwrap();
+        pdf.get_pages()
+            .keys()
+            .map(|page| pdf.extract_text(&[*page]).unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(pages(&actual), pages(&expected));
+}
+
+#[test]
+fn repeated_row_heights_reuse_pages_and_discard_on_a_late_mismatch() {
+    let mut assets = fulgur_core::AssetBundle::new();
+    assets
+        .add_font_file(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../examples/.fonts/NotoSansJP-Regular.otf"),
+        )
+        .unwrap();
+    let options = RenderOptions {
+        assets: Some(&assets),
+        system_fonts: false,
+        ..Default::default()
+    };
+    for mismatch in [false, true] {
+        let mut html = String::from(
+            "<!doctype html><meta charset=utf-8><style>body{font-family:'Noto Sans JP';font-size:10px}table{width:600px;table-layout:fixed;border-spacing:0}tr{break-inside:avoid}</style><table><thead><tr><th>Id</th><th>Item</th></tr></thead><tbody>",
         );
-        let pages = |bytes: &[u8]| {
-            let pdf = lopdf::Document::load_mem(bytes).unwrap();
-            pdf.get_pages()
-                .keys()
-                .map(|page| pdf.extract_text(&[*page]).unwrap())
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(pages(&actual), pages(&expected));
+        for i in 0..1200 {
+            // Swap adjacent heights so the total number of lines stays the same.
+            let row = if mismatch && (990..=991).contains(&i) {
+                1981 - i
+            } else {
+                i
+            };
+            let label = "日本語の商品説明を折り返します。".repeat(1 + 2 * (row % 3));
+            html.push_str(&format!("<tr><td>{i}</td><td>{label}{i}</td></tr>"));
+        }
+        html.push_str("</tbody></table>");
+        if mismatch {
+            check_fixed_table(&html, &options, 0);
+        } else {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(1)
+                .build()
+                .unwrap()
+                .install(|| check_fixed_table(&html, &options, 1));
+        }
     }
 }
