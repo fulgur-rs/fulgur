@@ -1,5 +1,6 @@
 //! Reuse fixed-table page geometry only when every replacement preserves the sampled line geometry.
 
+pub(super) mod variable;
 mod wrapped;
 
 use super::{LinkTargets, PdfSink, PendingPage, RootSpace};

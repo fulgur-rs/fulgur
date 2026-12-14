@@ -57,8 +57,106 @@ pub(super) fn replace_column<'a>(
             wrapped_lines(glyphs, chunk, line_counts)
         })
         .collect::<Option<Vec<_>>>()?;
+    apply(
+        batches.into_iter().flatten(),
+        slots,
+        cells,
+        positions,
+        runs,
+        splits,
+    )
+}
+
+pub(super) fn shape(
+    fonts: &FontCollection,
+    frame: &super::Frame<'_>,
+    column: usize,
+    rows: &[Vec<TableTextCell>],
+) -> Option<Vec<Vec<WrappedLine>>> {
+    let slots = &frame.slots;
+    let runs = &frame.originals;
+
+    let style = &slots[column].style;
+    let width = slots[column].width;
+    let inputs = rows
+        .iter()
+        .map(|r| r.get(column).map(|v| v.text.as_str()))
+        .collect::<Option<Vec<_>>>()?;
+    if inputs.iter().any(|text| {
+        text.is_empty()
+            || text.trim() != *text
+            || text.contains("  ")
+            || !text.chars().all(simple_character)
+    }) {
+        return None;
+    }
+    let size = inputs.len().div_ceil(rayon::current_num_threads().min(4));
+    let seed = &runs[slots[column].index];
+    let RunSource::Text(node) = seed.source else {
+        return None;
+    };
+    let (root, color) = (seed.line.root, seed.color);
+    let batches = inputs
+        .par_chunks(size)
+        .map(|chunk| {
+            let mut worker = Document::new();
+            worker.set_font_collection(fonts.clone());
+            let shaped = worker.shape_standalone_text(
+                &chunk.join("\n"),
+                style,
+                Some(width),
+                raikiri_dom::StandaloneAlign::Start,
+            )?;
+            if shaped.width() > width {
+                return None;
+            }
+            let mut glyphs = Vec::new();
+            if !shaped.append_cell_runs((0., 0.), color, root, node, &mut glyphs) {
+                return None;
+            }
+            let mut counts = vec![];
+            let mut cursor = 0;
+            let mut end = 0;
+            let mut lines = 0;
+            for text in chunk {
+                end += text.len();
+                let mut n = 0;
+                while let Some(g) = glyphs.get(cursor) {
+                    if g.text_offset >= end {
+                        break;
+                    }
+                    if g.line.index == lines {
+                        n += 1;
+                        lines += 1;
+                    }
+                    cursor += 1;
+                }
+                if n == 0 {
+                    return None;
+                }
+                counts.push(n);
+                end += 1;
+            }
+            let mut iter = wrapped_lines(glyphs, chunk, &counts)?.into_iter();
+            Some(
+                counts
+                    .into_iter()
+                    .map(|n| iter.by_ref().take(n).collect::<Vec<_>>())
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(batches.into_iter().flatten().collect())
+}
+pub(super) fn apply<'a>(
+    mut iter: impl Iterator<Item = WrappedLine>,
+    slots: &[Slot],
+    cells: &'a [TableTextCell],
+    positions: impl Iterator<Item = usize>,
+    runs: &mut [PositionedGlyphRun<'a>],
+    splits: &mut Option<Vec<Vec<usize>>>,
+) -> Option<()> {
     let run_count = runs.len();
-    let mut iter = batches.into_iter().flatten();
     for pos in positions {
         let y0 = runs[slots[pos].index].origin.1;
         for line in 0..slots[pos].lines {
@@ -101,7 +199,7 @@ fn simple_character(c: char) -> bool {
         || matches!(c, '、' | '。' | 'ぁ'..='ゖ' | 'ァ'..='ヺ' | 'ー' | '一'..='龯')
 }
 
-struct WrappedLine {
+pub(super) struct WrappedLine {
     font: raikiri_dom::FontId,
     size: f32,
     y: f32,

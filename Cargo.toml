@@ -11,8 +11,8 @@ homepage = "https://github.com/fulgur-rs/fulgur"
 
 # Integration only. Remove this patch before merging after the Raikiri release.
 [patch.crates-io]
-raikiri-dom = { git = "https://github.com/fulgur-rs/raikiri.git", rev = "085bc34901689153d0b03c016df92a3848b1b305" }
-raikiri-style = { git = "https://github.com/fulgur-rs/raikiri.git", rev = "085bc34901689153d0b03c016df92a3848b1b305" }
-raikiri-html = { git = "https://github.com/fulgur-rs/raikiri.git", rev = "085bc34901689153d0b03c016df92a3848b1b305" }
-raikiri-net = { git = "https://github.com/fulgur-rs/raikiri.git", rev = "085bc34901689153d0b03c016df92a3848b1b305" }
-raikiri-traits = { git = "https://github.com/fulgur-rs/raikiri.git", rev = "085bc34901689153d0b03c016df92a3848b1b305" }
+raikiri-dom = { git = "https://github.com/fulgur-rs/raikiri.git", rev = "cbc6622dd693d77b8f3d76b4794ab1ae77f5ba3e" }
+raikiri-style = { git = "https://github.com/fulgur-rs/raikiri.git", rev = "cbc6622dd693d77b8f3d76b4794ab1ae77f5ba3e" }
+raikiri-html = { git = "https://github.com/fulgur-rs/raikiri.git", rev = "cbc6622dd693d77b8f3d76b4794ab1ae77f5ba3e" }
+raikiri-net = { git = "https://github.com/fulgur-rs/raikiri.git", rev = "cbc6622dd693d77b8f3d76b4794ab1ae77f5ba3e" }
+raikiri-traits = { git = "https://github.com/fulgur-rs/raikiri.git", rev = "cbc6622dd693d77b8f3d76b4794ab1ae77f5ba3e" }

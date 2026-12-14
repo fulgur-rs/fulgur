@@ -261,6 +261,23 @@ impl<'a> Painter<'a> {
         self.page_with_runs(page, margin_boxes, targets, &page.text_runs())
     }
 
+    // The caller has excluded all box painting, links, decorations and transforms.
+    // A sampled node can represent many rows, so preserve the caller's text order.
+    pub(crate) fn plain_table_page(
+        &mut self,
+        page: &Page<'_>,
+        runs: &[PositionedGlyphRun<'_>],
+    ) -> Result<()> {
+        self.rotations.add(page);
+        let mut pdf_page = start_page(&mut self.pdf, page.geometry().page_box)?;
+        draw_page(Surface::new(pdf_page.surface()), |surface| {
+            for run in runs {
+                paint_glyph_run(surface, run, &mut self.fonts);
+            }
+            Ok(())
+        })
+    }
+
     pub(crate) fn page_with_runs<'p>(
         &mut self,
         page: &Page<'p>,
@@ -430,6 +447,15 @@ fn start_page(pdf: &mut krilla::Document, page_box: PaintRect) -> Result<krilla:
     let settings = PageSettings::from_wh(page_box.width * PX_TO_PT, page_box.height * PX_TO_PT)
         .ok_or_else(|| Error::PdfGeneration("Invalid page dimensions".into()))?;
     Ok(pdf.start_page_with(settings))
+}
+
+pub(crate) fn plain_table_style(style: &ComputedValues) -> bool {
+    let edges = border::widths(style);
+    style.background_color.a == 0
+        && !style.has_background_image()
+        && [edges.top, edges.right, edges.bottom, edges.left]
+            .into_iter()
+            .all(|edge| edge == 0.)
 }
 
 /// Draw the boxes, text and replaced content of `page`, without its margin
