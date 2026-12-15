@@ -1961,4 +1961,118 @@ mod tests {
             "no image must be stored on I/O error"
         );
     }
+
+    // --- add_css_file / add_image_file: aggregate-budget-exceeded path ---
+    //
+    // Every existing add_css_file / add_image_file failure test hits the
+    // read_file_capped or key-length check, which fires *before* try_push_css /
+    // try_insert_image is ever called.  The `map_err(Error::Asset)` at the end
+    // of each function — covering the case where the file is valid but the
+    // aggregate budget is exhausted — was therefore missed.  Setting the
+    // internal tracking fields directly (legal from child-module tests) lets us
+    // exercise that path without actually allocating a full-budget-sized buffer.
+
+    #[test]
+    fn add_css_file_returns_asset_error_when_aggregate_budget_exceeded() {
+        use std::io::Write as _;
+        let mut tmp = tempfile::NamedTempFile::new().expect("tempfile");
+        write!(tmp, "body {{ color: red; }}").expect("write");
+
+        let mut bundle = AssetBundle::new();
+        // Exhaust the aggregate budget by injecting the counter directly;
+        // css_synced_len == css.len() (both 0) so the recompute branch is not
+        // taken and the injected value is used as-is for the budget check.
+        bundle.css_total_bytes = MAX_TOTAL_CSS_BYTES;
+
+        let err = bundle
+            .add_css_file(tmp.path())
+            .expect_err("valid CSS file must be rejected when aggregate budget is exhausted");
+        // Use format-string check to avoid an uncovered `_ => panic!` match arm.
+        let err_dbg = format!("{err:?}");
+        assert!(
+            err_dbg.contains("Asset") && err_dbg.contains("budget"),
+            "expected Error::Asset with 'budget' message, got {err_dbg}"
+        );
+        assert!(
+            bundle.css.is_empty(),
+            "no CSS must be stored after aggregate-budget rejection"
+        );
+    }
+
+    #[test]
+    fn add_image_file_returns_asset_error_when_aggregate_budget_exceeded() {
+        use std::io::Write as _;
+        let mut tmp = tempfile::NamedTempFile::new().expect("tempfile");
+        tmp.write_all(&[0xFFu8, 0xD8, 0xFF, 0xE0]).expect("write");
+
+        let mut bundle = AssetBundle::new();
+        // Exhaust the aggregate budget; image_synced_len == images.len() (both
+        // 0) so no recompute and the injected ceiling is used directly.
+        bundle.image_total_bytes = MAX_TOTAL_IMAGE_BYTES;
+
+        let err = bundle
+            .add_image_file("photo.jpg", tmp.path())
+            .expect_err("valid image file must be rejected when aggregate budget is exhausted");
+        let err_dbg = format!("{err:?}");
+        assert!(
+            err_dbg.contains("Asset") && err_dbg.contains("budget"),
+            "expected Error::Asset with 'budget' message, got {err_dbg}"
+        );
+        assert!(
+            bundle.get_image("photo.jpg").is_none(),
+            "no image must be stored after aggregate-budget rejection"
+        );
+    }
+
+    // --- AssetBundle::clone when base_path_str is Some ---
+    //
+    // The only existing clone test (`clone_shares_font_arc`) creates a bundle
+    // whose `base_path_str` is None.  Cloning `Option<String>::Some(s)` is a
+    // different derived branch; without this test, the Some arm of the Clone
+    // impl for that field is a missed region.
+
+    #[test]
+    fn clone_copies_some_base_url() {
+        let mut bundle = AssetBundle::new();
+        bundle.add_image("icon.png", vec![10, 20, 30]);
+        bundle.set_base_url("file:///home/user/project/");
+
+        let cloned = bundle.clone();
+
+        // base_path_str was Some → verify it was cloned and still works for lookup.
+        assert!(
+            cloned.get_image("home/user/project/icon.png").is_some(),
+            "cloned bundle must retain the base_url so get_image resolves correctly"
+        );
+        // The original must be unaffected.
+        assert!(
+            bundle.get_image("home/user/project/icon.png").is_some(),
+            "original bundle must still resolve after clone"
+        );
+    }
+
+    // --- get_image: base prefix matches but rel key absent ---
+    //
+    // Every existing base-URL test either finds the image (Some) or fails at
+    // strip_prefix (None → outer None).  The inner `return
+    // self.images.get(normalize_key(rel))` returning None — when the prefix is
+    // stripped successfully but the resulting relative path is not registered —
+    // was therefore a missed region.
+
+    #[test]
+    fn get_image_returns_none_when_stripped_key_not_in_map() {
+        let mut bundle = AssetBundle::new();
+        bundle.add_image("real.png", vec![1, 2, 3]);
+        bundle.set_base_url("file:///base/");
+        // "base/" is stripped → rel = "ghost.png", which is not in images.
+        assert!(
+            bundle.get_image("base/ghost.png").is_none(),
+            "get_image must return None when the stripped key does not exist"
+        );
+        // Sanity: the registered image is still accessible.
+        assert!(
+            bundle.get_image("base/real.png").is_some(),
+            "get_image must still find real.png via the base prefix"
+        );
+    }
 }
