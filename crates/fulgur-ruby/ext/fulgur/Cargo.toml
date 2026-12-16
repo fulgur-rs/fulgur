@@ -23,8 +23,8 @@ ruby-api = ["dep:magnus", "dep:rb-sys"]
 # 発火するため、この時点で fulgur のバージョンは crates.io に存在する)。
 # release-prepare.yml が sed でこの行のバージョンを同期する。
 fulgur = "0.41.0"
-base64 = "0.22"
-magnus = { version = "0.7", optional = true }
+base64 = "0.23"
+magnus = { version = "0.9", optional = true }
 rb-sys = { version = "0.9", optional = true }
 # 親 crate の src/lib.rs `mod assertions` が使用。
 static_assertions = "1.1"
