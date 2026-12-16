@@ -669,3 +669,46 @@ fn repeated_row_heights_reuse_pages_and_discard_on_a_late_mismatch() {
         }
     }
 }
+
+#[test]
+fn variable_fixed_rows_preserve_page_text_and_decline_unsupported_geometry() {
+    let mut assets = fulgur_core::AssetBundle::new();
+    assets
+        .add_font_file(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../examples/.fonts/NotoSansJP-Regular.otf"),
+        )
+        .unwrap();
+    let options = RenderOptions {
+        assets: Some(&assets),
+        system_fonts: false,
+        ..Default::default()
+    };
+    for (css, root, late, expected) in [
+        ("", "", false, 1),
+        ("th{color:transparent}", "", false, 1),
+        ("", "<html lang=zh-CN>", false, 0),
+        ("td{background:red}", "", false, 0),
+        ("td{border:1px solid}", "", false, 0),
+        ("", "", true, 0),
+    ] {
+        let mut html = format!(
+            "<!doctype html>{root}<meta charset=utf-8><style>body{{font-family:'Noto Sans JP';font-size:10px}}table{{width:600px;table-layout:fixed;border-spacing:0}}tr{{break-inside:avoid}}{css}</style><table><thead><tr><th>Id</th><th>Item</th><th>Qty</th></tr></thead><tbody>"
+        );
+        for i in 0..1200 {
+            let repeat = if late && i == 1137 {
+                10
+            } else if i % 43 < 22 {
+                1
+            } else {
+                3
+            };
+            let label = "日本語の商品説明を折り返します。".repeat(repeat);
+            html.push_str(&format!(
+                "<tr><td>{i}</td><td>{label}{i}</td><td>1</td></tr>"
+            ));
+        }
+        html.push_str("</tbody></table>");
+        check_fixed_table(&html, &options, expected);
+    }
+}

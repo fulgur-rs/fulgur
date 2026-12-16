@@ -289,6 +289,15 @@ impl PageSink for PdfSink<'_, '_> {
         true
     }
 
+    fn stage_variable_table(
+        &mut self,
+        sample: &raikiri_html::DocumentLayout,
+        rows: &mut raikiri_html::TableTextRows<'_>,
+        page_limit: u32,
+    ) -> std::io::Result<Option<u32>> {
+        fixed_table::variable::stage(self, sample, rows, page_limit)
+    }
+
     fn stage_table_sample(
         &mut self,
         sample: &raikiri_html::DocumentLayout,
