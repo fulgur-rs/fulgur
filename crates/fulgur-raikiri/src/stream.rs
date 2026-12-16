@@ -34,6 +34,7 @@ const READ_CHUNK: usize = 64 * 1024;
 
 #[cfg(test)]
 thread_local! {
+    pub(crate) static DIRECT_TABLES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static COMPLETED_TABLE_SAMPLES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -289,13 +290,31 @@ impl PageSink for PdfSink<'_, '_> {
         true
     }
 
+    fn wants_direct_table(&self) -> bool {
+        true
+    }
+
+    fn stage_direct_table(
+        &mut self,
+        sample: &raikiri_html::DocumentLayout,
+        rows: &mut raikiri_html::TableTextRows<'_>,
+        page_limit: u32,
+    ) -> std::io::Result<Option<u32>> {
+        let count = fixed_table::variable::stage(self, sample, rows, page_limit, true)?;
+        #[cfg(test)]
+        if count.is_some() {
+            DIRECT_TABLES.set(DIRECT_TABLES.get() + 1);
+        }
+        Ok(count)
+    }
+
     fn stage_variable_table(
         &mut self,
         sample: &raikiri_html::DocumentLayout,
         rows: &mut raikiri_html::TableTextRows<'_>,
         page_limit: u32,
     ) -> std::io::Result<Option<u32>> {
-        fixed_table::variable::stage(self, sample, rows, page_limit)
+        fixed_table::variable::stage(self, sample, rows, page_limit, false)
     }
 
     fn stage_table_sample(

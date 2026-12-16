@@ -78,6 +78,7 @@ pub(super) fn shape(
     frame: &super::Frame<'_>,
     column: usize,
     rows: &[Vec<TableTextCell>],
+    direct: bool,
 ) -> Option<Vec<Cell>> {
     let slots = &frame.slots;
     let runs = &frame.originals;
@@ -147,6 +148,11 @@ pub(super) fn shape(
                     if g.line.index == lines {
                         n += 1;
                         lines += 1;
+                    } else if direct && text.is_ascii() {
+                        // A joined paragraph can split ASCII text at a digit.
+                        // Preserve extraction by deferring to range validation
+                        // before scheduling another batch.
+                        return None;
                     }
                     cursor += 1;
                 }
