@@ -14,8 +14,7 @@ pub(super) fn stage(
 ) -> std::io::Result<Option<u32>> {
     let initial = raikiri_html::computed::ComputedValues::initial();
     let fonts = sink.resources.inline_engine_fonts();
-    let mut doc = Document::new();
-    doc.set_font_collection(fonts.clone());
+
     let mut queue = std::collections::VecDeque::new();
     let mut consumed = 0usize;
     let mut index = 0u32;
@@ -32,127 +31,194 @@ pub(super) fn stage(
     let [Some(first), Some(middle), Some(final_page)] = &frames else {
         return Ok(None);
     };
+    let mut cycle = Vec::new();
+    if middle.has_varying_rows() || first.has_varying_rows() {
+        if continuation || !rows.ends_table() {
+            return Ok(None);
+        }
+        let Some(pattern) = repeating_pages(sample, &initial, first, middle) else {
+            return Ok(None);
+        };
+        cycle = pattern;
+        // The final page must begin with the row that was pushed off the
+        // preceding template. Its remaining rows use the actual ending layout.
+        let Some(prior) = rows.row_count().checked_sub(first.count + final_page.count) else {
+            return Ok(None);
+        };
+        let next = &cycle[(prior / middle.count) % cycle.len()].1;
+        if !next.same_first_row(final_page) {
+            return Ok(None);
+        }
+    }
+    // Keep at most a small window of shaped pages alive. A renderer already
+    // running on a pool worker must never block waiting for that same pool.
+    let parallel = rayon::current_thread_index().is_none() && rayon::current_num_threads() > 1;
+    let limit = if parallel {
+        rayon::current_num_threads().min(4) * 3
+    } else {
+        1
+    };
     while consumed < rows.row_count() {
-        let (page, frame) = if index == 0 && !continuation {
-            (pages[0], first)
-        } else if rows.ends_table() && rows.row_count() - consumed == final_page.count {
-            (pages[2], final_page)
-        } else {
-            (pages[1], middle)
-        };
-        let Frame {
-            count,
-            originals,
-            slots,
-        } = frame;
-        let count = *count;
-        if count == 0 || count > rows.row_count() - consumed {
-            return Ok(None);
-        }
-        while queue.len() < count {
-            let batch = rows.read_batch()?;
-            if batch.is_empty() {
-                return Ok(None);
-            }
-            queue.extend(batch);
-        }
-        let columns = queue.front().map(Vec::len).unwrap_or(0);
-        if columns == 0 || queue.iter().take(count).any(|row| row.len() != columns) {
-            return Ok(None);
-        }
-        let cells: Vec<_> = queue.drain(..count).flatten().collect();
-        if cells.iter().any(|cell| {
-            cell.text.is_empty() || cell.text.contains(['\n', '\r']) || cell.text.contains("  ")
-        }) {
-            return Ok(None);
-        }
-        if slots.len() != cells.len() {
-            return Ok(None);
-        }
-        let mut runs = originals.clone();
-        let mut splits = None;
-        for column in 0..columns {
-            let width = slots[column].width;
-            let positions = (column..cells.len()).step_by(columns);
-            let n = slots[column].lines;
-            if positions.clone().any(|pos| {
-                slots[pos].style != slots[column].style
-                    || slots[pos].width != width
-                    || slots[pos].lines != n
-            }) {
-                return Ok(None);
-            }
-            if n > 1 {
-                if wrapped::replace_column(&fonts, slots, &cells, positions, &mut runs, &mut splits)
-                    .is_none()
-                {
-                    return Ok(None);
-                }
-                continue;
-            }
-            let mut joined = String::new();
-            for pos in positions.clone() {
-                if !joined.is_empty() {
-                    joined.push('\n');
-                }
-                joined.push_str(&cells[pos].text);
-            }
-            let Some(shaped) = doc.shape_standalone_cell_runs(&joined, &slots[column].style, width)
-            else {
-                return Ok(None);
+        let mut batch = Vec::with_capacity(limit);
+        while consumed < rows.row_count() && batch.len() < limit {
+            let (page, frame) = if consumed == 0 && !continuation {
+                (pages[0], first)
+            } else if rows.ends_table() && rows.row_count() - consumed == final_page.count {
+                (pages[2], final_page)
+            } else if !cycle.is_empty() {
+                let item = &cycle[(index as usize + batch.len() - 1) % cycle.len()];
+                (item.0, &item.1)
+            } else {
+                (pages[1], middle)
             };
-            if shaped.len() != count {
+            let count = frame.count;
+            if count == 0 || count > rows.row_count() - consumed {
                 return Ok(None);
             }
-            for (cell, pos) in shaped.into_iter().zip(positions) {
-                let run = &mut runs[slots[pos].index];
-                if run.font.id != cell.font
-                    || run.font_size != cell.font_size
-                    || !run.normalized_coords.is_empty()
-                    || !run.variations.is_empty()
-                    || run.synthesis != Default::default()
-                {
+            while queue.len() < count {
+                let batch = rows.read_batch()?;
+                if batch.is_empty() {
                     return Ok(None);
                 }
-                if !cell.run_starts.is_empty() {
-                    let starts = splits.get_or_insert_with(|| vec![Vec::new(); originals.len()]);
-                    starts[slots[pos].index] = cell.run_starts;
-                }
-                run.advance = cell.advance;
-                run.glyphs = cell.glyphs;
-                run.text = &cells[pos].text;
+                queue.extend(batch);
             }
+            let columns = queue.front().map(Vec::len).unwrap_or(0);
+            if columns == 0 || queue.iter().take(count).any(|row| row.len() != columns) {
+                return Ok(None);
+            }
+            let cells: Vec<raikiri_html::TableTextCell> = queue.drain(..count).flatten().collect();
+
+            batch.push((page, frame, columns, cells));
+            consumed += count;
         }
-        if let Some(splits) = splits {
-            runs = split_script_runs(runs, splits);
+        let fonts = &fonts;
+        // Keep PDF state on the calling thread. Independent one-shot channels
+        // let a later page finish without blocking an earlier one.
+        let accepted = rayon::in_place_scope_fifo(|scope| -> std::io::Result<bool> {
+            let mut pending = Vec::with_capacity(batch.len());
+            for (page, frame, columns, cells) in &batch {
+                let (tx, rx) = std::sync::mpsc::sync_channel(1);
+                pending.push((page, rx));
+                let work = move || {
+                    let _ = tx.send(prepare(fonts, frame, *columns, cells));
+                };
+                if parallel {
+                    scope.spawn_fifo(move |_| work());
+                } else {
+                    work();
+                }
+            }
+            for (page, rx) in pending {
+                let Ok(Some(runs)) = rx.recv() else {
+                    return Ok(false);
+                };
+                if sink.painter.is_none() {
+                    sink.start(Some(page), sink.document_url.clone())
+                        .map_err(std::io::Error::other)?;
+                }
+                let targets = LinkTargets {
+                    base_url: Some(sink.document_url),
+                    document_url: sink.document_url,
+                    anchors: None,
+                };
+                let links = sink
+                    .painter
+                    .as_mut()
+                    .unwrap()
+                    .page_with_runs(page, &[], &targets, &runs)
+                    .map_err(std::io::Error::other)?;
+                sink.pages.push(PendingPage {
+                    page_box: page.geometry().page_box,
+                    margin_boxes: false,
+                    internal_links: links,
+                    space: RootSpace::of_page(page),
+                });
+                index += 1;
+            }
+            Ok(true)
+        })?;
+        if !accepted {
+            return Ok(None);
         }
-        if sink.painter.is_none() {
-            sink.start(Some(&page), sink.document_url.clone())
-                .map_err(std::io::Error::other)?;
-        }
-        let targets = LinkTargets {
-            base_url: Some(sink.document_url),
-            document_url: sink.document_url,
-            anchors: None,
-        };
-        let links = sink
-            .painter
-            .as_mut()
-            .unwrap()
-            .page_with_runs(&page, &[], &targets, &runs)
-            .map_err(std::io::Error::other)?;
-        sink.pages.push(PendingPage {
-            page_box: page.geometry().page_box,
-            margin_boxes: false,
-            internal_links: links,
-            space: RootSpace::of_page(&page),
-        });
-        consumed += count;
-        index += 1;
     }
     #[cfg(test)]
     super::COMPLETED_TABLE_SAMPLES.set(super::COMPLETED_TABLE_SAMPLES.get() + 1);
     Ok(Some(index))
+}
+
+fn prepare<'a>(
+    fonts: &raikiri_html::FontCollection,
+    frame: &Frame<'a>,
+    columns: usize,
+    cells: &'a [raikiri_html::TableTextCell],
+) -> Option<Vec<PositionedGlyphRun<'a>>> {
+    let Frame {
+        count,
+        originals,
+        slots,
+    } = frame;
+    let count = *count;
+    let mut doc = Document::new();
+    doc.set_font_collection(fonts.clone());
+    if cells.iter().any(|cell| {
+        cell.text.is_empty() || cell.text.contains(['\n', '\r']) || cell.text.contains("  ")
+    }) {
+        return None;
+    }
+    if slots.len() != cells.len() {
+        return None;
+    }
+    let mut runs = originals.clone();
+    let mut splits = None;
+    for column in 0..columns {
+        let width = slots[column].width;
+        let positions = (column..cells.len()).step_by(columns);
+        let wrapped = positions.clone().any(|pos| slots[pos].lines > 1);
+        if positions
+            .clone()
+            .any(|pos| slots[pos].style != slots[column].style || slots[pos].width != width)
+        {
+            return None;
+        }
+        if wrapped {
+            wrapped::replace_column(fonts, slots, cells, positions, &mut runs, &mut splits)?;
+            continue;
+        }
+        let mut joined = String::new();
+        for pos in positions.clone() {
+            if !joined.is_empty() {
+                joined.push('\n');
+            }
+            joined.push_str(&cells[pos].text);
+        }
+        let shaped = doc.shape_standalone_cell_runs(&joined, &slots[column].style, width)?;
+        if shaped.len() != count {
+            return None;
+        }
+        for (cell, pos) in shaped.into_iter().zip(positions) {
+            let run = &mut runs[slots[pos].index];
+            if run.font.id != cell.font
+                || run.font_size != cell.font_size
+                || !run.normalized_coords.is_empty()
+                || !run.variations.is_empty()
+                || run.synthesis != Default::default()
+            {
+                return None;
+            }
+            if !cell.run_starts.is_empty() {
+                let starts = splits.get_or_insert_with(|| vec![Vec::new(); originals.len()]);
+                starts[slots[pos].index] = cell.run_starts;
+            }
+            run.advance = cell.advance;
+            run.glyphs = cell.glyphs;
+            run.text = &cells[pos].text;
+        }
+    }
+    if let Some(splits) = splits {
+        runs = split_script_runs(runs, splits);
+    }
+
+    Some(runs)
 }
 
 pub(super) struct Slot {
@@ -166,6 +232,65 @@ pub(super) struct Frame<'a> {
     pub(super) count: usize,
     pub(super) originals: Vec<PositionedGlyphRun<'a>>,
     pub(super) slots: Vec<Slot>,
+}
+
+impl Frame<'_> {
+    fn columns(&self) -> Option<usize> {
+        let n = self.slots.len().checked_div(self.count)?;
+        (n > 0 && self.slots.len() == n * self.count).then_some(n)
+    }
+    fn has_varying_rows(&self) -> bool {
+        let Some(n) = self.columns() else { return true };
+        self.slots
+            .iter()
+            .zip(self.slots.iter().skip(n))
+            .any(|(a, b)| a.lines != b.lines)
+    }
+    fn same_first_row(&self, other: &Self) -> bool {
+        let Some(n) = self.columns() else {
+            return false;
+        };
+        other.columns() == Some(n)
+            && self.slots[..n].iter().zip(&other.slots).all(|(a, b)| {
+                a.lines == b.lines
+                    && a.width == b.width
+                    && a.style == b.style
+                    && self.originals[a.index].font.id == other.originals[b.index].font.id
+            })
+    }
+}
+
+// Reuse only complete interior pages. Check the first row after a cycle
+// as lookahead so wrapping around cannot silently move a page boundary.
+fn repeating_pages<'a>(
+    sample: &'a raikiri_html::DocumentLayout,
+    initial: &ComputedValues,
+    first: &Frame<'_>,
+    middle: &Frame<'_>,
+) -> Option<Vec<(Page<'a>, Frame<'a>)>> {
+    let mut cycle = Vec::new();
+    for index in 1..sample.pages().len().checked_sub(1)? {
+        let page = sample.page(index as u32)?;
+        let frame = collect_frame(&page, initial, true)?;
+        if frame.count != middle.count || frame.columns()? != middle.columns()? {
+            return None;
+        }
+        let repeats = frame.count == first.count
+            && frame.columns()? == first.columns()?
+            && frame
+                .slots
+                .iter()
+                .zip(&first.slots)
+                .all(|(a, b)| a.lines == b.lines);
+        cycle.push((page, frame));
+        if repeats {
+            let next = collect_frame(&sample.page(index as u32 + 1)?, initial, true)?;
+            if next.same_first_row(middle) {
+                return Some(cycle);
+            }
+        }
+    }
+    None
 }
 
 pub(super) fn frame<'a>(page: &Page<'a>, initial: &ComputedValues) -> Option<Frame<'a>> {
