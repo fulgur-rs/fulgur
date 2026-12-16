@@ -16,15 +16,15 @@ streaming-diagnostics = ["raikiri-html/streaming-diagnostics"]
 
 [dependencies]
 rayon = "1"
-raikiri-dom = "0.0.9"
-raikiri-style = "0.0.9"
+raikiri-dom = "0.0.10"
+raikiri-style = "0.0.10"
 krilla = { version = "0.7.0", features = ["rayon"] }
 tiny-skia = "0.12"
 skrifa = "0.47"
 fulgur-core = { version = "0.41.0", path = "../fulgur-core" }
-raikiri-html = "0.0.9"
-raikiri-net = "0.0.9"
-raikiri-traits = "0.0.9"
+raikiri-html = "0.0.10"
+raikiri-net = "0.0.10"
+raikiri-traits = "0.0.10"
 url = "2.5"
 percent-encoding = "2"
 flpdf = "0.10"

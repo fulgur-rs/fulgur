@@ -511,8 +511,11 @@ fn validated_fixed_ranges_preserve_every_row_and_replay_wrapped_cells() {
         let (_dir, path) = input(&html);
         let expected = render_with_options(&path, &Default::default(), &options).unwrap();
 
+        // Joined shaping splits "Item 1 end" before the digit.
+        let direct = crate::stream::DIRECT_TABLES.get();
         let before = crate::stream::COMPLETED_TABLE_SAMPLES.get();
         let actual = render_streaming(&path, &Default::default(), &options).unwrap();
+        assert_eq!(crate::stream::DIRECT_TABLES.get(), direct);
         if !wrap {
             assert!(crate::stream::COMPLETED_TABLE_SAMPLES.get() > before);
         }
@@ -630,7 +633,7 @@ fn check_fixed_table(html: &str, options: &RenderOptions<'_>, expected_ranges: u
 }
 
 #[test]
-fn repeated_row_heights_reuse_pages_and_discard_on_a_late_mismatch() {
+fn direct_pagination_accepts_a_late_swap_of_repeated_row_heights() {
     let mut assets = fulgur_core::AssetBundle::new();
     assets
         .add_font_file(
@@ -659,7 +662,9 @@ fn repeated_row_heights_reuse_pages_and_discard_on_a_late_mismatch() {
         }
         html.push_str("</tbody></table>");
         if mismatch {
-            check_fixed_table(&html, &options, 0);
+            let direct = crate::stream::DIRECT_TABLES.get();
+            check_fixed_table(&html, &options, 1);
+            assert_eq!(crate::stream::DIRECT_TABLES.get(), direct + 1);
         } else {
             rayon::ThreadPoolBuilder::new()
                 .num_threads(1)

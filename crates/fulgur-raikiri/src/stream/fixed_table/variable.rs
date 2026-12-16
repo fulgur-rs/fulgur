@@ -261,6 +261,7 @@ pub(in crate::stream) fn stage(
     sample: &DocumentLayout,
     rows: &mut TableTextRows<'_>,
     page_limit: u32,
+    direct: bool,
 ) -> io::Result<Option<u32>> {
     if !sink.pages.is_empty() || !rows.starts_table() || !rows.ends_table() || page_limit == 0 {
         return Ok(None);
@@ -307,7 +308,9 @@ pub(in crate::stream) fn stage(
             return None;
         }
         let columns = (0..n)
-            .map(|col| wrapped::shape(&fonts, &start.frame, col, &batch).map(Vec::into_iter))
+            .map(|col| {
+                wrapped::shape(&fonts, &start.frame, col, &batch, direct).map(Vec::into_iter)
+            })
             .collect::<Option<Vec<_>>>()?;
         Some((batch, columns))
     };
