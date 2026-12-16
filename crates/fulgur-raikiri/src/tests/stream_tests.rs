@@ -684,14 +684,16 @@ fn variable_fixed_rows_preserve_page_text_and_decline_unsupported_geometry() {
         system_fonts: false,
         ..Default::default()
     };
-    for (css, late, expected) in [
-        ("", false, 1),
-        ("td{background:red}", false, 0),
-        ("td{border:1px solid}", false, 0),
-        ("", true, 0),
+    for (css, root, late, expected) in [
+        ("", "", false, 1),
+        ("th{color:transparent}", "", false, 1),
+        ("", "<html lang=zh-CN>", false, 0),
+        ("td{background:red}", "", false, 0),
+        ("td{border:1px solid}", "", false, 0),
+        ("", "", true, 0),
     ] {
         let mut html = format!(
-            "<!doctype html><meta charset=utf-8><style>body{{font-family:'Noto Sans JP';font-size:10px}}table{{width:600px;table-layout:fixed;border-spacing:0}}tr{{break-inside:avoid}}{css}</style><table><thead><tr><th>Id</th><th>Item</th><th>Qty</th></tr></thead><tbody>"
+            "<!doctype html>{root}<meta charset=utf-8><style>body{{font-family:'Noto Sans JP';font-size:10px}}table{{width:600px;table-layout:fixed;border-spacing:0}}tr{{break-inside:avoid}}{css}</style><table><thead><tr><th>Id</th><th>Item</th><th>Qty</th></tr></thead><tbody>"
         );
         for i in 0..1200 {
             let repeat = if late && i == 1137 {
