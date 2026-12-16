@@ -684,18 +684,20 @@ fn variable_fixed_rows_preserve_page_text_and_decline_unsupported_geometry() {
         system_fonts: false,
         ..Default::default()
     };
-    for (css, late, expected) in [
-        ("", None, 1),
-        ("td{background:red}", None, 0),
-        ("td{border:1px solid}", None, 0),
+    for (css, root, late, expected) in [
+        ("", "", None, 1),
+        ("th{color:transparent}", "", None, 1),
+        ("", "<html lang=zh-CN>", None, 0),
+        ("td{background:red}", "", None, 0),
+        ("td{border:1px solid}", "", None, 0),
         // The sample has one- and three-line cells. An unseen taller cell
         // should only trigger replay when it cannot fit a fresh page.
-        ("", Some(10), 1),
-        ("td{height:32px;padding:3px 2px 5px}", Some(10), 1),
-        ("", Some(120), 0),
+        ("", "", Some(10), 1),
+        ("td{height:32px;padding:3px 2px 5px}", "", Some(10), 1),
+        ("", "", Some(120), 0),
     ] {
         let mut html = format!(
-            "<!doctype html><meta charset=utf-8><style>body{{font-family:'Noto Sans JP';font-size:10px}}table{{width:600px;table-layout:fixed;border-spacing:0}}tr{{break-inside:avoid}}{css}</style><table><thead><tr><th>Id</th><th>Item</th><th>Qty</th></tr></thead><tbody>"
+            "<!doctype html>{root}<meta charset=utf-8><style>body{{font-family:'Noto Sans JP';font-size:10px}}table{{width:600px;table-layout:fixed;border-spacing:0}}tr{{break-inside:avoid}}{css}</style><table><thead><tr><th>Id</th><th>Item</th><th>Qty</th></tr></thead><tbody>"
         );
         for i in 0..1200 {
             let repeat = if let Some(extra) = late

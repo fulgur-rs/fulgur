@@ -379,6 +379,14 @@ fn collect_frame<'a>(page: &Page<'a>, initial: &ComputedValues, fixed: bool) -> 
             .children(row)
             .filter(|&node| dom.local_name(node).is_some())
         {
+            // Standalone shaping cannot reproduce language-specific glyph selection.
+            // An empty lang resets inheritance, just as in ordinary layout.
+            if std::iter::successors(Some(cell), |&node| dom.parent(node))
+                .find_map(|node| dom.attr(node, "lang"))
+                .is_some_and(|lang| !lang.trim().is_empty())
+            {
+                return None;
+            }
             let (index, lines) = cell_runs.remove(&cell)?;
             let width = *widths.get(&cell)?;
             let cv = page.computed(cell)?;

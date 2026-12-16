@@ -272,7 +272,9 @@ impl<'a> Painter<'a> {
         let mut pdf_page = start_page(&mut self.pdf, page.geometry().page_box)?;
         draw_page(Surface::new(pdf_page.surface()), |surface| {
             for run in runs {
-                paint_glyph_run(surface, run, &mut self.fonts);
+                if paints_glyphs(run) {
+                    paint_glyph_run(surface, run, &mut self.fonts);
+                }
             }
             Ok(())
         })
