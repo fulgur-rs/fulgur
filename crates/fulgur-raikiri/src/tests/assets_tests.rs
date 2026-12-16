@@ -619,3 +619,81 @@ fn bundled_files_are_typed_by_the_decoded_url_path() {
     );
     assert_eq!(drawn_images(&html, &bundle), 2);
 }
+
+#[test]
+fn svg_images_and_backgrounds_share_the_bundled_font_with_html() {
+    let mut bundle = AssetBundle::new();
+    bundle.add_font_file(font_path(true)).unwrap();
+    let options = RenderOptions {
+        assets: Some(&bundle),
+        system_fonts: false,
+        ..Default::default()
+    };
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40"><text x="5" y="26" font-size="18" font-family="Noto Sans">EXT</text></svg>"#;
+    let img = "<img src='ext.svg'>";
+    let bg = "<div style='width:120px;height:40px;background:url(ext.svg)'></div>";
+    for body in [format!("{img}{bg}"), format!("{bg}{img}")] {
+        let (_dir, path) = input(&format!(
+            "<style>body{{font-family:'Noto Sans'}}</style><p>ABC</p>{svg}{body}"
+        ));
+        std::fs::write(path.with_file_name("ext.svg"), svg).unwrap();
+        for render in [render_with_options, crate::render_streaming] {
+            let bytes = render(&path, &Config::default(), &options).unwrap();
+            let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+            let text = pdf.extract_text(&[1]).unwrap();
+            assert!(text.contains("ABC"));
+            assert_eq!(text.matches("EXT").count(), 3, "{text}");
+            let files = pdf
+                .objects
+                .values()
+                .filter_map(|obj| obj.as_dict().ok())
+                .filter(|dict| dict.has(b"FontFile2") || dict.has(b"FontFile3"))
+                .count();
+            assert_eq!(files, 1);
+        }
+    }
+}
+
+#[test]
+fn a_reusable_renderer_keeps_document_fonts_private() {
+    let mut bundle = AssetBundle::new();
+    bundle.add_font_file(font_path(false)).unwrap();
+    let renderer = Renderer::new(RenderOptions {
+        assets: Some(&bundle),
+        system_fonts: false,
+        ..Default::default()
+    })
+    .unwrap();
+    let config = Config::default();
+    let (_dir, path) = input("<style>body{font-family:Private}</style>second");
+    let dir = path.parent().unwrap();
+    std::fs::copy(font_path(true), dir.join("private.woff2")).unwrap();
+    let first = renderer
+        .render_html(
+            concat!(
+                "<style>@font-face{font-family:Private;src:url(private.woff2)}",
+                "body{font-family:Private}</style>first"
+            ),
+            Some(dir),
+            &config,
+        )
+        .unwrap();
+    let is_mono = |bytes: &[u8]| {
+        let pdf = lopdf::Document::load_mem(bytes).unwrap();
+        let names: Vec<_> = pdf
+            .objects
+            .values()
+            .filter_map(|o| o.as_dict().ok()?.get(b"BaseFont").ok()?.as_name().ok())
+            .collect();
+        assert!(!names.is_empty());
+        names
+            .iter()
+            .any(|n| String::from_utf8_lossy(n).contains("NotoSansMono"))
+    };
+    assert!(!is_mono(&first));
+    std::thread::scope(|scope| {
+        let stream = scope.spawn(|| renderer.render_streaming(&path, &config).unwrap());
+        assert!(is_mono(&renderer.render(&path, &config).unwrap()));
+        assert!(is_mono(&stream.join().unwrap()));
+    });
+}

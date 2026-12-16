@@ -2025,7 +2025,7 @@ fn bundled_css_beats_the_default_in_a_layer_or_at_zero_specificity() {
         let names = with_layout(
             Source::File(&path),
             &Config::default(),
-            &options,
+            &Renderer::new(options).unwrap(),
             LayoutConfig::default(),
             |status, _, _, _| {
                 let LayoutStatus::Completed(result) = status else {

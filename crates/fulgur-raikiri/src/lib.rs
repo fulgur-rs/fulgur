@@ -46,6 +46,65 @@ impl Default for RenderOptions<'_> {
     }
 }
 
+/// A reusable renderer for documents with the same immutable asset bundle.
+/// Font registration is shared. Each call creates its own document, image
+/// resolver, web font layer and PDF caches.
+pub struct Renderer<'a> {
+    options: RenderOptions<'a>,
+    fonts: Option<raikiri_html::RenderFonts>,
+}
+
+impl<'a> Renderer<'a> {
+    /// Register the bundled fonts once.
+    ///
+    /// # Errors
+    /// Returns an asset error if the font configuration is invalid.
+    pub fn new(options: RenderOptions<'a>) -> Result<Self> {
+        Ok(Self {
+            fonts: assets::fonts(&options)?,
+            options,
+        })
+    }
+
+    /// Render a file with the prepared fonts.
+    ///
+    /// # Errors
+    /// Returns the errors of [`render_with_options`].
+    pub fn render(&self, input: &Path, config: &Config) -> Result<Vec<u8>> {
+        validate_render(config)?;
+        render_source(Source::File(input), config, self)
+    }
+
+    /// Render an in-memory document with the prepared fonts.
+    ///
+    /// # Errors
+    /// Returns the errors of [`render_html_with_options`].
+    pub fn render_html(
+        &self,
+        html: &str,
+        base_dir: Option<&Path>,
+        config: &Config,
+    ) -> Result<Vec<u8>> {
+        validate_render(config)?;
+        render_source(Source::Html { html, base_dir }, config, self)
+    }
+
+    /// Stream a file with the prepared fonts.
+    ///
+    /// # Errors
+    /// Returns the errors of [`render_streaming`].
+    pub fn render_streaming(&self, input: &Path, config: &Config) -> Result<Vec<u8>> {
+        stream::validate_stream(config)?;
+        stream::render_prepared(input, config, self)
+    }
+}
+
+fn validate_render(config: &Config) -> Result<()> {
+    config.validate()?;
+    metadata::build(config, None, None)?;
+    Ok(())
+}
+
 /// Read, lay out, and paint an HTML file using default rendering resources.
 ///
 /// Page settings act as CSS defaults unless marked explicit in the config.
@@ -69,7 +128,8 @@ pub fn render_with_options(
     config: &Config,
     options: &RenderOptions<'_>,
 ) -> Result<Vec<u8>> {
-    render_source(Source::File(input), config, options)
+    validate_render(config)?;
+    render_source(Source::File(input), config, &Renderer::new(*options)?)
 }
 
 /// Lay out and paint an HTML string using default rendering resources.
@@ -97,20 +157,19 @@ pub fn render_html_with_options(
     config: &Config,
     options: &RenderOptions<'_>,
 ) -> Result<Vec<u8>> {
-    render_source(Source::Html { html, base_dir }, config, options)
+    validate_render(config)?;
+    render_source(
+        Source::Html { html, base_dir },
+        config,
+        &Renderer::new(*options)?,
+    )
 }
 
-fn render_source(
-    source: Source<'_>,
-    config: &Config,
-    options: &RenderOptions<'_>,
-) -> Result<Vec<u8>> {
-    config.validate()?;
-    metadata::build(config, None, None)?;
+fn render_source(source: Source<'_>, config: &Config, renderer: &Renderer<'_>) -> Result<Vec<u8>> {
     with_layout(
         source,
         config,
-        options,
+        renderer,
         LayoutConfig::default(),
         |status, resources, collector, document_url| {
             draw(status, resources, config, collector, document_url)
@@ -191,7 +250,7 @@ fn layout_file(input: &Path, config: &Config, layout_config: LayoutConfig) -> Re
     with_layout(
         Source::File(input),
         config,
-        &RenderOptions::default(),
+        &Renderer::new(RenderOptions::default())?,
         layout_config,
         |status, _resources, _collector, _document_url| Ok(status),
     )
@@ -200,7 +259,7 @@ fn layout_file(input: &Path, config: &Config, layout_config: LayoutConfig) -> Re
 fn with_layout<T>(
     source: Source<'_>,
     config: &Config,
-    options: &RenderOptions<'_>,
+    renderer: &Renderer<'_>,
     layout_config: LayoutConfig,
     consume: impl FnOnce(
         LayoutStatus,
@@ -209,7 +268,8 @@ fn with_layout<T>(
         &url::Url,
     ) -> Result<T>,
 ) -> Result<T> {
-    with_resources(source, config, options, |resources, document_url| {
+    let options = &renderer.options;
+    with_resources(source, config, renderer, |resources, document_url| {
         let html = source.html()?;
         let document = parse_html_with_resources(html.as_ref(), resources)
             .map_err(|error| Error::Layout(error.to_string()))?;
@@ -242,17 +302,14 @@ fn with_layout<T>(
 fn with_resources<T>(
     source: Source<'_>,
     config: &Config,
-    options: &RenderOptions<'_>,
+    renderer: &Renderer<'_>,
     consume: impl FnOnce(&RenderResources<'_>, &url::Url) -> Result<T>,
 ) -> Result<T> {
-    let fonts = assets::fonts(options)?;
+    let options = &renderer.options;
+    let fonts = renderer.fonts.clone();
     let (files, document_url) = source.files()?;
     let network = bundle::Sandbox::new(options.assets, files);
-    let images = raikiri_net::ImageResolver::new(network.clone());
-    let resolver = images::OptionalImages(&images);
     let mut resources = RenderResources::new()
-        .replaced_resolver(&resolver)
-        .image_pixel_source(&images)
         .stylesheet(DEFAULT_FONT_STYLESHEET)
         .stylesheet(page_stylesheet(config))
         .network_provider(&network)
@@ -276,6 +333,14 @@ fn with_resources<T>(
     if let Some(fonts) = fonts {
         resources = resources.fonts(fonts);
     }
+    let images = raikiri_net::ImageResolver::new_with_svg_fonts(
+        network.clone(),
+        std::sync::Arc::new(resources.svg_fonts()),
+    );
+    let resolver = images::OptionalImages(&images);
+    let resources = resources
+        .replaced_resolver(&resolver)
+        .image_pixel_source(&images);
     consume(&resources, &document_url)
 }
 
