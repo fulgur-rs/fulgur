@@ -838,4 +838,80 @@ mod tests {
             "landscape(false) override must yield portrait for a custom size"
         );
     }
+
+    #[test]
+    fn selector_matches_unrecognised_selector_returns_false() {
+        // Covers the `_ => false` wildcard arm in selector_matches (line 186).
+        // Any CSS pseudo-selector that is not :first / :left / :right must return false.
+        for sel in [":blank", ":named", "", "first", "left", ":FIRST"] {
+            assert!(
+                !selector_matches(sel, 1, false),
+                "unrecognised selector {sel:?} must return false (LTR, page 1)"
+            );
+            assert!(
+                !selector_matches(sel, 2, true),
+                "unrecognised selector {sel:?} must return false (RTL, page 2)"
+            );
+        }
+    }
+
+    #[test]
+    fn resolve_page_settings_selector_with_size_wins_on_matching_page() {
+        // Covers `if rule.size.is_some()` inside the matched-selector arm
+        // of resolve_page_settings (line 227).  No existing test combines
+        // `page_selector: Some(...)` with `size: Some(...)`.
+        let config = Config::default();
+        let rules = vec![
+            PageSettingsRule {
+                page_selector: None,
+                size: Some(PageSizeDecl::Keyword("Letter".into())),
+                margin: PartialMargin::default(),
+            },
+            PageSettingsRule {
+                page_selector: Some(":first".into()),
+                size: Some(PageSizeDecl::Keyword("A5".into())),
+                margin: PartialMargin::default(),
+            },
+        ];
+        // Page 1 matches :first → selector-matched size (A5) wins over default (Letter).
+        let (size_p1, _, _) = resolve_page_settings(&rules, 1, 10, &config, false);
+        assert!(
+            (size_p1.width - PageSize::A5.width).abs() < 0.01,
+            "page 1 (:first) must use A5 width from matched selector, got {}",
+            size_p1.width
+        );
+        // Page 2 does not match :first → default (Letter) is used.
+        let (size_p2, _, _) = resolve_page_settings(&rules, 2, 10, &config, false);
+        assert!(
+            (size_p2.width - PageSize::LETTER.width).abs() < 0.01,
+            "page 2 (non-:first) must fall back to Letter width, got {}",
+            size_p2.width
+        );
+    }
+
+    #[test]
+    fn resolve_page_settings_left_selector_with_size_takes_effect_ltr() {
+        // Further coverage of line 227: :left selector with size, LTR layout.
+        // LTR (first_page_is_left = false): even pages are :left.
+        let config = Config::default();
+        let rules = vec![PageSettingsRule {
+            page_selector: Some(":left".into()),
+            size: Some(PageSizeDecl::Keyword("A5".into())),
+            margin: PartialMargin::default(),
+        }];
+        // Page 2 (even, LTR) matches :left → A5 size.
+        let (size_p2, _, _) = resolve_page_settings(&rules, 2, 4, &config, false);
+        assert!(
+            (size_p2.width - PageSize::A5.width).abs() < 0.01,
+            "page 2 (:left, LTR) must use A5 width, got {}",
+            size_p2.width
+        );
+        // Page 1 (odd, LTR) is :right, not :left → config default (A4).
+        let (size_p1, _, _) = resolve_page_settings(&rules, 1, 4, &config, false);
+        assert!(
+            (size_p1.width - PageSize::A4.width).abs() < 0.01,
+            "page 1 (:right, LTR) must fall back to A4 when only :left has a size, got {}",
+            size_p1.width
+        );
+    }
 }
