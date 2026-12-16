@@ -390,7 +390,8 @@ fn collect_frame<'a>(page: &Page<'a>, initial: &ComputedValues, fixed: bool) -> 
             let (index, lines) = cell_runs.remove(&cell)?;
             let width = *widths.get(&cell)?;
             let cv = page.computed(cell)?;
-            if lines > 1
+            // Later rows may wrap even when every sampled value fits one line.
+            if fixed
                 && (cv.white_space != initial.white_space
                     || cv.white_space_collapse != initial.white_space_collapse
                     || cv.text_wrap != initial.text_wrap
@@ -498,3 +499,6 @@ fn split_script_runs<'a>(
     }
     out
 }
+
+#[cfg(test)]
+mod tests;

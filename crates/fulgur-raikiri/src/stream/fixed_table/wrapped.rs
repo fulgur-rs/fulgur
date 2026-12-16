@@ -67,12 +67,18 @@ pub(super) fn replace_column<'a>(
     )
 }
 
+pub(super) struct Cell {
+    pub lines: Vec<WrappedLine>,
+    pub height: f32,
+    pub baseline: f32,
+}
+
 pub(super) fn shape(
     fonts: &FontCollection,
     frame: &super::Frame<'_>,
     column: usize,
     rows: &[Vec<TableTextCell>],
-) -> Option<Vec<Vec<WrappedLine>>> {
+) -> Option<Vec<Cell>> {
     let slots = &frame.slots;
     let runs = &frame.originals;
 
@@ -91,6 +97,14 @@ pub(super) fn shape(
         return None;
     }
     let size = inputs.len().div_ceil(rayon::current_num_threads().min(4));
+    // A long joined paragraph increases line breaking work and temporary storage.
+    // Keep short labels together but split long descriptions into smaller groups.
+    let average = inputs
+        .iter()
+        .map(|s| s.len())
+        .sum::<usize>()
+        .div_ceil(inputs.len());
+    let size = size.min((1024 / average.max(1)).max(1));
     let seed = &runs[slots[column].index];
     let RunSource::Text(node) = seed.source else {
         return None;
@@ -115,12 +129,17 @@ pub(super) fn shape(
                 return None;
             }
             let mut counts = vec![];
+            let mut metrics = Vec::new();
             let mut cursor = 0;
             let mut end = 0;
             let mut lines = 0;
             for text in chunk {
                 end += text.len();
                 let mut n = 0;
+                // Recover cell-local coordinates before splitting the joined paragraph.
+                let first = lines;
+                let baseline =
+                    glyphs.get(cursor)?.origin.1 - shaped.lines().get(first)?.block_offset();
                 while let Some(g) = glyphs.get(cursor) {
                     if g.text_offset >= end {
                         break;
@@ -134,6 +153,13 @@ pub(super) fn shape(
                 if n == 0 {
                     return None;
                 }
+                let height = shaped
+                    .lines()
+                    .get(first..lines)?
+                    .iter()
+                    .map(|line| line.block_size())
+                    .sum::<f32>();
+                metrics.push((height, baseline));
                 counts.push(n);
                 end += 1;
             }
@@ -141,7 +167,12 @@ pub(super) fn shape(
             Some(
                 counts
                     .into_iter()
-                    .map(|n| iter.by_ref().take(n).collect::<Vec<_>>())
+                    .zip(metrics)
+                    .map(|(n, (height, baseline))| Cell {
+                        lines: iter.by_ref().take(n).collect(),
+                        height,
+                        baseline,
+                    })
                     .collect::<Vec<_>>(),
             )
         })
@@ -202,7 +233,7 @@ fn simple_character(c: char) -> bool {
 pub(super) struct WrappedLine {
     font: raikiri_dom::FontId,
     size: f32,
-    y: f32,
+    pub(super) y: f32,
     range: std::ops::Range<usize>,
     advance: f32,
     data: Vec<raikiri_dom::Glyph>,

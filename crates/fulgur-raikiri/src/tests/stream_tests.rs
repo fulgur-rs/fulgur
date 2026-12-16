@@ -685,19 +685,25 @@ fn variable_fixed_rows_preserve_page_text_and_decline_unsupported_geometry() {
         ..Default::default()
     };
     for (css, root, late, expected) in [
-        ("", "", false, 1),
-        ("th{color:transparent}", "", false, 1),
-        ("", "<html lang=zh-CN>", false, 0),
-        ("td{background:red}", "", false, 0),
-        ("td{border:1px solid}", "", false, 0),
-        ("", "", true, 0),
+        ("", "", None, 1),
+        ("th{color:transparent}", "", None, 1),
+        ("", "<html lang=zh-CN>", None, 0),
+        ("td{background:red}", "", None, 0),
+        ("td{border:1px solid}", "", None, 0),
+        // The sample has one- and three-line cells. An unseen taller cell
+        // should only trigger replay when it cannot fit a fresh page.
+        ("", "", Some(10), 1),
+        ("td{height:32px;padding:3px 2px 5px}", "", Some(10), 1),
+        ("", "", Some(120), 0),
     ] {
         let mut html = format!(
             "<!doctype html>{root}<meta charset=utf-8><style>body{{font-family:'Noto Sans JP';font-size:10px}}table{{width:600px;table-layout:fixed;border-spacing:0}}tr{{break-inside:avoid}}{css}</style><table><thead><tr><th>Id</th><th>Item</th><th>Qty</th></tr></thead><tbody>"
         );
         for i in 0..1200 {
-            let repeat = if late && i == 1137 {
-                10
+            let repeat = if let Some(extra) = late
+                && i == 1137
+            {
+                extra
             } else if i % 43 < 22 {
                 1
             } else {
@@ -709,6 +715,14 @@ fn variable_fixed_rows_preserve_page_text_and_decline_unsupported_geometry() {
             ));
         }
         html.push_str("</tbody></table>");
-        check_fixed_table(&html, &options, expected);
+        if late == Some(10) && css.is_empty() {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(1)
+                .build()
+                .unwrap()
+                .install(|| check_fixed_table(&html, &options, expected));
+        } else {
+            check_fixed_table(&html, &options, expected);
+        }
     }
 }
