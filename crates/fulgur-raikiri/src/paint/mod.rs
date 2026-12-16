@@ -224,11 +224,16 @@ impl<'a> Painter<'a> {
         } else {
             krilla::Document::new()
         };
+        let fonts = FontCache::default();
+        let mut svg = svg::SvgCache::default();
+        let mut raster = raster::RasterCache::new(resources.image_pixel_source_ref(), base);
+        svg.assets.fonts = fonts.instances.clone();
+        raster.scene_assets.fonts = fonts.instances.clone();
         Self {
             pdf,
-            fonts: FontCache::default(),
-            svg: svg::SvgCache::default(),
-            raster: raster::RasterCache::new(resources.image_pixel_source_ref(), base),
+            fonts,
+            svg,
+            raster,
             tags,
             rotations: Rotations::default(),
         }
@@ -1399,6 +1404,7 @@ pub(crate) fn fill(color: CssColor) -> Fill {
 /// It also holds the raster budget of the document's blurred text shadows.
 #[derive(Default)]
 struct FontCache {
+    instances: PdfFonts,
     fonts: HashMap<FontKey, Option<krilla::text::Font>>,
     shadows: shadow::Budget,
 }
@@ -1416,16 +1422,58 @@ impl FontCache {
         self.fonts
             .entry((run.font.id, variations))
             .or_insert_with(|| {
-                let data: krilla::Data = run.font.data.to_arc().into();
-                let coords: Vec<(krilla::text::Tag, f32)> = run
-                    .variations
-                    .iter()
-                    .map(|variation| (krilla::text::Tag::new(&variation.tag.0), variation.value))
-                    .collect();
-                // An instance with no coordinates is the font's default.
-                krilla::text::Font::new_variable(data, run.font.index, &coords)
+                self.instances.resolve(
+                    run.font.data.to_arc(),
+                    run.font.index,
+                    run.variations.iter().map(|v| (v.tag.0, v.value)),
+                )
             })
             .clone()
+    }
+}
+
+type FontStorage = std::sync::Arc<dyn AsRef<[u8]> + Send + Sync>;
+type InstanceKey = (usize, u32, Vec<([u8; 4], u32)>);
+type Instances = HashMap<InstanceKey, (FontStorage, Option<krilla::text::Font>)>;
+
+/// One instance per PDF across HTML and both SVG painters. The HTML
+/// run cache above avoids locking for repeated uses of a registered face.
+#[derive(Clone, Default)]
+struct PdfFonts(std::sync::Arc<std::sync::Mutex<Instances>>);
+
+impl PdfFonts {
+    fn resolve(
+        &self,
+        bytes: FontStorage,
+        index: u32,
+        coords: impl Iterator<Item = ([u8; 4], f32)>,
+    ) -> Option<krilla::text::Font> {
+        let key = (
+            std::sync::Arc::as_ptr(&bytes).cast::<()>() as usize,
+            index,
+            coords.map(|(tag, v)| (tag, v.to_bits())).collect(),
+        );
+        // Retain the owner even for a failed parse so this address cannot be recycled.
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(key)
+            .or_insert_with_key(|key| {
+                let coords: Vec<_> = key
+                    .2
+                    .iter()
+                    .map(|(tag, v)| (krilla::text::Tag::new(tag), f32::from_bits(*v)))
+                    .collect();
+                let font = krilla::text::Font::new_variable(bytes.clone().into(), index, &coords);
+                (bytes, font)
+            })
+            .1
+            .clone()
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.0.lock().unwrap().len()
     }
 }
 

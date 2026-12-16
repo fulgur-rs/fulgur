@@ -540,3 +540,56 @@ fn replacement_cell_runs_keep_the_sample_page_borders_and_header() {
     }
     assert_eq!(painted, 24);
 }
+
+#[test]
+fn html_and_svg_use_one_pdf_font_instance() {
+    let fonts = raikiri_html::FontCollectionBuilder::new()
+        .font_bytes(
+            "Probe",
+            include_bytes!("../../../../examples/.fonts/NotoSans-Regular.ttf").as_slice(),
+        )
+        .build()
+        .unwrap();
+    let resources = RenderResources::new().fonts(fonts);
+    let html = concat!(
+        "<p style='font-family:Probe'>ABC</p>",
+        "<svg width='80' height='30'><text y='20' font-family='Probe'>XYZ</text></svg>"
+    );
+    let parsed = raikiri_html::parse_html_with_resources(html.as_bytes(), &resources).unwrap();
+    let LayoutStatus::Completed(layout) = raikiri_html::layout(
+        &parsed,
+        Default::default(),
+        Default::default(),
+        LayoutOptions::new().resources(&resources),
+    )
+    .unwrap() else {
+        panic!("expected layout")
+    };
+    let url = url::Url::parse("file:///test.html").unwrap();
+    let targets = LinkTargets {
+        base_url: None,
+        document_url: &url,
+        anchors: None,
+    };
+    let mut painter = Painter::new(
+        &resources,
+        &Default::default(),
+        url.clone(),
+        Tags::disabled(),
+    );
+    painter
+        .page(&layout.page(0).unwrap(), &[], &targets)
+        .unwrap();
+    assert_eq!(painter.fonts.instances.len(), 1);
+    assert!(std::sync::Arc::ptr_eq(
+        &painter.fonts.instances.0,
+        &painter.svg.assets.fonts.0
+    ));
+    assert!(std::sync::Arc::ptr_eq(
+        &painter.fonts.instances.0,
+        &painter.raster.scene_assets.fonts.0
+    ));
+    let pdf = lopdf::Document::load_mem(&painter.finish(None).unwrap()).unwrap();
+    let text = pdf.extract_text(&[1]).unwrap();
+    assert!(text.contains("ABC") && text.contains("XYZ"), "{text}");
+}
