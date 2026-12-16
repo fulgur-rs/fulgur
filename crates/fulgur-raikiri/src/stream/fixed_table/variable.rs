@@ -1,4 +1,4 @@
-//! Paginate plain rows from verified line counts, retaining one input batch and one page.
+//! Paginate plain rows from shaped line boxes and verify against the layout prefix.
 use super::{
     Frame, PdfSink, PendingPage, RootSpace, Slot, collect_frame, split_script_runs, wrapped,
 };
@@ -6,15 +6,61 @@ use raikiri_html::{
     DocumentLayout, Page, PaintRect, PositionedGlyphRun, TableTextCell, TableTextRows,
     computed::ComputedValues,
 };
-use raikiri_style::property::{BreakInside, TableLayoutValue};
-use std::{collections::HashMap, io};
+use raikiri_style::{
+    ComputedLengthPercentageOrAuto, ComputedLengthPercentageOrCalc, ComputedPadding,
+    property::{BoxSizing, BreakInside, TableLayoutValue, VerticalAlign},
+};
+use std::io;
+
+#[derive(PartialEq)]
+struct Metrics {
+    top: f32,
+    bottom: f32,
+    minimum: f32,
+}
+impl Metrics {
+    fn new(cv: &ComputedValues) -> Option<Self> {
+        if cv.vertical_align != VerticalAlign::Middle {
+            return None;
+        }
+        let px = |p: &ComputedPadding| match p {
+            ComputedPadding::Linear(ComputedLengthPercentageOrCalc::Px(v)) => Some(v.max(0.)),
+            _ => None,
+        };
+        let top = px(&cv.padding.top)?;
+        let bottom = px(&cv.padding.bottom)?;
+        let minimum = match cv.height {
+            ComputedLengthPercentageOrAuto::Auto => 0.,
+            ComputedLengthPercentageOrAuto::Px(v) => {
+                v + if cv.box_sizing == BoxSizing::ContentBox {
+                    top + bottom
+                } else {
+                    0.
+                }
+            }
+            _ => return None,
+        };
+        Some(Self {
+            top,
+            bottom,
+            minimum,
+        })
+    }
+    fn natural(&self, c: &wrapped::Cell) -> f32 {
+        self.top + c.height + self.bottom
+    }
+    // Middle alignment distributes the extra space above and below the content.
+    fn baseline(&self, c: &wrapped::Cell, height: f32) -> f32 {
+        self.top + c.baseline + (height - self.natural(c)).max(0.) * 0.5
+    }
+}
 
 struct Template<'a> {
     frame: Frame<'a>,
     rects: Vec<PaintRect>,
     columns: usize,
     bottom: f32,
-    patterns: HashMap<Vec<usize>, usize>,
+    metrics: Vec<Metrics>,
 }
 
 impl<'a> Template<'a> {
@@ -80,51 +126,56 @@ impl<'a> Template<'a> {
         if index != frame.originals.len() {
             return None;
         }
-        let mut patterns = HashMap::new();
-        for (i, row) in frame.slots.chunks_exact(columns).enumerate() {
-            let key = row.iter().map(|slot| slot.lines).collect::<Vec<_>>();
-            patterns.entry(key).or_insert(i);
+        let mut metrics = Vec::new();
+        for (i, s) in frame.slots.iter().enumerate() {
+            let raikiri_html::RunSource::Text(node) = frame.originals[s.index].source else {
+                return None;
+            };
+            let cell = Metrics::new(page.computed(dom.parent(node)?)?)?;
+            if i < columns {
+                metrics.push(cell);
+            } else if metrics[i % columns] != cell {
+                return None;
+            }
         }
-        let result = Self {
+        Some(Self {
             frame,
             rects,
             columns,
             bottom,
-            patterns,
-        };
-        result.matches_rows(&result).then_some(result)
+            metrics,
+        })
     }
 
-    // A line count alone cannot certify a row with a different baseline or font.
-    fn matches_rows(&self, other: &Self) -> bool {
-        if self.columns != other.columns {
+    fn compatible(&self, other: &Self) -> bool {
+        self.metrics == other.metrics
+            && other.frame.slots.iter().enumerate().all(|(i, slot)| {
+                let seed = &self.frame.slots[i % self.columns];
+                let a = &self.frame.originals[seed.index];
+                let b = &other.frame.originals[slot.index];
+                seed.width == slot.width
+                    && seed.style == slot.style
+                    && a.font.id == b.font.id
+                    && a.color == b.color
+                    && a.origin.0 == b.origin.0
+            })
+    }
+
+    fn verify(&self, index: usize, shaped: &[wrapped::Cell], height: f32, y: f32) -> bool {
+        let Some(rect) = self.rects.get(index) else {
+            return false;
+        };
+        if (height - rect.height).abs() > 0.001 || (rect.y - y).abs() > 0.001 {
             return false;
         }
-        for (i, row) in other.frame.slots.chunks_exact(self.columns).enumerate() {
-            let key = row.iter().map(|s| s.lines).collect::<Vec<_>>();
-            let Some(&index) = self.patterns.get(&key) else {
-                return false;
-            };
-            let a = self.rects[index];
-            let b = other.rects[i];
-            if a.height != b.height {
-                return false;
-            }
-            for (seed, slot) in self.frame.slots[index * self.columns..].iter().zip(row) {
-                let x = &self.frame.originals[seed.index];
-                let y = &other.frame.originals[slot.index];
-                if seed.width != slot.width
-                    || seed.style != slot.style
-                    || x.font.id != y.font.id
-                    || x.color != y.color
-                    || x.origin.0 != y.origin.0
-                    || ((x.origin.1 - a.y) - (y.origin.1 - b.y)).abs() > 0.001
-                {
-                    return false;
-                }
-            }
-        }
-        true
+        shaped.iter().enumerate().all(|(i, c)| {
+            let s = &self.frame.slots[index * self.columns + i];
+            let base = y + self.metrics[i].baseline(c, height);
+            c.lines.len() == s.lines
+                && c.lines.iter().enumerate().all(|(j, line)| {
+                    (base + line.y - self.frame.originals[s.index + j].origin.1).abs() <= 0.001
+                })
+        })
     }
 
     fn runs<'b>(&'b self, rows: &'b mut [Row]) -> Option<Vec<PositionedGlyphRun<'b>>> {
@@ -133,19 +184,19 @@ impl<'a> Template<'a> {
         let mut splits: Option<Vec<Vec<usize>>> = None;
         let mut y = self.rects[0].y;
         for row in rows {
-            let offset = row.template * self.columns;
-            let rect = self.rects[row.template];
             slots.clear();
-            for s in &self.frame.slots[offset..offset + self.columns] {
+            for (i, c) in row.shaped.iter().enumerate() {
+                let seed = &self.frame.slots[i];
                 slots.push(Slot {
                     index: runs.len(),
-                    lines: s.lines,
-                    width: s.width,
-                    style: s.style.clone(),
+                    lines: c.lines.len(),
+                    width: seed.width,
+                    style: seed.style.clone(),
                 });
-                for src in &self.frame.originals[s.index..s.index + s.lines] {
-                    let mut run = src.clone();
-                    run.origin.1 += y - rect.y;
+                let baseline = y + self.metrics[i].baseline(c, row.height);
+                for line in &c.lines {
+                    let mut run = self.frame.originals[seed.index].clone();
+                    run.origin.1 = baseline + line.y;
                     runs.push(run);
                 }
             }
@@ -153,14 +204,14 @@ impl<'a> Template<'a> {
                 parts.resize_with(runs.len(), Vec::new);
             }
             wrapped::apply(
-                row.shaped.drain(..).flatten(),
+                row.shaped.drain(..).flat_map(|cell| cell.lines),
                 &slots,
                 &row.cells,
                 0..self.columns,
                 &mut runs,
                 &mut splits,
             )?;
-            y += rect.height;
+            y += row.height;
         }
         if let Some(parts) = splits {
             runs = split_script_runs(runs, parts);
@@ -173,8 +224,8 @@ impl<'a> Template<'a> {
 
 struct Row {
     cells: Vec<TableTextCell>,
-    shaped: Vec<Vec<wrapped::WrappedLine>>,
-    template: usize,
+    shaped: Vec<wrapped::Cell>,
+    height: f32,
 }
 
 fn paint(
@@ -225,85 +276,107 @@ pub(in crate::stream) fn stage(
         return Ok(None);
     };
     let n = start.columns;
-    if first.geometry() != middle.geometry()
-        || !start.matches_rows(&rest)
-        || !rest.matches_rows(&start)
+    if first.geometry() != middle.geometry() || !start.compatible(&rest) || !rest.compatible(&start)
     {
         return Ok(None);
     }
     // Cross-check every observed break. The last sample page may grow.
-    let mut prefix = vec![start.rects.len(), rest.rects.len()];
+    let mut prefix = vec![start, rest];
     for page in sample.pages().skip(2) {
         let Some(actual) = Template::new(page, &initial) else {
             return Ok(None);
         };
         if page.geometry() != middle.geometry()
-            || actual.rects[0].y != rest.rects[0].y
-            || !rest.matches_rows(&actual)
+            || actual.rects[0].y != prefix[1].rects[0].y
+            || !prefix[1].compatible(&actual)
         {
             return Ok(None);
         }
-        prefix.push(actual.rects.len());
+        prefix.push(actual);
     }
-    let mut key = Vec::with_capacity(n);
+    let start = &prefix[0];
+    let rest = &prefix[1];
     let fonts = sink.resources.inline_engine_fonts();
     let mut count = 0u32;
     let mut pending = Vec::new();
-    let mut template = &start;
+    let mut template = start;
     let mut page = first;
     let mut y = template.rects[0].y;
-    loop {
-        let batch = rows.read_batch()?;
-        if batch.is_empty() {
-            break;
+    let shape = |batch: Vec<Vec<TableTextCell>>| {
+        if batch.is_empty() || batch.iter().any(|r| r.len() != n) {
+            return None;
         }
-        if batch.iter().any(|r| r.len() != n) {
-            return Ok(None);
-        }
-        let Some(columns) = (0..n)
+        let columns = (0..n)
             .map(|col| wrapped::shape(&fonts, &start.frame, col, &batch).map(Vec::into_iter))
-            .collect::<Option<Vec<_>>>()
-        else {
+            .collect::<Option<Vec<_>>>()?;
+        Some((batch, columns))
+    };
+    let mut ready = shape(rows.read_batch()?);
+    loop {
+        let Some((batch, mut columns)) = ready.take() else {
             return Ok(None);
         };
-        let mut columns = columns;
-        for cells in batch {
-            let Some(shaped) = columns
-                .iter_mut()
-                .map(Iterator::next)
-                .collect::<Option<Vec<_>>>()
-            else {
-                return Ok(None);
-            };
-            key.clear();
-            key.extend(shaped.iter().map(Vec::len));
-            let Some(mut index) = template.patterns.get(&key).copied() else {
-                return Ok(None);
-            };
-            if y + template.rects[index].height > template.bottom {
-                if pending.is_empty()
-                    || ((count as usize) < prefix.len() - 1
-                        && pending.len() != prefix[count as usize])
-                    || count + 1 >= page_limit
-                    || !paint(sink, page, template, &mut pending)?
-                {
-                    return Ok(None);
-                }
-                count += 1;
-                template = &rest;
-                page = middle;
-                y = template.rects[0].y;
-                let Some(&next) = template.patterns.get(&key) else {
-                    return Ok(None);
-                };
-                index = next;
+        let next = rows.read_batch()?;
+        let last = next.is_empty();
+        // Only shaping crosses threads. Complete the scoped job even on rollback.
+        let accepted = rayon::in_place_scope(|scope| -> io::Result<bool> {
+            if !last {
+                scope.spawn(|_| ready = shape(next));
             }
-            pending.push(Row {
-                cells,
-                shaped,
-                template: index,
-            });
-            y += template.rects[index].height;
+            for cells in batch {
+                let Some(shaped) = columns
+                    .iter_mut()
+                    .map(Iterator::next)
+                    .collect::<Option<Vec<_>>>()
+                else {
+                    return Ok(false);
+                };
+                let height = shaped
+                    .iter()
+                    .zip(&template.metrics)
+                    .map(|(c, m)| m.natural(c).max(m.minimum))
+                    .fold(0f32, f32::max);
+                if !height.is_finite() || height <= 0. {
+                    return Ok(false);
+                }
+                if y + height > template.bottom {
+                    if pending.is_empty()
+                        || prefix
+                            .get(count as usize)
+                            .is_some_and(|p| pending.len() < p.rects.len())
+                        || count + 1 >= page_limit
+                        || !paint(sink, page, template, &mut pending)?
+                    {
+                        return Ok(false);
+                    }
+                    count += 1;
+                    template = rest;
+                    page = middle;
+                    y = template.rects[0].y;
+                }
+                if y + height > template.bottom {
+                    return Ok(false);
+                }
+                if let Some(actual) = prefix.get(count as usize)
+                    && (pending.len() < actual.rects.len() || (count as usize) < prefix.len() - 1)
+                    && !actual.verify(pending.len(), &shaped, height, y)
+                {
+                    return Ok(false);
+                }
+                pending.push(Row {
+                    cells,
+                    shaped,
+                    height,
+                });
+                y += height;
+            }
+            Ok(true)
+        })?;
+        if !accepted {
+            return Ok(None);
+        }
+        if last {
+            break;
         }
     }
     if pending.is_empty() || !paint(sink, page, template, &mut pending)? {
