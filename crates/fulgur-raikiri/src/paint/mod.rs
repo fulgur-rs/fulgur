@@ -1023,7 +1023,12 @@ fn paint_text_batch(
                 } else if paints_glyphs(run) || (tags.enabled() && has_glyphs(run)) {
                     // Transparent text is still content: tagged output
                     // draws it at zero opacity so that it stays readable.
-                    tags.mark(surface, page, Target::Run(run), |surface| {
+                    let target = if run.owns_text {
+                        Target::Run(run)
+                    } else {
+                        Target::Artifact(ArtifactType::Other)
+                    };
+                    tags.mark(surface, page, target, |surface| {
                         transform::with(surface, moved, |surface| {
                             paint_glyph_run(surface, run, fonts)
                         })
@@ -1519,7 +1524,9 @@ fn paint_glyph_run(surface: &mut Surface<'_>, run: &PositionedGlyphRun<'_>, font
         font,
         run.text,
         size,
-        false,
+        // A split line paints on both pages. Only the owning page emits
+        // extractable glyphs, while the other paints their outlines.
+        !run.owns_text,
     );
 }
 
