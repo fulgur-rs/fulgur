@@ -1281,7 +1281,9 @@ dependencies = [
  "fulgur-core",
  "fulgur-raikiri",
  "image",
+ "libc",
  "lopdf",
+ "serde_json",
  "skrifa 0.47.0",
  "tempfile",
 ]

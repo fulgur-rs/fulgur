@@ -2,11 +2,16 @@
 
 use clap::{Parser, Subcommand, ValueEnum};
 use fulgur_core::{Error, Result};
-use std::path::PathBuf;
+use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 mod blitz;
 mod options;
+// The unpublished CLI uses the same descriptor guard as the packaged CLI.
+#[cfg(unix)]
+#[path = "../../fulgur-cli/src/stdout.rs"]
+mod stdout;
 
 #[derive(Parser)]
 #[command(
@@ -23,8 +28,15 @@ enum Commands {
     /// Render an HTML file to PDF using the selected backend.
     Render {
         /// Input HTML file.
-        input: PathBuf,
-        /// Output PDF file.
+        #[arg(required_unless_present = "stdin", conflicts_with = "stdin")]
+        input: Option<PathBuf>,
+        /// Read HTML from standard input.
+        #[arg(long, conflicts_with = "stream")]
+        stdin: bool,
+        /// JSON template data from a file or - for standard input.
+        #[arg(short, long, conflicts_with = "stream")]
+        data: Option<PathBuf>,
+        /// Output PDF file or - for standard output.
         #[arg(short, long)]
         output: PathBuf,
         /// Layout backend.
@@ -67,10 +79,44 @@ impl From<SvgRenderingChoice> for fulgur_raikiri::SvgRendering {
     }
 }
 
+fn read_text(path: Option<&Path>) -> Result<String> {
+    if let Some(path) = path {
+        return Ok(std::fs::read_to_string(path)?);
+    }
+    let mut text = String::new();
+    std::io::stdin().read_to_string(&mut text)?;
+    Ok(text)
+}
+
+fn expand_input(input: Option<&Path>, data: Option<&Path>) -> Result<(String, PathBuf)> {
+    let base = match input {
+        Some(path) => path
+            .canonicalize()?
+            .parent()
+            .ok_or_else(|| Error::Other("missing input directory".into()))?
+            .to_owned(),
+        None => std::env::current_dir()?,
+    };
+    let mut html = read_text(input)?;
+    if let Some(path) = data {
+        let json = read_text((path != Path::new("-")).then_some(path))?;
+        let values = serde_json::from_str(&json)
+            .map_err(|e| Error::Template(format!("invalid JSON: {e}")))?;
+        let name = input
+            .and_then(Path::file_name)
+            .and_then(|n| n.to_str())
+            .unwrap_or("template.html");
+        html = fulgur_blitz::template::render_template(name, &html, &values)?;
+    }
+    Ok((html, base))
+}
+
 fn run(cli: Cli) -> Result<()> {
     match cli.command {
         Commands::Render {
             input,
+            stdin,
+            data,
             output,
             engine,
             stream,
@@ -78,6 +124,9 @@ fn run(cli: Cli) -> Result<()> {
             svg_raster_scale,
             args,
         } => {
+            if stdin && data.as_deref() == Some(Path::new("-")) {
+                return Err(Error::Other("--stdin and --data - both read stdin".into()));
+            }
             let config = args.config();
             config.validate()?;
             let assets = args.assets()?;
@@ -103,20 +152,53 @@ fn run(cli: Cli) -> Result<()> {
                 svg_rendering: svg_rendering.map_or(defaults.svg_rendering, Into::into),
                 svg_raster_scale: svg_raster_scale.unwrap_or(defaults.svg_raster_scale),
             };
-            let bytes = match (engine, stream) {
-                (EngineChoice::Blitz, false) => {
-                    blitz::render(&input, &config, Some(&assets), system_fonts)
+            let to_stdout = output == Path::new("-");
+            #[cfg(unix)]
+            let guard = if to_stdout {
+                Some(
+                    stdout::StdoutIsolator::install()
+                        .ok_or_else(|| Error::Other("cannot isolate PDF output".into()))?,
+                )
+            } else {
+                None
+            };
+            let bytes = match (engine, input.as_deref(), data.as_deref()) {
+                (EngineChoice::Blitz, _, _) if stream => {
+                    return Err(Error::Other("--stream requires --engine raikiri".into()));
                 }
-                (EngineChoice::Blitz, true) => {
-                    Err(Error::Other("--stream requires --engine raikiri".into()))
+                (EngineChoice::Raikiri, Some(path), None) if stream => {
+                    fulgur_raikiri::render_streaming(path, &config, &options)
                 }
-                (EngineChoice::Raikiri, false) => {
-                    fulgur_raikiri::render_with_options(&input, &config, &options)
+                (EngineChoice::Blitz, Some(path), None) => {
+                    blitz::render(path, &config, Some(&assets), system_fonts)
                 }
-                (EngineChoice::Raikiri, true) => {
-                    fulgur_raikiri::render_streaming(&input, &config, &options)
+                (EngineChoice::Raikiri, Some(path), None) => {
+                    fulgur_raikiri::render_with_options(path, &config, &options)
+                }
+                (engine, input, data) => {
+                    let (html, base) = expand_input(input, data)?;
+                    match engine {
+                        EngineChoice::Blitz => {
+                            blitz::render_html(&html, &base, &config, Some(&assets), system_fonts)
+                        }
+                        EngineChoice::Raikiri => fulgur_raikiri::render_html_with_options(
+                            &html,
+                            Some(&base),
+                            &config,
+                            &options,
+                        ),
+                    }
                 }
             }?;
+            #[cfg(unix)]
+            if let Some(guard) = guard {
+                return Ok(guard.write_all(&bytes)?);
+            }
+            #[cfg(not(unix))]
+            if to_stdout {
+                use std::io::Write;
+                return Ok(std::io::stdout().write_all(&bytes)?);
+            }
             std::fs::write(output, bytes)?;
             Ok(())
         }

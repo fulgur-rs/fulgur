@@ -5,23 +5,23 @@ use std::path::PathBuf;
 #[derive(Args)]
 pub(super) struct RenderArgs {
     /// Page keyword or custom WxH with mm/cm/in/pt/px units.
-    #[arg(long, value_parser = parse_page_size)]
+    #[arg(short, long, value_parser = parse_page_size)]
     size: Option<PageSize>,
     /// One to four non-negative margins in millimetres.
     #[arg(long, value_parser = parse_margin)]
     margin: Option<Margin>,
-    /// Rotate an explicitly supplied page size.
-    #[arg(long, requires = "size")]
+    /// Use landscape orientation for the configured page size.
+    #[arg(short, long)]
     landscape: bool,
     /// Additional user stylesheet, repeatable.
     #[arg(long)]
     css: Vec<PathBuf>,
     /// Bundled font file, repeatable (TTF/OTF/TTC/OTC/WOFF2).
-    #[arg(long)]
+    #[arg(short, long)]
     font: Vec<PathBuf>,
-    /// Bundled image as NAME=PATH, repeatable. NAME is the URL path relative
+    /// Bundled image as PATH or NAME=PATH, repeatable. NAME is the URL path relative
     /// to the input file's directory, e.g. `img/logo.png=assets/logo.png`.
-    #[arg(long, value_parser = parse_image)]
+    #[arg(short, long, value_parser = parse_image)]
     image: Vec<(String, PathBuf)>,
     /// Disable system fonts; requires at least one bundled font.
     #[arg(long, requires = "font")]
@@ -131,6 +131,14 @@ fn parse_image(s: &str) -> Result<(String, PathBuf), String> {
     match s.split_once('=') {
         Some((name, path)) if !name.is_empty() && !path.is_empty() => {
             Ok((name.to_string(), PathBuf::from(path)))
+        }
+        None => {
+            let path = PathBuf::from(s);
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .ok_or("expected an image filename")?;
+            Ok((name.to_owned(), path))
         }
         _ => Err("expected NAME=PATH".into()),
     }
