@@ -1,6 +1,6 @@
 name: Raikiri
 
-# The unpublished Raikiri backend (crates/fulgur-raikiri + crates/fulgur-dev)
+# The optional Raikiri backend (crates/fulgur-raikiri + crates/fulgur-dev)
 # is checked here instead of in ci.yml, so:
 #   - a Raikiri-side failure never blocks Blitz PRs (this workflow is not a
 #     required check), and
@@ -32,6 +32,8 @@ on:
       - "crates/fulgur/tests/raikiri_corpus_page_layout.rs"
       - "crates/fulgur-cli/**"
       - "crates/fulgur-blitz/src/engine.rs"
+      - "crates/fulgur-blitz/src/render.rs"
+      - "crates/fulgur-blitz/src/lib.rs"
       # Only the files that can break the fulgur-vrt `raikiri` feature build;
       # Blitz golden and fixture updates do not need this workflow.
       - "crates/fulgur-vrt/Cargo.toml"
@@ -61,6 +63,8 @@ on:
       - "crates/fulgur/tests/raikiri_corpus_page_layout.rs"
       - "crates/fulgur-cli/**"
       - "crates/fulgur-blitz/src/engine.rs"
+      - "crates/fulgur-blitz/src/render.rs"
+      - "crates/fulgur-blitz/src/lib.rs"
       # Only the files that can break the fulgur-vrt `raikiri` feature build;
       # Blitz golden and fixture updates do not need this workflow.
       - "crates/fulgur-vrt/Cargo.toml"

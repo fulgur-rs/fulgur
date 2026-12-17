@@ -132,8 +132,7 @@ mod raikiri {
 
     #[test]
     fn raikiri_render_batch_matches_single_renders() {
-        // A bundled font makes every item build its own font collection,
-        // which is the state concurrent items must not share.
+        // Reusing the same registered font must keep each PDF independent.
         let mut assets = fulgur::AssetBundle::new();
         assets
             .add_font_file(concat!(
@@ -162,11 +161,40 @@ mod raikiri {
         let engine = Engine::builder().system_fonts(false).build();
         let batch = engine.render_batch_with(Backend::Raikiri, &[HTML, HTML]);
         assert_eq!(batch.len(), 2);
-        assert!(batch.iter().all(Result::is_err));
-        let mixed = pinned()
+        assert!(
+            batch
+                .iter()
+                .all(|result| matches!(result, Err(fulgur::Error::Asset(_))))
+        );
+        assert!(
+            engine
+                .render_batch_with::<&str>(Backend::Raikiri, &[])
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn raikiri_batch_keeps_document_errors_local() {
+        let valid = "<html lang=en><title>Test</title><body><p>Hello</p></body></html>";
+        let engine = pinned().pdf_ua(true).build();
+        let mixed = engine.render_batch_with(Backend::Raikiri, &[valid, HTML, valid]);
+        assert_eq!(mixed.len(), 3);
+        assert!(mixed[1].is_err());
+        assert_eq!(mixed[0].as_ref().unwrap(), mixed[2].as_ref().unwrap());
+    }
+
+    #[test]
+    fn raikiri_batch_rejects_custom_settings_for_each_document() {
+        let results = pinned()
+            .serialize_settings(Default::default())
             .build()
             .render_batch_with(Backend::Raikiri, &[HTML, HTML]);
-        assert!(mixed.iter().all(Result::is_ok));
+        assert_eq!(results.len(), 2);
+        assert!(
+            results
+                .iter()
+                .all(|r| matches!(r, Err(fulgur::Error::Other(_))))
+        );
     }
 
     #[test]

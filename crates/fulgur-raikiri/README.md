@@ -57,8 +57,9 @@ element that starts after the first page was painted. The development CLI
 selects it with `--engine raikiri --stream`.
 
 Raikiri comes from its crates.io releases (`raikiri-html`, `raikiri-net`,
-`raikiri-traits`). This crate is published, but Fulgur's facade, CLI, and
-bindings do not use it yet.
+`raikiri-traits`). The `raikiri` feature of `fulgur` and
+`fulgur-cli` exposes this backend through `Backend::Raikiri` and
+`fulgur render --engine raikiri`. Language bindings still use Blitz.
 
 PDF metadata supports title, repeated authors and keywords, description,
 language, creator, producer, and creation date. The development CLI exposes

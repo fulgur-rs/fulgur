@@ -62,9 +62,8 @@ pub trait EngineExt: sealed::Sealed {
     ///
     /// With the `parallel` feature, items run concurrently on rayon's global
     /// thread pool with either backend; without it they run in order. The
-    /// Raikiri backend loads system fonts once per process and shares them
-    /// between items, but builds the collection of the bundled fonts for
-    /// each item.
+    /// Raikiri backend registers bundled fonts once per batch. Each item
+    /// retains its own document and PDF caches.
     fn render_batch_with<S: AsRef<str> + Sync>(
         &self,
         backend: Backend,
@@ -139,21 +138,25 @@ impl EngineExt for Engine {
             Backend::Blitz => self.render_batch(htmls),
             #[cfg(feature = "raikiri")]
             Backend::Raikiri => {
+                if htmls.is_empty() {
+                    return Vec::new();
+                }
+                let renderer = raikiri_options(self).and_then(fulgur_raikiri::Renderer::new);
+                let render = |html: &S| match &renderer {
+                    Ok(renderer) => {
+                        renderer.render_html(html.as_ref(), self.base_path(), self.config())
+                    }
+                    // Setup errors belong to every input, in the same slots as render errors.
+                    Err(Error::Asset(message)) => Err(Error::Asset(message.clone())),
+                    Err(error) => Err(Error::Other(error.to_string())),
+                };
                 #[cfg(feature = "parallel")]
                 {
                     use rayon::prelude::*;
-                    htmls
-                        .par_iter()
-                        .map(|html| self.render_html_with(backend, html.as_ref()))
-                        .collect()
+                    htmls.par_iter().map(render).collect()
                 }
                 #[cfg(not(feature = "parallel"))]
-                {
-                    htmls
-                        .iter()
-                        .map(|html| self.render_html_with(backend, html.as_ref()))
-                        .collect()
-                }
+                htmls.iter().map(render).collect()
             }
         }
     }
