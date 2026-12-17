@@ -261,7 +261,7 @@ fn bookmark_with_layout_discards_already_aborted_result() {
     let result = with_layout(
         Source::File(&path),
         &config,
-        &RenderOptions::default(),
+        &Renderer::new(RenderOptions::default()).unwrap(),
         LayoutConfig::builder()
             .signal(Some(controller.signal.clone()))
             .build(),

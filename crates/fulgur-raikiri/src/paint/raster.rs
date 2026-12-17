@@ -165,7 +165,7 @@ pub(super) struct RasterCache<'a> {
     /// Raster pixels left for the document's blurred box shadows.
     pub(super) box_shadows: super::shadow::Budget,
     /// Fonts and pictures of the scenes of SVG images, converted for Krilla.
-    scene_assets: SceneAssets,
+    pub(super) scene_assets: SceneAssets,
 }
 
 impl<'a> RasterCache<'a> {

@@ -58,17 +58,30 @@ pub fn render_streaming(
     config: &Config,
     options: &RenderOptions<'_>,
 ) -> Result<Vec<u8>> {
-    config.validate()?;
-    metadata::build(config, None, None)?;
+    validate_stream(config)?;
+    render_prepared(input, config, &crate::Renderer::new(*options)?)
+}
+
+pub(super) fn validate_stream(config: &Config) -> Result<()> {
+    crate::validate_render(config)?;
     if config.effective_tagging() {
         return Err(Error::Other(
             "tagged PDF and PDF/UA are not supported with streaming".into(),
         ));
     }
+    Ok(())
+}
+
+pub(super) fn render_prepared(
+    input: &Path,
+    config: &Config,
+    renderer: &crate::Renderer<'_>,
+) -> Result<Vec<u8>> {
+    let options = &renderer.options;
     with_resources(
         Source::File(input),
         config,
-        options,
+        renderer,
         |resources, document_url| {
             let failure = Rc::new(RefCell::new(None));
             let registrations = if config.effective_bookmarks() {
