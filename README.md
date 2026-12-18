@@ -92,8 +92,11 @@ Use `render_template_with` for registered templates and `render_batch_with`
 for multiple HTML documents. Batch results follow input order. The existing
 `Engine::render` and `Engine::layout` methods continue to use Blitz.
 
-Raikiri requires a bundled font when system fonts are disabled and rejects
-custom serialization settings. Page breaks can differ between engines.
+With `system_fonts(false)`, both backends can render graphics without bundled
+fonts. Blitz may omit unavailable text. Raikiri returns `Error::Asset` for HTML
+text with no usable face during PDF rendering, including individual batch
+items. Add a matching font with `AssetBundle::add_font_file` for these documents.
+Raikiri rejects custom serialization settings. Page breaks can differ between engines.
 Check the [CSS comparison](docs/css-support.md) before migrating documents.
 
 ## CLI Usage

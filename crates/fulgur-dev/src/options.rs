@@ -23,8 +23,8 @@ pub(super) struct RenderArgs {
     /// to the input file's directory, e.g. `img/logo.png=assets/logo.png`.
     #[arg(short, long, value_parser = parse_image)]
     image: Vec<(String, PathBuf)>,
-    /// Disable system fonts; requires at least one bundled font.
-    #[arg(long, requires = "font")]
+    /// Disable system fonts. Bundle a matching font for text.
+    #[arg(long)]
     no_system_fonts: bool,
     /// PDF title.
     #[arg(long)]

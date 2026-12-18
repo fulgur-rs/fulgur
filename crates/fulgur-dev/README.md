@@ -59,7 +59,8 @@ cargo run -p fulgur-dev -- render input.html --engine raikiri --css print.css --
 and decodes WOFF2; the development CLI rejects invalid font files before
 rendering. Font family names come from the font, not the file name. Raikiri
 registers every face of a TTC/OTC collection under the family name it records.
-`--no-system-fonts` requires a bundled font. Raikiri registers bundle CSS as
+With `--no-system-fonts`, Raikiri can draw images and shapes without fonts.
+Use `--font` to provide a matching face for text. Raikiri registers bundle CSS as
 user stylesheets based on the input document URL; a CSS argument's file path
 is not retained as stylesheet provenance. Linked stylesheets resolve imports
 from their own URLs.

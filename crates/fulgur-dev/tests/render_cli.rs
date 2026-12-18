@@ -753,13 +753,7 @@ fn short_asset_options_resolve_a_bare_image_by_filename() {
             String::from_utf8_lossy(&output.stderr)
         );
         let pdf = lopdf::Document::load_mem(&output.stdout).unwrap();
-        assert!(
-            pdf.objects.values().any(|o| o.as_stream().is_ok_and(|s| s
-                .dict
-                .get(b"Subtype")
-                .is_ok_and(|sub| sub.as_name().is_ok_and(|n| n == b"Image")))),
-            "{engine}"
-        );
+        assert!(has_image(&pdf), "{engine}");
     }
 }
 
@@ -828,4 +822,54 @@ fn landscape_without_size_orients_css_paper_without_display_rotation() {
             );
         }
     }
+}
+
+fn has_image(pdf: &lopdf::Document) -> bool {
+    pdf.objects.values().any(|o| {
+        o.as_stream().is_ok_and(|s| {
+            s.dict
+                .get(b"Subtype")
+                .is_ok_and(|sub| sub.as_name().is_ok_and(|n| n == b"Image"))
+        })
+    })
+}
+
+#[test]
+fn no_system_fonts_allows_graphics_without_a_font_argument() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("doc.html");
+    std::fs::write(
+        dir.path().join("dot.png"),
+        include_bytes!("../../../examples/list-style-image/bullet.png"),
+    )
+    .unwrap();
+    std::fs::write(
+        &input,
+        "<body style='background:red'><img src='dot.png'></body>",
+    )
+    .unwrap();
+    for args in [
+        &["doc.html", "--no-system-fonts"][..],
+        &["doc.html", "--no-system-fonts", "--stream"],
+    ] {
+        let out = pipe_render(dir.path(), "raikiri", args, "");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let pdf = lopdf::Document::load_mem(&out.stdout).unwrap();
+        assert!(has_image(&pdf));
+    }
+
+    std::fs::write(&input, "<p>Hello</p>").unwrap();
+    let out = pipe_render(
+        dir.path(),
+        "raikiri",
+        &["doc.html", "--no-system-fonts"],
+        "",
+    );
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("bundle a matching font"));
 }

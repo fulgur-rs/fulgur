@@ -121,8 +121,8 @@ pub fn render(input: &Path, config: &Config) -> Result<Vec<u8>> {
 /// The same resources remain alive throughout parsing, layout, and painting.
 ///
 /// # Errors
-/// Returns an asset error for invalid fonts or disabling system fonts without
-/// a bundled font; other errors match [`render`].
+/// Returns an asset error for invalid fonts or text without a usable face
+/// when system fonts are disabled. Other errors match [`render`].
 pub fn render_with_options(
     input: &Path,
     config: &Config,
