@@ -96,7 +96,11 @@ With `system_fonts(false)`, both backends can render graphics without bundled
 fonts. Blitz may omit unavailable text. Raikiri returns `Error::Asset` for HTML
 text with no usable face during PDF rendering, including individual batch
 items. Add a matching font with `AssetBundle::add_font_file` for these documents.
-Raikiri rejects custom serialization settings. Page breaks can differ between engines.
+
+Both backends honor `EngineBuilder::serialize_settings` for HTML, templates and
+batches. With Raikiri, keep tagging enabled in the settings for tagged output.
+PDF/UA-1 also requires XMP metadata and a compatible PDF version. Select
+`pdf_ua(true)` when using the UA1 validator. Page breaks can differ between engines.
 Check the [CSS comparison](docs/css-support.md) before migrating documents.
 
 ## CLI Usage

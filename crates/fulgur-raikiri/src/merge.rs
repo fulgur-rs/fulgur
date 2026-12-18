@@ -55,6 +55,7 @@ pub(crate) fn rewrite(
 ) -> Result<Vec<u8>> {
     let error = |error: flpdf::Error| Error::PdfGeneration(format!("{context}: {error}"));
     let mut file = tempfile::tempfile()?;
+    let pdf14 = pdf.starts_with(b"%PDF-1.4");
     file.write_all(&pdf)?;
     drop(pdf);
     file.rewind()?;
@@ -65,9 +66,11 @@ pub(crate) fn rewrite(
     let mut writer = flpdf::PdfWriter::new(&mut document);
     writer.set_output_memory().map_err(error)?;
     writer.set_deterministic_id(true);
-    // Krilla writes no object streams; packing the objects into them makes
-    // the rewritten PDF smaller than the one Krilla wrote.
-    writer.set_object_stream_mode(flpdf::ObjectStreamMode::Generate);
+    // Preserve Krilla's content compression. Object streams require PDF 1.5.
+    writer.set_stream_data_mode(flpdf::StreamDataMode::Preserve);
+    if !pdf14 {
+        writer.set_object_stream_mode(flpdf::ObjectStreamMode::Generate);
+    }
     writer.write().map_err(error)?;
     writer.get_buffer().map_err(error)
 }

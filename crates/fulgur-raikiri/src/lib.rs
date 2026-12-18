@@ -52,6 +52,7 @@ impl Default for RenderOptions<'_> {
 pub struct Renderer<'a> {
     options: RenderOptions<'a>,
     fonts: Option<raikiri_html::RenderFonts>,
+    settings: krilla::SerializeSettings,
 }
 
 impl<'a> Renderer<'a> {
@@ -62,8 +63,55 @@ impl<'a> Renderer<'a> {
     pub fn new(options: RenderOptions<'a>) -> Result<Self> {
         Ok(Self {
             fonts: assets::fonts(&options)?,
+            settings: Default::default(),
             options,
         })
+    }
+
+    /// Set the PDF serialization options for each document.
+    /// Rendering rejects settings incompatible with tagging or PDF/UA.
+    #[must_use]
+    pub fn with_serialize_settings(mut self, settings: krilla::SerializeSettings) -> Self {
+        self.settings = settings;
+        self
+    }
+
+    fn pdf_settings(&self, config: &Config) -> Result<krilla::SerializeSettings> {
+        use krilla::configure::{Configuration, Validator};
+        let mut settings = self.settings.clone();
+        let requested = settings.configuration;
+        if config.effective_tagging() && !settings.enable_tagging {
+            return Err(Error::Other(
+                "PDF tagging is requested but serialize settings disable tagging".into(),
+            ));
+        }
+        if config.pdf_ua {
+            if !settings.xmp_metadata {
+                return Err(Error::Other("PDF/UA requires XMP metadata".into()));
+            }
+            if !matches!(requested.validator(), Validator::None | Validator::UA1) {
+                return Err(Error::Other(
+                    "PDF/UA cannot be combined with a PDF/A validator".into(),
+                ));
+            }
+            settings.configuration =
+                Configuration::new_with(Validator::UA1, requested.version())
+                    .ok_or_else(|| Error::Other("PDF/UA-1 requires PDF 1.7 or earlier".into()))?;
+        } else if requested.validator() == Validator::UA1 {
+            return Err(Error::Other(
+                "the PDF/UA validator requires pdf_ua(true)".into(),
+            ));
+        } else if !config.effective_tagging()
+            && matches!(
+                requested.validator(),
+                Validator::A1_A | Validator::A2_A | Validator::A3_A
+            )
+        {
+            return Err(Error::Other(
+                "the selected PDF/A validator requires tagging".into(),
+            ));
+        }
+        Ok(settings)
     }
 
     /// Render a file with the prepared fonts.
@@ -234,13 +282,14 @@ fn completed(status: LayoutStatus) -> Result<DocumentLayout> {
 }
 
 fn render_source(source: Source<'_>, config: &Config, renderer: &Renderer<'_>) -> Result<Vec<u8>> {
+    let settings = renderer.pdf_settings(config)?;
     with_layout(
         source,
         config,
         renderer,
         LayoutConfig::default(),
         |status, resources, collector, document_url| {
-            draw(status, resources, config, collector, document_url)
+            draw(status, resources, config, collector, document_url, settings)
         },
     )
 }
@@ -293,6 +342,7 @@ fn draw(
     config: &Config,
     collector: bookmarks::BookmarkCollector,
     document_url: &url::Url,
+    settings: krilla::SerializeSettings,
 ) -> Result<Vec<u8>> {
     let document = completed(status)?;
     let want_bookmarks = config.effective_bookmarks();
@@ -302,8 +352,14 @@ fn draw(
         bookmarks::BookmarkOutline::default()
     };
     let outline = want_bookmarks.then_some(bookmarks.outline);
-    let (pdf, rotations) =
-        paint::paint_document(&document, resources, config, outline, document_url)?;
+    let (pdf, rotations) = paint::paint_document(
+        &document,
+        resources,
+        config,
+        outline,
+        document_url,
+        settings,
+    )?;
     rotations.apply(bookmarks::apply_open_state(pdf, &bookmarks.open)?)
 }
 

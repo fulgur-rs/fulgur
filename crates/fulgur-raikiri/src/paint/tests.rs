@@ -470,7 +470,7 @@ fn replacement_cell_runs_keep_the_sample_page_borders_and_header() {
     for (name, layout) in [("sample", &sample), ("normal", &actual)] {
         let mut pdf = Painter::new(
             &resources,
-            &Default::default(),
+            Default::default(),
             url.clone(),
             Tags::disabled(),
         );
@@ -573,7 +573,7 @@ fn html_and_svg_use_one_pdf_font_instance() {
     };
     let mut painter = Painter::new(
         &resources,
-        &Default::default(),
+        Default::default(),
         url.clone(),
         Tags::disabled(),
     );

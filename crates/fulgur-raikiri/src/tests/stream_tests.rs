@@ -731,3 +731,37 @@ fn variable_fixed_rows_preserve_page_text_and_decline_unsupported_geometry() {
         }
     }
 }
+
+#[test]
+fn serialization_survives_rotation_and_streamed_margin_boxes() {
+    use krilla::configure::{Configuration, PdfVersion};
+    let css = "<style>@page { page-orientation: rotate-right;
+        @bottom-center { content: counter(pages) } }
+        p { break-after: page }</style>";
+    let html = long_input(css, 4, |index| format!("<p>page {index}</p>"));
+    let (_dir, path) = input(&html);
+    let renderer = Renderer::new(RenderOptions::default())
+        .unwrap()
+        .with_serialize_settings(krilla::SerializeSettings {
+            configuration: Configuration::new_with_version(PdfVersion::Pdf14),
+            compress_content_streams: false,
+            ..Default::default()
+        });
+    let config = Config::default();
+    for bytes in [
+        renderer.render(&path, &config),
+        renderer.render_streaming(&path, &config),
+    ] {
+        let bytes = bytes.unwrap();
+        assert!(bytes.starts_with(b"%PDF-1.4"), "{:?}", &bytes[..8]);
+        let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+        let page = pdf.get_pages()[&1];
+        assert!(pdf.get_dictionary(page).unwrap().has(b"Rotate"));
+        let contents = pdf.get_page_contents(page);
+        assert!(!contents.is_empty());
+        for id in contents {
+            let stream = pdf.get_object(id).unwrap().as_stream().unwrap();
+            assert!(!stream.dict.has(b"Filter"));
+        }
+    }
+}
