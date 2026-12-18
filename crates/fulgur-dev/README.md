@@ -44,9 +44,12 @@ cargo run -p fulgur-dev -- render input.html --engine raikiri --size 200x300pt -
 units. `--margin` accepts one to four non-negative millimetre values in CSS
 shorthand order. Explicit settings override author page rules; omitted
 settings preserve CSS priority. Invalid geometry fails before writing output.
-`--landscape` (`-l`) rotates the configured size, which defaults to A4.
-When the document declares its own dimensions or orientation, pass an
-explicit `--size` (`-s`) as well to force the rotated size in Raikiri.
+
+With `--engine raikiri`, `--landscape` (`-l`) alone orients each CSS sheet
+before pagination and keeps already wide sheets in landscape. The default
+Blitz engine swaps custom CSS dimensions even for an already wide sheet.
+With `--size` (`-s`), both engines swap the explicitly configured dimensions
+when `-l` is set.
 
 Additional CSS and fonts can be supplied in registration order:
 

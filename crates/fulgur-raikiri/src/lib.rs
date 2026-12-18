@@ -433,7 +433,12 @@ fn page_defaults(config: &Config) -> PageDefaults {
     let mut page_box = PageBox::new();
     page_box.width = size.width.as_pt().in_px().to_f32();
     page_box.height = size.height.as_pt().in_px().to_f32();
-    PageDefaults::builder().page_box(page_box).build()
+    let mut defaults = PageDefaults::builder().page_box(page_box);
+    // An explicit size is already oriented in the user stylesheet.
+    if config.overrides.landscape && config.landscape && !config.overrides.page_size {
+        defaults = defaults.orientation_override(raikiri_html::PageOrientation::Landscape);
+    }
+    defaults.build()
 }
 
 fn configured_page_size(config: &Config) -> fulgur_core::PageSize {
@@ -453,11 +458,6 @@ fn configured_page_size(config: &Config) -> fulgur_core::PageSize {
 /// `size: auto` and an orientation alone also resolve against it. A field
 /// marked in [`Config::overrides`] is declared `!important`, and important
 /// user declarations beat every author declaration (CSS Cascade 4 §6.2).
-///
-/// One case still differs from the Blitz backend: a landscape-only override
-/// keeps a document size that names an orientation or dimensions as
-/// declared, because CSS cannot override the orientation of a size it does
-/// not name.
 fn page_stylesheet(config: &Config) -> String {
     let margin = config.margin;
     let margin_priority = important(config.overrides.margin);
