@@ -155,17 +155,27 @@ mod raikiri {
     }
 
     #[test]
-    fn raikiri_render_batch_reports_each_failure() {
-        // Without system fonts or a bundled font every Raikiri item fails,
-        // and each failure is reported in its own slot.
-        let engine = Engine::builder().system_fonts(false).build();
-        let batch = engine.render_batch_with(Backend::Raikiri, &[HTML, HTML]);
-        assert_eq!(batch.len(), 2);
-        assert!(
-            batch
-                .iter()
-                .all(|result| matches!(result, Err(fulgur::Error::Asset(_))))
-        );
+    fn fontless_graphics_and_text_are_handled_per_document() {
+        let engine = pinned().system_fonts(false).build();
+        let shapes = r#"<body style="background:red"><svg width="40" height="20"><rect width="40" height="20" fill="blue"/></svg></body>"#;
+        for backend in [Backend::Blitz, Backend::Raikiri] {
+            let single = engine.render_html_with(backend, shapes).unwrap();
+            let pdf = lopdf::Document::load_mem(&single).unwrap();
+            let id = pdf.get_pages()[&1];
+            assert!(!pdf.get_page_content(id).is_empty());
+            let batch = engine.render_batch_with(backend, &[shapes, HTML, shapes]);
+            assert_eq!(batch.len(), 3);
+            assert_eq!(batch[0].as_ref().unwrap(), &single);
+            assert_eq!(batch[2].as_ref().unwrap(), &single);
+            let text = engine.render_html_with(backend, HTML);
+            if backend == Backend::Raikiri {
+                assert!(matches!(text, Err(fulgur::Error::Asset(_))));
+                assert!(matches!(batch[1], Err(fulgur::Error::Asset(_))));
+            } else {
+                assert!(text.is_ok());
+                assert!(batch[1].is_ok());
+            }
+        }
         assert!(
             engine
                 .render_batch_with::<&str>(Backend::Raikiri, &[])

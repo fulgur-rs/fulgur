@@ -224,7 +224,12 @@ impl<'a> Painter<'a> {
         } else {
             krilla::Document::new()
         };
-        let fonts = FontCache::default();
+        let fonts = FontCache {
+            bundled_only: resources
+                .font_collection_ref()
+                .is_some_and(|fonts| fonts.is_bundled_only()),
+            ..Default::default()
+        };
         let mut svg = svg::SvgCache::default();
         let mut raster = raster::RasterCache::new(resources.image_pixel_source_ref(), base);
         svg.assets.fonts = fonts.instances.clone();
@@ -420,6 +425,11 @@ impl<'a> Painter<'a> {
     /// Finish the PDF, with the structure tree in `lang` when tagged, and
     /// return its bytes.
     pub(crate) fn finish(mut self, lang: Option<String>) -> Result<Vec<u8>> {
+        if self.fonts.missing_face {
+            return Err(Error::Asset(
+                "text requires a usable font when system fonts are disabled; bundle a matching font".into(),
+            ));
+        }
         if let Some(tree) = self.tags.finish(lang) {
             self.pdf.set_tag_tree(tree);
         }
@@ -1409,6 +1419,8 @@ pub(crate) fn fill(color: CssColor) -> Fill {
 /// It also holds the raster budget of the document's blurred text shadows.
 #[derive(Default)]
 struct FontCache {
+    bundled_only: bool,
+    missing_face: bool,
     instances: PdfFonts,
     fonts: HashMap<FontKey, Option<krilla::text::Font>>,
     shadows: shadow::Budget,
@@ -1501,8 +1513,14 @@ fn paint_glyph_run(surface: &mut Surface<'_>, run: &PositionedGlyphRun<'_>, font
     if !has_glyphs(run) {
         return;
     }
-    // A face Krilla cannot parse is skipped rather than failing the page.
-    let Some(font) = fonts.font(run) else { return };
+    // A fontless layout can still produce a run of missing glyphs.
+    // Report it after closing the PDF surfaces, including streamed pages.
+    let Some(font) = fonts.font(run) else {
+        if fonts.bundled_only && run.glyphs.iter().all(|glyph| glyph.id == 0) {
+            fonts.missing_face = true;
+        }
+        return;
+    };
     let size = run.font_size;
     let glyphs: Vec<krilla::text::KrillaGlyph> = run
         .glyphs

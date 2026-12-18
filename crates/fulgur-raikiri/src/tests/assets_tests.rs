@@ -47,7 +47,38 @@ fn bundled_family_is_used_without_system_fonts() {
 }
 
 #[test]
-fn no_system_fonts_without_bundle_errors() {
+fn fontless_documents_can_paint_images_and_backgrounds() {
+    let mut assets = AssetBundle::new();
+    assets.add_image("dot.png", dot_png());
+    let options = RenderOptions {
+        assets: Some(&assets),
+        system_fonts: false,
+        ..Default::default()
+    };
+    let config = Config::default();
+    let (_dir, path) = input("<body style='background:red'><img src='dot.png'>");
+    for result in [
+        render_with_options(&path, &config, &options),
+        render_streaming(&path, &config, &options),
+    ] {
+        let pdf = lopdf::Document::load_mem(&result.unwrap()).unwrap();
+        let ops = operations_of(&pdf);
+        assert!(count(&ops, "Do") > 0);
+        assert!(fill_colors(&ops).contains(&[255, 0, 0]));
+    }
+    std::fs::write(
+        &path,
+        "<style>@page { @top-center { content:'Report' } }</style><div></div>",
+    )
+    .unwrap();
+    assert!(matches!(
+        render_streaming(&path, &config, &options),
+        Err(Error::Asset(_))
+    ));
+}
+
+#[test]
+fn text_without_system_or_bundled_fonts_errors() {
     let (_dir, path) = input("<p>Hello</p>");
     let result = render_with_options(
         &path,

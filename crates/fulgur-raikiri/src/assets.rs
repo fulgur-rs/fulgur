@@ -11,9 +11,7 @@ pub(super) fn fonts(options: &RenderOptions<'_>) -> Result<Option<RenderFonts>> 
         return if options.system_fonts {
             Ok(None)
         } else {
-            Err(Error::Asset(
-                "disabling system fonts requires a bundled font".into(),
-            ))
+            Ok(Some(RenderFonts::without_fonts()))
         };
     };
     let mut builder = FontCollectionBuilder::new().system_fonts(options.system_fonts);
