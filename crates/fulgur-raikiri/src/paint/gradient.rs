@@ -370,7 +370,7 @@ fn conic_paint(gradient: &ConicGradient, area: &RoundedRect, current: CssColor) 
     // the stops itself; expanding them would exceed the stop count it
     // supports. A non-repeating gradient shows one turn.
     let visible = if gradient.repeating { ALL } else { (0.0, 1.0) };
-    let line = ColorLine::new(&stops, None, visible)?;
+    let line = ColorLine::with_limit(&stops, None, visible, MAX_SWEEP_STOPS)?;
     let (cx, cy) = (area.x + px, area.y + py);
     Some(
         SweepGradient {
@@ -476,7 +476,11 @@ fn resolve_angular_positions(stops: &[AngularColorStop], current: CssColor) -> V
 
 /// CSS Images 3 §3.4. Hints participate in position fix-up and mark
 /// the halfway color of the interval between the two surrounding stops.
-fn fixed_stops(stops: &[ColorStop], repeat: Option<(f32, f32)>) -> (Vec<f32>, Vec<CssColor>) {
+fn fixed_stops(
+    stops: &[ColorStop],
+    repeat: Option<(f32, f32)>,
+    limit: usize,
+) -> (Vec<f32>, Vec<CssColor>) {
     let mut raw = Vec::with_capacity(stops.len());
     for stop in stops {
         if stop.hint.is_some() {
@@ -491,7 +495,10 @@ fn fixed_stops(stops: &[ColorStop], repeat: Option<(f32, f32)>) -> (Vec<f32>, Ve
     }
     // Reserve room for the authored stops in every copy before sampling.
     // Extra shading samples must never turn a repeating gradient flat.
-    let mut steps = 16;
+    // A transparent stop may need a distinct color on each side.
+    let transparent = stops.iter().filter(|s| s.color.a == 0).count();
+    let available = limit.saturating_sub(stops.len() + transparent);
+    let mut steps = 16.min(1usize.saturating_add(available / hints));
     if let Some((from, to)) = repeat {
         let first = offsets[0];
         let period = offsets[offsets.len() - 1] - first;
@@ -570,6 +577,9 @@ struct ColorLine {
 /// Upper bound on the stops a repeating gradient expands to.
 const MAX_REPEATED_STOPS: usize = 4096;
 
+// Krilla 0.7 trims longer PostScript sweeps by index, losing authored stops.
+const MAX_SWEEP_STOPS: usize = 97;
+
 impl ColorLine {
     /// CSS Images 3 §3.4.3 stop fix-up, then a remap of the stops to the
     /// span between the first and the last one, since PDF stop offsets
@@ -590,10 +600,19 @@ impl ColorLine {
     /// interpolates color and opacity separately, reproduces interpolation
     /// in premultiplied alpha (CSS Images 4 §3.4.4, CSS Color 4 §12.3).
     fn new(stops: &[ColorStop], repeat: Option<(f32, f32)>, visible: (f32, f32)) -> Option<Self> {
+        Self::with_limit(stops, repeat, visible, usize::MAX)
+    }
+
+    fn with_limit(
+        stops: &[ColorStop],
+        repeat: Option<(f32, f32)>,
+        visible: (f32, f32),
+        limit: usize,
+    ) -> Option<Self> {
         if stops.len() < 2 {
             return None;
         }
-        let (mut fixed, mut colors) = fixed_stops(stops, repeat);
+        let (mut fixed, mut colors) = fixed_stops(stops, repeat, limit);
         if let Some((from, to)) = repeat {
             let (first, last) = (fixed[0], fixed[fixed.len() - 1]);
             let period = last - first;
@@ -625,7 +644,7 @@ impl ColorLine {
         }
         (fixed, colors) = trim_below(&fixed, &colors, visible.0);
         (fixed, colors) = trim_above(&fixed, &colors, visible.1);
-        (fixed, colors) = premultiplied(&fixed, &colors);
+        (fixed, colors) = premultiplied(&fixed, &colors, limit);
         let (mut start, mut end) = (fixed[0], fixed[fixed.len() - 1]);
         if end - start <= f32::EPSILON {
             // Every stop at one point: a hard edge from the first color to
@@ -715,10 +734,17 @@ const ALPHA_STEPS: u8 = 8;
 /// color is the other stop's color, so the transparent stop takes that
 /// color, once for each side. Between two other opacities the color is not
 /// linear and is sampled.
-fn premultiplied(positions: &[f32], colors: &[CssColor]) -> (Vec<f32>, Vec<CssColor>) {
+fn premultiplied(
+    positions: &[f32],
+    colors: &[CssColor],
+    limit: usize,
+) -> (Vec<f32>, Vec<CssColor>) {
     if colors.iter().all(|color| color.a == colors[0].a) {
         return (positions.to_vec(), colors.to_vec());
     }
+    let transparent = colors.iter().filter(|c| c.a == 0).count();
+    let available = limit.saturating_sub(1 + transparent);
+    let alpha_steps = (available / (colors.len() - 1)).clamp(1, usize::from(ALPHA_STEPS)) as u8;
     let mut out_positions = vec![positions[0]];
     let mut out_colors = vec![mix_premultiplied(colors[0], colors[1], 0.0)];
     for index in 0..colors.len() - 1 {
@@ -727,11 +753,15 @@ fn premultiplied(positions: &[f32], colors: &[CssColor]) -> (Vec<f32>, Vec<CssCo
         let steps = if a.a == b.a || a.a == 0 || b.a == 0 {
             1
         } else {
-            ALPHA_STEPS
+            alpha_steps
         };
         for step in 0..=steps {
             let t = f32::from(step) / f32::from(steps);
-            let position = p0 + (p1 - p0) * t;
+            let position = if step == steps {
+                p1
+            } else {
+                p0 + (p1 - p0) * t
+            };
             let color = mix_premultiplied(a, b, t);
             let last = out_colors.len() - 1;
             if out_positions[last] == position && out_colors[last] == color {
@@ -849,7 +879,7 @@ mod tests {
         stops[1].position = None;
         stops[2].color = white;
         stops[2].hint = Some(0.8);
-        let (positions, colors) = fixed_stops(&stops, None);
+        let (positions, colors) = fixed_stops(&stops, None, usize::MAX);
         assert_eq!(positions[1], 0.4);
         let mid = positions
             .iter()
@@ -860,9 +890,46 @@ mod tests {
         stops[1].position = Some(0.5);
         for (hint, expected) in [(0.25, white), (1.0, black)] {
             stops[2].hint = Some(hint);
-            let (positions, colors) = fixed_stops(&stops, None);
+            let (positions, colors) = fixed_stops(&stops, None, usize::MAX);
             assert_eq!(colors[2], expected);
             assert_eq!(positions[2], hint.max(0.5));
+        }
+    }
+
+    #[test]
+    fn sweeps_keep_authored_stops_with_multiple_hints_and_alpha() {
+        for alpha in [255, 128, 0] {
+            let stops: Vec<_> = (0..=8)
+                .map(|i| ColorStop {
+                    position: Some(i as f32 / 8.),
+                    hint: (i > 0).then_some((i as f32 - 0.75) / 8.),
+                    color: if i % 2 == 0 {
+                        CssColor {
+                            r: 0,
+                            g: 0,
+                            b: 0,
+                            a: 255,
+                        }
+                    } else {
+                        CssColor {
+                            r: 255,
+                            g: 255,
+                            b: 255,
+                            a: alpha,
+                        }
+                    },
+                })
+                .collect();
+            let line = ColorLine::with_limit(&stops, None, ALL, MAX_SWEEP_STOPS).unwrap();
+            assert!(line.stops.len() > stops.len());
+            assert!(line.stops.len() <= MAX_SWEEP_STOPS);
+            for stop in &stops {
+                assert!(
+                    line.stops
+                        .iter()
+                        .any(|s| (s.offset.get() - stop.position.unwrap()).abs() < 1e-4)
+                );
+            }
         }
     }
 
