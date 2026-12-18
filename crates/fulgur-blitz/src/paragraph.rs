@@ -60,6 +60,51 @@ impl TextDecoration {
     }
 }
 
+/// The byte range of text that a cluster's glyphs stand for.
+///
+/// Parley gives all the glyphs of a multi-letter cluster (a ligature, or a
+/// base letter with its marks) to one cluster and marks the clusters of the
+/// other letters as its continuations, with no glyphs. The glyph-carrying
+/// cluster is the first letter in logical order in left-to-right text and
+/// the last one in right-to-left text, and its own range covers only that
+/// letter: `office` would extract as `ofce`, and the Arabic `مُ` as its
+/// mark alone. The range is widened over the continuations of the same run,
+/// which follow the cluster in left-to-right text and precede it in
+/// right-to-left text.
+pub(crate) fn cluster_glyph_text_range<B: parley::Brush>(
+    cluster: &parley::Cluster<'_, B>,
+) -> std::ops::Range<usize> {
+    let mut range = cluster.text_range();
+    if !cluster.is_ligature_start() {
+        return range;
+    }
+    let path = cluster.path();
+    let rtl = cluster.is_rtl();
+    let mut next = next_ligature_component(cluster, rtl);
+    while let Some(continuation) = next.filter(|c| {
+        c.is_ligature_continuation()
+            && c.path().line_index() == path.line_index()
+            && c.path().run_index() == path.run_index()
+    }) {
+        let continuation_range = continuation.text_range();
+        range.start = range.start.min(continuation_range.start);
+        range.end = range.end.max(continuation_range.end);
+        next = next_ligature_component(&continuation, rtl);
+    }
+    range
+}
+
+fn next_ligature_component<'a, B: parley::Brush>(
+    cluster: &parley::Cluster<'a, B>,
+    rtl: bool,
+) -> Option<parley::Cluster<'a, B>> {
+    if rtl {
+        cluster.previous_logical()
+    } else {
+        cluster.next_logical()
+    }
+}
+
 /// A pre-extracted glyph for rendering via Krilla.
 ///
 /// `text_range` is the byte range in the original text that this glyph's
