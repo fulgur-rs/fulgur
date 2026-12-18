@@ -415,3 +415,5 @@ Fulgur is dual-licensed under either of:
 - [MIT License](LICENSE-MIT)
 
 at your option.
+
+<!-- Temporary file review check -->
