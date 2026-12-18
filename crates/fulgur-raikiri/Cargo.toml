@@ -16,15 +16,15 @@ streaming-diagnostics = ["raikiri-html/streaming-diagnostics"]
 
 [dependencies]
 rayon = "1"
-raikiri-dom = { git = "https://github.com/fulgur-rs/raikiri.git", rev = "6e59c2f4f369e132b1f06f8f130686d08976463a" }
-raikiri-style = { git = "https://github.com/fulgur-rs/raikiri.git", rev = "6e59c2f4f369e132b1f06f8f130686d08976463a" }
+raikiri-dom = "0.0.13"
+raikiri-style = "0.0.13"
 krilla = { version = "0.7.0", features = ["rayon"] }
 tiny-skia = "0.12"
 skrifa = "0.47"
 fulgur-core = { version = "0.41.0", path = "../fulgur-core" }
-raikiri-html = { git = "https://github.com/fulgur-rs/raikiri.git", rev = "6e59c2f4f369e132b1f06f8f130686d08976463a" }
-raikiri-net = { git = "https://github.com/fulgur-rs/raikiri.git", rev = "6e59c2f4f369e132b1f06f8f130686d08976463a" }
-raikiri-traits = { git = "https://github.com/fulgur-rs/raikiri.git", rev = "6e59c2f4f369e132b1f06f8f130686d08976463a" }
+raikiri-html = "0.0.13"
+raikiri-net = "0.0.13"
+raikiri-traits = "0.0.13"
 url = "2.5"
 percent-encoding = "2"
 flpdf = "0.10"
