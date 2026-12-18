@@ -45,11 +45,9 @@ units. `--margin` accepts one to four non-negative millimetre values in CSS
 shorthand order. Explicit settings override author page rules; omitted
 settings preserve CSS priority. Invalid geometry fails before writing output.
 
-With `--engine raikiri`, `--landscape` (`-l`) alone orients each CSS sheet
-before pagination and keeps already wide sheets in landscape. The default
-Blitz engine swaps custom CSS dimensions even for an already wide sheet.
-With `--size` (`-s`), both engines swap the explicitly configured dimensions
-when `-l` is set.
+`--landscape` (`-l`) alone orients CSS paper sizes before pagination.
+Both engines keep already wide sheets in landscape. With `--size` (`-s`),
+`-l` swaps the explicitly configured dimensions.
 
 Additional CSS and fonts can be supplied in registration order:
 

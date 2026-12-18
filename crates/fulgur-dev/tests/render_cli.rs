@@ -799,30 +799,33 @@ fn template_assets_resolve_beside_the_input_symlink() {
 #[test]
 fn landscape_without_size_orients_css_paper_without_display_rotation() {
     let dir = tempfile::tempdir().unwrap();
-    for (size, expected) in [
-        ("A5 portrait", [595.276, 419.528]),
-        ("200pt 300pt", [300., 200.]),
-        ("300pt 200pt", [300., 200.]),
-    ] {
-        let html = format!("<style>@page {{size:{size}}}</style>Report");
-        let out = pipe_render(dir.path(), "raikiri", &["--stdin", "-l"], &html);
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let pdf = lopdf::Document::load_mem(&out.stdout).unwrap();
-        let [_, _, w, h] = media_box(&pdf, 1);
-        assert!(
-            (w - expected[0]).abs() < 0.01 && (h - expected[1]).abs() < 0.01,
-            "{size}: {w} x {h}"
-        );
-        let page = pdf.get_dictionary(pdf.get_pages()[&1]).unwrap();
-        assert_eq!(
-            page.get(b"Rotate")
-                .and_then(lopdf::Object::as_i64)
-                .unwrap_or(0),
-            0
-        );
+    for engine in ["blitz", "raikiri"] {
+        for (size, expected) in [
+            ("A5 portrait", [595.276, 419.528]),
+            ("200pt 300pt", [300., 200.]),
+            ("300pt 200pt", [300., 200.]),
+            ("240pt 240pt", [240., 240.]),
+        ] {
+            let html = format!("<style>@page {{size:{size}}}</style>Report");
+            let out = pipe_render(dir.path(), engine, &["--stdin", "-l"], &html);
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let pdf = lopdf::Document::load_mem(&out.stdout).unwrap();
+            let [_, _, w, h] = media_box(&pdf, 1);
+            assert!(
+                (w - expected[0]).abs() < 0.01 && (h - expected[1]).abs() < 0.01,
+                "{engine} {size}: {w} x {h}"
+            );
+            let page = pdf.get_dictionary(pdf.get_pages()[&1]).unwrap();
+            assert_eq!(
+                page.get(b"Rotate")
+                    .and_then(lopdf::Object::as_i64)
+                    .unwrap_or(0),
+                0
+            );
+        }
     }
 }

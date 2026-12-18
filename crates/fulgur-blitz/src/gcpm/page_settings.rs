@@ -187,7 +187,8 @@ fn selector_matches(selector: &str, page_num: usize, first_page_is_left: bool) -
     }
 }
 
-/// Resolve effective page size, margin, and landscape for a given page number.
+/// Resolve the page size, margin, and whether to swap width and height.
+/// A landscape override preserves custom CSS dimensions that are already wide.
 ///
 /// Priority model (highest wins):
 ///
@@ -263,17 +264,14 @@ pub fn resolve_page_settings(
                 (size, ls)
             }
             Some(PageSizeDecl::Custom(w, h)) => {
-                let ls = if config.overrides.landscape {
-                    config.landscape
-                } else {
-                    false
-                };
+                // Callers apply the flag by swapping the two dimensions.
+                let swap = config.overrides.landscape && config.landscape && w < h;
                 (
                     PageSize {
                         width: *w,
                         height: *h,
                     },
-                    ls,
+                    swap,
                 )
             }
             Some(PageSizeDecl::Auto) | None => {
@@ -792,28 +790,23 @@ mod tests {
         );
     }
 
-    /// CSS `@page { size: 400pt 300pt }` (custom) with `--landscape true`:
-    /// `config.landscape` must be used instead of the default `false` for
-    /// custom sizes.
-    ///
-    /// Covers the `config.landscape` branch inside `PageSizeDecl::Custom`
-    /// when `config.overrides.landscape` is true.
     #[test]
-    fn custom_page_size_with_landscape_override_true() {
-        // overrides.landscape = true, landscape = true
+    fn landscape_only_swaps_portrait_css_dimensions() {
         let config = Config::builder().landscape(true).build();
-        let rules = vec![PageSettingsRule {
-            page_selector: None,
-            size: Some(PageSizeDecl::Custom(400.0, 300.0)),
-            margin: PartialMargin::default(),
-        }];
-        let (size, _, landscape) = resolve_page_settings(&rules, 1, 1, &config, false);
-        assert!((size.width - 400.0).abs() < 0.01);
-        assert!((size.height - 300.0).abs() < 0.01);
-        assert!(
-            landscape,
-            "--landscape true must override the default portrait for a custom size"
-        );
+        for (width, height, swap) in [
+            (300.0, 400.0, true),
+            (400.0, 300.0, false),
+            (300.0, 300.0, false),
+        ] {
+            let rules = [PageSettingsRule {
+                page_selector: None,
+                size: Some(PageSizeDecl::Custom(width, height)),
+                margin: PartialMargin::default(),
+            }];
+            let (size, _, landscape) = resolve_page_settings(&rules, 1, 1, &config, false);
+            assert_eq!((size.width, size.height), (width, height));
+            assert_eq!(landscape, swap);
+        }
     }
 
     /// CSS `@page { size: 400pt 300pt }` (custom) with `--landscape false`
