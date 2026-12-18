@@ -92,6 +92,7 @@ pub(super) fn render_prepared(
             let sink = PdfSink {
                 resources,
                 config,
+                settings: renderer.pdf_settings(config)?,
                 painter: None,
                 lang: None,
                 document_url,
@@ -148,6 +149,7 @@ struct PendingPage {
 struct PdfSink<'a, 'u> {
     resources: &'a RenderResources<'a>,
     config: &'u Config,
+    settings: krilla::SerializeSettings,
     /// Started with the first page, whose `<head>` gives the metadata and
     /// the base URL of images.
     painter: Option<Painter<'a>>,
@@ -164,7 +166,12 @@ impl<'a> PdfSink<'a, '_> {
     /// images resolving against `base`.
     fn start(&mut self, page: Option<&raikiri_html::Page<'_>>, base: url::Url) -> Result<()> {
         self.lang = document_lang(self.config, page);
-        let mut painter = Painter::new(self.resources, self.config, base, Tags::disabled());
+        let mut painter = Painter::new(
+            self.resources,
+            self.settings.clone(),
+            base,
+            Tags::disabled(),
+        );
         painter.set_metadata(metadata::build(
             self.config,
             page.and_then(html_title),
@@ -261,9 +268,9 @@ impl<'a> PdfSink<'a, '_> {
         let pdf = if extra_pages.is_empty() {
             pdf
         } else {
-            crate::merge::merge_extra_pages(pdf, &extra_pages)?
+            crate::merge::merge_extra_pages(pdf, &extra_pages, &self.settings)?
         };
-        rotations.apply(pdf)
+        rotations.apply(pdf, self.settings.ascii_compatible)
     }
 }
 

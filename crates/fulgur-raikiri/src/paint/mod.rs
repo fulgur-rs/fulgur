@@ -61,6 +61,7 @@ pub(crate) fn paint_document(
     config: &fulgur_core::Config,
     outline: Option<krilla::outline::Outline>,
     document_url: &url::Url,
+    settings: krilla::SerializeSettings,
 ) -> Result<(Vec<u8>, Rotations)> {
     let first_page = document.page(0);
     let lang = document_lang(config, first_page.as_ref());
@@ -73,7 +74,7 @@ pub(crate) fn paint_document(
     // Relative `url()` values resolve against the base Raikiri preloaded them
     // with: the document's `<base href>`, else its own URL.
     let base = document.base_url().unwrap_or(document_url);
-    let mut painter = Painter::new(resources, config, base.clone(), tags);
+    let mut painter = Painter::new(resources, settings, base.clone(), tags);
     painter.set_metadata(crate::metadata::build(
         config,
         first_page.as_ref().and_then(html_title),
@@ -204,26 +205,11 @@ impl<'a> Painter<'a> {
     /// resolve against `base`.
     pub(crate) fn new(
         resources: &'a raikiri_html::RenderResources<'_>,
-        config: &fulgur_core::Config,
+        settings: krilla::SerializeSettings,
         base: url::Url,
         tags: Tags,
     ) -> Self {
-        let pdf = if tags.enabled() {
-            let configuration = if config.pdf_ua {
-                krilla::configure::Configuration::new_with_validator(
-                    krilla::configure::Validator::UA1,
-                )
-            } else {
-                krilla::configure::Configuration::new()
-            };
-            krilla::Document::new_with(krilla::SerializeSettings {
-                enable_tagging: true,
-                configuration,
-                ..Default::default()
-            })
-        } else {
-            krilla::Document::new()
-        };
+        let pdf = krilla::Document::new_with(settings);
         let fonts = FontCache {
             bundled_only: resources
                 .font_collection_ref()

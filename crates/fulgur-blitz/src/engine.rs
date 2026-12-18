@@ -109,6 +109,11 @@ impl Engine {
         self.template.is_some()
     }
 
+    /// The PDF serialization settings shared by the selected backends.
+    pub fn serialize_settings(&self) -> &SerializeSettings {
+        &self.serialize_settings
+    }
+
     /// Whether [`EngineBuilder::serialize_settings`] was called explicitly.
     pub fn has_custom_serialize_settings(&self) -> bool {
         self.custom_serialize_settings

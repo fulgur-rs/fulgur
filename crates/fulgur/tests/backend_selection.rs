@@ -69,15 +69,42 @@ mod raikiri {
     }
 
     #[test]
-    fn raikiri_refuses_custom_serialize_settings() {
-        let engine = Engine::builder()
-            .serialize_settings(Default::default())
-            .build();
-        let err = engine.render_html_with(Backend::Raikiri, HTML).unwrap_err();
+    fn raikiri_accepts_explicit_default_serialize_settings() {
+        let plain = pinned().build();
+        let explicit = pinned().serialize_settings(Default::default()).build();
         assert_eq!(
-            err.to_string(),
-            "the Raikiri backend does not accept custom serialize settings; use Backend::Blitz"
+            explicit.render_html_with(Backend::Raikiri, HTML).unwrap(),
+            plain.render_html_with(Backend::Raikiri, HTML).unwrap()
         );
+    }
+
+    fn custom_settings() -> krilla::SerializeSettings {
+        krilla::SerializeSettings {
+            configuration: krilla::configure::Configuration::new_with_version(
+                krilla::configure::PdfVersion::Pdf16,
+            ),
+            compress_content_streams: false,
+            xmp_metadata: false,
+            ..Default::default()
+        }
+    }
+
+    fn check_settings(bytes: &[u8]) {
+        assert!(bytes.starts_with(b"%PDF-1.6"));
+        let pdf = lopdf::Document::load_mem(bytes).unwrap();
+        assert!(!pdf.catalog().unwrap().has(b"Metadata"));
+        let streams = pdf.get_page_contents(pdf.get_pages()[&1]);
+        assert!(!streams.is_empty());
+        for id in streams {
+            assert!(
+                !pdf.get_object(id)
+                    .unwrap()
+                    .as_stream()
+                    .unwrap()
+                    .dict
+                    .has(b"Filter")
+            );
+        }
     }
 
     /// An engine whose PDFs do not depend on the time they were made.
@@ -122,12 +149,21 @@ mod raikiri {
     }
 
     #[test]
-    fn raikiri_render_template_refuses_custom_serialize_settings() {
-        let engine = Engine::builder()
-            .template("t.html", "<p>x</p>")
-            .serialize_settings(Default::default())
+    fn custom_settings_reach_html_templates_and_batches() {
+        let engine = pinned()
+            .template("t.html", "<p>{{ name }}</p>")
+            .data(serde_json::json!({"name":"Hello"}))
+            .serialize_settings(custom_settings())
             .build();
-        assert!(engine.render_template_with(Backend::Raikiri).is_err());
+        for backend in [Backend::Blitz, Backend::Raikiri] {
+            check_settings(&engine.render_html_with(backend, HTML).unwrap());
+            check_settings(&engine.render_template_with(backend).unwrap());
+            let batch = engine.render_batch_with(backend, &[HTML, "<p>Second</p>"]);
+            assert_eq!(batch.len(), 2);
+            for doc in batch {
+                check_settings(&doc.unwrap());
+            }
+        }
     }
 
     #[test]
@@ -194,16 +230,91 @@ mod raikiri {
     }
 
     #[test]
-    fn raikiri_batch_rejects_custom_settings_for_each_document() {
-        let results = pinned()
-            .serialize_settings(Default::default())
-            .build()
-            .render_batch_with(Backend::Raikiri, &[HTML, HTML]);
-        assert_eq!(results.len(), 2);
+    fn raikiri_rejects_settings_that_conflict_with_tagging_or_pdf_ua() {
+        use krilla::configure::{Configuration, PdfVersion, Validator};
+        for validator in [Validator::UA1, Validator::A2_A] {
+            let engine = pinned()
+                .serialize_settings(krilla::SerializeSettings {
+                    configuration: Configuration::new_with_validator(validator),
+                    ..Default::default()
+                })
+                .build();
+            let error = engine
+                .render_html_with(Backend::Raikiri, HTML)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("requires"), "{error}");
+        }
+        for (settings, reason) in [
+            (custom_settings(), "XMP"),
+            (
+                krilla::SerializeSettings {
+                    enable_tagging: false,
+                    ..Default::default()
+                },
+                "tagging",
+            ),
+            (
+                krilla::SerializeSettings {
+                    configuration: Configuration::new_with_version(PdfVersion::Pdf20),
+                    ..Default::default()
+                },
+                "PDF/UA",
+            ),
+            (
+                krilla::SerializeSettings {
+                    configuration: Configuration::new_with_validator(Validator::A2_B),
+                    ..Default::default()
+                },
+                "PDF/UA",
+            ),
+        ] {
+            let engine = pinned()
+                .title("Report")
+                .lang("en")
+                .pdf_ua(true)
+                .serialize_settings(settings)
+                .build();
+            let results = engine.render_batch_with(Backend::Raikiri, &[HTML, HTML]);
+            assert_eq!(results.len(), 2);
+            for result in results {
+                let error = result.unwrap_err().to_string();
+                assert!(error.contains(reason), "{error}");
+            }
+        }
+    }
+
+    #[test]
+    fn raikiri_accepts_compatible_pdf_ua_settings() {
+        let engine = pinned()
+            .title("Report")
+            .lang("en")
+            .pdf_ua(true)
+            .serialize_settings(krilla::SerializeSettings {
+                compress_content_streams: false,
+                ..Default::default()
+            })
+            .build();
+        let bytes = engine.render_html_with(Backend::Raikiri, HTML).unwrap();
+        let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+        assert!(pdf.catalog().unwrap().has(b"StructTreeRoot"));
+        assert!(pdf.catalog().unwrap().has(b"Metadata"));
+    }
+
+    #[test]
+    fn raikiri_preserves_custom_settings_in_tagged_output() {
+        let engine = pinned()
+            .tagged(true)
+            .serialize_settings(custom_settings())
+            .build();
+        let pdf = engine.render_html_with(Backend::Raikiri, HTML).unwrap();
+        check_settings(&pdf);
         assert!(
-            results
-                .iter()
-                .all(|r| matches!(r, Err(fulgur::Error::Other(_))))
+            lopdf::Document::load_mem(&pdf)
+                .unwrap()
+                .catalog()
+                .unwrap()
+                .has(b"StructTreeRoot")
         );
     }
 
@@ -275,10 +386,14 @@ mod raikiri {
     }
 
     #[test]
-    fn raikiri_page_layout_refuses_custom_serialize_settings() {
-        let engine = Engine::builder()
-            .serialize_settings(Default::default())
-            .build();
-        assert!(engine.page_layout_with(Backend::Raikiri, HTML).is_err());
+    fn raikiri_page_layout_is_independent_of_serialize_settings() {
+        let engine = pinned().serialize_settings(custom_settings()).build();
+        assert_eq!(
+            engine.page_layout_with(Backend::Raikiri, HTML).unwrap(),
+            pinned()
+                .build()
+                .page_layout_with(Backend::Raikiri, HTML)
+                .unwrap()
+        );
     }
 }

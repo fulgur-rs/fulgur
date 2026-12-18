@@ -36,10 +36,10 @@ pub trait EngineExt: sealed::Sealed {
     ///   path, asset bundle and system-font setting. Like
     ///   [`Engine::render`], it renders `html` and not a template registered
     ///   on the engine; use [`render_template_with`](Self::render_template_with)
-    ///   for that. It refuses, with an `Error::Other`, an engine that has
-    ///   custom serialize settings (Raikiri does not accept them). With
-    ///   `system_fonts(false)` and no bundled font, the Raikiri backend
-    ///   returns an error, while Blitz renders.
+    ///   for that. Both backends use [`Engine::serialize_settings`].
+    ///   Raikiri rejects settings that conflict with tagging or PDF/UA.
+    ///   Without installed or bundled fonts, graphics can still render,
+    ///   but HTML text without a usable face produces an asset error.
     fn render_html_with(&self, backend: Backend, html: &str) -> Result<Vec<u8>>;
 
     /// Expands the engine's template with its data and renders the result
@@ -82,29 +82,26 @@ pub trait EngineExt: sealed::Sealed {
     /// refuses for that reason still has a layout.
     ///
     /// * [`Backend::Blitz`] is equivalent to [`Engine::page_layout`].
-    /// * `Backend::Raikiri` lays out with the same inputs, and refuses the
-    ///   same engine settings, as `render_html_with`.
+    /// * `Backend::Raikiri` ignores PDF serialization settings during layout.
     ///
     /// The Blitz-only [`Engine::layout`] has no Raikiri counterpart: its
     /// output carries the Blitz backend's own drawing data.
     fn page_layout_with(&self, backend: Backend, html: &str) -> Result<PageLayout>;
 }
 
-/// The Raikiri rendering options for `engine`, or an error when the engine
-/// asks for something Raikiri cannot honour.
 #[cfg(feature = "raikiri")]
-fn raikiri_options(engine: &Engine) -> Result<fulgur_raikiri::RenderOptions<'_>> {
-    if engine.has_custom_serialize_settings() {
-        return Err(Error::Other(
-            "the Raikiri backend does not accept custom serialize settings; use Backend::Blitz"
-                .into(),
-        ));
-    }
-    Ok(fulgur_raikiri::RenderOptions {
+fn raikiri_options(engine: &Engine) -> fulgur_raikiri::RenderOptions<'_> {
+    fulgur_raikiri::RenderOptions {
         assets: engine.assets(),
         system_fonts: engine.system_fonts(),
         ..Default::default()
-    })
+    }
+}
+
+#[cfg(feature = "raikiri")]
+fn raikiri_renderer(engine: &Engine) -> Result<fulgur_raikiri::Renderer<'_>> {
+    Ok(fulgur_raikiri::Renderer::new(raikiri_options(engine))?
+        .with_serialize_settings(engine.serialize_settings().clone()))
 }
 
 impl EngineExt for Engine {
@@ -112,12 +109,9 @@ impl EngineExt for Engine {
         match backend {
             Backend::Blitz => self.render(html),
             #[cfg(feature = "raikiri")]
-            Backend::Raikiri => fulgur_raikiri::render_html_with_options(
-                html,
-                self.base_path(),
-                self.config(),
-                &raikiri_options(self)?,
-            ),
+            Backend::Raikiri => {
+                raikiri_renderer(self)?.render_html(html, self.base_path(), self.config())
+            }
         }
     }
 
@@ -141,7 +135,7 @@ impl EngineExt for Engine {
                 if htmls.is_empty() {
                     return Vec::new();
                 }
-                let renderer = raikiri_options(self).and_then(fulgur_raikiri::Renderer::new);
+                let renderer = raikiri_renderer(self);
                 let render = |html: &S| match &renderer {
                     Ok(renderer) => {
                         renderer.render_html(html.as_ref(), self.base_path(), self.config())
@@ -169,7 +163,7 @@ impl EngineExt for Engine {
                 html,
                 self.base_path(),
                 self.config(),
-                &raikiri_options(self)?,
+                &raikiri_options(self),
             ),
         }
     }
