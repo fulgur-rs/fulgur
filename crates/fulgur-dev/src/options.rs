@@ -24,7 +24,7 @@ pub(super) struct RenderArgs {
     #[arg(short, long, value_parser = parse_image)]
     image: Vec<(String, PathBuf)>,
     /// Disable system fonts. Bundle a matching font for text.
-    #[arg(long, requires = "font")]
+    #[arg(long)]
     no_system_fonts: bool,
     /// PDF title.
     #[arg(long)]
