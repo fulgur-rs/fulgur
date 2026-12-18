@@ -284,7 +284,9 @@ what enforces this.
 The public repository keeps GitHub's default event policy. The read-only
 `PR events` workflow signals `PR automation` on the default branch. The latter
 checks the PR number against the run's head repository, branch and SHA using
-the GitHub API. It never loads PR code, caches or artifacts. Only the jobs
+the GitHub API. If a push overtakes an open or title edit event, only
+labeling can proceed using the current title. The approval gate serializes
+updates per PR and commit. It never loads PR code, caches or artifacts. Only the jobs
 that post statuses, manage labels or record CLA signatures can write.
 
 If `release-pr-approval` is missing, check both runs for the current head.

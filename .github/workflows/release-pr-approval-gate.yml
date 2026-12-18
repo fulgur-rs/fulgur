@@ -26,7 +26,8 @@ permissions:
   statuses: write
 
 concurrency:
-  group: release-pr-approval-${{ inputs.number || github.event.pull_request.number }}
+  # A delayed review must not evict a queued status for a newer commit.
+  group: release-pr-approval-${{ inputs.number || github.event.pull_request.number }}-${{ inputs.sha || github.event.pull_request.head.sha }}
   cancel-in-progress: false
 
 jobs:

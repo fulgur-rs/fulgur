@@ -20,6 +20,7 @@ jobs:
       pull-requests: read
     outputs:
       number: ${{ steps.pr.outputs.number }}
+      label: ${{ steps.pr.outputs.label }}
       action: ${{ steps.pr.outputs.action }}
       sha: ${{ steps.pr.outputs.sha }}
     steps:
@@ -64,16 +65,14 @@ jobs:
 
   label:
     needs: resolve
-    if: >-
-      needs.resolve.outputs.number &&
-      (needs.resolve.outputs.action == 'opened' || needs.resolve.outputs.action == 'edited')
+    if: needs.resolve.outputs.label
     permissions:
       pull-requests: write
     runs-on: ubuntu-latest
     steps:
       - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
-          PR: ${{ needs.resolve.outputs.number }}
+          PR: ${{ needs.resolve.outputs.label }}
         with:
           script: |
             const {data: pr} = await github.rest.pulls.get({
