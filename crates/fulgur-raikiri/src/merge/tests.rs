@@ -65,7 +65,8 @@ fn xobject_names(bytes: &[u8]) -> Vec<Vec<u8>> {
 
 #[test]
 fn a_target_without_resources_gets_the_form() {
-    let merged = merge_extra_pages(pdf(|_| Dictionary::new(), None), &[0], true).unwrap();
+    let merged =
+        merge_extra_pages(pdf(|_| Dictionary::new(), None), &[0], &Default::default()).unwrap();
     assert_eq!(xobject_names(&merged), [b"FulgurMarginBoxes".to_vec()]);
 }
 
@@ -84,7 +85,7 @@ fn the_form_joins_the_existing_xobjects_of_the_target() {
             "Resources" => dictionary! { "XObject" => dictionary! { "Existing" => form } },
         }
     };
-    let merged = merge_extra_pages(pdf(target, None), &[0], true).unwrap();
+    let merged = merge_extra_pages(pdf(target, None), &[0], &Default::default()).unwrap();
     let mut names = xobject_names(&merged);
     names.sort();
     assert_eq!(names, [b"Existing".to_vec(), b"FulgurMarginBoxes".to_vec()]);
@@ -96,8 +97,12 @@ fn metadata_without_a_complete_page_count_is_kept() {
         b"<x:xmpmeta></x:xmpmeta>".as_slice(),
         b"<x:xmpmeta><xmpTPg:NPages>2</x:xmpmeta>".as_slice(),
     ] {
-        let merged =
-            merge_extra_pages(pdf(|_| Dictionary::new(), Some(packet)), &[0], true).unwrap();
+        let merged = merge_extra_pages(
+            pdf(|_| Dictionary::new(), Some(packet)),
+            &[0],
+            &Default::default(),
+        )
+        .unwrap();
         let document = Document::load_mem(&merged).unwrap();
         let metadata = document
             .catalog()
@@ -118,7 +123,7 @@ fn metadata_without_a_complete_page_count_is_kept() {
 
 #[test]
 fn an_unreadable_pdf_is_an_error() {
-    let error = merge_extra_pages(b"not a pdf".to_vec(), &[0], true).unwrap_err();
+    let error = merge_extra_pages(b"not a pdf".to_vec(), &[0], &Default::default()).unwrap_err();
     assert!(
         error.to_string().contains("merging streamed pages"),
         "{error}"

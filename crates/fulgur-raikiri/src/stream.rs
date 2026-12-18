@@ -268,13 +268,9 @@ impl<'a> PdfSink<'a, '_> {
         let pdf = if extra_pages.is_empty() {
             pdf
         } else {
-            crate::merge::merge_extra_pages(
-                pdf,
-                &extra_pages,
-                self.settings.compress_content_streams,
-            )?
+            crate::merge::merge_extra_pages(pdf, &extra_pages, &self.settings)?
         };
-        rotations.apply(pdf)
+        rotations.apply(pdf, self.settings.ascii_compatible)
     }
 }
 

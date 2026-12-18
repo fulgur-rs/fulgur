@@ -100,7 +100,9 @@ items. Add a matching font with `AssetBundle::add_font_file` for these documents
 Both backends honor `EngineBuilder::serialize_settings` for HTML, templates and
 batches. With Raikiri, keep tagging enabled in the settings for tagged output.
 PDF/UA-1 also requires XMP metadata and a compatible PDF version. Select
-`pdf_ua(true)` when using the UA1 validator. Page breaks can differ between engines.
+`pdf_ua(true)` when using the UA1 validator. Raikiri rejects `ascii_compatible`
+when rotating pages or merging deferred content during streaming because
+these operations require a binary PDF rewrite. Page breaks can differ between engines.
 Check the [CSS comparison](docs/css-support.md) before migrating documents.
 
 ## CLI Usage

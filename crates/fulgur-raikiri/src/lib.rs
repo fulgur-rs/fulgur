@@ -70,6 +70,8 @@ impl<'a> Renderer<'a> {
 
     /// Set the PDF serialization options for each document.
     /// Rendering rejects settings incompatible with tagging or PDF/UA.
+    /// ASCII-compatible output cannot be combined with page rotation or
+    /// streaming that requires merging deferred page content.
     #[must_use]
     pub fn with_serialize_settings(mut self, settings: krilla::SerializeSettings) -> Self {
         self.settings = settings;
@@ -352,6 +354,7 @@ fn draw(
         bookmarks::BookmarkOutline::default()
     };
     let outline = want_bookmarks.then_some(bookmarks.outline);
+    let ascii_compatible = settings.ascii_compatible;
     let (pdf, rotations) = paint::paint_document(
         &document,
         resources,
@@ -360,7 +363,10 @@ fn draw(
         document_url,
         settings,
     )?;
-    rotations.apply(bookmarks::apply_open_state(pdf, &bookmarks.open)?)
+    rotations.apply(
+        bookmarks::apply_open_state(pdf, &bookmarks.open)?,
+        ascii_compatible,
+    )
 }
 
 #[cfg(test)]

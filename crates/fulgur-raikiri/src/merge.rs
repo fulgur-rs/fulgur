@@ -23,12 +23,13 @@ pub(crate) type Document = Pdf<BufReader<File>>;
 pub(crate) fn merge_extra_pages(
     pdf: Vec<u8>,
     targets: &[u32],
-    compress_content_streams: bool,
+    settings: &krilla::SerializeSettings,
 ) -> Result<Vec<u8>> {
     rewrite(
         pdf,
         "merging streamed pages",
-        compress_content_streams,
+        settings.compress_content_streams,
+        settings.ascii_compatible,
         |document| {
             let pages = flpdf::pages::page_refs(document).map_err(pdf_error)?;
             let first_extra = pages
@@ -61,8 +62,15 @@ pub(crate) fn rewrite(
     pdf: Vec<u8>,
     context: &str,
     compress_content_streams: bool,
+    ascii_compatible: bool,
     edit: impl FnOnce(&mut Document) -> Result<()>,
 ) -> Result<Vec<u8>> {
+    // flpdf always emits a binary marker, even without compression.
+    if ascii_compatible {
+        return Err(Error::Other(format!(
+            "{context} is incompatible with ascii_compatible serialization"
+        )));
+    }
     let error = |error: flpdf::Error| Error::PdfGeneration(format!("{context}: {error}"));
     let mut file = tempfile::tempfile()?;
     let pdf14 = pdf.starts_with(b"%PDF-1.4");

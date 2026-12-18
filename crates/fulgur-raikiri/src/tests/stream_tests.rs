@@ -767,3 +767,37 @@ fn serialization_survives_rotation_and_streamed_margin_boxes() {
         }
     }
 }
+
+#[test]
+fn ascii_output_rejects_only_documents_requiring_binary_rewrites() {
+    let renderer = Renderer::new(RenderOptions::default())
+        .unwrap()
+        .with_serialize_settings(krilla::SerializeSettings {
+            ascii_compatible: true,
+            xmp_metadata: false,
+            ..Default::default()
+        });
+    let config = Config::default();
+    let (_dir, path) = input("<p>Hello</p>");
+    assert!(renderer.render(&path, &config).unwrap().is_ascii());
+    assert!(
+        renderer
+            .render_streaming(&path, &config)
+            .unwrap()
+            .is_ascii()
+    );
+
+    let (_dir, rotated) =
+        input("<style>@page { page-orientation: rotate-right }</style><p>Hello</p>");
+    let css = "<style>@page { @bottom-center { content: counter(pages) } }
+        p { break-after: page }</style>";
+    let html = long_input(css, 4, |index| format!("<p>page {index}</p>"));
+    let (_dir, deferred) = input(&html);
+    for result in [
+        renderer.render(&rotated, &config),
+        renderer.render_streaming(&rotated, &config),
+        renderer.render_streaming(&deferred, &config),
+    ] {
+        assert!(result.is_err_and(|e| e.to_string().contains("ascii_compatible")));
+    }
+}
