@@ -1,0 +1,23 @@
+name: PR events
+# The receiving workflow treats this title as an untrusted routing hint.
+run-name: >-
+  PR ${{ github.event.pull_request.number }}
+  ${{ (github.event.action == 'edited' && !github.event.changes.title ||
+       github.event_name == 'pull_request_review' && github.event.pull_request.head.repo.id == github.event.repository.id)
+       && 'ignore' || github.event.action }}
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, edited, closed]
+  pull_request_review:
+    types: [submitted, dismissed]
+
+permissions: {}
+
+jobs:
+  notify:
+    if: >-
+      (github.event.action != 'edited' || github.event.changes.title != null) &&
+      (github.event_name != 'pull_request_review' || github.event.pull_request.head.repo.id != github.event.repository.id)
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "PR event received"

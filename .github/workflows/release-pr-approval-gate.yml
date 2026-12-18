@@ -7,27 +7,31 @@ name: Release PR approval gate
 # Ordinary (non-release) PRs get an immediate `success`, so this gate never
 # blocks normal contributions and does not require approvals on your own PRs.
 #
-# SECURITY: this uses `pull_request_target` (a writable token, available even
-# for fork PRs) so it can set the status on every PR — but it NEVER checks out
-# or executes PR-authored code. It only reads reviews and writes a commit status
-# through the API, so there is no untrusted-code-with-secrets exposure.
+# Use the default-branch caller for PR events and fork reviews. Same-repo
+# reviews can report status directly without waiting for a second workflow.
 on:
-  pull_request_target:
-    types: [opened, reopened, synchronize]
+  workflow_call:
+    inputs:
+      number:
+        required: true
+        type: string
+      sha:
+        required: true
+        type: string
   pull_request_review:
     types: [submitted, dismissed]
 
 permissions:
-  contents: read
   pull-requests: read
   statuses: write
 
 concurrency:
-  group: release-pr-approval-${{ github.event.pull_request.number }}
+  group: release-pr-approval-${{ inputs.number || github.event.pull_request.number }}
   cancel-in-progress: false
 
 jobs:
   gate:
+    if: inputs.number || github.event.pull_request.head.repo.id == github.event.repository.id
     name: Require maintainer approval (release PRs)
     runs-on: ubuntu-latest
     steps:
@@ -35,12 +39,17 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
-          PR: ${{ github.event.pull_request.number }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          HEAD_REF: ${{ github.event.pull_request.head.ref }}
-          AUTHOR: ${{ github.event.pull_request.user.login }}
+          PR: ${{ inputs.number || github.event.pull_request.number }}
+          HEAD_SHA: ${{ inputs.sha || github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
+          pr=$(gh api "repos/$REPO/pulls/$PR")
+          if ! jq -e --arg sha "$HEAD_SHA" '.state == "open" and .head.sha == $sha' <<< "$pr" >/dev/null; then
+            echo "Ignoring outdated PR event"
+            exit 0
+          fi
+          HEAD_REF=$(jq -r '.head.ref' <<< "$pr")
+          AUTHOR=$(jq -r '.user.login' <<< "$pr")
           CONTEXT="release-pr-approval"
 
           set_status() {
@@ -62,9 +71,9 @@ jobs:
           # OWNER / MEMBER / COLLABORATOR who is not the PR author (the release
           # bot). This mirrors "dismiss stale reviews" + "require last push
           # approval" without needing branch-wide required reviews.
-          approvals=$(gh api "repos/$REPO/pulls/$PR/reviews?per_page=100" \
+          approvals=$(gh api --paginate --slurp "repos/$REPO/pulls/$PR/reviews?per_page=100" \
             | jq --arg sha "$HEAD_SHA" --arg author "$AUTHOR" '
-                [ .[]
+                [ .[][]
                   | select(.commit_id == $sha)
                   | select(.user.login != $author)
                 ]

@@ -279,6 +279,20 @@ rejected before any registry credential is requested. The OIDC claim scope
 (repo + workflow + environment) is independent of reviewer settings and is not
 what enforces this.
 
+### PR event delivery
+
+The public repository keeps GitHub's default event policy. The read-only
+`PR events` workflow signals `PR automation` on the default branch. The latter
+checks the PR number against the run's head repository, branch and SHA using
+the GitHub API. It never loads PR code, caches or artifacts. Only the jobs
+that post statuses, manage labels or record CLA signatures can write.
+
+If `release-pr-approval` is missing, check both runs for the current head.
+Fork contributions can require a maintainer to approve the first workflow
+run. A PR with merge conflicts needs those resolved before GitHub emits a
+`pull_request` run. Same-repository reviews also update the gate directly.
+The gate always reads the current PR and its reviews from GitHub.
+
 ### Security controls (partly GitHub settings, not code)
 
 The two approval gates plus a tag ruleset together authorize every publish path.

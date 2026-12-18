@@ -1,0 +1,149 @@
+name: PR automation
+on:
+  workflow_run:
+    workflows: [PR events]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  resolve:
+    if: >-
+      !endsWith(github.event.workflow_run.display_title, ' ignore') &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.path == '.github/workflows/pr-events.yml' &&
+      (github.event.workflow_run.event == 'pull_request' ||
+       github.event.workflow_run.event == 'pull_request_review')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      number: ${{ steps.pr.outputs.number }}
+      action: ${{ steps.pr.outputs.action }}
+      sha: ${{ steps.pr.outputs.sha }}
+    steps:
+      # workflow_run uses the default branch SHA. Never fetch PR code or artifacts.
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        id: pr
+        with:
+          script: |
+            await require('./.github/scripts/resolve-pr.cjs')({github, context, core});
+
+  gate:
+    needs: resolve
+    if: >-
+      needs.resolve.outputs.number &&
+      contains(fromJSON('["opened","reopened","synchronize","submitted","dismissed"]'), needs.resolve.outputs.action)
+    permissions:
+      pull-requests: read
+      statuses: write
+    uses: ./.github/workflows/release-pr-approval-gate.yml
+    with:
+      number: ${{ needs.resolve.outputs.number }}
+      sha: ${{ needs.resolve.outputs.sha }}
+
+  cla:
+    needs: resolve
+    if: >-
+      needs.resolve.outputs.number &&
+      contains(fromJSON('["opened","synchronize","closed"]'), needs.resolve.outputs.action)
+    permissions:
+      contents: write
+      pull-requests: write
+      statuses: write
+    uses: ./.github/workflows/cla.yml
+    with:
+      number: ${{ needs.resolve.outputs.number }}
+      sha: ${{ needs.resolve.outputs.sha }}
+
+  label:
+    needs: resolve
+    if: >-
+      needs.resolve.outputs.number &&
+      (needs.resolve.outputs.action == 'opened' || needs.resolve.outputs.action == 'edited')
+    permissions:
+      pull-requests: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          PR: ${{ needs.resolve.outputs.number }}
+        with:
+          script: |
+            const {data: pr} = await github.rest.pulls.get({
+              ...context.repo, pull_number: Number(process.env.PR)
+            });
+            if (pr.state !== 'open') return;
+            const title = pr.title || '';
+            const labels = pr.labels.map(l => l.name);
+            const existing = labels.filter(l => l.startsWith('release-notes:'));
+
+            if (/^release:/i.test(title)) {
+              core.info(`PR #${pr.number} has release: prefix, skipping.`);
+              return;
+            }
+
+            const m = title.match(/^([a-zA-Z]+)(?:\([^)]+\))?!?:/);
+            if (!m) {
+              core.info(`PR #${pr.number} has no conventional commits prefix: ${title}`);
+              return;
+            }
+            const type = m[1].toLowerCase();
+
+            const map = {
+              feat: 'release-notes:feature',
+              fix: 'release-notes:fix',
+              harden: 'release-notes:security',
+              docs: 'release-notes:docs',
+              chore: 'release-notes:internal',
+              test: 'release-notes:internal',
+              ci: 'release-notes:internal',
+              refactor: 'release-notes:internal',
+              style: 'release-notes:internal',
+              build: 'release-notes:internal',
+              perf: 'release-notes:internal',
+            };
+
+            const desired = map[type];
+            if (!desired) {
+              core.info(`PR #${pr.number} has unmapped type "${type}", skipping.`);
+              return;
+            }
+
+            if (existing.length === 1 && existing[0] === desired) {
+              core.info(`PR #${pr.number} already has ${desired}, skipping.`);
+              return;
+            }
+
+            await github.rest.issues.addLabels({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: pr.number,
+              labels: [desired],
+            });
+            core.info(`Added ${desired} to PR #${pr.number}`);
+
+            for (const stale of existing) {
+              if (stale === desired) continue;
+              try {
+                await github.rest.issues.removeLabel({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: pr.number,
+                  name: stale,
+                });
+                core.info(`Removed stale ${stale} from PR #${pr.number}`);
+              } catch (err) {
+                if (err.status === 404) {
+                  core.info(`Label ${stale} already absent on PR #${pr.number}`);
+                } else {
+                  throw err;
+                }
+              }
+            }
