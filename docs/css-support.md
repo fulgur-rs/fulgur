@@ -272,10 +272,10 @@ Supported keywords (CSS Paged Media Level 3 §4.1.1, case-insensitive):
 Explicit dimensions (`size: 148mm 210mm`) and the `portrait` / `landscape`
 suffix work alongside any of these.
 
-With Raikiri, `--landscape` alone orients each CSS sheet before pagination.
-For an already wide custom CSS size such as `300pt 200pt`, Raikiri keeps
-the sheet wide while Blitz swaps the dimensions. CSS `page-orientation`
-controls display rotation independently.
+With `--landscape` alone, both engines orient CSS paper sizes before
+pagination. Both `200pt 300pt` and `300pt 200pt` produce a 300 × 200 pt
+sheet. In Raikiri, CSS `page-orientation` controls display rotation
+independently.
 
 An unrecognised keyword still falls back to A4 — a document has to be laid
 out on some sheet — but it now emits a `log::warn!` naming the keyword.
