@@ -44,7 +44,7 @@ engine.
 | Fonts (bundled TTF / OTF / TTC / WOFF2, system fallback) | yes | Supported | Supported | Both engines register every face of a TTC / OTC collection. Both start from `sans-serif` when the document sets no `font-family`. |
 | Shadows (`box-shadow`, `text-shadow`) | yes | Partial | Partial | Blitz skips `inset` box shadows, does not paint shadows on generic inline-level boxes, and does not paint `text-shadow` (see [`box-shadow`](#box-shadow-v045)). Neither engine draws shadows in page-margin boxes. |
 | `transform` | yes | Supported | Supported | |
-| Gradients (linear, radial, conic, repeating) | yes | Supported | Partial | Gradient background tiling (`background-size` / `-position` / `-repeat`) matches Blitz. Raikiri draws gradients with color transition hints, but their colors still differ from Blitz. |
+| Gradients (linear, radial, conic, repeating) | yes | Supported | Partial | Raikiri approximates [transition hints](https://www.w3.org/TR/css-images-3/#coloring-gradient-line) with sRGB shading stops for linear, radial and conic gradients. Dense repeats can reduce the number of samples. Explicit interpolation color spaces remain unsupported. Blitz drops conic gradients with hints. |
 | Table header repeat across pages | yes | Supported | Supported | Raikiri also repeats headers over anonymous rows and cells, and repeats `table-footer-group` as well; Blitz repeats headers only. |
 | Multi-column layout (`column-count`, `column-width`, `column-span`, `column-rule`) | yes | Supported | Supported | |
 | Pagination (`break-*`, orphans / widows, `@page` size and margins) | yes | Supported | Supported | Border widths snap to whole CSS pixels as in Chromium's print layout, so boxes take the same height and break at the same place. |
