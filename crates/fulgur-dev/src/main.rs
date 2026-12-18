@@ -89,12 +89,12 @@ fn read_text(path: Option<&Path>) -> Result<String> {
 }
 
 fn expand_input(input: Option<&Path>, data: Option<&Path>) -> Result<(String, PathBuf)> {
-    let base = match input {
-        Some(path) => path
-            .canonicalize()?
-            .parent()
-            .ok_or_else(|| Error::Other("missing input directory".into()))?
-            .to_owned(),
+    // Keep relative assets next to the input path even when it is a symlink.
+    let base = match input
+        .and_then(Path::parent)
+        .filter(|p| !p.as_os_str().is_empty())
+    {
+        Some(parent) => parent.canonicalize()?,
         None => std::env::current_dir()?,
     };
     let mut html = read_text(input)?;

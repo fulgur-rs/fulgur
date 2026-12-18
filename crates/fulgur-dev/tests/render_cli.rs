@@ -762,3 +762,36 @@ fn short_asset_options_resolve_a_bare_image_by_filename() {
         );
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn template_assets_resolve_beside_the_input_symlink() {
+    let dir = tempfile::tempdir().unwrap();
+    let job = dir.path().join("job");
+    std::fs::create_dir(&job).unwrap();
+    let source = dir.path().join("source.html");
+    std::fs::write(&source, "<link rel=stylesheet href=page.css><p>Report</p>").unwrap();
+    std::os::unix::fs::symlink(source, job.join("doc.html")).unwrap();
+    std::fs::write(job.join("page.css"), "@page {size:200pt 300pt; margin:0}").unwrap();
+    for engine in ["blitz", "raikiri"] {
+        for args in [&["job/doc.html"][..], &["job/doc.html", "--data", "-"]] {
+            let out = pipe_render(
+                dir.path(),
+                engine,
+                args,
+                if args.len() == 1 { "" } else { "{}" },
+            );
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let pdf = lopdf::Document::load_mem(&out.stdout).unwrap();
+            assert_eq!(
+                media_box(&pdf, 1),
+                [0., 0., 200., 300.],
+                "{engine} {args:?}"
+            );
+        }
+    }
+}
