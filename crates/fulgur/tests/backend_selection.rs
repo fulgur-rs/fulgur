@@ -198,6 +198,50 @@ mod raikiri {
     }
 
     #[test]
+    fn landscape_preserves_each_css_sheet_in_layout_and_pdf() {
+        let html = "<style>@page { size:200pt 300pt; margin:0 }
+            @page :first { size:A5 portrait } p { break-before:page }
+            </style>one<p>two</p>";
+        let a5 = fulgur::PageSize::A5;
+        for (engine, expected) in [
+            (pinned().build(), [(a5.width, a5.height), (200., 300.)]),
+            (
+                pinned().landscape(true).build(),
+                [(a5.height, a5.width), (300., 200.)],
+            ),
+            (
+                pinned().page_size(a5).landscape(true).build(),
+                [(a5.height, a5.width); 2],
+            ),
+        ] {
+            let layout = engine.page_layout_with(Backend::Raikiri, html).unwrap();
+            let bytes = engine.render_html_with(Backend::Raikiri, html).unwrap();
+            let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+            assert_eq!(layout.page_count(), 2);
+            assert_eq!(pdf.get_pages().len(), 2);
+            for ((page, id), (width, height)) in layout
+                .pages
+                .iter()
+                .zip(pdf.get_pages().into_values())
+                .zip(expected)
+            {
+                let dict = pdf.get_dictionary(id).unwrap();
+                let media = dict.get(b"MediaBox").unwrap().as_array().unwrap();
+                assert!((page.size.width - width).abs() < 0.02, "{page:?}");
+                assert!((page.size.height - height).abs() < 0.02, "{page:?}");
+                assert!((media[2].as_float().unwrap() - width).abs() < 0.02);
+                assert!((media[3].as_float().unwrap() - height).abs() < 0.02);
+                assert_eq!(
+                    dict.get(b"Rotate")
+                        .and_then(lopdf::Object::as_i64)
+                        .unwrap_or(0),
+                    0
+                );
+            }
+        }
+    }
+
+    #[test]
     fn raikiri_page_layout_agrees_with_blitz_on_a_simple_page() {
         let engine = Engine::builder()
             .page_size(fulgur::PageSize::A5)
