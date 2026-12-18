@@ -3,10 +3,10 @@
 This document tracks fulgur's CSS property support status and any
 version-specific limitations.
 
-fulgur has two layout engines: **Blitz**, the default engine used by the
-published crates, CLI and bindings, and **Raikiri**, which is under
-development in the `fulgur-raikiri` crate and can be selected
-with `fulgur-dev render input.html --engine raikiri -o output.pdf`. The two tables below compare them
+Blitz is the default engine for the Rust API, CLI and bindings. The Rust
+API and CLI also support **Raikiri** with the `raikiri` feature. Run
+`fulgur render input.html --engine raikiri -o output.pdf` to select it.
+The two tables below compare them
 feature by feature. The per-property sections after them describe the Blitz
 engine unless they name an engine.
 
@@ -74,6 +74,21 @@ In the visual regression comparison of the two engines, for example, some
 multi-column fixtures and `svg/shapes.html` render differently in the two
 engines, with Raikiri's output closer to Chromium's; until the cause is
 known, those are not treated as intentional.
+
+### Checking pagination before a switch
+
+Run `cargo test -p fulgur --features raikiri --test raikiri_corpus_page_layout -- --nocapture`
+to compare each engine's page count and sizes against its own PDF. The test
+also reports page-count differences between engines. In a local run against
+the 71 fixtures at `66336b11`, these four files under
+`crates/fulgur-vrt/fixtures/gcpm/` differed. Fonts can affect pagination.
+
+| Fixture | Blitz pages | Raikiri pages |
+|---|---:|---:|
+| `counter-page-numbers.html` | 2 | 3 |
+| `element-policy-first-except.html` | 10 | 8 |
+| `element-policy-first.html` | 9 | 6 |
+| `element-policy-start.html` | 7 | 6 |
 
 ## Colors
 

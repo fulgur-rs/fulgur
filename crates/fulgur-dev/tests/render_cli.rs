@@ -299,14 +299,22 @@ fn dev_config_invalid_geometry_preserves_output() {
             assert!(!result.status.success(), "{engine}: {option}");
             assert_eq!(std::fs::read(&output).unwrap(), b"keep me");
         }
-        let result = run_with_args(
-            &input,
-            &output,
-            Some(engine),
-            dir.path(),
-            &[OsStr::new("--landscape")],
+    }
+}
+
+#[test]
+fn landscape_without_size_rotates_the_default_page() {
+    let dir = tempfile::tempdir().unwrap();
+    for engine in ["blitz", "raikiri"] {
+        let result = pipe_render(dir.path(), engine, &["--stdin", "-l"], HTML);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
         );
-        assert!(!result.status.success());
+        let pdf = lopdf::Document::load_mem(&result.stdout).unwrap();
+        let [_, _, w, h] = media_box(&pdf, 1);
+        assert!(w > h, "{engine}: {w} x {h}");
     }
 }
 
@@ -444,7 +452,7 @@ fn dev_assets_images() {
         &output,
         Some("raikiri"),
         dir.path(),
-        &[OsStr::new("--image"), OsStr::new("no-separator")],
+        &[OsStr::new("--image"), OsStr::new("=bad")],
     );
     assert!(!result.status.success());
 }
@@ -633,6 +641,155 @@ fn dev_tagged_and_pdf_ua_create_structure_tree() {
             );
             assert!(
                 load_pdf(&output).catalog().unwrap().has(b"StructTreeRoot"),
+                "{engine} {args:?}"
+            );
+        }
+    }
+}
+
+fn pipe_render(dir: &Path, engine: &str, args: &[&str], input: &str) -> Output {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut child = command()
+        .current_dir(dir)
+        .args([
+            "render",
+            "--engine",
+            engine,
+            "-o",
+            "-",
+            "--creation-date",
+            "2020",
+        ])
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    if !input.is_empty() {
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+    }
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn template_file_and_stdin_match_expanded_html_on_stdout() {
+    let dir = tempfile::tempdir().unwrap();
+    let template = "<h1>{{ title }}</h1>";
+    let json = r#"{"title":"Invoice"}"#;
+    std::fs::write(dir.path().join("invoice.html"), template).unwrap();
+    std::fs::write(dir.path().join("data.json"), json).unwrap();
+    for engine in ["blitz", "raikiri"] {
+        let expected = pipe_render(dir.path(), engine, &["--stdin"], "<h1>Invoice</h1>");
+        assert!(
+            expected.status.success(),
+            "{}",
+            String::from_utf8_lossy(&expected.stderr)
+        );
+        assert!(expected.stdout.starts_with(b"%PDF-"));
+        for (args, input) in [
+            (["invoice.html", "-d", "-"], json),
+            (["--stdin", "--data", "data.json"], template),
+        ] {
+            let result = pipe_render(dir.path(), engine, &args, input);
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            assert!(result.stdout == expected.stdout, "{engine} {args:?}");
+        }
+    }
+    assert!(!dir.path().join("-").exists());
+}
+
+#[test]
+fn invalid_render_inputs_never_write_a_pdf() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("doc.html"), HTML).unwrap();
+    for (args, input) in [
+        (&["--stdin", "--data", "-"][..], ""),
+        (&["doc.html", "--data", "-"], "invalid"),
+        (&["--stdin", "--stream"], ""),
+        (&["doc.html", "--stream", "-d", "-"], ""),
+        (&["--stdin", "doc.html"], ""),
+    ] {
+        let result = pipe_render(dir.path(), "raikiri", args, input);
+        assert!(!result.status.success(), "{args:?}");
+        assert!(result.stdout.is_empty());
+    }
+}
+
+#[test]
+fn short_asset_options_resolve_a_bare_image_by_filename() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let image = root.join("list-style-image/bullet.png");
+    let font = root.join(".fonts/NotoSans-Regular.ttf");
+    for engine in ["blitz", "raikiri"] {
+        let output = pipe_render(
+            dir.path(),
+            engine,
+            &[
+                "--stdin",
+                "-s",
+                "A4",
+                "-i",
+                image.to_str().unwrap(),
+                "-f",
+                font.to_str().unwrap(),
+            ],
+            "<img src='bullet.png' width='30' height='30'>",
+        );
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let pdf = lopdf::Document::load_mem(&output.stdout).unwrap();
+        assert!(
+            pdf.objects.values().any(|o| o.as_stream().is_ok_and(|s| s
+                .dict
+                .get(b"Subtype")
+                .is_ok_and(|sub| sub.as_name().is_ok_and(|n| n == b"Image")))),
+            "{engine}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn template_assets_resolve_beside_the_input_symlink() {
+    let dir = tempfile::tempdir().unwrap();
+    let job = dir.path().join("job");
+    std::fs::create_dir(&job).unwrap();
+    let source = dir.path().join("source.html");
+    std::fs::write(&source, "<link rel=stylesheet href=page.css><p>Report</p>").unwrap();
+    std::os::unix::fs::symlink(source, job.join("doc.html")).unwrap();
+    std::fs::write(job.join("page.css"), "@page {size:200pt 300pt; margin:0}").unwrap();
+    for engine in ["blitz", "raikiri"] {
+        for args in [&["job/doc.html"][..], &["job/doc.html", "--data", "-"]] {
+            let out = pipe_render(
+                dir.path(),
+                engine,
+                args,
+                if args.len() == 1 { "" } else { "{}" },
+            );
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let pdf = lopdf::Document::load_mem(&out.stdout).unwrap();
+            assert_eq!(
+                media_box(&pdf, 1),
+                [0., 0., 200., 300.],
                 "{engine} {args:?}"
             );
         }

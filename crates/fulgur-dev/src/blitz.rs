@@ -12,6 +12,16 @@ pub(super) fn render(
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
+    render_html(&html, base_path, config, assets, system_fonts)
+}
+
+pub(super) fn render_html(
+    html: &str,
+    base_path: &Path,
+    config: &Config,
+    assets: Option<&AssetBundle>,
+    system_fonts: bool,
+) -> Result<Vec<u8>> {
     let mut builder = fulgur_blitz::Engine::builder()
         .base_path(base_path)
         .system_fonts(system_fonts);
@@ -53,7 +63,7 @@ pub(super) fn render(
         .tagged(config.enable_tagging)
         .pdf_ua(config.pdf_ua)
         .build()
-        .render(&html)
+        .render(html)
 }
 
 #[cfg(test)]
