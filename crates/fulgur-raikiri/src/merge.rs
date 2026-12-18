@@ -20,26 +20,35 @@ pub(crate) type Document = Pdf<BufReader<File>>;
 
 /// Merge extra page `k` (counted after the last page) into page
 /// `targets[k]`, both zero-based, and remove the extra pages.
-pub(crate) fn merge_extra_pages(pdf: Vec<u8>, targets: &[u32]) -> Result<Vec<u8>> {
-    rewrite(pdf, "merging streamed pages", |document| {
-        let pages = flpdf::pages::page_refs(document).map_err(pdf_error)?;
-        let first_extra = pages
-            .len()
-            .checked_sub(targets.len())
-            .ok_or_else(|| Error::PdfGeneration("missing extra pages".into()))?;
-        for (offset, &target) in targets.iter().enumerate() {
-            let target = *pages
-                .get(target as usize)
-                .filter(|_| (target as usize) < first_extra)
-                .ok_or_else(|| Error::PdfGeneration("extra page target out of range".into()))?;
-            merge_page(document, pages[first_extra + offset], target).map_err(pdf_error)?;
-        }
-        let mut helper = PageDocumentHelper::new(document);
-        for &extra in &pages[first_extra..] {
-            helper.remove_page(extra).map_err(pdf_error)?;
-        }
-        update_page_count(document, first_extra).map_err(pdf_error)
-    })
+pub(crate) fn merge_extra_pages(
+    pdf: Vec<u8>,
+    targets: &[u32],
+    compress_content_streams: bool,
+) -> Result<Vec<u8>> {
+    rewrite(
+        pdf,
+        "merging streamed pages",
+        compress_content_streams,
+        |document| {
+            let pages = flpdf::pages::page_refs(document).map_err(pdf_error)?;
+            let first_extra = pages
+                .len()
+                .checked_sub(targets.len())
+                .ok_or_else(|| Error::PdfGeneration("missing extra pages".into()))?;
+            for (offset, &target) in targets.iter().enumerate() {
+                let target = *pages
+                    .get(target as usize)
+                    .filter(|_| (target as usize) < first_extra)
+                    .ok_or_else(|| Error::PdfGeneration("extra page target out of range".into()))?;
+                merge_page(document, pages[first_extra + offset], target).map_err(pdf_error)?;
+            }
+            let mut helper = PageDocumentHelper::new(document);
+            for &extra in &pages[first_extra..] {
+                helper.remove_page(extra).map_err(pdf_error)?;
+            }
+            update_page_count(document, first_extra).map_err(pdf_error)
+        },
+    )
 }
 
 /// Open `pdf`, change it with `edit`, and write it out again. Errors of
@@ -51,6 +60,7 @@ pub(crate) fn merge_extra_pages(pdf: Vec<u8>, targets: &[u32]) -> Result<Vec<u8>
 pub(crate) fn rewrite(
     pdf: Vec<u8>,
     context: &str,
+    compress_content_streams: bool,
     edit: impl FnOnce(&mut Document) -> Result<()>,
 ) -> Result<Vec<u8>> {
     let error = |error: flpdf::Error| Error::PdfGeneration(format!("{context}: {error}"));
@@ -66,8 +76,10 @@ pub(crate) fn rewrite(
     let mut writer = flpdf::PdfWriter::new(&mut document);
     writer.set_output_memory().map_err(error)?;
     writer.set_deterministic_id(true);
-    // Preserve Krilla's content compression. Object streams require PDF 1.5.
-    writer.set_stream_data_mode(flpdf::StreamDataMode::Preserve);
+    // Leave encoded streams intact and compress new drawing streams on request.
+    writer.set_decode_level(flpdf::DecodeLevel::None);
+    writer.set_compress_streams(compress_content_streams);
+    // Object streams require PDF 1.5.
     if !pdf14 {
         writer.set_object_stream_mode(flpdf::ObjectStreamMode::Generate);
     }

@@ -34,7 +34,8 @@ impl Rotations {
         if self.turned.is_empty() {
             return Ok(pdf);
         }
-        crate::merge::rewrite(pdf, "rotating pages", |document| {
+        // Rotation changes dictionaries only and adds no content streams.
+        crate::merge::rewrite(pdf, "rotating pages", false, |document| {
             let error =
                 |error: flpdf::Error| Error::PdfGeneration(format!("rotating pages: {error}"));
             let pages = flpdf::pages::page_refs(document).map_err(error)?;
