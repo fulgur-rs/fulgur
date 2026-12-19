@@ -37,15 +37,16 @@ jobs:
 
   smoke-test-source-gem:
     # source gem は precompiled 非対応プラットフォームの fallback。
-    # required_ruby_version >= 3.1.0 の下端 (3.1) と上端 (3.4) で native
-    # extension の build/install を検証する。
+    # required_ruby_version >= 3.1.0 の下端 (3.1) と 3.4 で native extension の
+    # build/install を検証する。precompiled gem は 3.1〜3.4 しか同梱しないため、
+    # Ruby 4.0 の利用者は必ず source gem を compile する (#990) ので 4.0 も確認する。
     name: Smoke test (source gem / Ruby ${{ matrix.ruby }})
     needs: [build-source-gem]
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        ruby: ["3.1", "3.4"]
+        ruby: ["3.1", "3.4", "4.0"]
     steps:
       - uses: oxidize-rb/actions/setup-ruby-and-rust@ec90b4aa48795518d79be3f5cc478d1d7ccd02a8  # v1.5.0
         with:

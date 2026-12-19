@@ -473,6 +473,23 @@ jobs:
         with:
           shared-key: ubuntu-latest-fulgur-bindings
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Check fulgur-ruby ext dependency versions are in sync
+        # gem の native ext は crates/fulgur-ruby/ext/fulgur/Cargo.toml でビルドされるが、
+        # 下の clippy は crates/fulgur-ruby/Cargo.toml 側しか見ない。ext 側だけ古い
+        # magnus 0.7 が残り Ruby 4.0 で gem install が失敗した (#990) ので、
+        # 両者の依存バージョンが揃っていることをここで確認する。
+        shell: bash
+        run: |
+          fail=0
+          for dep in magnus rb-sys base64 static_assertions; do
+            a=$(grep -E "^${dep} = " crates/fulgur-ruby/Cargo.toml || true)
+            b=$(grep -E "^${dep} = " crates/fulgur-ruby/ext/fulgur/Cargo.toml || true)
+            if [ -z "$a" ] || [ "$a" != "$b" ]; then
+              echo "::error file=crates/fulgur-ruby/ext/fulgur/Cargo.toml::${dep} differs from crates/fulgur-ruby/Cargo.toml (workspace: '${a}', ext: '${b}')"
+              fail=1
+            fi
+          done
+          exit "$fail"
       - name: cargo clippy pyfulgur (extension-module)
         run: cargo clippy -p pyfulgur --features extension-module --all-targets -- -D warnings
       - name: cargo clippy fulgur-ruby (ruby-api)
