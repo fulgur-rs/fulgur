@@ -2,6 +2,20 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.43.0] - 2026-12-19
+
+<!-- release-notes:auto:begin -->
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+### Other Changes
+* fix(pyfulgur): require Python 3.11 and test source builds on 3.11 and 3.15 by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1043
+* fix(ruby): bump ext magnus to 0.9 so the gem builds on Ruby 4.0 by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1028
+* fix(release): look up the shared version tag for git-only bindings by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1044
+
+
+**Full Changelog**: https://github.com/fulgur-rs/fulgur/compare/v0.42.0...v0.43.0
+<!-- release-notes:auto:end -->
+
 ## [0.42.0] - 2026-12-19
 
 <!-- release-notes:auto:begin -->
