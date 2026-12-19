@@ -11,4 +11,4 @@ homepage = "https://github.com/fulgur-rs/fulgur"
 
 [workspace.dependencies]
 # Keep both backends and the development CLI on the same skrifa as Raikiri and Shodo.
-skrifa = "0.48"
+skrifa = "0.50"
