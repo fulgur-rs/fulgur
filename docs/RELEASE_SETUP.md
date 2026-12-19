@@ -294,6 +294,18 @@ For missing labels or CLA results, check both runs. Fork contributions can
 require a maintainer to approve the first workflow run. Resolve merge
 conflicts before expecting a `pull_request` run.
 
+### Migrating the release review rule
+
+1. Add the file-specific team approval and the GitHub Actions check
+   `Release scripts (pytest)` to the `main` ruleset. Keep the general approval
+   count at zero. Verify that the team has write access.
+2. Confirm that open release PRs already change the root changelog, and that
+   the new check passes on the migration PR. Older runs may predate the
+   changelog validation step, so inspect their diffs directly.
+3. Remove `release-pr-approval` from the required checks **before** merging
+   the workflow removal. Otherwise GitHub will wait for a status that no
+   workflow reports. Verify the effective rules on `main` after the change.
+
 ### Security controls (partly GitHub settings, not code)
 
 The two approval gates plus a tag ruleset together authorize every publish path.
