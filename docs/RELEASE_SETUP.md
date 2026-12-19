@@ -296,15 +296,24 @@ conflicts before expecting a `pull_request` run.
 
 ### Migrating the release review rule
 
-1. Add the file-specific team approval and the GitHub Actions check
+1. **Pause all release PR merges** before changing required checks. Keep the
+   pause in place through the post-migration verification below. The file
+   rule alone cannot stop a release PR awaiting changelog synchronization.
+2. Add the file-specific team approval and the GitHub Actions check
    `Release scripts (pytest)` to the `main` ruleset. Keep the general approval
    count at zero. Verify that the team has write access.
-2. Confirm that open release PRs already change the root changelog, and that
-   the new check passes on the migration PR. Older runs may predate the
-   changelog validation step, so inspect their diffs directly.
-3. Remove `release-pr-approval` from the required checks **before** merging
-   the workflow removal. Otherwise GitHub will wait for a status that no
-   workflow reports. Verify the effective rules on `main` after the change.
+3. Inspect every open release PR at its current head. In the PR files API,
+   require `filename == "CHANGELOG.md"`, `status == "modified"` and
+   `additions > 0`. Older successful checks may predate this validation.
+   Confirm that the new check passes on the migration PR.
+4. While release merges are paused, remove `release-pr-approval` from the
+   required checks and merge the workflow removal. Otherwise GitHub will
+   wait for a status that no workflow reports.
+5. Verify the effective rules on `main`. On a new or refreshed release PR,
+   confirm the changelog step runs, rejects a missing entry and passes
+   after synchronization. Verify that team approval is still required.
+   Recheck step 3 for PRs opened or updated during the pause. Resume
+   release merges only after all checks above are confirmed.
 
 ### Security controls (partly GitHub settings, not code)
 
