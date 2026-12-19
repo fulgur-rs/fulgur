@@ -196,8 +196,8 @@ OIDC claim (repo + workflow + environment) で自動照合されるため、`rol
 - `rubygems` — RubyGems Trusted Publisher の OIDC subject claim スコープ
 
 The release has **two** approval gates (see [Approval model](#approval-model)):
-① reviewing the release *contents* on the Release PR (`release-pr-approval`
-status check), and ② authorizing the *execution* via the `crates-io` environment.
+① the release team reviews the *contents* on the Release PR and
+② a maintainer authorizes *execution* via the `crates-io` environment.
 Only `crates-io` carries `Required reviewers`; the rest are OIDC subject-claim
 scopes only.
 
@@ -223,23 +223,25 @@ The release has **two** independent human gates:
 
 - **① Content review** — a maintainer approving the release-plz **Release PR**.
   This says "the release *contents* are correct" (version bumps, CHANGELOG).
-  Enforced by the `release-pr-approval` required status check (below); a Release
-  PR cannot merge without it.
+  The `main` ruleset requires one approval from `@fulgur-rs/release-maintainers`
+  for changes to the root `CHANGELOG.md`.
 - **② Release execution** — a maintainer approving the `crates-io` **environment**
   deployment. This says "actually publish this now." It pauses `release-plz.yml`'s
   `release` job before crates.io publish + `vX.Y.Z` tag creation. Because the tag
   cascades to `release.yml` (GitHub Release → npm / PyPI / RubyGems), approving ②
   authorizes the **whole** release. Exactly one ② prompt per release.
 
-Why ① is a status check and not native "required reviews": native branch
-required-reviews apply to *every* PR into `main`, which would block a solo
-maintainer's own feature PRs (no self-approval). Instead a custom
-`release-pr-approval` commit status (reported by
-`.github/workflows/release-pr-approval-gate.yml`) is used — `success` immediately
-for ordinary PRs, and for `release-plz-*` PRs only once a non-author
-OWNER/MEMBER/COLLABORATOR has an APPROVED review on the current head commit.
-Making that status a **required status check** in the `main` ruleset hard-blocks
-an unapproved Release PR from merging.
+Keep the general approval count at zero so a solo maintainer can merge
+ordinary feature PRs. The [CODEOWNERS](../.github/CODEOWNERS) entry requests
+the team review. The file-specific **Required reviewers** rule enforces it,
+including for manual changelog edits. Team members need write access through
+the team, and authors cannot approve their own changes. Have the release bot
+open the PR when the team has a single maintainer.
+
+The release bot opens the PR before it pushes the changelog. The required
+`Release scripts (pytest)` job checks that `release-plz-*` PRs add lines to
+the root changelog. If synchronization fails, repair the release PR before
+merging. Changes to the diff dismiss stale approvals.
 
 Why ② doesn't pause ordinary merges: `release-plz.yml`'s `release` job (which
 carries the `crates-io` env) is reachable on every push to `main`, and an
@@ -279,14 +281,37 @@ rejected before any registry credential is requested. The OIDC claim scope
 (repo + workflow + environment) is independent of reviewer settings and is not
 what enforces this.
 
+### Migrating the release review rule
+
+1. **Pause all release PR merges** before changing required checks. Keep the
+   pause in place through the post-migration verification below. The file
+   rule alone cannot stop a release PR awaiting changelog synchronization.
+2. Add the file-specific team approval and the GitHub Actions check
+   `Release scripts (pytest)` to the `main` ruleset. Keep the general approval
+   count at zero. Verify that the team has write access.
+3. Inspect every open release PR at its current head. In the PR files API,
+   require `filename == "CHANGELOG.md"`, `status == "modified"` and
+   `additions > 0`. Older successful checks may predate this validation.
+   Confirm that the new check passes on the migration PR.
+4. While release merges are paused, remove `release-pr-approval` from the
+   required checks and merge the workflow removal. Otherwise GitHub will
+   wait for a status that no workflow reports.
+5. Verify the effective rules on `main`. On a new or refreshed release PR,
+   confirm the changelog step runs, rejects a missing entry and passes
+   after synchronization. Verify that team approval is still required.
+   Recheck step 3 for PRs opened or updated during the pause. Resume
+   release merges only after all checks above are confirmed.
+
 ### Security controls (partly GitHub settings, not code)
 
 The two approval gates plus a tag ruleset together authorize every publish path.
 Several live in repo **settings**, not code — verify each (Settings →
 Environments / Rules) and re-check after edits:
 
-1. **`release-pr-approval` is a required status check** (① content review) in the
-   `main` branch ruleset. Without it, a Release PR can merge unapproved.
+1. **Content review (①)** in the `main` ruleset requires one approval from
+   `release-maintainers` for `/CHANGELOG.md` and dismisses stale approvals.
+   Keep the pattern and team in sync with CODEOWNERS. Require the GitHub
+   Actions check `Release scripts (pytest)` to catch a missing changelog.
 2. **`crates-io` environment has required reviewers** (② release execution).
    Without them, the `release` job publishes crates.io + creates the tag (and thus
    the whole cascade) with no execution approval.
@@ -404,8 +429,8 @@ Actions タブで `release-python.yml` / `release-ruby.yml` が自動的に `rel
    on pushes to `main` that warrant a release. Use the recovery dispatch below
    only when the push was not recognized as a release.
 2. Inspect the Release PR (CHANGELOG diff, `Cargo.toml` / aux version bumps).
-3. **① Approve** the Release PR — this satisfies the `release-pr-approval` required
-   status check (content review) — and merge it.
+3. **① Approve** the Release PR as a member of `release-maintainers` after
+   the changelog sync, then merge it once the required checks pass.
 4. On merge, `check-releases` detects the release and `release-plz.yml`'s `release`
    job pauses on the `crates-io` environment. **② Approve the deployment** in the
    Actions UI → crates.io publish + `vX.Y.Z` tag creation (App token). (Ordinary,

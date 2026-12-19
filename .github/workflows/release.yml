@@ -18,7 +18,7 @@ env:
 jobs:
   # crates.io publish + tag creation live in release-plz.yml's `release` job,
   # which only runs after the Release PR merges — and that merge is gated by the
-  # `release-pr-approval` required status check (the single release approval).
+  # required release team review of CHANGELOG.md.
   # This workflow starts from the pushed `vX.Y.Z` tag, so all it needs up front
   # is the bare version (tag name minus the leading `v`) as a shared job output.
   # The direct-`v*`-tag-push bypass is closed at the source by the
@@ -155,10 +155,9 @@ jobs:
     name: Publish GitHub Release
     needs: [setup, build-binaries]
     runs-on: ubuntu-latest
-    # No `environment:` approval gate here BY DESIGN. The single release approval
-    # is the `release-pr-approval` required status check on the Release PR (see
-    # docs/RELEASE_SETUP.md → "Approval model"). A tag reaches this job only after
-    # that approval, because tag creation lives in release-plz.yml's (post-merge)
+    # The release team reviews CHANGELOG.md before merge. The crates-io
+    # environment then gates publishing and tag creation (see the approval
+    # model in docs/RELEASE_SETUP.md). Tag creation lives in the post-merge
     # `release` job. The one path that skips that — a `v*` tag pushed DIRECTLY —
     # is blocked at the source by the `RestrictReleaseTag` tag ruleset, NOT by a
     # gate here (which, with the `release` env carrying no required reviewers, would be
