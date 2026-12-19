@@ -281,19 +281,6 @@ rejected before any registry credential is requested. The OIDC claim scope
 (repo + workflow + environment) is independent of reviewer settings and is not
 what enforces this.
 
-### PR event delivery
-
-The public repository keeps GitHub's default event policy. The read-only
-`PR events` workflow signals `PR automation` on the default branch. The latter
-checks the PR number against the run's head repository, branch and SHA using
-the GitHub API. If a push overtakes an open or title edit event, only
-labeling can proceed using the current title. The receiving workflow never
-loads PR code, caches or artifacts. Only the label and CLA jobs can write.
-
-For missing labels or CLA results, check both runs. Fork contributions can
-require a maintainer to approve the first workflow run. Resolve merge
-conflicts before expecting a `pull_request` run.
-
 ### Migrating the release review rule
 
 1. **Pause all release PR merges** before changing required checks. Keep the

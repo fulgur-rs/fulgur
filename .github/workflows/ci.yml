@@ -75,7 +75,6 @@ jobs:
           python-version: '3.12'
       - run: pip install pytest
       - run: python3 -m pytest scripts/release/ -v
-      - run: node --test .github/scripts/resolve-pr.test.cjs
 
   lint:
     runs-on: ubuntu-latest

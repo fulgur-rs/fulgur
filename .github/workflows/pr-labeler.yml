@@ -1,70 +1,33 @@
-name: PR automation
-on:
-  workflow_run:
-    workflows: [PR events]
-    types: [completed]
+name: PR Labeler
 
-permissions: {}
+on:
+  pull_request_target:
+    types: [opened, edited]
+
+permissions:
+  pull-requests: write
+  contents: read
 
 jobs:
-  resolve:
-    if: >-
-      !endsWith(github.event.workflow_run.display_title, ' ignore') &&
-      github.event.workflow_run.conclusion == 'success' &&
-      github.event.workflow_run.path == '.github/workflows/pr-events.yml' &&
-      github.event.workflow_run.event == 'pull_request'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      pull-requests: read
-    outputs:
-      number: ${{ steps.pr.outputs.number }}
-      label: ${{ steps.pr.outputs.label }}
-      action: ${{ steps.pr.outputs.action }}
-      sha: ${{ steps.pr.outputs.sha }}
-    steps:
-      # workflow_run uses the default branch SHA. Never fetch PR code or artifacts.
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-          sparse-checkout: .github/scripts
-      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
-        id: pr
-        with:
-          script: |
-            await require('./.github/scripts/resolve-pr.cjs')({github, context, core});
-
-  cla:
-    needs: resolve
-    if: >-
-      needs.resolve.outputs.number &&
-      contains(fromJSON('["opened","reopened","synchronize","closed"]'), needs.resolve.outputs.action)
-    permissions:
-      contents: write
-      pull-requests: write
-      statuses: write
-    uses: ./.github/workflows/cla.yml
-    with:
-      number: ${{ needs.resolve.outputs.number }}
-      sha: ${{ needs.resolve.outputs.sha }}
-
   label:
-    needs: resolve
-    if: needs.resolve.outputs.label
-    permissions:
-      pull-requests: write
+    if: github.event.pull_request.state == 'open'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
-        env:
-          PR: ${{ needs.resolve.outputs.label }}
+      - uses: actions/github-script@v9
         with:
           script: |
-            const {data: pr} = await github.rest.pulls.get({
-              ...context.repo, pull_number: Number(process.env.PR)
-            });
-            if (pr.state !== 'open') return;
+            const pr = context.payload.pull_request;
+            const action = context.payload.action;
+            const titleChanged = !!context.payload.changes?.title;
+
+            // On `edited`, only act when the title actually changed.
+            // This preserves manual label overrides applied via the UI:
+            // editing a label or PR body alone won't reclassify the PR.
+            if (action === 'edited' && !titleChanged) {
+              core.info(`PR #${pr.number}: edited without title change, skipping.`);
+              return;
+            }
+
             const title = pr.title || '';
             const labels = pr.labels.map(l => l.name);
             const existing = labels.filter(l => l.startsWith('release-notes:'));
