@@ -12,8 +12,7 @@ jobs:
       !endsWith(github.event.workflow_run.display_title, ' ignore') &&
       github.event.workflow_run.conclusion == 'success' &&
       github.event.workflow_run.path == '.github/workflows/pr-events.yml' &&
-      (github.event.workflow_run.event == 'pull_request' ||
-       github.event.workflow_run.event == 'pull_request_review')
+      github.event.workflow_run.event == 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -36,24 +35,11 @@ jobs:
           script: |
             await require('./.github/scripts/resolve-pr.cjs')({github, context, core});
 
-  gate:
-    needs: resolve
-    if: >-
-      needs.resolve.outputs.number &&
-      contains(fromJSON('["opened","reopened","synchronize","submitted","dismissed"]'), needs.resolve.outputs.action)
-    permissions:
-      pull-requests: read
-      statuses: write
-    uses: ./.github/workflows/release-pr-approval-gate.yml
-    with:
-      number: ${{ needs.resolve.outputs.number }}
-      sha: ${{ needs.resolve.outputs.sha }}
-
   cla:
     needs: resolve
     if: >-
       needs.resolve.outputs.number &&
-      contains(fromJSON('["opened","synchronize","closed"]'), needs.resolve.outputs.action)
+      contains(fromJSON('["opened","reopened","synchronize","closed"]'), needs.resolve.outputs.action)
     permissions:
       contents: write
       pull-requests: write

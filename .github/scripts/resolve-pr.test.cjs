@@ -28,8 +28,7 @@ async function simulate(run = {}, pr = {}) {
 
 test('fork runs need no associated PR list or artifact', async () => {
   assert.deepEqual(await simulate(), {label: '17', number: '17', action: 'opened', sha: 'abc'});
-  const review = await simulate({event: 'pull_request_review', display_title: 'PR 17 dismissed'});
-  assert.equal(review.action, 'dismissed');
+  assert.equal((await simulate({display_title: 'PR 17 reopened'})).action, 'reopened');
   assert.equal((await simulate({display_title: 'PR 17 closed'}, {state: 'closed'})).action, 'closed');
 });
 
@@ -44,7 +43,7 @@ test('ignore stale branches, mismatched repositories and closed PRs', async () =
 
 test('reject malformed or inconsistent routing hints', async () => {
   await assert.rejects(simulate({display_title: 'PR 17; echo opened'}), /Unexpected/);
-  await assert.rejects(simulate({display_title: 'PR 17 submitted'}), /Inconsistent/);
+  await assert.rejects(simulate({display_title: 'PR 17 submitted'}), /Unexpected/);
   await assert.rejects(simulate({event: 'push'}), /Inconsistent/);
 });
 

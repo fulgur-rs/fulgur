@@ -2,11 +2,10 @@
 // from a run title without binding it to GitHub's run and current PR data.
 module.exports = async ({github, context, core}) => {
   const run = context.payload.workflow_run;
-  const match = /^PR ([1-9]\d*) (opened|synchronize|reopened|closed|edited|submitted|dismissed)$/.exec(run.display_title);
+  const match = /^PR ([1-9]\d*) (opened|synchronize|reopened|closed|edited)$/.exec(run.display_title);
   if (!match) throw new Error('Unexpected PR event title');
   const [, number, action] = match;
-  const review = ['submitted', 'dismissed'].includes(action);
-  if (run.event !== (review ? 'pull_request_review' : 'pull_request')) {
+  if (run.event !== 'pull_request') {
     throw new Error('Inconsistent PR event');
   }
   const {data: pr} = await github.rest.pulls.get({...context.repo, pull_number: Number(number)});

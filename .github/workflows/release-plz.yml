@@ -318,7 +318,7 @@ jobs:
     #      creation. Because tag creation cascades to release.yml (GitHub Release
     #      → npm / PyPI / RubyGems), approving here authorizes the WHOLE release.
     #      Reviewing the release *contents* (①) is the separate
-    #      `release-pr-approval` status check on the Release PR — see
+    #      team review required for CHANGELOG.md in the main ruleset. See
     #      docs/RELEASE_SETUP.md.
     #   2. Stamps the OIDC token with `environment:crates-io` so it matches the
     #      crates.io Trusted Publisher (register it with Environment = crates-io).
