@@ -2,6 +2,37 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.42.0] - 2026-12-19
+
+<!-- release-notes:auto:begin -->
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+### Bug Fixes
+* fix(release): install fontconfig headers before publishing by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/943
+### Other Changes
+* ストリーミングPDF出力で大きな表のページを逐次描画する by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/992
+* Reuse uniform table pages in streaming PDF output by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/993
+* Shape fixed table cells by column in streaming PDF output by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1014
+* perf(raikiri): preserve script boundaries in fixed-table page reuse by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1017
+* perf(raikiri): reuse fixed table ranges with wrapped cells by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1019
+* perf(raikiri): overlap page shaping with painting and reuse repeating row heights by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1021
+* perf(raikiri): paginate nonperiodic fixed rows from shaped cell lines by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1022
+* perf(raikiri): derive variable row heights from shaped lines and overlap batches by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1025
+* perf(raikiri): paginate eligible fixed tables before scanning for exceptions by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1027
+* feat(raikiri): reuse fonts across renders and share PDF instances with SVG by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1029
+* Add opt-in Raikiri selection to the Rust API and CLI (FULGUR-19) by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1033
+* Paint page-margin text decorations in Raikiri (FULGUR-30) by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1034
+* Honor landscape on CSS paper sizes before pagination (FULGUR-31) by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1035
+* Keep wide CSS paper sizes in landscape in Blitz (FULGUR-31) by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1036
+* Render graphics without system or bundled fonts in Raikiri (FULGUR-34) by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1037
+* Honor CSS gradient transition hints in Raikiri PDFs (FULGUR-32) by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1038
+* feat(raikiri): honor PDF serialization settings (FULGUR-33) by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1039
+* ci: require team approval for changelog changes and retire the release approval workflow by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1040
+
+
+**Full Changelog**: https://github.com/fulgur-rs/fulgur/compare/v0.41.0...v0.42.0
+<!-- release-notes:auto:end -->
+
 ## [0.41.0] - 2026-11-01
 
 <!-- release-notes:auto:begin -->
