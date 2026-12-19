@@ -20,7 +20,7 @@ raikiri-dom = "0.0.13"
 raikiri-style = "0.0.13"
 krilla = { version = "0.7.0", features = ["rayon"] }
 tiny-skia = "0.12"
-skrifa = "0.47"
+skrifa.workspace = true
 fulgur-core = { version = "0.43.0", path = "../fulgur-core" }
 raikiri-html = "0.0.13"
 raikiri-net = "0.0.13"
