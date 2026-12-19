@@ -244,6 +244,15 @@ fn raster_pages_with_overlays(
     css: &str,
     overlays: &[Vec<u8>],
 ) -> (Vec<image::RgbaImage>, String) {
+    render_pages(body, css, overlays, false)
+}
+
+fn render_pages(
+    body: &str,
+    css: &str,
+    overlays: &[Vec<u8>],
+    tagged: bool,
+) -> (Vec<image::RgbaImage>, String) {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("input.html");
     let pdf = dir.path().join("output.pdf");
@@ -260,6 +269,7 @@ fn raster_pages_with_overlays(
             "--font",
         ])
         .arg(font)
+        .args(tagged.then_some("--tagged"))
         .arg(&input)
         .arg("-o")
         .arg(&pdf)
@@ -457,4 +467,28 @@ fn dashed_pdf_rule_keeps_its_phase_on_every_page() {
 #[test]
 fn dotted_pdf_rule_keeps_its_phase_on_every_page() {
     compare_rule_pattern_pages("dotted", 260, "", true);
+}
+
+#[test]
+fn split_lines_keep_their_ink_and_one_text_owner_in_tagged_pdf() {
+    let letters = ('A'..='Z')
+        .map(|letter| letter.to_string())
+        .collect::<Vec<_>>()
+        .join("<br>");
+    let body = format!("<div class=mc>{letters}</div>");
+    let css = "@page{size:180px 150px;margin:20px}.mc{height:270px}";
+    let (plain, text) = raster_pages(&body, css);
+    let (tagged, tagged_text) = render_pages(&body, css, &[], true);
+    assert_eq!(plain.len(), 3);
+    assert!(plain == tagged);
+    for output in [text, tagged_text] {
+        for letter in 'A'..='Z' {
+            assert_eq!(output.matches(letter).count(), 1, "{letter}: {output:?}");
+        }
+    }
+    // The first page ends halfway through the sixth line. Both sides of
+    // the break must contain ink in the first column.
+    for (page, top) in [(0, 120), (1, 20)] {
+        assert!((top..top + 10).any(|y| (20..60).any(|x| plain[page].get_pixel(x, y)[0] < 200)));
+    }
 }

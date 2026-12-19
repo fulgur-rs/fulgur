@@ -87,15 +87,14 @@ jobs:
           if-no-files-found: error
 
   smoke-test-sdist:
-    # sdist は wheel 非対応プラットフォームの fallback。requires-python = ">=3.9"
-    # の下端 (3.9) と最新 (3.13) で source build を検証する。
+    # Exercise the source fallback on the oldest supported and newest stable CPython.
     name: Smoke test (sdist / Python ${{ matrix.python-version }})
     needs: [build-sdist]
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.9", "3.13"]
+        python-version: ["3.11", "3.15"]
     steps:
       - uses: actions/download-artifact@v8
         with:

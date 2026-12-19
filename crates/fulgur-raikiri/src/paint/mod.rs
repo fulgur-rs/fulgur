@@ -61,6 +61,7 @@ pub(crate) fn paint_document(
     config: &fulgur_core::Config,
     outline: Option<krilla::outline::Outline>,
     document_url: &url::Url,
+    settings: krilla::SerializeSettings,
 ) -> Result<(Vec<u8>, Rotations)> {
     let first_page = document.page(0);
     let lang = document_lang(config, first_page.as_ref());
@@ -73,7 +74,7 @@ pub(crate) fn paint_document(
     // Relative `url()` values resolve against the base Raikiri preloaded them
     // with: the document's `<base href>`, else its own URL.
     let base = document.base_url().unwrap_or(document_url);
-    let mut painter = Painter::new(resources, config, base.clone(), tags);
+    let mut painter = Painter::new(resources, settings, base.clone(), tags);
     painter.set_metadata(crate::metadata::build(
         config,
         first_page.as_ref().and_then(html_title),
@@ -204,31 +205,26 @@ impl<'a> Painter<'a> {
     /// resolve against `base`.
     pub(crate) fn new(
         resources: &'a raikiri_html::RenderResources<'_>,
-        config: &fulgur_core::Config,
+        settings: krilla::SerializeSettings,
         base: url::Url,
         tags: Tags,
     ) -> Self {
-        let pdf = if tags.enabled() {
-            let configuration = if config.pdf_ua {
-                krilla::configure::Configuration::new_with_validator(
-                    krilla::configure::Validator::UA1,
-                )
-            } else {
-                krilla::configure::Configuration::new()
-            };
-            krilla::Document::new_with(krilla::SerializeSettings {
-                enable_tagging: true,
-                configuration,
-                ..Default::default()
-            })
-        } else {
-            krilla::Document::new()
+        let pdf = krilla::Document::new_with(settings);
+        let fonts = FontCache {
+            bundled_only: resources
+                .font_collection_ref()
+                .is_some_and(|fonts| fonts.is_bundled_only()),
+            ..Default::default()
         };
+        let mut svg = svg::SvgCache::default();
+        let mut raster = raster::RasterCache::new(resources.image_pixel_source_ref(), base);
+        svg.assets.fonts = fonts.instances.clone();
+        raster.scene_assets.fonts = fonts.instances.clone();
         Self {
             pdf,
-            fonts: FontCache::default(),
-            svg: svg::SvgCache::default(),
-            raster: raster::RasterCache::new(resources.image_pixel_source_ref(), base),
+            fonts,
+            svg,
+            raster,
             tags,
             rotations: Rotations::default(),
         }
@@ -415,6 +411,11 @@ impl<'a> Painter<'a> {
     /// Finish the PDF, with the structure tree in `lang` when tagged, and
     /// return its bytes.
     pub(crate) fn finish(mut self, lang: Option<String>) -> Result<Vec<u8>> {
+        if self.fonts.missing_face {
+            return Err(Error::Asset(
+                "text requires a usable font when system fonts are disabled; bundle a matching font".into(),
+            ));
+        }
         if let Some(tree) = self.tags.finish(lang) {
             self.pdf.set_tag_tree(tree);
         }
@@ -1018,7 +1019,12 @@ fn paint_text_batch(
                 } else if paints_glyphs(run) || (tags.enabled() && has_glyphs(run)) {
                     // Transparent text is still content: tagged output
                     // draws it at zero opacity so that it stays readable.
-                    tags.mark(surface, page, Target::Run(run), |surface| {
+                    let target = if run.owns_text {
+                        Target::Run(run)
+                    } else {
+                        Target::Artifact(ArtifactType::Other)
+                    };
+                    tags.mark(surface, page, target, |surface| {
                         transform::with(surface, moved, |surface| {
                             paint_glyph_run(surface, run, fonts)
                         })
@@ -1399,6 +1405,9 @@ pub(crate) fn fill(color: CssColor) -> Fill {
 /// It also holds the raster budget of the document's blurred text shadows.
 #[derive(Default)]
 struct FontCache {
+    bundled_only: bool,
+    missing_face: bool,
+    instances: PdfFonts,
     fonts: HashMap<FontKey, Option<krilla::text::Font>>,
     shadows: shadow::Budget,
 }
@@ -1416,16 +1425,58 @@ impl FontCache {
         self.fonts
             .entry((run.font.id, variations))
             .or_insert_with(|| {
-                let data: krilla::Data = run.font.data.to_arc().into();
-                let coords: Vec<(krilla::text::Tag, f32)> = run
-                    .variations
-                    .iter()
-                    .map(|variation| (krilla::text::Tag::new(&variation.tag.0), variation.value))
-                    .collect();
-                // An instance with no coordinates is the font's default.
-                krilla::text::Font::new_variable(data, run.font.index, &coords)
+                self.instances.resolve(
+                    run.font.data.to_arc(),
+                    run.font.index,
+                    run.variations.iter().map(|v| (v.tag.0, v.value)),
+                )
             })
             .clone()
+    }
+}
+
+type FontStorage = std::sync::Arc<dyn AsRef<[u8]> + Send + Sync>;
+type InstanceKey = (usize, u32, Vec<([u8; 4], u32)>);
+type Instances = HashMap<InstanceKey, (FontStorage, Option<krilla::text::Font>)>;
+
+/// One instance per PDF across HTML and both SVG painters. The HTML
+/// run cache above avoids locking for repeated uses of a registered face.
+#[derive(Clone, Default)]
+struct PdfFonts(std::sync::Arc<std::sync::Mutex<Instances>>);
+
+impl PdfFonts {
+    fn resolve(
+        &self,
+        bytes: FontStorage,
+        index: u32,
+        coords: impl Iterator<Item = ([u8; 4], f32)>,
+    ) -> Option<krilla::text::Font> {
+        let key = (
+            std::sync::Arc::as_ptr(&bytes).cast::<()>() as usize,
+            index,
+            coords.map(|(tag, v)| (tag, v.to_bits())).collect(),
+        );
+        // Retain the owner even for a failed parse so this address cannot be recycled.
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(key)
+            .or_insert_with_key(|key| {
+                let coords: Vec<_> = key
+                    .2
+                    .iter()
+                    .map(|(tag, v)| (krilla::text::Tag::new(tag), f32::from_bits(*v)))
+                    .collect();
+                let font = krilla::text::Font::new_variable(bytes.clone().into(), index, &coords);
+                (bytes, font)
+            })
+            .1
+            .clone()
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.0.lock().unwrap().len()
     }
 }
 
@@ -1448,8 +1499,14 @@ fn paint_glyph_run(surface: &mut Surface<'_>, run: &PositionedGlyphRun<'_>, font
     if !has_glyphs(run) {
         return;
     }
-    // A face Krilla cannot parse is skipped rather than failing the page.
-    let Some(font) = fonts.font(run) else { return };
+    // A fontless layout can still produce a run of missing glyphs.
+    // Report it after closing the PDF surfaces, including streamed pages.
+    let Some(font) = fonts.font(run) else {
+        if fonts.bundled_only && run.glyphs.iter().all(|glyph| glyph.id == 0) {
+            fonts.missing_face = true;
+        }
+        return;
+    };
     let size = run.font_size;
     let glyphs: Vec<krilla::text::KrillaGlyph> = run
         .glyphs
@@ -1471,7 +1528,9 @@ fn paint_glyph_run(surface: &mut Surface<'_>, run: &PositionedGlyphRun<'_>, font
         font,
         run.text,
         size,
-        false,
+        // A split line paints on both pages. Only the owning page emits
+        // extractable glyphs, while the other paints their outlines.
+        !run.owns_text,
     );
 }
 

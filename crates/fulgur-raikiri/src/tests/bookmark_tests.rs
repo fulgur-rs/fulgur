@@ -246,6 +246,7 @@ fn bookmark_collection_is_discarded_on_abort_or_observer_error() {
                     &Config::builder().bookmarks(true).build(),
                     collector,
                     &url::Url::parse("file:///input.html").unwrap(),
+                    Default::default(),
                 )
             });
         assert!(matches!(result, Err(Error::Layout(_))));
@@ -261,12 +262,19 @@ fn bookmark_with_layout_discards_already_aborted_result() {
     let result = with_layout(
         Source::File(&path),
         &config,
-        &RenderOptions::default(),
+        &Renderer::new(RenderOptions::default()).unwrap(),
         LayoutConfig::builder()
             .signal(Some(controller.signal.clone()))
             .build(),
         |status, resources, collector, document_url| {
-            draw(status, resources, &config, collector, document_url)
+            draw(
+                status,
+                resources,
+                &config,
+                collector,
+                document_url,
+                Default::default(),
+            )
         },
     );
     assert!(matches!(result, Err(Error::Layout(_))));

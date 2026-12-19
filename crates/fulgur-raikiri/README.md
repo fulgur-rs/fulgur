@@ -21,8 +21,9 @@ links resolve.
 Bundle CSS is registered as user stylesheets in order. Fonts use core asset
 loading (including WOFF2 decoding), then their family names are extracted
 and registered with Raikiri. Parsing, layout, and painting retain the same
-resources and local-file provider. Disabling system fonts requires a bundled
-font. Invalid fonts return an asset error. Every face of a TTC/OTC collection
+resources and local-file provider. With system fonts disabled, graphics-only
+documents need no fonts. Supply a matching font for text. Unpaintable
+HTML text with no usable face returns an asset error during PDF rendering. Invalid fonts return an asset error. Every face of a TTC/OTC collection
 is registered under the family name it records. Each bundle image is a file at
 the URL its name resolves to against the base directory (`img/logo.png`), or at
 its name when that is an absolute URL; HTML without a base directory is
@@ -57,8 +58,9 @@ element that starts after the first page was painted. The development CLI
 selects it with `--engine raikiri --stream`.
 
 Raikiri comes from its crates.io releases (`raikiri-html`, `raikiri-net`,
-`raikiri-traits`). This crate is published, but Fulgur's facade, CLI, and
-bindings do not use it yet.
+`raikiri-traits`). The `raikiri` feature of `fulgur` and
+`fulgur-cli` exposes this backend through `Backend::Raikiri` and
+`fulgur render --engine raikiri`. Language bindings still use Blitz.
 
 PDF metadata supports title, repeated authors and keywords, description,
 language, creator, producer, and creation date. The development CLI exposes

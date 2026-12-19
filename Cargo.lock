@@ -1194,14 +1194,17 @@ checksum = "795cbfc56d419a7ce47ccbb7504dd9a5b7c484c083c356e797de08bd988d9629"
 
 [[package]]
 name = "fulgur"
-version = "0.41.0"
+version = "0.42.0"
 dependencies = [
+ "fontique 0.11.1",
  "fulgur-blitz",
  "fulgur-core",
+ "fulgur-raikiri",
  "image",
  "krilla",
  "lopdf",
  "parley",
+ "rayon",
  "serde_json",
  "tempfile",
  "toml",
@@ -1209,7 +1212,7 @@ dependencies = [
 
 [[package]]
 name = "fulgur-blitz"
-version = "0.41.0"
+version = "0.42.0"
 dependencies = [
  "blitz-dom",
  "blitz-html",
@@ -1240,7 +1243,7 @@ dependencies = [
 
 [[package]]
 name = "fulgur-cli"
-version = "0.41.0"
+version = "0.42.0"
 dependencies = [
  "clap",
  "fulgur",
@@ -1253,7 +1256,7 @@ dependencies = [
 
 [[package]]
 name = "fulgur-core"
-version = "0.41.0"
+version = "0.42.0"
 dependencies = [
  "getrandom 0.4.3",
  "image",
@@ -1278,14 +1281,16 @@ dependencies = [
  "fulgur-core",
  "fulgur-raikiri",
  "image",
+ "libc",
  "lopdf",
+ "serde_json",
  "skrifa 0.47.0",
  "tempfile",
 ]
 
 [[package]]
 name = "fulgur-raikiri"
-version = "0.41.0"
+version = "0.42.0"
 dependencies = [
  "flpdf",
  "fulgur-core",
@@ -1306,7 +1311,7 @@ dependencies = [
 
 [[package]]
 name = "fulgur-ruby"
-version = "0.41.0"
+version = "0.42.0"
 dependencies = [
  "base64 0.23.1",
  "fulgur",
@@ -1335,7 +1340,7 @@ dependencies = [
 
 [[package]]
 name = "fulgur-wasm"
-version = "0.41.0"
+version = "0.42.0"
 dependencies = [
  "fulgur",
  "js-sys",
@@ -2929,7 +2934,7 @@ checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
 
 [[package]]
 name = "pyfulgur"
-version = "0.41.0"
+version = "0.42.0"
 dependencies = [
  "fulgur",
  "pyo3",
@@ -3028,9 +3033,9 @@ checksum = "dc33ff2d4973d518d823d61aa239014831e521c75da58e3df4840d3f47749d09"
 
 [[package]]
 name = "raikiri-dom"
-version = "0.0.10"
+version = "0.0.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "eabcefa8f4140a2643452846080e069239a2e7e37d2634d1a68b7f1cc9b87661"
+checksum = "59c6a7e3da36766e3f810a8f2dc0d5317947278111d6a50be20f75bb19c06d5c"
 dependencies = [
  "bitflags 2.13.2",
  "cssparser 0.37.0",
@@ -3052,9 +3057,9 @@ dependencies = [
 
 [[package]]
 name = "raikiri-html"
-version = "0.0.10"
+version = "0.0.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "090ed72a9f49239cd7d4c4702d66ad37f7a294c62e7215820a0dd01aabb22d73"
+checksum = "d2ab127a9ccbc35f914cfb742b8db635b87e76fbf22a6e620d915c2f943abe36"
 dependencies = [
  "cssparser 0.37.0",
  "data-url",
@@ -3076,15 +3081,15 @@ dependencies = [
 
 [[package]]
 name = "raikiri-layout-geometry"
-version = "0.0.10"
+version = "0.0.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e6fd9cd810e96facb52522137d83e6342e9fc1181d7b247dfdabfe9a8a456402"
+checksum = "364eb3fb45667b4532ae884cdd7bfbd3b01efd876a07ad1906862ec62ac4609b"
 
 [[package]]
 name = "raikiri-layout-style"
-version = "0.0.10"
+version = "0.0.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4407a1391be09f02632cc55404b1d58dbd580993c0a43458d0a4274b00d36f2d"
+checksum = "a73ea9c16d418a0abdab6d5e23bedf527802520909c0fec29efcf32b506662c6"
 dependencies = [
  "raikiri-layout-geometry",
  "raikiri-style",
@@ -3093,9 +3098,9 @@ dependencies = [
 
 [[package]]
 name = "raikiri-net"
-version = "0.0.10"
+version = "0.0.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a75d4f826c21f12821ff201e58f9fbe8b2332ba3b9042514eea6153f3904b78a"
+checksum = "a6b16043e28538f09f5b82334512212ffda5aaaeff0f8bf534e5006dc04d0108"
 dependencies = [
  "bytes",
  "data-url",
@@ -3107,9 +3112,9 @@ dependencies = [
 
 [[package]]
 name = "raikiri-style"
-version = "0.0.10"
+version = "0.0.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c7e13bc6cda118f5fbd8e5c21f2e04f75b929d1ed2eb2bc3359b49612009cb7a"
+checksum = "922e7da8af5d2ad8d7f794ef29bb6010c548ed84307ff2cb0dda0e7eede207ca"
 dependencies = [
  "cssparser 0.37.0",
  "precomputed-hash",
@@ -3122,9 +3127,9 @@ dependencies = [
 
 [[package]]
 name = "raikiri-svg"
-version = "0.0.10"
+version = "0.0.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e789412992227642085d51788ee2d0395a96306e9a84509edc120d9d5e4621a9"
+checksum = "8d56cc604ef0087da384d4ef2154fe8ac5ea43b0545f9f7dabc1003317707b69"
 dependencies = [
  "cssparser 0.37.0",
  "data-url",
@@ -3140,9 +3145,9 @@ dependencies = [
 
 [[package]]
 name = "raikiri-traits"
-version = "0.0.10"
+version = "0.0.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c135dbed2171399db67df540e57a7241a433b98195755be1f1c6000e538ed4e1"
+checksum = "db2ff078ce2af169e70e020ba63dc065334a980a3120e0d0a81d0e14d147e8ae"
 dependencies = [
  "bytes",
  "libc",
@@ -3721,9 +3726,9 @@ checksum = "0fda2ff0d084019ba4d7c6f371c95d8fd75ce3524c3cb8fb653a3023f6323e64"
 
 [[package]]
 name = "shodo"
-version = "0.0.48"
+version = "0.0.51"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "90110cc3133ed3e4f54bd6816d1b019a6c3ad02a23f0d75d9baab98426991a0e"
+checksum = "37b3755449145eaf47efdac13b9c4aafa10ab33cafaeb313ef8482560cf8d04f"
 dependencies = [
  "foldhash 0.2.0",
  "fontique 0.11.1",

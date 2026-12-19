@@ -59,6 +59,52 @@ From source:
 cargo install --path crates/fulgur-cli
 ```
 
+## Choosing a layout engine
+
+Blitz is the default. To try Raikiri with the regular CLI, build from this checkout:
+
+```bash
+cargo install --path crates/fulgur-cli --features raikiri
+fulgur render --engine raikiri -o output.pdf input.html
+```
+
+Omit `--engine` or pass `--engine blitz` to switch back. A build without
+the feature rejects `--engine raikiri` before reading input. Rendering
+errors never trigger a retry with another engine.
+
+For Rust, enable the `raikiri` feature on `fulgur` and import `EngineExt`:
+
+```rust
+use fulgur::{Backend, Engine, EngineExt};
+
+fn main() -> fulgur::Result<()> {
+    let engine = Engine::builder().build();
+    let html = "<p>Invoice</p>";
+    let pages = engine.page_layout_with(Backend::Raikiri, html)?;
+    println!("{} pages", pages.page_count());
+    let pdf = engine.render_html_with(Backend::Raikiri, html)?;
+    std::fs::write("invoice.pdf", pdf)?;
+    Ok(())
+}
+```
+
+Use `render_template_with` for registered templates and `render_batch_with`
+for multiple HTML documents. Batch results follow input order. The existing
+`Engine::render` and `Engine::layout` methods continue to use Blitz.
+
+With `system_fonts(false)`, both backends can render graphics without bundled
+fonts. Blitz may omit unavailable text. Raikiri returns `Error::Asset` for HTML
+text with no usable face during PDF rendering, including individual batch
+items. Add a matching font with `AssetBundle::add_font_file` for these documents.
+
+Both backends honor `EngineBuilder::serialize_settings` for HTML, templates and
+batches. With Raikiri, keep tagging enabled in the settings for tagged output.
+PDF/UA-1 also requires XMP metadata and a compatible PDF version. Select
+`pdf_ua(true)` when using the UA1 validator. Raikiri rejects `ascii_compatible`
+when rotating pages or merging deferred content during streaming because
+these operations require a binary PDF rewrite. Page breaks can differ between engines.
+Check the [CSS comparison](docs/css-support.md) before migrating documents.
+
 ## CLI Usage
 
 ```bash

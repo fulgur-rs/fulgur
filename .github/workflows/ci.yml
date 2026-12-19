@@ -37,11 +37,38 @@ jobs:
 
   scripts-release-tests:
     name: Release scripts (pytest)
+    permissions:
+      contents: read
+      pull-requests: read
     runs-on: ubuntu-latest
     # Path-filter would trim this to `scripts/release/**` PRs only, but the
     # job is <1min and always-run avoids `paths:` drift + the `paths-filter`
     # action's own maintenance cost. Cheap protection for release automation.
     steps:
+      # release-plz opens the PR before the auxiliary commit adds the
+      # changelog. Require a reviewable diff even if that commit fails.
+      - name: Require the root changelog in release PRs
+        if: github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-plz-')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          path="repos/$GITHUB_REPOSITORY/pulls/$PR"
+          check_head() {
+            [[ "$(gh api "$path" --jq .head.sha)" == "$EXPECTED" ]] || {
+              echo "::error::Release PR head changed during changelog validation"
+              exit 1
+            }
+          }
+          check_head
+          if ! gh api --paginate --slurp "$path/files?per_page=100" |
+            jq -e 'any(.[][]; .filename == "CHANGELOG.md" and .status == "modified" and .additions > 0)' >/dev/null; then
+            echo "::error::Release PR must include new entries in CHANGELOG.md"
+            exit 1
+          fi
+          check_head
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
         with:

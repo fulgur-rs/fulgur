@@ -3,10 +3,10 @@
 This document tracks fulgur's CSS property support status and any
 version-specific limitations.
 
-fulgur has two layout engines: **Blitz**, the default engine used by the
-published crates, CLI and bindings, and **Raikiri**, which is under
-development in the `fulgur-raikiri` crate and can be selected
-with `fulgur-dev render input.html --engine raikiri -o output.pdf`. The two tables below compare them
+Blitz is the default engine for the Rust API, CLI and bindings. The Rust
+API and CLI also support **Raikiri** with the `raikiri` feature. Run
+`fulgur render input.html --engine raikiri -o output.pdf` to select it.
+The two tables below compare them
 feature by feature. The per-property sections after them describe the Blitz
 engine unless they name an engine.
 
@@ -31,7 +31,7 @@ engine.
 
 | Feature | Required | Blitz | Raikiri | Notes |
 |---|---|---|---|---|
-| GCPM: margin boxes, `counter(page)` / `counter(pages)` | yes | Supported | Partial | Raikiri draws margin-box backgrounds, solid borders and text, but not text decorations inside margin boxes, which Blitz lays out like page content. (Raikiri also does not yet draw vertical-writing text in margin boxes; Blitz has no vertical writing at all.) Counters other than `page` / `pages` resolve to `0` in both engines (see [Counters in `@page` margin boxes](#counters-in-page-margin-boxes)). |
+| GCPM: margin boxes, `counter(page)` / `counter(pages)` | yes | Supported | Partial | Raikiri draws backgrounds, solid borders and horizontal text with decorations, including underlines and line-through on page counters. Vertical margin-box text remains unsupported in both engines. Counters other than `page` / `pages` resolve to `0` in both engines (see [Counters in `@page` margin boxes](#counters-in-page-margin-boxes)). |
 | GCPM: running elements (`position: running()` / `element()`) | yes | Partial | Supported | Blitz also paints the running element in the page body; Raikiri shows it only in the margin box (see [Intentional differences](#intentional-differences)). |
 | GCPM: named strings (`string-set` / `string()`) | yes | Partial | Supported | Blitz does not accept `counter()` in `string-set`. Raikiri resolves `string()` to the value for each page. |
 | GCPM: `target-counter()` / `leader()` tables of contents | yes | Supported | Supported | |
@@ -44,7 +44,7 @@ engine.
 | Fonts (bundled TTF / OTF / TTC / WOFF2, system fallback) | yes | Supported | Supported | Both engines register every face of a TTC / OTC collection. Both start from `sans-serif` when the document sets no `font-family`. |
 | Shadows (`box-shadow`, `text-shadow`) | yes | Partial | Partial | Blitz skips `inset` box shadows, does not paint shadows on generic inline-level boxes, and does not paint `text-shadow` (see [`box-shadow`](#box-shadow-v045)). Neither engine draws shadows in page-margin boxes. |
 | `transform` | yes | Supported | Supported | |
-| Gradients (linear, radial, conic, repeating) | yes | Supported | Partial | Gradient background tiling (`background-size` / `-position` / `-repeat`) matches Blitz. Raikiri draws gradients with color transition hints, but their colors still differ from Blitz. |
+| Gradients (linear, radial, conic, repeating) | yes | Supported | Partial | Raikiri approximates [transition hints](https://www.w3.org/TR/css-images-3/#coloring-gradient-line) with sRGB shading stops for linear, radial and conic gradients. Dense repeats can reduce the number of samples. Explicit interpolation color spaces remain unsupported. Blitz drops conic gradients with hints. |
 | Table header repeat across pages | yes | Supported | Supported | Raikiri also repeats headers over anonymous rows and cells, and repeats `table-footer-group` as well; Blitz repeats headers only. |
 | Multi-column layout (`column-count`, `column-width`, `column-span`, `column-rule`) | yes | Supported | Supported | |
 | Pagination (`break-*`, orphans / widows, `@page` size and margins) | yes | Supported | Supported | Border widths snap to whole CSS pixels as in Chromium's print layout, so boxes take the same height and break at the same place. |
@@ -74,6 +74,21 @@ In the visual regression comparison of the two engines, for example, some
 multi-column fixtures and `svg/shapes.html` render differently in the two
 engines, with Raikiri's output closer to Chromium's; until the cause is
 known, those are not treated as intentional.
+
+### Checking pagination before a switch
+
+Run `cargo test -p fulgur --features raikiri --test raikiri_corpus_page_layout -- --nocapture`
+to compare each engine's page count and sizes against its own PDF. The test
+also reports page-count differences between engines. In a local run against
+the 71 fixtures at `66336b11`, these four files under
+`crates/fulgur-vrt/fixtures/gcpm/` differed. Fonts can affect pagination.
+
+| Fixture | Blitz pages | Raikiri pages |
+|---|---:|---:|
+| `counter-page-numbers.html` | 2 | 3 |
+| `element-policy-first-except.html` | 10 | 8 |
+| `element-policy-first.html` | 9 | 6 |
+| `element-policy-start.html` | 7 | 6 |
 
 ## Colors
 
@@ -256,6 +271,11 @@ Supported keywords (CSS Paged Media Level 3 §4.1.1, case-insensitive):
 
 Explicit dimensions (`size: 148mm 210mm`) and the `portrait` / `landscape`
 suffix work alongside any of these.
+
+With `--landscape` alone, both engines orient CSS paper sizes before
+pagination. Both `200pt 300pt` and `300pt 200pt` produce a 300 × 200 pt
+sheet. In Raikiri, CSS `page-orientation` controls display rotation
+independently.
 
 An unrecognised keyword still falls back to A4 — a document has to be laid
 out on some sheet — but it now emits a `log::warn!` naming the keyword.
