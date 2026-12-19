@@ -1231,7 +1231,7 @@ dependencies = [
  "rayon",
  "serde",
  "serde_json",
- "skrifa 0.48.0",
+ "skrifa 0.50.0",
  "stylo",
  "taffy 0.9.2",
  "tempfile",
@@ -1284,7 +1284,7 @@ dependencies = [
  "libc",
  "lopdf",
  "serde_json",
- "skrifa 0.48.0",
+ "skrifa 0.50.0",
  "tempfile",
 ]
 
@@ -1303,7 +1303,7 @@ dependencies = [
  "raikiri-style",
  "raikiri-traits",
  "rayon",
- "skrifa 0.48.0",
+ "skrifa 0.50.0",
  "tempfile",
  "tiny-skia 0.12.0",
  "url",
@@ -1572,13 +1572,13 @@ dependencies = [
 
 [[package]]
 name = "harfrust"
-version = "0.15.0"
+version = "0.16.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "865dcc4105d51c323d8fedbb2d75b5e9c8ecddf5613f74c82f851d0afbc97114"
+checksum = "d29463af2039b1bd7ccf60cb9f11fafbfe14b18ab6fb1790dab57aba456e155f"
 dependencies = [
  "bitflags 2.13.2",
  "bytemuck",
- "read-fonts 0.46.0",
+ "read-fonts 0.47.0",
  "smallvec",
  "yoke",
 ]
@@ -3033,9 +3033,9 @@ checksum = "dc33ff2d4973d518d823d61aa239014831e521c75da58e3df4840d3f47749d09"
 
 [[package]]
 name = "raikiri-dom"
-version = "0.0.13"
+version = "0.0.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "59c6a7e3da36766e3f810a8f2dc0d5317947278111d6a50be20f75bb19c06d5c"
+checksum = "a454488427a3324a6e659621b67cfb541afd7d42377591a4e5f2f5bef3e90450"
 dependencies = [
  "bitflags 2.13.2",
  "cssparser 0.37.0",
@@ -3047,7 +3047,7 @@ dependencies = [
  "rayon",
  "rustc-hash",
  "shodo",
- "skrifa 0.48.0",
+ "skrifa 0.50.0",
  "smol_str 0.3.6",
  "stacker",
  "taffy 0.15.1",
@@ -3057,9 +3057,9 @@ dependencies = [
 
 [[package]]
 name = "raikiri-html"
-version = "0.0.13"
+version = "0.0.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d2ab127a9ccbc35f914cfb742b8db635b87e76fbf22a6e620d915c2f943abe36"
+checksum = "4d46b33eb9e26efd00620762fd9192f8c7805860ac624ebaf9e41873e2da4ce3"
 dependencies = [
  "cssparser 0.37.0",
  "data-url",
@@ -3081,15 +3081,15 @@ dependencies = [
 
 [[package]]
 name = "raikiri-layout-geometry"
-version = "0.0.13"
+version = "0.0.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "364eb3fb45667b4532ae884cdd7bfbd3b01efd876a07ad1906862ec62ac4609b"
+checksum = "2b7761fceb94197b02249791c7a0a323e437013567c9f262ba3cc11d47272b04"
 
 [[package]]
 name = "raikiri-layout-style"
-version = "0.0.13"
+version = "0.0.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a73ea9c16d418a0abdab6d5e23bedf527802520909c0fec29efcf32b506662c6"
+checksum = "8f8514562dbbb7256e85e2969a5c426ae817fdac0326e03380b3badb533282f1"
 dependencies = [
  "raikiri-layout-geometry",
  "raikiri-style",
@@ -3098,9 +3098,9 @@ dependencies = [
 
 [[package]]
 name = "raikiri-net"
-version = "0.0.13"
+version = "0.0.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a6b16043e28538f09f5b82334512212ffda5aaaeff0f8bf534e5006dc04d0108"
+checksum = "1e083186621626491fbe47557bada861e5f5eb8c992b4d9e5483494870c4eb56"
 dependencies = [
  "bytes",
  "data-url",
@@ -3112,9 +3112,9 @@ dependencies = [
 
 [[package]]
 name = "raikiri-style"
-version = "0.0.13"
+version = "0.0.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "922e7da8af5d2ad8d7f794ef29bb6010c548ed84307ff2cb0dda0e7eede207ca"
+checksum = "d762bd42ad4d8789acc01cf9e5feebb0565dba399e1cc5acdf9a1d1729b7fd7e"
 dependencies = [
  "cssparser 0.37.0",
  "precomputed-hash",
@@ -3127,9 +3127,9 @@ dependencies = [
 
 [[package]]
 name = "raikiri-svg"
-version = "0.0.13"
+version = "0.0.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8d56cc604ef0087da384d4ef2154fe8ac5ea43b0545f9f7dabc1003317707b69"
+checksum = "3987fa3baf2d6f9f24e9345f8901571636de7d7920cc12b6d20df006b1934f5d"
 dependencies = [
  "cssparser 0.37.0",
  "data-url",
@@ -3138,16 +3138,16 @@ dependencies = [
  "resvg 0.48.1",
  "roxmltree 0.21.1",
  "simplecss",
- "skrifa 0.48.0",
+ "skrifa 0.50.0",
  "svgtypes 0.16.1",
  "usvg 0.48.1",
 ]
 
 [[package]]
 name = "raikiri-traits"
-version = "0.0.13"
+version = "0.0.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "db2ff078ce2af169e70e020ba63dc065334a980a3120e0d0a81d0e14d147e8ae"
+checksum = "59a58338c01eb50b307ea5fed8bcc1beb40abb0733f8330d6cf79eb6742c4078"
 dependencies = [
  "bytes",
  "libc",
@@ -3300,21 +3300,9 @@ dependencies = [
 
 [[package]]
 name = "read-fonts"
-version = "0.45.0"
+version = "0.47.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8a5b7bed3d16ab428d8fa533640ab805ff50e7ad8a4d00649de1259e70023282"
-dependencies = [
- "bytemuck",
- "font-types 0.12.7",
- "once_cell",
- "yoke",
-]
-
-[[package]]
-name = "read-fonts"
-version = "0.46.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bdaa4fffe9ff3ca2c353fa9729792805b9b3e324695ff5a081f860612e81b330"
+checksum = "a39d2f8f681030a7bcbbcf3e8568775ac2393afd51401a2e2133ee89e3953897"
 dependencies = [
  "bytemuck",
  "foldhash 0.2.0",
@@ -3715,20 +3703,20 @@ checksum = "0fda2ff0d084019ba4d7c6f371c95d8fd75ce3524c3cb8fb653a3023f6323e64"
 
 [[package]]
 name = "shodo"
-version = "0.0.51"
+version = "0.0.53"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "37b3755449145eaf47efdac13b9c4aafa10ab33cafaeb313ef8482560cf8d04f"
+checksum = "51a020a91c1905d6fbe3c2d4b71827d7b0fa9fe4128bf4db6efa26a4ea28971a"
 dependencies = [
  "foldhash 0.2.0",
  "fontique 0.11.1",
- "harfrust 0.15.0",
+ "harfrust 0.16.2",
  "icu_casemap",
  "icu_locale_core",
  "icu_normalizer",
  "icu_properties",
  "icu_segmenter",
  "peniko",
- "skrifa 0.48.0",
+ "skrifa 0.50.0",
  "unicode-bidi",
 ]
 
@@ -3785,12 +3773,15 @@ dependencies = [
 
 [[package]]
 name = "skrifa"
-version = "0.48.0"
+version = "0.50.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a5213b4825bac3587046330052d61bfac7bd3bd0d203c758d7c2ef726fcea034"
+checksum = "e85ba678a6023a063d0a78c8770f1c166674ef46af13523d05eff67430f79dfe"
 dependencies = [
  "bytemuck",
- "read-fonts 0.45.0",
+ "once_cell",
+ "read-fonts 0.47.0",
+ "smallvec",
+ "yoke",
 ]
 
 [[package]]
