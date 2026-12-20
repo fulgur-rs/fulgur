@@ -191,6 +191,21 @@ mod raikiri {
     }
 
     #[test]
+    fn bundled_woff2_is_embedded_by_both_backends_without_system_fonts() {
+        let mut assets = fulgur::AssetBundle::new();
+        assets
+            .add_font_file("tests/fixtures/fonts/NotoSans-Regular.woff2")
+            .unwrap();
+        let engine = pinned().assets(assets).system_fonts(false).build();
+        for backend in [Backend::Blitz, Backend::Raikiri] {
+            let pdf = engine
+                .render_html_with(backend, r#"<p style="font-family: 'Noto Sans'">Hello</p>"#)
+                .unwrap();
+            assert!(String::from_utf8_lossy(&pdf).contains("NotoSans-Regular"));
+        }
+    }
+
+    #[test]
     fn fontless_graphics_and_text_are_handled_per_document() {
         let engine = pinned().system_fonts(false).build();
         let shapes = r#"<body style="background:red"><svg width="40" height="20"><rect width="40" height="20" fill="blue"/></svg></body>"#;
