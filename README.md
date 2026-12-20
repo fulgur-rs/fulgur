@@ -15,7 +15,7 @@ Built in Rust for server-side workloads where memory footprint and startup time 
 - **Low memory footprint** — Designed for server-side batch processing without blowing up your container's memory limits.
 - **Deterministic output** — Same input always produces the same PDF, byte for byte. Safe for CI/CD and automated pipelines.
 - **Template + JSON data** — Feed an HTML template and a JSON file to generate PDFs at scale. Built-in [MiniJinja](https://github.com/mitsuhiko/minijinja) engine.
-- **Offline by design** — No network access. All assets (fonts, images, CSS) are explicitly bundled.
+- **Offline by design** — No network access. Bundle assets explicitly or use local files with Raikiri.
 
 ## Features
 
@@ -61,14 +61,17 @@ cargo install --path crates/fulgur-cli
 
 ## Choosing a layout engine
 
-Blitz is the default. Raikiri is experimental. The prebuilt CLI and npm
-packages currently ship Blitz only. To try Raikiri with the regular CLI,
-build from this checkout:
+Blitz is the default. Starting with 0.45, the GitHub Release binaries and
+npm packages also include the experimental Raikiri engine.
 
 ```bash
-cargo install --path crates/fulgur-cli --features raikiri
-fulgur render --engine raikiri -o output.pdf input.html
+npx @fulgur-rs/cli render input.html --engine raikiri -o output.pdf
+fulgur render input.html --engine raikiri -o output.pdf
 ```
+
+For a Cargo installation, enable the feature explicitly with
+`cargo install fulgur-cli --features raikiri` or
+`cargo install --path crates/fulgur-cli --features raikiri` from this checkout.
 
 Omit `--engine` or pass `--engine blitz` to switch back. A build without
 the feature rejects `--engine raikiri` before reading input. Rendering
@@ -186,6 +189,7 @@ fulgur render --pdf-ua --language en -o report.pdf report.html
 | `--tagged` | Enable Tagged PDF output (structure tree for accessibility) | false |
 | `--pdf-ua` | Enable PDF/UA-1 conformance (implies `--tagged` and `--bookmarks`) | false |
 | `--stdin` | Read HTML from stdin | false |
+| `--engine <ENGINE>` | Layout engine (`blitz` or experimental `raikiri`) | blitz |
 
 ## Library Usage
 
