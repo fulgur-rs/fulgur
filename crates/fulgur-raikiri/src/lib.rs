@@ -395,6 +395,8 @@ fn with_layout<T>(
     let options = &renderer.options;
     with_resources(source, config, renderer, |resources, document_url| {
         let html = source.html()?;
+        #[cfg(feature = "chart")]
+        let html = chart::draw_charts(html);
         let document = parse_html_with_resources(html.as_ref(), resources)
             .map_err(|error| Error::Layout(error.to_string()))?;
         let registrations = if config.effective_bookmarks() {
@@ -543,6 +545,8 @@ fn important(set: bool) -> &'static str {
 mod tests;
 
 mod bundle;
+#[cfg(feature = "chart")]
+mod chart;
 mod files;
 mod images;
 mod paint;

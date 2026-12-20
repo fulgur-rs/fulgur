@@ -16,6 +16,9 @@ categories = ["text-processing", "command-line-utilities"]
 parallel = ["fulgur-blitz/parallel", "dep:rayon"]
 ## Make the Raikiri layout backend available through `Backend::Raikiri`.
 raikiri = ["dep:fulgur-raikiri", "dep:fontique"]
+## Draw `<script type="application/vnd.fulgur.chart+json">` blocks with
+## fulgur-chart on the Raikiri backend.
+chart = ["raikiri", "fulgur-raikiri/chart"]
 
 # The facade re-exports the Blitz backend and the backend-independent core.
 # Keep it free of layout logic of its own.

@@ -7,15 +7,16 @@ use skrifa::{
 };
 
 pub(super) fn fonts(options: &RenderOptions<'_>) -> Result<Option<RenderFonts>> {
-    let Some(bundle) = options.assets.filter(|bundle| !bundle.fonts.is_empty()) else {
+    let bundle = options.assets.filter(|bundle| !bundle.fonts.is_empty());
+    if bundle.is_none() && !cfg!(feature = "chart") {
         return if options.system_fonts {
             Ok(None)
         } else {
             Ok(Some(RenderFonts::without_fonts()))
         };
-    };
+    }
     let mut builder = FontCollectionBuilder::new().system_fonts(options.system_fonts);
-    for data in &bundle.fonts {
+    for data in bundle.iter().flat_map(|bundle| &bundle.fonts) {
         let bytes = data.clone();
         let file = FileRef::new(&bytes)
             .map_err(|error| Error::Asset(format!("invalid bundled font: {error}")))?;
@@ -29,6 +30,15 @@ pub(super) fn fonts(options: &RenderOptions<'_>) -> Result<Option<RenderFonts>> 
         for family in family_names(&file)? {
             builder = builder.shared_font(Some(family), bytes.clone());
         }
+    }
+    // Chart labels name the family fulgur-chart measures them with, so the
+    // same face must be available to the SVG text of the chart image.
+    #[cfg(feature = "chart")]
+    {
+        builder = builder.font_bytes(
+            fulgur_chart::font::DEFAULT_FAMILY,
+            fulgur_chart::font::DEFAULT_FONT,
+        );
     }
     builder
         .build()
