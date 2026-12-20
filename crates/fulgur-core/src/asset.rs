@@ -183,7 +183,7 @@ impl AssetBundle {
     ///
     /// マジックバイトで形式を自動判定する:
     /// - TTF / OTF / TTC: そのまま登録
-    /// - WOFF2: `woff2_patched` で TTF にデコードしてから登録
+    /// - WOFF2: decode to TTF or OTF before registration.
     /// - WOFF1: `Error::UnsupportedFontFormat` を返す（未対応）
     /// - その他: 警告ログを出してそのまま登録（caller が正しい形式を渡している可能性）
     ///
@@ -199,10 +199,9 @@ impl AssetBundle {
     pub fn add_font_bytes(&mut self, data: Vec<u8>) -> Result<()> {
         let decoded = match detect_font_format(&data) {
             FontFormat::Woff2 => {
-                // Preflight the aggregate budget against the header's
-                // declared `totalSfntSize` *before* paying `decode_woff2`'s
-                // real cost (up to 64 MiB of brotli decompression). Without
-                // this, a bundle already at/near MAX_TOTAL_FONT_BYTES still
+                // Check the declared `totalSfntSize` against the aggregate
+                // budget before Brotli decompression. Otherwise a bundle
+                // already at or near MAX_TOTAL_FONT_BYTES still
                 // pays the full decode for every rejected request — the
                 // final size-accurate charge in `try_push_font` only runs
                 // *after* decoding (coderabbit review, PR #697).
@@ -600,7 +599,7 @@ const MAX_TOTAL_IMAGE_BYTES: usize = 256 * 1024 * 1024;
 /// <https://www.w3.org/TR/WOFF2/#woff20Header>) without running the decoder.
 /// Shared by [`decode_woff2`] and [`AssetBundle::add_font_bytes`]'s
 /// pre-decode aggregate-budget preflight, so the cheap header check runs
-/// before `decode_woff2`'s real (up to 64 MiB brotli) decode cost.
+/// before invoking the Brotli decoder.
 fn woff2_declared_sfnt_size(data: &[u8]) -> Result<usize> {
     if data.len() > MAX_WOFF2_INPUT_BYTES {
         return Err(Error::WoffDecode(format!(
@@ -619,16 +618,8 @@ fn woff2_declared_sfnt_size(data: &[u8]) -> Result<usize> {
 
 /// Decode a WOFF2 byte stream into an uncompressed TTF/OTF font.
 ///
-/// Three layered defenses against decompression-bomb inputs, since
-/// `woff2_patched` itself caps neither input nor output:
-///
-/// 1. `MAX_WOFF2_INPUT_BYTES` rejects oversized compressed inputs up front
-///    (via [`woff2_declared_sfnt_size`]).
-/// 2. The WOFF2 header's declared `totalSfntSize` is checked *before*
-///    invoking brotli so an adversarial header declaring a huge output
-///    cannot drive the decoder into OOM.
-/// 3. `MAX_DECODED_FONT_BYTES` is re-checked after decode as a belt-and-
-///    suspenders guard against a liar header.
+/// Enforce the input and declared output limits before decompression.
+/// Check the reconstructed size again because the declared size is only a hint.
 fn decode_woff2(data: &[u8]) -> Result<Vec<u8>> {
     let total_sfnt_size = woff2_declared_sfnt_size(data)?;
     if total_sfnt_size > MAX_DECODED_FONT_BYTES {
@@ -636,8 +627,7 @@ fn decode_woff2(data: &[u8]) -> Result<Vec<u8>> {
             "WOFF2 header declares uncompressed size {total_sfnt_size} which exceeds {MAX_DECODED_FONT_BYTES} byte limit"
         )));
     }
-    let mut buf: &[u8] = data;
-    let decoded = woff2_patched::decode::convert_woff2_to_ttf(&mut buf)
+    let decoded = wuff::decompress_woff2(data)
         .map_err(|e| Error::WoffDecode(format!("WOFF2 decode failed: {e:?}")))?;
     if decoded.len() > MAX_DECODED_FONT_BYTES {
         return Err(Error::WoffDecode(format!(
@@ -1115,7 +1105,7 @@ mod tests {
         // To prove the preflight fires *before* decode_woff2 runs (rather
         // than just checking the end-to-end Err), the payload's post-header
         // bytes are garbage — not valid brotli. If decode_woff2 actually
-        // ran, `woff2_patched::decode::convert_woff2_to_ttf` would fail and
+        // ran, `wuff::decompress_woff2` would fail and
         // surface as `Error::WoffDecode("WOFF2 decode failed...")`. Getting
         // `Error::Asset` (the aggregate-budget message) instead is only
         // possible if the preflight rejected the request first.

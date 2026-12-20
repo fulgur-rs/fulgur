@@ -15,7 +15,7 @@ categories = ["text-processing"]
 # added here: this crate is shared by every layout backend.
 [dependencies]
 krilla = "0.7.0"
-woff2-patched = "0.4"
+wuff = { version = "0.2.9", default-features = false, features = ["brotli"] }
 thiserror = "2"
 minijinja = { version = "=2.24.0", features = ["unstable_machinery"] }
 log = "0.4"
