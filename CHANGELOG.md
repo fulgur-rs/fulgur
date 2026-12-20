@@ -2,6 +2,21 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.44.0] - 2026-12-20
+
+<!-- release-notes:auto:begin -->
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+### Other Changes
+* chore: release v0.43.0 by @fulgur-release-bot[bot] in https://github.com/fulgur-rs/fulgur/pull/1046
+* build(deps): share skrifa 0.48 across both backends and fulgur-dev by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1047
+* build(deps): align Fulgur with Raikiri 0.0.15 and Skrifa 0.50 by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1049
+* build(deps): update Raikiri to 0.0.16 for Shodo 0.0.54 by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1051
+
+
+**Full Changelog**: https://github.com/fulgur-rs/fulgur/compare/v0.43.0...v0.44.0
+<!-- release-notes:auto:end -->
+
 ## [0.43.0] - 2026-12-19
 
 <!-- release-notes:auto:begin -->
