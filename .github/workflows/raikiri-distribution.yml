@@ -44,6 +44,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     env:
+      CARGO_PROFILE_RELEASE_STRIP: symbols
       TARGET: ${{ matrix.target }}
       RUSTFLAGS: ${{ matrix.rustflags }}
       SOURCE_DATE_EPOCH: "1700000000"
