@@ -593,3 +593,90 @@ fn html_and_svg_use_one_pdf_font_instance() {
     let text = pdf.extract_text(&[1]).unwrap();
     assert!(text.contains("ABC") && text.contains("XYZ"), "{text}");
 }
+
+#[test]
+fn joined_script_slices_preserve_source_ranges_and_pen_positions() {
+    let fonts = raikiri_html::FontCollectionBuilder::new()
+        .font_bytes(
+            "Probe",
+            include_bytes!("../../../../examples/.fonts/NotoSansJP-Regular.otf").as_slice(),
+        )
+        .build()
+        .unwrap();
+    let resources = RenderResources::new().fonts(fonts);
+    let text = "商品を発送してください";
+    let html =
+        format!("<!doctype html><meta charset=utf-8><style>body{{font:10px Probe}}</style>{text}");
+    let doc = raikiri_html::parse_html_with_resources(html.as_bytes(), &resources).unwrap();
+    let LayoutStatus::Completed(layout) = raikiri_html::layout(
+        &doc,
+        Default::default(),
+        Default::default(),
+        LayoutOptions::new().resources(&resources),
+    )
+    .unwrap() else {
+        panic!("expected layout")
+    };
+    let page = layout.page(0).unwrap();
+    let url = url::Url::parse("file:///line.html").unwrap();
+    let targets = LinkTargets {
+        base_url: None,
+        document_url: &url,
+        anchors: None,
+    };
+    let mut pdf = Painter::new(
+        &resources,
+        Default::default(),
+        url.clone(),
+        Tags::disabled(),
+    );
+    pdf.page(&page, &[], &targets).unwrap();
+    let parsed = lopdf::Document::load_mem(&pdf.finish(None).unwrap()).unwrap();
+    let content = parsed.get_page_content(parsed.get_pages()[&1]);
+    let ops = lopdf::content::Content::decode(&content)
+        .unwrap()
+        .operations;
+    assert_eq!(ops.iter().filter(|op| op.operator == "BT").count(), 1);
+    assert_eq!(parsed.extract_text(&[1]).unwrap().trim(), text);
+
+    let mut original = page.text_runs();
+    assert!(original.len() > 1);
+    // Force a fractional gap between the first two slices.
+    for run in &mut original[1..] {
+        run.origin.0 += 0.375;
+    }
+    let runs: Vec<_> = original.iter().collect();
+    assert!(can_join_line(&runs));
+    let (joined, glyphs) = joined_line(&runs);
+    assert_eq!(joined, text);
+    let mut pen = runs[0].origin.0;
+    let mut glyphs = glyphs.iter();
+    for run in &runs {
+        assert!((pen - run.origin.0).abs() < 0.001);
+        for glyph in &run.glyphs {
+            let drawn = glyphs.next().unwrap();
+            assert_eq!(
+                &joined[drawn.text_range.clone()],
+                &run.text[glyph.text_range.clone()]
+            );
+            pen += drawn.x_advance * run.font_size;
+        }
+    }
+    assert!(glyphs.next().is_none());
+    let first = runs[0];
+    let second = runs[1];
+    assert!(can_join_line(&[first, second]));
+    assert!(!can_join_line(&[second, first]));
+    let mut changed = second.clone();
+    changed.owns_text = false;
+    assert!(!can_join_line(&[first, &changed]));
+    changed = second.clone();
+    changed.vertical = true;
+    assert!(!can_join_line(&[first, &changed]));
+    changed = second.clone();
+    changed.color.a = 0;
+    assert!(!can_join_line(&[first, &changed]));
+    changed = second.clone();
+    changed.text_offset += 1;
+    assert!(!can_join_line(&[first, &changed]));
+}

@@ -267,9 +267,25 @@ impl<'a> Painter<'a> {
         self.rotations.add(page);
         let mut pdf_page = start_page(&mut self.pdf, page.geometry().page_box)?;
         draw_page(Surface::new(pdf_page.surface()), |surface| {
-            for run in runs {
-                if paints_glyphs(run) {
-                    paint_glyph_run(surface, run, &mut self.fonts);
+            // The template reuses line IDs across rows. Only adjacent
+            // slices of the same cell baseline can belong together.
+            let mut slices = Vec::new();
+            for line in runs.chunk_by(|a, b| {
+                a.line == b.line && a.source == b.source && a.origin.1 == b.origin.1
+            }) {
+                if line.len() > 1 && !self.tags.enabled() {
+                    slices.clear();
+                    slices.extend(line);
+                    if can_join_line(&slices) {
+                        let (text, glyphs) = joined_line(&slices);
+                        draw_glyphs(surface, &line[0], &mut self.fonts, &text, &glyphs);
+                        continue;
+                    }
+                }
+                for run in line {
+                    if paints_glyphs(run) {
+                        paint_glyph_run(surface, run, &mut self.fonts);
+                    }
                 }
             }
             Ok(())
@@ -976,6 +992,25 @@ fn paint_text_batch(
     // Reunite color and font slices of each line before painting its three
     // phases, without reordering independent lines that overlap on the page.
     for runs in lines {
+        if !tags.enabled() && can_join_line(&runs) {
+            let first = runs[0];
+            let chain = run_clip_chain(page, clips, first);
+            if runs[1..]
+                .iter()
+                .all(|run| run_clip_chain(page, clips, run) == chain)
+            {
+                active.apply(surface, clips, &chain);
+                transform::with(
+                    surface,
+                    transform::relative(space, first.transform),
+                    |surface| {
+                        let (text, glyphs) = joined_line(&runs);
+                        draw_glyphs(surface, first, fonts, &text, &glyphs);
+                    },
+                );
+                continue;
+            }
+        }
         // The shadows are below the line's decorations and glyphs. Each
         // shadow layer is painted across the whole line before the next
         // one, so a run's first shadow is not covered by the later shadows
@@ -1490,6 +1525,82 @@ fn has_glyphs(run: &PositionedGlyphRun<'_>) -> bool {
     !run.glyphs.is_empty() && run.font_size > 0.0
 }
 
+// Shaping can split a single text node at script boundaries. Only combine
+// ordinary, opaque text whose visual order preserves the source byte ranges.
+fn can_join_line(runs: &[&PositionedGlyphRun<'_>]) -> bool {
+    if runs.len() < 2 {
+        return false;
+    }
+    let first = runs[0];
+    matches!(first.source, RunSource::Text(_))
+        && first.color.a == 255
+        && runs.iter().all(|run| {
+            run.owns_text
+                && !run.vertical
+                && run.glyph_transform.is_none()
+                && run.shadows.is_empty()
+                && run.decorations.is_empty()
+                && run.source == first.source
+                && run.font.id == first.font.id
+                && run.font_size == first.font_size
+                && run.variations == first.variations
+                && run.synthesis == first.synthesis
+                && run.normalized_coords == first.normalized_coords
+                && run.origin.1 == first.origin.1
+                && run.color == first.color
+                && run.transform == first.transform
+                && has_glyphs(run)
+                && run.glyphs.iter().all(|g| g.id != 0)
+                && run
+                    .glyphs
+                    .windows(2)
+                    .all(|pair| pair[0].text_range.start <= pair[1].text_range.start)
+        })
+        && runs.windows(2).all(|pair| {
+            pair[0].text_offset + pair[0].text.len() == pair[1].text_offset
+                && pair[0].origin.0 <= pair[1].origin.0
+        })
+}
+
+fn joined_line(runs: &[&PositionedGlyphRun<'_>]) -> (String, Vec<krilla::text::KrillaGlyph>) {
+    let mut text = String::with_capacity(runs.iter().map(|r| r.text.len()).sum());
+    let mut glyphs: Vec<krilla::text::KrillaGlyph> =
+        Vec::with_capacity(runs.iter().map(|r| r.glyphs.len()).sum());
+    let mut pen = runs[0].origin.0;
+    for run in runs {
+        // Each slice starts at an absolute position. Preserve gaps and
+        // rounding offsets instead of assuming the advances sum exactly.
+        if let Some(last) = glyphs.last_mut() {
+            last.x_advance += (run.origin.0 - pen) / run.font_size;
+        }
+        pen = run.origin.0;
+        for glyph in &run.glyphs {
+            pen += glyph.advance;
+        }
+        glyphs.extend(pdf_glyphs(run, text.len()));
+        text.push_str(run.text);
+    }
+    (text, glyphs)
+}
+
+fn pdf_glyphs<'a>(
+    run: &'a PositionedGlyphRun<'_>,
+    base: usize,
+) -> impl Iterator<Item = krilla::text::KrillaGlyph> + 'a {
+    let size = run.font_size;
+    run.glyphs
+        .iter()
+        .map(move |glyph| krilla::text::KrillaGlyph {
+            glyph_id: krilla::text::GlyphId::new(glyph.id),
+            text_range: base + glyph.text_range.start..base + glyph.text_range.end,
+            x_advance: glyph.advance / size,
+            x_offset: glyph.x_offset / size,
+            y_offset: -glyph.y_offset / size,
+            y_advance: 0.0,
+            location: None,
+        })
+}
+
 /// Draw one positioned glyph run.
 ///
 /// Raikiri reports glyph advances and offsets in px with y growing downward;
@@ -1499,6 +1610,17 @@ fn paint_glyph_run(surface: &mut Surface<'_>, run: &PositionedGlyphRun<'_>, font
     if !has_glyphs(run) {
         return;
     }
+    let glyphs: Vec<_> = pdf_glyphs(run, 0).collect();
+    draw_glyphs(surface, run, fonts, run.text, &glyphs);
+}
+
+fn draw_glyphs(
+    surface: &mut Surface<'_>,
+    run: &PositionedGlyphRun<'_>,
+    fonts: &mut FontCache,
+    text: &str,
+    glyphs: &[krilla::text::KrillaGlyph],
+) {
     // A fontless layout can still produce a run of missing glyphs.
     // Report it after closing the PDF surfaces, including streamed pages.
     let Some(font) = fonts.font(run) else {
@@ -1507,27 +1629,13 @@ fn paint_glyph_run(surface: &mut Surface<'_>, run: &PositionedGlyphRun<'_>, font
         }
         return;
     };
-    let size = run.font_size;
-    let glyphs: Vec<krilla::text::KrillaGlyph> = run
-        .glyphs
-        .iter()
-        .map(|glyph| krilla::text::KrillaGlyph {
-            glyph_id: krilla::text::GlyphId::new(glyph.id),
-            text_range: glyph.text_range.clone(),
-            x_advance: glyph.advance / size,
-            x_offset: glyph.x_offset / size,
-            y_offset: -glyph.y_offset / size,
-            y_advance: 0.0,
-            location: None,
-        })
-        .collect();
     surface.set_fill(Some(fill(run.color)));
     surface.draw_glyphs(
         krilla::geom::Point::from_xy(run.origin.0, run.origin.1),
-        &glyphs,
+        glyphs,
         font,
-        run.text,
-        size,
+        text,
+        run.font_size,
         // A split line paints on both pages. Only the owning page emits
         // extractable glyphs, while the other paints their outlines.
         !run.owns_text,
