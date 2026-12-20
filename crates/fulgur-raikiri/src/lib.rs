@@ -395,8 +395,6 @@ fn with_layout<T>(
     let options = &renderer.options;
     with_resources(source, config, renderer, |resources, document_url| {
         let html = source.html()?;
-        #[cfg(feature = "chart")]
-        let html = chart::draw_charts(html);
         let document = parse_html_with_resources(html.as_ref(), resources)
             .map_err(|error| Error::Layout(error.to_string()))?;
         let registrations = if config.effective_bookmarks() {
@@ -467,6 +465,8 @@ fn with_resources<T>(
     let resources = resources
         .replaced_resolver(&resolver)
         .image_pixel_source(&images);
+    #[cfg(feature = "chart")]
+    let resources = resources.data_block_renderer(&chart::ChartRenderer);
     consume(&resources, &document_url)
 }
 
