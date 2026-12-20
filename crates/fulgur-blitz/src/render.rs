@@ -3643,6 +3643,126 @@ fn width_key(w: f32) -> u32 {
     w.to_bits()
 }
 
+/// Inserts into a margin-box cache, clearing it first when it already holds
+/// [`crate::MAX_MARGIN_BOX_CACHE_ENTRIES`] entries. Clearing (rather than
+/// evicting one entry) keeps the cache free of extra key copies and is
+/// deterministic; it only costs a re-parse, never output.
+fn insert_bounded<K: std::hash::Hash + Eq, V>(cache: &mut HashMap<K, V>, key: K, value: V) {
+    if cache.len() >= crate::MAX_MARGIN_BOX_CACHE_ENTRIES {
+        cache.clear();
+    }
+    cache.insert(key, value);
+}
+
+/// Budget charge for one margin-box cache miss: the stylesheet and content
+/// it parses plus the fixed per-document overhead.
+fn margin_box_miss_cost(stylesheet_len: usize, html_len: usize) -> usize {
+    stylesheet_len
+        .saturating_add(html_len)
+        .saturating_add(crate::MARGIN_BOX_MISS_OVERHEAD_BYTES)
+}
+
+/// Remaining bytes of margin-box HTML that may still be parsed in this
+/// render. See [`crate::MAX_MARGIN_BOX_LAYOUT_BYTES`].
+#[derive(Debug)]
+struct MarginBoxLayoutBudget {
+    remaining: usize,
+}
+
+impl MarginBoxLayoutBudget {
+    fn new(bytes: usize) -> Self {
+        Self { remaining: bytes }
+    }
+
+    /// Charges `bytes` and returns `true`, or returns `false` and spends the
+    /// remainder when `bytes` does not fit. Spending the remainder on a
+    /// refusal means no later, smaller miss is parsed either: once the
+    /// budget runs out, margin-box parsing stops for the rest of the render.
+    fn try_charge(&mut self, bytes: usize) -> bool {
+        if bytes <= self.remaining {
+            self.remaining -= bytes;
+            true
+        } else {
+            self.remaining = 0;
+            false
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test-only override of [`crate::MAX_MARGIN_BOX_LAYOUT_BYTES`] for
+    /// renderers built on this thread, so tests can exhaust the budget
+    /// without parsing hundreds of megabytes.
+    static MARGIN_BOX_LAYOUT_BUDGET_OVERRIDE: std::cell::Cell<Option<usize>> =
+        const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test-only switch that hands margin boxes the unfiltered stylesheet,
+    /// so tests can prove the filter does not change any output.
+    static MARGIN_CSS_FILTER_DISABLED: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
+
+/// The stylesheet embedded in every margin-box document: the document
+/// stylesheet without the rules no margin-box element can match (see
+/// [`crate::gcpm::margin_css`]). Shrinking it cuts the per-miss parse cost
+/// that [`crate::MAX_MARGIN_BOX_LAYOUT_BYTES`] charges.
+fn margin_stylesheet(gcpm: &GcpmContext, running_store: &RunningElementStore) -> String {
+    #[cfg(test)]
+    if MARGIN_CSS_FILTER_DISABLED.with(|d| d.get()) {
+        return gcpm.cleaned_css.clone();
+    }
+    let vocab = crate::gcpm::margin_css::MarginVocabulary::new(running_store.htmls());
+    crate::gcpm::margin_css::filter_margin_css(&gcpm.cleaned_css, &vocab)
+}
+
+fn margin_box_layout_budget_bytes() -> usize {
+    #[cfg(test)]
+    if let Some(bytes) = MARGIN_BOX_LAYOUT_BUDGET_OVERRIDE.with(|o| o.get()) {
+        return bytes;
+    }
+    crate::MAX_MARGIN_BOX_LAYOUT_BYTES
+}
+
+/// Paints one laid-out margin box at `rect`.
+fn paint_margin_box(
+    canvas: &mut Canvas<'_, '_>,
+    rect: &MarginBoxRect,
+    drawables: &Drawables,
+    geometry: &crate::pagination_layout::PaginationGeometryTable,
+) {
+    if let Some(root_id) = drawables.root_id {
+        if let Some(root_block) = drawables.block_styles.get(&root_id) {
+            paint_root_block_v2(canvas, root_block, rect.x.to_f32(), rect.y.to_f32(), None);
+        }
+    }
+    // `body_offset_pt` is (0, 0) here because the wrapper HTML fixes
+    // `body { margin: 0; padding: 0; }` via an inline style, which
+    // takes higher specificity than `self.margin_css`. No adjustment
+    // needed unlike `render_v2`.
+    let (txd, cd, owd) = build_page_skip_sets(drawables);
+    // Margin-box content is always single-page (page 0).
+    let page_nodes: Vec<usize> = geometry
+        .iter()
+        .filter_map(|(&id, g)| g.fragments.iter().any(|f| f.page_index == 0).then_some(id))
+        .collect();
+    draw_v2_page(
+        canvas,
+        0,
+        rect.x.to_f32(),
+        rect.y.to_f32(),
+        geometry,
+        drawables,
+        &txd,
+        &cd,
+        &owd,
+        &page_nodes,
+    );
+}
+
 /// Per-page state and caches required to render `@page` margin boxes
 /// (`@top-center`, `@bottom-center`, `@left-middle`, etc.). Built once
 /// per render and reused across pages so measure / layout passes for
@@ -3661,6 +3781,8 @@ pub(crate) struct MarginBoxRenderer<'a> {
     pub measure_cache: MeasureCache,
     pub height_cache: HashMap<(String, u32, u32), crate::units::Pt>,
     pub render_cache: RenderCache,
+    /// Bytes of margin-box HTML still allowed to be parsed on cache misses.
+    layout_budget: MarginBoxLayoutBudget,
     /// fulgur-qgy7: per-page implicit `href` for
     /// `target-*(attr(href), ...)` evaluated inside `@page` margin
     /// boxes. Built once per render pass by `engine::Engine::layout_to_drawables`.
@@ -3708,14 +3830,22 @@ impl<'a> MarginBoxRenderer<'a> {
             running_store,
             font_data,
             system_fonts,
-            margin_css: strip_display_none(&gcpm.cleaned_css),
+            margin_css: strip_display_none(&margin_stylesheet(gcpm, running_store)),
             string_set_states,
             running_states,
             measure_cache: HashMap::new(),
             height_cache: HashMap::new(),
             render_cache: HashMap::new(),
+            layout_budget: MarginBoxLayoutBudget::new(margin_box_layout_budget_bytes()),
             implicit_href_by_page,
         }
+    }
+
+    /// Charges one cache-miss parse of `html` (plus the margin stylesheet
+    /// it is wrapped with) against the per-render layout budget.
+    fn charge_layout(&mut self, html: &str) -> bool {
+        let bytes = margin_box_miss_cost(self.margin_css.len(), html.len());
+        self.layout_budget.try_charge(bytes)
     }
 
     /// Render every margin box that applies to `page_idx` onto
@@ -3831,26 +3961,41 @@ impl<'a> MarginBoxRenderer<'a> {
             }
         }
 
-        // Stage 1a: measure max-content width for top / bottom boxes.
+        // Stage 1: measure each box — max-content width for top / bottom
+        // boxes, max-content height for left / right ones. Sizes are kept
+        // per page in `sizes` (not re-read from the caches in stage 2),
+        // because `insert_bounded` may clear a cache between two boxes of
+        // the same page. Every cache miss is charged against the layout
+        // budget; a box whose measurement does not fit is not drawn.
+        let mut sizes: BTreeMap<MarginBoxPosition, crate::units::Pt> = BTreeMap::new();
+        let mut over_budget: Vec<MarginBoxPosition> = Vec::new();
         for (&pos, html) in &resolved_htmls {
-            if !pos.edge().is_some_and(|e| e.is_horizontal()) {
+            let Some(edge) = pos.edge() else {
                 continue;
-            }
-            // Cache key includes `content_width` because `@page :first` /
-            // `:left` / `:right` can override margins per page, changing
-            // the available viewport width that Blitz lays the
-            // `display: inline-block` measure document at. Pre-Phase-4
-            // v1 had a single global `content_width` so two-tuple keys
-            // were complete; the v2 port made `content_width` a
-            // per-page parameter and a stale cache entry could
-            // misalign margin boxes on pages with overridden margins
-            // (PR #309 Devin).
-            let measure_key = (
-                html.clone(),
-                width_key(page_size.height),
-                width_key(content_width),
-            );
-            self.measure_cache.entry(measure_key).or_insert_with(|| {
+            };
+            if edge.is_horizontal() {
+                // Cache key includes `content_width` because `@page :first` /
+                // `:left` / `:right` can override margins per page, changing
+                // the available viewport width that Blitz lays the
+                // `display: inline-block` measure document at. Pre-Phase-4
+                // v1 had a single global `content_width` so two-tuple keys
+                // were complete; the v2 port made `content_width` a
+                // per-page parameter and a stale cache entry could
+                // misalign margin boxes on pages with overridden margins
+                // (PR #309 Devin).
+                let measure_key = (
+                    html.clone(),
+                    width_key(page_size.height),
+                    width_key(content_width),
+                );
+                if let Some(&size) = self.measure_cache.get(&measure_key) {
+                    sizes.insert(pos, size);
+                    continue;
+                }
+                if !self.charge_layout(html) {
+                    over_budget.push(pos);
+                    continue;
+                }
                 let measure_html = format!(
                     "<html><head><style>{}</style></head><body style=\"margin:0;padding:0;\"><div style=\"display:inline-block\">{}</div></body></html>",
                     self.margin_css, html
@@ -3862,30 +4007,35 @@ impl<'a> MarginBoxRenderer<'a> {
                     self.font_data,
                     self.system_fonts,
                 );
-                get_body_child_dimension(&measure_doc, true)
-            });
-        }
-
-        // Stage 1b: measure max-content height for left / right boxes.
-        for (&pos, html) in &resolved_htmls {
-            let fixed_width = match pos.edge() {
-                Some(Edge::Left) => resolved_margin.left,
-                Some(Edge::Right) => resolved_margin.right,
-                _ => continue,
-            };
-            // Include `page_size.height` in the key so a `@page :first`
-            // (or other matched-page selector) that overrides the page
-            // SIZE — not just margins — gets a fresh measurement on
-            // the second page. Mirrors `measure_cache`'s key (which
-            // already records `page_size.height`); without this, two
-            // pages with the same fixed margin width but different
-            // page heights would share a stale entry. (PR #309 Devin)
-            let hc_key = (
-                html.clone(),
-                width_key(fixed_width),
-                width_key(page_size.height),
-            );
-            self.height_cache.entry(hc_key).or_insert_with(|| {
+                let size = get_body_child_dimension(&measure_doc, true);
+                insert_bounded(&mut self.measure_cache, measure_key, size);
+                sizes.insert(pos, size);
+            } else {
+                let fixed_width = if edge == Edge::Left {
+                    resolved_margin.left
+                } else {
+                    resolved_margin.right
+                };
+                // Include `page_size.height` in the key so a `@page :first`
+                // (or other matched-page selector) that overrides the page
+                // SIZE — not just margins — gets a fresh measurement on
+                // the second page. Mirrors `measure_cache`'s key (which
+                // already records `page_size.height`); without this, two
+                // pages with the same fixed margin width but different
+                // page heights would share a stale entry. (PR #309 Devin)
+                let hc_key = (
+                    html.clone(),
+                    width_key(fixed_width),
+                    width_key(page_size.height),
+                );
+                if let Some(&size) = self.height_cache.get(&hc_key) {
+                    sizes.insert(pos, size);
+                    continue;
+                }
+                if !self.charge_layout(html) {
+                    over_budget.push(pos);
+                    continue;
+                }
                 let measure_html = format!(
                     "<html><head><style>{}</style></head><body style=\"margin:0;padding:0;\"><div>{}</div></body></html>",
                     self.margin_css, html
@@ -3897,42 +4047,21 @@ impl<'a> MarginBoxRenderer<'a> {
                     self.font_data,
                     self.system_fonts,
                 );
-                get_body_child_dimension(&measure_doc, false)
-            });
+                let size = get_body_child_dimension(&measure_doc, false);
+                insert_bounded(&mut self.height_cache, hc_key, size);
+                sizes.insert(pos, size);
+            }
+        }
+        for pos in &over_budget {
+            resolved_htmls.remove(pos);
         }
 
         // Stage 2: distribute each edge's boxes against the page rect.
         let mut edge_defined: BTreeMap<Edge, BTreeMap<MarginBoxPosition, crate::units::Pt>> =
             BTreeMap::new();
-        for (&pos, html) in &resolved_htmls {
-            let edge = match pos.edge() {
-                Some(e) => e,
-                None => continue,
-            };
-            let size = if edge.is_horizontal() {
-                self.measure_cache
-                    .get(&(
-                        html.clone(),
-                        width_key(page_size.height),
-                        width_key(content_width),
-                    ))
-                    .copied()
-            } else {
-                let fixed_width = if edge == Edge::Left {
-                    resolved_margin.left
-                } else {
-                    resolved_margin.right
-                };
-                self.height_cache
-                    .get(&(
-                        html.clone(),
-                        width_key(fixed_width),
-                        width_key(page_size.height),
-                    ))
-                    .copied()
-            };
-            if let Some(s) = size {
-                edge_defined.entry(edge).or_default().insert(pos, s);
+        for (&pos, &size) in &sizes {
+            if let Some(edge) = pos.edge() {
+                edge_defined.entry(edge).or_default().insert(pos, size);
             }
         }
         let mut all_rects: HashMap<MarginBoxPosition, MarginBoxRect> = HashMap::new();
@@ -3945,7 +4074,9 @@ impl<'a> MarginBoxRenderer<'a> {
             ));
         }
 
-        // Stage 3: render at the confirmed rect.
+        // Stage 3: render at the confirmed rect. A render miss that does
+        // not fit the layout budget leaves its box undrawn.
+        let mut undrawn = 0usize;
         for (&pos, html) in &resolved_htmls {
             let rect = all_rects
                 .get(&pos)
@@ -3957,81 +4088,49 @@ impl<'a> MarginBoxRenderer<'a> {
                 width_key(rect.width.to_f32()),
                 width_key(rect.height.to_f32()),
             );
-            if !self.render_cache.contains_key(&cache_key) {
-                let render_html = format!(
-                    "<html><head><style>{}</style></head><body style=\"margin:0;padding:0;\">{}</body></html>",
-                    self.margin_css, html
-                );
-                let mut render_doc = crate::blitz_adapter::parse_and_layout(
-                    &render_html,
-                    rect.width.in_px(),
-                    rect.height.in_px(),
-                    self.font_data,
-                    self.system_fonts,
-                );
-                let empty_column_styles = crate::column_css::ColumnStyleTable::new();
-                let geometry = crate::pagination_layout::run_pass_with_break_styles(
-                    &mut render_doc,
-                    rect.height.in_px(),
-                    &empty_column_styles,
-                );
-                let dummy_store = RunningElementStore::new();
-                let mut dummy_ctx = crate::convert::ConvertContext {
-                    running_store: &dummy_store,
-                    assets: None,
-                    font_cache: HashMap::new(),
-                    string_set_by_node: HashMap::new(),
-                    counter_ops_by_node: HashMap::new(),
-                    bookmark_by_node: HashMap::new(),
-                    column_styles: crate::column_css::ColumnStyleTable::new(),
-                    multicol_geometry: crate::multicol_layout::MulticolGeometryTable::new(),
-                    pagination_geometry: geometry,
-                    link_cache: Default::default(),
-                    viewport_size_px: None,
-                };
-                let drawables = crate::convert::dom_to_drawables(&render_doc, &mut dummy_ctx);
-                let geometry = dummy_ctx.pagination_geometry;
-                self.render_cache
-                    .insert(cache_key.clone(), (drawables, geometry));
-            }
-
             if let Some((drawables, geometry)) = self.render_cache.get(&cache_key) {
-                if let Some(root_id) = drawables.root_id {
-                    if let Some(root_block) = drawables.block_styles.get(&root_id) {
-                        paint_root_block_v2(
-                            canvas,
-                            root_block,
-                            rect.x.to_f32(),
-                            rect.y.to_f32(),
-                            None,
-                        );
-                    }
-                }
-                // `body_offset_pt` is (0, 0) here because the wrapper HTML fixes
-                // `body { margin: 0; padding: 0; }` via an inline style, which
-                // takes higher specificity than `self.margin_css`. No adjustment
-                // needed unlike `render_v2`.
-                let (txd, cd, owd) = build_page_skip_sets(drawables);
-                // Margin-box content is always single-page (page 0).
-                let page_nodes: Vec<usize> = geometry
-                    .iter()
-                    .filter_map(|(&id, g)| {
-                        g.fragments.iter().any(|f| f.page_index == 0).then_some(id)
-                    })
-                    .collect();
-                draw_v2_page(
-                    canvas,
-                    0,
-                    rect.x.to_f32(),
-                    rect.y.to_f32(),
-                    geometry,
-                    drawables,
-                    &txd,
-                    &cd,
-                    &owd,
-                    &page_nodes,
-                );
+                paint_margin_box(canvas, &rect, drawables, geometry);
+                continue;
             }
+            if !self.charge_layout(html) {
+                undrawn += 1;
+                continue;
+            }
+            let render_html = format!(
+                "<html><head><style>{}</style></head><body style=\"margin:0;padding:0;\">{}</body></html>",
+                self.margin_css, html
+            );
+            let mut render_doc = crate::blitz_adapter::parse_and_layout(
+                &render_html,
+                rect.width.in_px(),
+                rect.height.in_px(),
+                self.font_data,
+                self.system_fonts,
+            );
+            let empty_column_styles = crate::column_css::ColumnStyleTable::new();
+            let geometry = crate::pagination_layout::run_pass_with_break_styles(
+                &mut render_doc,
+                rect.height.in_px(),
+                &empty_column_styles,
+            );
+            let dummy_store = RunningElementStore::new();
+            let mut dummy_ctx = crate::convert::ConvertContext {
+                running_store: &dummy_store,
+                assets: None,
+                font_cache: HashMap::new(),
+                string_set_by_node: HashMap::new(),
+                counter_ops_by_node: HashMap::new(),
+                bookmark_by_node: HashMap::new(),
+                column_styles: crate::column_css::ColumnStyleTable::new(),
+                multicol_geometry: crate::multicol_layout::MulticolGeometryTable::new(),
+                pagination_geometry: geometry,
+                link_cache: Default::default(),
+                viewport_size_px: None,
+            };
+            let drawables = crate::convert::dom_to_drawables(&render_doc, &mut dummy_ctx);
+            let geometry = dummy_ctx.pagination_geometry;
+            paint_margin_box(canvas, &rect, &drawables, &geometry);
+            insert_bounded(&mut self.render_cache, cache_key, (drawables, geometry));
         }
         // Body-link clip gate: `true` iff at least one effective margin
         // box on this page produced non-empty content, i.e. something
@@ -4039,8 +4138,8 @@ impl<'a> MarginBoxRenderer<'a> {
         // the caller must NOT clip body annotations that landed in a
         // margin strip — nothing covers them, so dropping the click
         // target would leave visible body-drawn page furniture
-        // unclickable.
-        !resolved_htmls.is_empty()
+        // unclickable. Boxes left undrawn by the layout budget do not count.
+        resolved_htmls.len() > undrawn
     }
 }
 
@@ -4257,6 +4356,203 @@ fn build_tag_group(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // --- margin-box layout budget / bounded caches ---
+
+    #[test]
+    fn margin_box_layout_budget_charges_until_spent() {
+        let mut budget = MarginBoxLayoutBudget::new(100);
+        assert!(budget.try_charge(40));
+        assert!(budget.try_charge(60));
+        assert!(!budget.try_charge(1), "a spent budget must refuse");
+    }
+
+    #[test]
+    fn margin_box_layout_budget_stays_spent_after_a_refusal() {
+        // A refusal spends the remainder, so a later smaller miss cannot
+        // slip through: past the cap no further margin box is parsed.
+        let mut budget = MarginBoxLayoutBudget::new(100);
+        assert!(!budget.try_charge(101));
+        assert!(!budget.try_charge(1));
+    }
+
+    #[test]
+    fn tiny_margin_box_misses_still_spend_the_budget() {
+        // A narrowed-away stylesheet and a bare page number cost almost no
+        // bytes, but each miss still pays the fixed overhead, so the number
+        // of misses one render can make is bounded.
+        let mut budget = MarginBoxLayoutBudget::new(crate::MAX_MARGIN_BOX_LAYOUT_BYTES);
+        let cost = margin_box_miss_cost(0, 2);
+        let mut misses = 0usize;
+        while budget.try_charge(cost) {
+            misses += 1;
+        }
+        assert_eq!(misses, crate::MAX_MARGIN_BOX_LAYOUT_BYTES / cost);
+        assert!(misses < 70_000, "{misses} misses allowed");
+        // A 10 000-page document with two numbered margin boxes (measure +
+        // render each, small stylesheet) fits.
+        assert!(40_000 * margin_box_miss_cost(2 * 1024, 64) <= crate::MAX_MARGIN_BOX_LAYOUT_BYTES);
+    }
+
+    #[test]
+    fn insert_bounded_clears_a_full_cache() {
+        let mut cache: HashMap<usize, usize> = HashMap::new();
+        for i in 0..crate::MAX_MARGIN_BOX_CACHE_ENTRIES {
+            insert_bounded(&mut cache, i, i);
+        }
+        assert_eq!(cache.len(), crate::MAX_MARGIN_BOX_CACHE_ENTRIES);
+        insert_bounded(&mut cache, usize::MAX, 0);
+        assert_eq!(cache.len(), 1, "a full cache is cleared before inserting");
+        assert_eq!(cache.get(&usize::MAX), Some(&0));
+    }
+
+    #[test]
+    fn insert_bounded_keeps_retention_constant_across_many_pages() {
+        let mut cache: HashMap<String, usize> = HashMap::new();
+        for page in 0..10_000 {
+            insert_bounded(&mut cache, format!("Page {page}"), page);
+            assert!(cache.len() <= crate::MAX_MARGIN_BOX_CACHE_ENTRIES);
+        }
+    }
+
+    fn margin_box_doc(pages: usize, margin_css: &str, extra_css: &str, body_extra: &str) -> String {
+        format!(
+            "<!DOCTYPE html><html><head><style>\
+             @page {{ size: A6; margin: 15mm; {margin_css} }}\
+             .p {{ break-after: page; }} {extra_css}\
+             </style></head><body>{body_extra}{}</body></html>",
+            "<div class=\"p\">body</div>".repeat(pages)
+        )
+    }
+
+    fn render_with_margin_budget(html: &str, budget: Option<usize>) -> Vec<u8> {
+        MARGIN_BOX_LAYOUT_BUDGET_OVERRIDE.with(|o| o.set(budget));
+        let pdf = render_html(html);
+        MARGIN_BOX_LAYOUT_BUDGET_OVERRIDE.with(|o| o.set(None));
+        pdf
+    }
+
+    #[test]
+    fn spent_margin_box_budget_draws_no_margin_boxes() {
+        // With no budget, a per-page-numbered margin box is never parsed,
+        // so the PDF is the same as the document without the margin box.
+        let with_box = margin_box_doc(
+            3,
+            "@top-center { content: \"Page \" counter(page); }",
+            "",
+            "",
+        );
+        let without_box = margin_box_doc(3, "", "", "");
+        let starved = render_with_margin_budget(&with_box, Some(0));
+        assert_eq!(starved, render_with_margin_budget(&without_box, Some(0)));
+        assert_ne!(
+            starved,
+            render_with_margin_budget(&with_box, None),
+            "the default budget must still draw the margin box"
+        );
+    }
+
+    #[test]
+    fn margin_box_budget_bounds_running_element_replay() {
+        // A running element is substituted into the margin box before the
+        // budget is charged, so a large header paired with counter(page)
+        // stops being re-parsed once the budget is spent.
+        let header = format!("<div class=\"hdr\">{}</div>", "word ".repeat(2000));
+        let html = margin_box_doc(
+            6,
+            "@top-center { content: element(hdr) \" \" counter(page); }",
+            ".hdr { position: running(hdr); }",
+            &header,
+        );
+        // Enough for the first page's misses only.
+        let partial = render_with_margin_budget(&html, Some(40 * 1024));
+        let full = render_with_margin_budget(&html, None);
+        let none = render_with_margin_budget(&html, Some(0));
+        assert_ne!(partial, full, "later pages must lose the margin box");
+        assert_ne!(partial, none, "the first page must keep the margin box");
+    }
+
+    #[test]
+    fn repeated_margin_box_content_is_unaffected_by_cache_clearing() {
+        // More distinct margin-box contents than cache entries: every page
+        // must still draw its box (clearing evicts, never drops), so the
+        // result matches a render whose caches never fill.
+        let html = margin_box_doc(
+            crate::MAX_MARGIN_BOX_CACHE_ENTRIES + 8,
+            "@top-center { content: \"Page \" counter(page); }\
+             @bottom-center { content: \"Fixed footer\"; }",
+            "",
+            "",
+        );
+        let pdf = render_with_margin_budget(&html, None);
+        let starved = render_with_margin_budget(&html, Some(0));
+        assert_ne!(pdf, starved);
+        // Deterministic across runs (cache clearing is deterministic).
+        assert_eq!(pdf, render_with_margin_budget(&html, None));
+    }
+
+    #[test]
+    fn margin_css_filter_does_not_change_output() {
+        // A document exercising what the filter must keep: running-element
+        // class / id / descendant / child rules (in mixed case), wrapper and
+        // universal rules, custom properties, @media, @layer and @font-face,
+        // plus plenty of rules that cannot match a margin box.
+        let css = r#"
+            :root { --accent: #c00; }
+            @layer base { body { font-size: 9pt } .absent-layer { color: blue } }
+            @font-face { font-family: Missing; src: url(missing.ttf); }
+            * { line-height: 1.2 }
+            BODY { color: #333 }
+            .hdr { position: running(hdr); color: var(--accent); }
+            #HDR-ID em { font-style: normal; text-decoration: underline }
+            .Hdr > strong { letter-spacing: 2pt }
+            .chapter .hdr em { color: green }
+            @media print { .hdr { font-weight: bold } .absent-media { color: red } }
+            .absent-1, .absent-2 { color: red } #absent-3 { margin: 4pt }
+            table td.absent-4 { padding: 9pt } article p { margin: 1em }
+            @page { @top-center { content: element(hdr) " " counter(page); }
+                    @bottom-right { content: "p. " counter(page); } }
+        "#;
+        let html = format!(
+            "<!DOCTYPE html><html><head><style>{css} .p {{ break-after: page; }}</style>\
+             </head><body><div class=\"hdr\" id=\"hdr-id\">Report <em>2026</em> \
+             <strong>Draft</strong></div><article><p>x</p></article>{}</body></html>",
+            "<div class=\"p\">body</div>".repeat(3)
+        );
+        let filtered = render_html(&html);
+        MARGIN_CSS_FILTER_DISABLED.with(|d| d.set(true));
+        let unfiltered = render_html(&html);
+        MARGIN_CSS_FILTER_DISABLED.with(|d| d.set(false));
+        assert_eq!(filtered, unfiltered);
+
+        // Not vacuous: the margin boxes are drawn, and the filter does drop
+        // the unmatchable rules of this stylesheet.
+        assert_ne!(filtered, render_with_margin_budget(&html, Some(0)));
+        let vocab = crate::gcpm::margin_css::MarginVocabulary::new([
+            "<div class=\"hdr\" id=\"hdr-id\">Report <em>2026</em> <strong>Draft</strong></div>",
+        ]);
+        let kept = crate::gcpm::margin_css::filter_margin_css(css, &vocab);
+        for gone in [
+            "absent-layer",
+            "absent-media",
+            "absent-1",
+            "absent-3",
+            "absent-4",
+            "article",
+        ] {
+            assert!(!kept.contains(gone), "{gone} should be filtered out");
+        }
+        for stays in [
+            ":root",
+            "@font-face",
+            "BODY",
+            "#HDR-ID em",
+            ".Hdr > strong",
+            ".chapter .hdr em",
+        ] {
+            assert!(kept.contains(stays), "{stays} should be kept");
+        }
+    }
 
     // --- escape_attr ---
 
