@@ -13,7 +13,7 @@ case "$target" in
 esac
 
 # Keep the installed packages and the launcher together for the Alpine run.
-work=$(mktemp -d "target/cli-check.XXXXXXXX")
+work=$(mktemp -d "$PWD/target/cli-check.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/archive"
 cp -R "packages/npm/$platform" "$work/platform"
