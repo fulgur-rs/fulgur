@@ -2,32 +2,46 @@ use super::*;
 
 const CHART: &str = r#"{"type":"bar","data":{"labels":["Jan","Feb","Mar"],"datasets":[{"label":"Sales","data":[3,5,4]}]}}"#;
 
+fn script(attributes: &[(&str, &str)]) -> Vec<(String, String)> {
+    attributes
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+        .collect()
+}
+
 #[test]
-fn the_renderer_accepts_only_the_chart_type() {
-    assert!(ChartRenderer.accepts(CHART_MIME_TYPE));
-    assert!(!ChartRenderer.accepts("application/ld+json"));
+fn the_hook_takes_only_chart_scripts() {
+    let chart = script(&[("type", " Application/VND.fulgur.chart+JSON ; charset=utf-8")]);
+    assert!(ChartRenderer.matches(&HookedElement::new(HTML_NAMESPACE, "script", &chart)));
+    assert!(!ChartRenderer.matches(&HookedElement::new(HTML_NAMESPACE, "div", &chart)));
+    assert!(!ChartRenderer.matches(&HookedElement::new(
+        "http://www.w3.org/2000/svg",
+        "script",
+        &chart
+    )));
+    let json = script(&[("type", "application/ld+json")]);
+    assert!(!ChartRenderer.matches(&HookedElement::new(HTML_NAMESPACE, "script", &json)));
+    assert!(!ChartRenderer.matches(&HookedElement::new(HTML_NAMESPACE, "script", &[])));
+}
+
+fn render(text: &str) -> Result<String, ElementHookError> {
+    let attributes = script(&[("type", CHART_MIME_TYPE)]);
+    ChartRenderer.render_svg(
+        &HookedElement::new(HTML_NAMESPACE, "script", &attributes),
+        &HookedContent::new(text, text),
+    )
 }
 
 #[test]
 fn a_chart_specification_draws_svg() {
-    let svg = ChartRenderer
-        .render_svg(DataBlock::new(CHART_MIME_TYPE, CHART))
-        .expect("the chart draws");
+    let svg = render(CHART).expect("the chart draws");
     assert!(svg.starts_with("<svg"), "{svg}");
 }
 
 #[test]
 fn a_broken_specification_is_an_error() {
-    assert!(
-        ChartRenderer
-            .render_svg(DataBlock::new(CHART_MIME_TYPE, r#"{"type":"nonsense"}"#))
-            .is_err()
-    );
-    assert!(
-        ChartRenderer
-            .render_svg(DataBlock::new(CHART_MIME_TYPE, "not json"))
-            .is_err()
-    );
+    assert!(render(r#"{"type":"nonsense"}"#).is_err());
+    assert!(render("not json").is_err());
 }
 
 #[test]

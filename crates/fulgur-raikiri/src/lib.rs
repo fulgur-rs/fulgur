@@ -466,7 +466,7 @@ fn with_resources<T>(
         .replaced_resolver(&resolver)
         .image_pixel_source(&images);
     #[cfg(feature = "chart")]
-    let resources = resources.data_block_renderer(&chart::ChartRenderer);
+    let resources = resources.element_hook(&chart::ChartRenderer);
     consume(&resources, &document_url)
 }
 
