@@ -8,7 +8,11 @@ procedure.
 
 Each release target builds the CLI once with `--features raikiri`. Its
 GitHub Release archive and npm package contain the same binary. Blitz
-remains the default engine.
+remains the default engine. Both the release job and the distribution
+check set `CARGO_PROFILE_RELEASE_STRIP=symbols` to reduce the download
+size. For symbolized backtraces, rebuild the tag locally with
+`cargo build --locked --release -p fulgur-cli --features raikiri` without
+that environment variable.
 
 Before shipping a candidate, run **Raikiri distribution check** from
 Actions on the candidate branch and verify the run's commit SHA. To check the
