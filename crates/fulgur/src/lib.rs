@@ -6,7 +6,8 @@
 //! while the implementation lives in those crates.
 //!
 //! With the `raikiri` feature the facade can also render through the Raikiri
-//! backend: see [`Backend`] and [`EngineExt::render_html_with`].
+//! backend. See [`Backend`], [`EngineExt::render_html_with`] and
+//! [`EngineExt::render_streaming_with`].
 
 mod backend;
 

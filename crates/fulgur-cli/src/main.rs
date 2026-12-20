@@ -4,7 +4,7 @@ use fulgur::config::{Margin, PageSize};
 use fulgur::engine::Engine;
 use fulgur::{Backend, EngineExt};
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 mod plugin;
 
@@ -16,6 +16,11 @@ mod plugin;
 enum EngineChoice {
     Blitz,
     Raikiri,
+}
+
+enum RenderInput<'a> {
+    Html(String),
+    Stream(&'a Path),
 }
 
 /// Forwards `log::warn!` / `log::error!` from `fulgur` (e.g. the unknown
@@ -181,6 +186,11 @@ enum Commands {
         /// Layout engine (raikiri requires a build with the raikiri feature)
         #[arg(long, value_enum, default_value = "blitz")]
         engine: EngineChoice,
+
+        /// Read the HTML file incrementally and paint finalized pages (Raikiri only).
+        /// The complete PDF is written after rendering finishes.
+        #[arg(long, requires = "input", conflicts_with_all = ["stdin", "data", "tagged", "pdf_ua"])]
+        stream: bool,
 
         /// Generate PDF bookmarks (outline) from h1-h6 headings.
         #[arg(long)]
@@ -423,6 +433,7 @@ fn main() {
             images,
             data,
             engine: engine_choice,
+            stream,
             bookmarks,
             tagged,
             pdf_ua,
@@ -442,13 +453,20 @@ fn main() {
                 EngineChoice::Raikiri => unreachable!("rejected above"),
             };
 
+            if stream && engine_choice != EngineChoice::Raikiri {
+                eprintln!("Error: --stream requires --engine raikiri");
+                std::process::exit(1);
+            }
+
             if stdin && data.as_ref().is_some_and(|p| p.as_os_str() == "-") {
                 eprintln!("Error: cannot use --stdin and --data - together (both read stdin)");
                 std::process::exit(1);
             }
 
-            // Compute base_path before consuming input
-            let base_path = if stdin {
+            // Streaming resolves resources directly from the file path.
+            let base_path = if stream {
+                None
+            } else if stdin {
                 std::env::current_dir().ok()
             } else {
                 input.as_ref().and_then(|p| {
@@ -464,19 +482,24 @@ fn main() {
                 })
             };
 
-            let input_content = if stdin {
-                let mut buf = String::new();
-                std::io::Read::read_to_string(&mut std::io::stdin(), &mut buf)
-                    .expect("Failed to read stdin");
-                buf
-            } else if let Some(ref input) = input {
-                std::fs::read_to_string(input).unwrap_or_else(|e| {
-                    eprintln!("Error reading {}: {e}", input.display());
+            let source = match (stream, stdin, input.as_deref()) {
+                (true, _, Some(path)) => RenderInput::Stream(path),
+                (false, true, _) => {
+                    let mut buf = String::new();
+                    std::io::Read::read_to_string(&mut std::io::stdin(), &mut buf)
+                        .expect("Failed to read stdin");
+                    RenderInput::Html(buf)
+                }
+                (false, false, Some(path)) => {
+                    RenderInput::Html(std::fs::read_to_string(path).unwrap_or_else(|e| {
+                        eprintln!("Error reading {}: {e}", path.display());
+                        std::process::exit(1);
+                    }))
+                }
+                _ => {
+                    eprintln!("Error: provide an input HTML file or use --stdin");
                     std::process::exit(1);
-                })
-            } else {
-                eprintln!("Error: provide an input HTML file or use --stdin");
-                std::process::exit(1);
+                }
             };
 
             // Build assets if fonts, CSS, or images provided
@@ -560,7 +583,7 @@ fn main() {
             }
 
             // Template mode: add template and data to builder
-            if let Some(ref data_path) = data {
+            if let (Some(data_path), RenderInput::Html(html)) = (&data, &source) {
                 let json_str = if data_path.as_os_str() == "-" {
                     let mut buf = String::new();
                     std::io::Read::read_to_string(&mut std::io::stdin(), &mut buf)
@@ -582,9 +605,7 @@ fn main() {
                     .and_then(|p| p.file_name())
                     .and_then(|n| n.to_str())
                     .unwrap_or("template.html");
-                builder = builder
-                    .template(template_name, &input_content)
-                    .data(json_data);
+                builder = builder.template(template_name, html).data(json_data);
             }
 
             let engine = builder.build();
@@ -621,10 +642,10 @@ fn main() {
                 iso
             };
 
-            let pdf = if data.is_some() {
-                engine.render_template_with(backend)
-            } else {
-                engine.render_html_with(backend, &input_content)
+            let pdf = match source {
+                RenderInput::Stream(path) => engine.render_streaming_with(backend, path),
+                RenderInput::Html(_) if data.is_some() => engine.render_template_with(backend),
+                RenderInput::Html(html) => engine.render_html_with(backend, &html),
             }
             .unwrap_or_else(|e| {
                 eprintln!("Error: {e}");

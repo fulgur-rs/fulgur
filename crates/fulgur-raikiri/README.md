@@ -54,8 +54,15 @@ to anchors that come later, so their margin boxes and internal links are
 drawn on an extra page once the layout ends; the extra page is then merged
 under the original page and removed. Delivered pages never change, so
 `<style>` elements inside `<body>` are ignored, as is a `position: fixed`
-element that starts after the first page was painted. The development CLI
-selects it with `--engine raikiri --stream`.
+element that starts after the first page was painted. A heading without its
+own fragment gets no bookmark. Running elements in margin boxes on pages
+that show the page count are rendered as text. The full PDF is returned in
+memory once rendering finishes.
+
+Use `fulgur render input.html --engine raikiri --stream -o output.pdf` in a
+Raikiri-enabled CLI or `EngineExt::render_streaming_with` in the Rust facade.
+The CLI requires a file and rejects `--stdin`, `--data`, `--tagged` and
+`--pdf-ua` in this mode.
 
 Raikiri comes from its crates.io releases (`raikiri-html`, `raikiri-net`,
 `raikiri-traits`). The `raikiri` feature of `fulgur` and

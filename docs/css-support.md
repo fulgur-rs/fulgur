@@ -50,7 +50,7 @@ engine.
 | Pagination (`break-*`, orphans / widows, `@page` size and margins) | yes | Supported | Supported | Border widths snap to whole CSS pixels as in Chromium's print layout, so boxes take the same height and break at the same place. |
 | Templates (`render_template`, MiniJinja + JSON) | no | Supported | Unsupported | Not yet wired to the Raikiri engine. |
 | Batch rendering (`render_batch`) and `Engine::layout` | no | Supported | Unsupported | Not yet wired to the Raikiri engine. |
-| Streaming (paint each page while the input is still being read) | no | Unsupported | Supported | Raikiri only (`fulgur_raikiri::render_streaming`, `fulgur-dev render input.html --engine raikiri --stream -o output.pdf`). See the `fulgur-raikiri` README for its limits. |
+| Streaming (paint each page while the input is still being read) | no | Unsupported | Supported | Raikiri only (`EngineExt::render_streaming_with`, `fulgur render input.html --engine raikiri --stream -o output.pdf`). See the `fulgur-raikiri` README for its limits. |
 
 ## Intentional differences
 
