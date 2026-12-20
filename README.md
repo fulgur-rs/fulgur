@@ -61,7 +61,9 @@ cargo install --path crates/fulgur-cli
 
 ## Choosing a layout engine
 
-Blitz is the default. To try Raikiri with the regular CLI, build from this checkout:
+Blitz is the default. Raikiri is experimental. The prebuilt CLI and npm
+packages currently ship Blitz only. To try Raikiri with the regular CLI,
+build from this checkout:
 
 ```bash
 cargo install --path crates/fulgur-cli --features raikiri
@@ -71,6 +73,14 @@ fulgur render --engine raikiri -o output.pdf input.html
 Omit `--engine` or pass `--engine blitz` to switch back. A build without
 the feature rejects `--engine raikiri` before reading input. Rendering
 errors never trigger a retry with another engine.
+
+With Raikiri, relative resources resolve against the HTML file's directory
+or the current directory for `--stdin`. Keep local assets under that directory.
+Use `--font` to supply fonts on minimal systems. For portable image references,
+use the same name in HTML and the bundle, for example
+`<img src="logo.png">` with `--image logo.png=logo.png`.
+The regular CLI reads the complete input, including when using Raikiri.
+The experimental `--stream` option belongs to `fulgur-dev`.
 
 For Rust, enable the `raikiri` feature on `fulgur` and import `EngineExt`:
 

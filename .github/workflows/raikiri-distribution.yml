@@ -1,0 +1,84 @@
+name: Raikiri distribution check
+
+# Exercise the candidate binaries without a tag, publishing credentials or
+# a second release matrix on ordinary PRs. Do not run again on merge.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/raikiri-distribution.yml"
+      - "scripts/release/check-distribution.sh"
+      - "scripts/release/smoke-cli.cjs"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  targets:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.release.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+        with:
+          persist-credentials: false
+      - name: Read the production build matrix
+        id: release
+        run: |
+          ruby -ryaml -rjson -e '
+            workflow = YAML.safe_load_file(".github/workflows/release.yml")
+            matrix = workflow.fetch("jobs").fetch("build-binaries").fetch("strategy").fetch("matrix")
+            puts "matrix=#{JSON.generate(matrix)}"
+          ' >> "$GITHUB_OUTPUT"
+
+  check:
+    needs: targets
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.targets.outputs.matrix) }}
+    name: Check ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      TARGET: ${{ matrix.target }}
+      RUSTFLAGS: ${{ matrix.rustflags }}
+      SOURCE_DATE_EPOCH: "1700000000"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8  # stable
+        with:
+          toolchain: stable
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4  # v2.9.1
+        with:
+          shared-key: ${{ matrix.target }}-release
+          save-if: "false"
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020  # v7.0.0
+        with:
+          node-version: '24'
+          architecture: ${{ startsWith(matrix.target, 'aarch64') && 'arm64' || 'x64' }}
+          package-manager-cache: false
+      - name: Install mold
+        if: matrix.install-mold
+        run: sudo apt-get update && sudo apt-get install -y mold
+      - name: Install musl-tools
+        if: matrix.target == 'x86_64-unknown-linux-musl'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - name: Build Blitz reference once
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        run: |
+          cargo build --locked --release --bin fulgur -p fulgur-cli --target "$TARGET"
+          cp "target/$TARGET/release/fulgur" target/blitz-only
+      - name: Build candidate
+        run: cargo build --locked --release --bin fulgur -p fulgur-cli --target "$TARGET" --features raikiri
+      - name: Check extracted archive and local npm packages
+        run: bash scripts/release/check-distribution.sh "$TARGET"
