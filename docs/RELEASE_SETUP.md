@@ -6,9 +6,13 @@ procedure.
 
 ## Checking a Raikiri distribution candidate
 
-Before shipping the optional engine, run **Raikiri distribution check** from
-Actions on the candidate branch and verify the run's commit SHA. For example,
-after the workflow has landed on the default branch, run
+Each release target builds the CLI once with `--features raikiri`. Its
+GitHub Release archive and npm package contain the same binary. Blitz
+remains the default engine.
+
+Before shipping a candidate, run **Raikiri distribution check** from
+Actions on the candidate branch and verify the run's commit SHA. To check the
+current main branch, run
 
 ```bash
 gh workflow run raikiri-distribution.yml --ref main
@@ -19,7 +23,7 @@ release CLI with `--features raikiri`, extracts a local archive and installs
 the packed npm launcher and matching platform package offline. The musl
 check runs the launcher in Alpine. On Linux x64 GNU the default output must
 also match a CLI built without Raikiri. Check that all targets pass before
-enabling distribution. The check is read-only and publishes nothing.
+publishing. The check is read-only and publishes nothing.
 
 Only changes to this workflow or its two smoke scripts automatically run
 the matrix on a PR. For changes to the release pipeline, dependencies, or
