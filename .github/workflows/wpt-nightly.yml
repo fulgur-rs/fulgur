@@ -39,9 +39,11 @@ jobs:
             test: wpt_lists
             filter: wpt_list_smoke
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@v7.0.1
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install poppler-utils
@@ -64,7 +66,7 @@ jobs:
           fi
       - name: Upload report
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: wpt-${{ matrix.phase }}-nightly
           path: target/wpt-report/${{ matrix.phase }}
@@ -87,7 +89,7 @@ jobs:
       issues: write
     steps:
       - name: Download regression artifacts
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@v8.0.2
         with:
           path: artifacts
           pattern: wpt-*-nightly
