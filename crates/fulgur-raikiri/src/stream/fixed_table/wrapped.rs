@@ -41,14 +41,25 @@ pub(super) fn replace_column<'a>(
         .map(|(chunk, line_counts)| {
             let mut worker = Document::new();
             worker.set_font_collection(fonts.clone());
+            let source = chunk.join("\n");
             let shaped = worker.shape_standalone_text(
-                &chunk.join("\n"),
+                &source,
                 style,
                 Some(width),
                 raikiri_dom::StandaloneAlign::Start,
             )?;
             if shaped.lines().len() != line_counts.iter().sum::<usize>() || shaped.width() > width {
                 return None;
+            }
+            if let Some(cells) = project_cells(&shaped, &source, chunk, false) {
+                if cells
+                    .iter()
+                    .zip(line_counts)
+                    .any(|(c, n)| c.lines.len() != *n)
+                {
+                    return None;
+                }
+                return Some(cells.into_iter().flat_map(|c| c.lines).collect());
             }
             let mut glyphs = Vec::new();
             if !shaped.append_cell_runs((0., 0.), color, root, node, &mut glyphs) {
@@ -116,14 +127,18 @@ pub(super) fn shape(
         .map(|chunk| {
             let mut worker = Document::new();
             worker.set_font_collection(fonts.clone());
+            let source = chunk.join("\n");
             let shaped = worker.shape_standalone_text(
-                &chunk.join("\n"),
+                &source,
                 style,
                 Some(width),
                 raikiri_dom::StandaloneAlign::Start,
             )?;
             if shaped.width() > width {
                 return None;
+            }
+            if let Some(cells) = project_cells(&shaped, &source, chunk, direct) {
+                return Some(cells);
             }
             let mut glyphs = Vec::new();
             if !shaped.append_cell_runs((0., 0.), color, root, node, &mut glyphs) {
@@ -328,3 +343,61 @@ fn wrapped_lines(
     }
     iter.next().is_none().then_some(batch)
 }
+
+// Map absolute byte ranges back to the joined cells. A failed check discards
+// the whole chunk before the caller tries the general projection.
+fn project_cells(
+    shaped: &raikiri_dom::StandaloneText,
+    source: &str,
+    chunk: &[&str],
+    direct: bool,
+) -> Option<Vec<Cell>> {
+    let mut cells = Vec::with_capacity(chunk.len());
+    let mut base = 0;
+    let mut index = 0;
+    for &text in chunk {
+        let mut lines = Vec::with_capacity(2);
+        let mut last = 0;
+        let mut height = 0.0;
+        let mut baseline = None;
+        let first = index;
+        while last < text.len() {
+            let line = shaped.project_cell_line(index, source)?;
+            let r = line.text_range;
+            if direct && text.is_ascii() && !line.run_starts.is_empty() {
+                return None;
+            }
+            let range = r.start.checked_sub(base)?..r.end.checked_sub(base)?;
+            if range.end > text.len()
+                || range.end <= last
+                || (last == 0 && range.start != 0)
+                || !matches!(text.get(last..range.start), Some("" | " "))
+            {
+                return None;
+            }
+            last = range.end;
+            let y = line.baseline - *baseline.get_or_insert(line.baseline);
+            lines.push(WrappedLine {
+                font: line.font,
+                size: line.font_size,
+                y,
+                range,
+                advance: line.advance,
+                data: line.glyphs,
+                breaks: line.run_starts,
+            });
+            height += shaped.lines()[index].block_size();
+            index += 1;
+        }
+        cells.push(Cell {
+            lines,
+            height,
+            baseline: baseline? - shaped.lines()[first].block_offset(),
+        });
+        base += text.len() + 1;
+    }
+    (index == shaped.lines().len()).then_some(cells)
+}
+
+#[cfg(test)]
+mod tests;
