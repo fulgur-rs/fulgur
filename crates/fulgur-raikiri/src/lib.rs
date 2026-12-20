@@ -459,10 +459,10 @@ fn with_resources<T>(
     if let Some(fonts) = fonts {
         resources = resources.fonts(fonts);
     }
-    let images = raikiri_net::ImageResolver::new_with_svg_fonts(
-        network.clone(),
-        std::sync::Arc::new(resources.svg_fonts()),
-    );
+    let svg_fonts = std::sync::Arc::new(resources.svg_fonts());
+    #[cfg(feature = "chart")]
+    let svg_fonts = std::sync::Arc::new(chart::ChartSvgFonts::new(svg_fonts));
+    let images = raikiri_net::ImageResolver::new_with_svg_fonts(network.clone(), svg_fonts);
     let resolver = images::OptionalImages(&images);
     let resources = resources
         .replaced_resolver(&resolver)

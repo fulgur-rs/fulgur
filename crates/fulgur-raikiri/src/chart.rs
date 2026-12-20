@@ -6,8 +6,17 @@
 //! before Raikiri parses the document each such block gets an `<img>` of the
 //! chart that `fulgur-chart` draws, placed right after the block. The block
 //! itself stays in the document and renders nothing.
+//!
+//! fulgur-chart measures its labels with the face it bundles and names that
+//! face's family in the SVG. [`ChartSvgFonts`] answers that family for SVG
+//! text only, so the chart is drawn with the face it was laid out with while
+//! the document's own text keeps its fonts.
 
 use std::borrow::Cow;
+use std::sync::{Arc, OnceLock};
+
+use raikiri_svg::{SvgFontFamily, SvgFontRequest, SvgFontSource};
+use raikiri_traits::vector::FontFace;
 
 use lol_html::html_content::ContentType;
 use lol_html::{RewriteStrSettings, element, rewrite_str, text};
@@ -38,7 +47,7 @@ pub(crate) fn draw_charts(html: Cow<'_, [u8]>) -> Cow<'_, [u8]> {
     let Ok(source) = std::str::from_utf8(&html) else {
         return html;
     };
-    if !source.to_ascii_lowercase().contains(CHART_MIME_TYPE) {
+    if !contains_ignore_ascii_case(source.as_bytes(), CHART_MIME_TYPE.as_bytes()) {
         return html;
     }
     let current: Rc<RefCell<Option<Block>>> = Rc::default();
@@ -86,6 +95,12 @@ pub(crate) fn draw_charts(html: Cow<'_, [u8]>) -> Cow<'_, [u8]> {
         Ok(rewritten) => Cow::Owned(rewritten.into_bytes()),
         Err(_) => html,
     }
+}
+
+fn contains_ignore_ascii_case(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack
+        .windows(needle.len())
+        .any(|window| window.eq_ignore_ascii_case(needle))
 }
 
 /// The type essence: ASCII-lowercased, without parameters or surrounding
@@ -152,6 +167,45 @@ fn svg_data_url(svg: &str) -> String {
         }
     }
     url
+}
+
+/// SVG fonts that answer the chart family with the face fulgur-chart
+/// measured its labels with, and every other request from `inner`.
+pub(crate) struct ChartSvgFonts {
+    inner: Arc<dyn SvgFontSource>,
+}
+
+impl ChartSvgFonts {
+    pub(crate) fn new(inner: Arc<dyn SvgFontSource>) -> Self {
+        Self { inner }
+    }
+}
+
+/// The bundled chart face, shared by every document without copying.
+fn chart_face() -> &'static FontFace {
+    static FACE: OnceLock<FontFace> = OnceLock::new();
+    FACE.get_or_init(|| FontFace::new(Arc::new(fulgur_chart::font::DEFAULT_FONT), 0))
+}
+
+fn names_chart_family(request: &SvgFontRequest) -> bool {
+    matches!(
+        request.families.first(),
+        Some(SvgFontFamily::Named(name))
+            if name.eq_ignore_ascii_case(fulgur_chart::font::DEFAULT_FAMILY)
+    )
+}
+
+impl SvgFontSource for ChartSvgFonts {
+    fn select(&self, request: &SvgFontRequest) -> Option<FontFace> {
+        if names_chart_family(request) {
+            return Some(chart_face().clone());
+        }
+        self.inner.select(request)
+    }
+
+    fn fallback(&self, request: &SvgFontRequest, ch: char) -> Option<FontFace> {
+        self.inner.fallback(request, ch)
+    }
 }
 
 #[cfg(test)]

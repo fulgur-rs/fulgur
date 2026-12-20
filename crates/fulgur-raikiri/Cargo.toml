@@ -14,7 +14,7 @@ categories = ["text-processing"]
 [features]
 streaming-diagnostics = ["raikiri-html/streaming-diagnostics"]
 # Draws `<script type="application/vnd.fulgur.chart+json">` blocks with fulgur-chart.
-chart = ["dep:fulgur-chart", "dep:lol_html"]
+chart = ["dep:fulgur-chart", "dep:lol_html", "dep:raikiri-svg"]
 
 [dependencies]
 rayon = "1"
@@ -33,6 +33,7 @@ flpdf = "0.10"
 tempfile = "3"
 fulgur-chart = { version = "0.13.2", optional = true }
 lol_html = { version = "3.0.3", optional = true }
+raikiri-svg = { version = "0.0.16", optional = true }
 
 [dev-dependencies]
 lopdf = "0.45"
