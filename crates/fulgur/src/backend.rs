@@ -1,8 +1,7 @@
 //! Selection of the layout backend used to render HTML.
 
-#[cfg(feature = "raikiri")]
-use crate::Error;
-use crate::{Engine, PageLayout, Result};
+use crate::{Engine, Error, PageLayout, Result};
+use std::path::Path;
 
 /// The layout backend that turns HTML into a PDF.
 #[non_exhaustive]
@@ -41,6 +40,20 @@ pub trait EngineExt: sealed::Sealed {
     ///   Without installed or bundled fonts, graphics can still render,
     ///   but HTML text without a usable face produces an asset error.
     fn render_html_with(&self, backend: Backend, html: &str) -> Result<Vec<u8>>;
+
+    /// Reads an HTML file incrementally and paints pages as they become final.
+    /// Returns the complete PDF in memory. Relative resources resolve under
+    /// the input file's directory, independently of the engine's base path.
+    /// The file is read as HTML without template expansion.
+    ///
+    /// Raikiri ignores style elements inside the body and fixed elements
+    /// introduced after the first page is delivered. Put styles in the head.
+    ///
+    /// # Errors
+    /// Only the Raikiri backend supports streaming, with the `raikiri` feature.
+    /// Blitz, tagged PDF and PDF/UA return errors. Input, asset, layout and
+    /// PDF serialization errors are propagated without a batch retry.
+    fn render_streaming_with(&self, backend: Backend, input: &Path) -> Result<Vec<u8>>;
 
     /// Expands the engine's template with its data and renders the result
     /// with the chosen backend.
@@ -111,6 +124,18 @@ impl EngineExt for Engine {
             #[cfg(feature = "raikiri")]
             Backend::Raikiri => {
                 raikiri_renderer(self)?.render_html(html, self.base_path(), self.config())
+            }
+        }
+    }
+
+    fn render_streaming_with(&self, backend: Backend, input: &Path) -> Result<Vec<u8>> {
+        match (backend, input) {
+            (Backend::Blitz, _) => Err(Error::Other(
+                "streaming requires the Raikiri backend".into(),
+            )),
+            #[cfg(feature = "raikiri")]
+            (Backend::Raikiri, path) => {
+                raikiri_renderer(self)?.render_streaming(path, self.config())
             }
         }
     }

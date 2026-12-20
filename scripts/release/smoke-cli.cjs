@@ -39,6 +39,7 @@ for (const cli of [archive, npm]) {
     'default and explicit Blitz differ');
   const engine = ['--engine', 'raikiri'];
   const file = render(cli, [...engine, 'doc.html']);
+  render(cli, [...engine, '--stream', 'doc.html']);
   assert(file.equals(render(cli, [...engine, '--stdin'])), 'stdin and file differ');
   assert(file.equals(render(cli, [...engine, 'template.html', '--data', 'data.json'])),
     'expanded template and file differ');

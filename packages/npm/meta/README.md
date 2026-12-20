@@ -47,6 +47,17 @@ current directory for `--stdin`. Use `--font` to supply fonts on minimal
 systems. Page breaks can differ between engines. Omit `--engine` or pass
 `--engine blitz` to use Blitz. Rendering errors do not switch engines.
 
+To read a large HTML file incrementally, use the experimental streaming mode.
+
+```bash
+npx @fulgur-rs/cli render rows.html --engine raikiri --stream -o rows.pdf
+```
+
+This mode requires a file and cannot be combined with `--stdin`, `--data`,
+`--tagged` or `--pdf-ua`. Put styles in the document head. Streaming ignores
+body style elements and fixed elements introduced after the first page is
+delivered. The complete PDF is written at the end, including with `-o -`.
+
 ## Commands
 
 - [`fulgur render`](#fulgur-render) — convert HTML/CSS to PDF
@@ -88,6 +99,7 @@ fulgur render template.html -o invoice.pdf -d data.json
 |---|---|
 | `-o, --output <PATH>` | Output PDF path (required; use `-` for stdout) |
 | `--stdin` | Read HTML from stdin |
+| `--stream` | Read and lay out an HTML file incrementally (Raikiri only) |
 | `--engine <ENGINE>` | Layout engine (`blitz` by default or experimental `raikiri`) |
 | `-s, --size <SIZE>` | Page size: `A4`, `Letter`, `A3` (default: `A4`) |
 | `-l, --landscape` | Landscape orientation |

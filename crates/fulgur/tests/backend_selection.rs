@@ -56,6 +56,15 @@ fn blitz_backend_matches_page_layout() {
     assert_eq!(layout.page_count(), 1);
 }
 
+#[test]
+fn blitz_rejects_streaming_before_opening_the_file() {
+    let err = Engine::builder()
+        .build()
+        .render_streaming_with(Backend::Blitz, std::path::Path::new("missing.html"))
+        .unwrap_err();
+    assert!(err.to_string().contains("Raikiri"));
+}
+
 #[cfg(feature = "raikiri")]
 mod raikiri {
     use super::*;
@@ -146,6 +155,38 @@ mod raikiri {
             .render_template_with(Backend::Raikiri)
             .unwrap_err();
         assert!(matches!(err, fulgur::Error::Template(_)), "{err:?}");
+    }
+
+    #[test]
+    fn streaming_uses_the_file_and_engine_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("document.html");
+        std::fs::write(&path, "<p style=\"font-family: 'Noto Sans'\">Hello</p>").unwrap();
+        let mut assets = fulgur::AssetBundle::new();
+        assets
+            .add_font_file("tests/fixtures/fonts/NotoSans-Regular.woff2")
+            .unwrap();
+        let engine = pinned()
+            .assets(assets)
+            .system_fonts(false)
+            .serialize_settings(custom_settings())
+            .build();
+        let pdf = engine
+            .render_streaming_with(Backend::Raikiri, &path)
+            .unwrap();
+        check_settings(&pdf);
+        assert!(String::from_utf8_lossy(&pdf).contains("NotoSans-Regular"));
+    }
+
+    #[test]
+    fn streaming_rejects_tagging_before_opening_the_file() {
+        for builder in [pinned().tagged(true), pinned().pdf_ua(true)] {
+            let err = builder
+                .build()
+                .render_streaming_with(Backend::Raikiri, std::path::Path::new("missing.html"))
+                .unwrap_err();
+            assert!(err.to_string().contains("streaming"), "{err}");
+        }
     }
 
     #[test]

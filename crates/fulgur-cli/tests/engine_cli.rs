@@ -67,6 +67,62 @@ fn engine_raikiri_without_feature_fails() {
     assert!(!pdf.exists());
 }
 
+#[test]
+fn streaming_requires_raikiri() {
+    for extra in [&[][..], &["--engine", "blitz"][..]] {
+        let mut args = vec!["render", "missing.html", "--stream", "-o", "-"];
+        args.extend_from_slice(extra);
+        let out = run_cli(&args);
+        assert!(!out.status.success());
+        assert!(out.stdout.is_empty());
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("--stream requires --engine raikiri")
+        );
+    }
+}
+
+#[test]
+fn streaming_rejects_incompatible_options_before_io() {
+    for extra in ["--stdin", "--data=missing.json", "--tagged", "--pdf-ua"] {
+        let out = run_cli(&[
+            "render",
+            "missing.html",
+            "--engine",
+            "raikiri",
+            "--stream",
+            extra,
+            "-o",
+            "-",
+        ]);
+        assert!(!out.status.success());
+        assert!(out.stdout.is_empty());
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("--stream") && stderr.contains(extra.split('=').next().unwrap()),
+            "{stderr}"
+        );
+    }
+    let out = run_cli(&["render", "--engine", "raikiri", "--stream", "-o", "-"]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("<INPUT>"));
+}
+
+#[cfg(not(feature = "raikiri"))]
+#[test]
+fn streaming_requires_the_raikiri_feature() {
+    let out = run_cli(&[
+        "render",
+        "missing.html",
+        "--engine",
+        "raikiri",
+        "--stream",
+        "-o",
+        "-",
+    ]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--engine raikiri is not available"));
+}
+
 #[cfg(feature = "raikiri")]
 mod raikiri {
     use super::*;
@@ -165,6 +221,44 @@ mod raikiri {
         0xCF, 0xC0, 0xF0, 0x1F, 0x00, 0x05, 0x00, 0x01, 0xFF, 0x89, 0x99, 0x3D, 0x1D, 0x00, 0x00,
         0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
     ];
+
+    #[test]
+    fn streaming_uses_the_input_directory_and_ignores_body_styles() {
+        let dir = TempDir::new().unwrap();
+        let html = dir.path().join("doc.html");
+        std::fs::write(dir.path().join("dot.png"), DOT_PNG).unwrap();
+        // Only batch layout applies the style inside the body. Put the
+        // image beyond the first chunk to exercise incremental input.
+        std::fs::write(&html, format!(
+            r#"<!doctype html><body><style>img {{ display: none }}</style><!--{}--><img src="dot.png" width="20" height="20">"#,
+            "x".repeat(70_000)
+        )).unwrap();
+        for streaming in [false, true] {
+            let mut args = vec![
+                "render",
+                html.to_str().unwrap(),
+                "--engine",
+                "raikiri",
+                "--title",
+                "Input test",
+                "-o",
+                "-",
+            ];
+            if streaming {
+                args.push("--stream");
+            }
+            let out = run_cli(&args);
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert!(out.stdout.starts_with(b"%PDF-"));
+            let pdf = String::from_utf8_lossy(&out.stdout);
+            assert!(pdf.contains("Input test"));
+            assert_eq!(pdf.contains("/Subtype /Image"), streaming);
+        }
+    }
 
     #[test]
     fn engine_raikiri_stdin_resolves_relative_image() {
