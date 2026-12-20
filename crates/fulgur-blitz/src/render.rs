@@ -3947,7 +3947,8 @@ impl<'a> MarginBoxRenderer<'a> {
                 anchor_map,
                 implicit_href,
             );
-            if !content_html.is_empty() {
+            if !content_html.is_empty() && content_html.len() <= crate::MAX_MARGIN_BOX_CONTENT_BYTES
+            {
                 let html = if rule.declarations.is_empty() {
                     content_html
                 } else {
@@ -3957,7 +3958,11 @@ impl<'a> MarginBoxRenderer<'a> {
                         content_html
                     )
                 };
-                resolved_htmls.insert(pos, html);
+                // Over-long content is not drawn; see
+                // `MAX_MARGIN_BOX_CONTENT_BYTES`.
+                if html.len() <= crate::MAX_MARGIN_BOX_CONTENT_BYTES {
+                    resolved_htmls.insert(pos, html);
+                }
             }
         }
 
@@ -4489,6 +4494,29 @@ mod tests {
         assert_ne!(pdf, starved);
         // Deterministic across runs (cache clearing is deterministic).
         assert_eq!(pdf, render_with_margin_budget(&html, None));
+    }
+
+    #[test]
+    fn margin_box_content_at_the_cap_is_drawn_and_past_it_is_not() {
+        // A plain string literal resolves to itself (no wrapper without
+        // declarations), so the literal length is the resolved HTML length.
+        let doc = |len: usize| {
+            margin_box_doc(
+                1,
+                &format!("@top-center {{ content: \"{}\"; }}", "x".repeat(len)),
+                "",
+                "",
+            )
+        };
+        let without_box = render_with_margin_budget(&margin_box_doc(1, "", "", ""), None);
+        let at_cap = render_with_margin_budget(&doc(crate::MAX_MARGIN_BOX_CONTENT_BYTES), None);
+        let past_cap =
+            render_with_margin_budget(&doc(crate::MAX_MARGIN_BOX_CONTENT_BYTES + 1), None);
+        assert_ne!(at_cap, without_box, "content at the cap must be drawn");
+        assert_eq!(
+            past_cap, without_box,
+            "content past the cap must not be drawn"
+        );
     }
 
     #[test]

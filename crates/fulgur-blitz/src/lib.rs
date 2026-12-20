@@ -337,6 +337,18 @@ pub(crate) const MAX_RESOLVED_CONTENT_BYTES: usize = 1024 * 1024;
 /// cross-references) gets it once per pass.
 pub(crate) const MAX_MARGIN_BOX_LAYOUT_BYTES: usize = 256 * 1024 * 1024;
 
+/// Largest resolved HTML (after `element()` / `string()` / `counter()`
+/// substitution and the declaration wrapper) that one `@page` margin box may
+/// carry. A box whose content is longer is not drawn.
+///
+/// [`MAX_MARGIN_BOX_LAYOUT_BYTES`] bounds the total parse work and
+/// [`MAX_MARGIN_BOX_CACHE_ENTRIES`] the number of retained cache entries, but
+/// neither bounds a single entry: one laid-out box retains tens of times its
+/// source size, and laying out very long content costs more per byte than
+/// short content. Real headers and footers are a few hundred bytes to a few
+/// kilobytes, so 64 KiB is far above any of them.
+pub(crate) const MAX_MARGIN_BOX_CONTENT_BYTES: usize = 64 * 1024;
+
 /// Fixed charge against [`MAX_MARGIN_BOX_LAYOUT_BYTES`] for every margin-box
 /// cache miss, on top of its stylesheet and content bytes. Measuring or
 /// rendering a margin box costs a few milliseconds of parsing, layout and
