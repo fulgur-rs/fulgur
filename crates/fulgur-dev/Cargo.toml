@@ -10,6 +10,9 @@ homepage.workspace = true
 description = "Development CLI for selecting Fulgur layout backends"
 readme = "README.md"
 
+[features]
+chart = ["fulgur-raikiri/chart"]
+
 [[bin]]
 name = "fulgur-dev"
 path = "src/main.rs"

@@ -17,6 +17,7 @@ path = "src/main.rs"
 
 [features]
 raikiri = ["fulgur/raikiri"]
+chart = ["fulgur/chart"]
 
 [dependencies]
 fulgur = { version = "0.44.0", path = "../fulgur" }

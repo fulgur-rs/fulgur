@@ -12,3 +12,14 @@ homepage = "https://github.com/fulgur-rs/fulgur"
 [workspace.dependencies]
 # Keep both backends and the development CLI on the same skrifa as Raikiri and Shodo.
 skrifa = "0.50"
+
+# Prototype only: the data block callback is not released yet.
+[patch.crates-io]
+raikiri-dom = { git = "https://github.com/fulgur-rs/raikiri", branch = "claude/project-thread-u5klvp" }
+raikiri-html = { git = "https://github.com/fulgur-rs/raikiri", branch = "claude/project-thread-u5klvp" }
+raikiri-layout-geometry = { git = "https://github.com/fulgur-rs/raikiri", branch = "claude/project-thread-u5klvp" }
+raikiri-layout-style = { git = "https://github.com/fulgur-rs/raikiri", branch = "claude/project-thread-u5klvp" }
+raikiri-net = { git = "https://github.com/fulgur-rs/raikiri", branch = "claude/project-thread-u5klvp" }
+raikiri-style = { git = "https://github.com/fulgur-rs/raikiri", branch = "claude/project-thread-u5klvp" }
+raikiri-svg = { git = "https://github.com/fulgur-rs/raikiri", branch = "claude/project-thread-u5klvp" }
+raikiri-traits = { git = "https://github.com/fulgur-rs/raikiri", branch = "claude/project-thread-u5klvp" }
