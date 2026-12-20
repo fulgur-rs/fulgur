@@ -1,7 +1,12 @@
 name: PR Labeler
 
+# `pull_request` (not `pull_request_target`): GitHub blocks
+# `pull_request_target` in public repositories by default, and runs here have
+# hit startup_failure since 2026-12-02. With `pull_request`, PRs from forks get
+# a read-only GITHUB_TOKEN, so they are skipped with a warning and need a
+# manual label. Same-repo branches and Dependabot PRs are labeled as before.
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, edited]
 
 permissions:
@@ -69,12 +74,21 @@ jobs:
               return;
             }
 
-            await github.rest.issues.addLabels({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              issue_number: pr.number,
-              labels: [desired],
-            });
+            const isFork = pr.head.repo?.full_name !== `${context.repo.owner}/${context.repo.repo}`;
+            try {
+              await github.rest.issues.addLabels({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: pr.number,
+                labels: [desired],
+              });
+            } catch (err) {
+              if (isFork && err.status === 403) {
+                core.warning(`PR #${pr.number} is from a fork (read-only token); add ${desired} manually.`);
+                return;
+              }
+              throw err;
+            }
             core.info(`Added ${desired} to PR #${pr.number}`);
 
             for (const stale of existing) {
