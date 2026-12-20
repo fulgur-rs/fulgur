@@ -4,6 +4,28 @@ One-time configuration for publishing pyfulgur (PyPI) and fulgur (RubyGems) via
 OIDC Trusted Publishing, plus Fulgur's versioning policy and day-to-day release
 procedure.
 
+## Checking a Raikiri distribution candidate
+
+Before shipping the optional engine, run **Raikiri distribution check** from
+Actions on the candidate branch and verify the run's commit SHA. For example,
+after the workflow has landed on the default branch, run
+
+```bash
+gh workflow run raikiri-distribution.yml --ref main
+```
+
+The check reads the build matrix from `release.yml`. Each target builds the
+release CLI with `--features raikiri`, extracts a local archive and installs
+the packed npm launcher and matching platform package offline. The musl
+check runs the launcher in Alpine. On Linux x64 GNU the default output must
+also match a CLI built without Raikiri. Check that all targets pass before
+enabling distribution. The check is read-only and publishes nothing.
+
+Only changes to this workflow or its two smoke scripts automatically run
+the matrix on a PR. For changes to the release pipeline, dependencies, or
+the CLI, use the manual run when preparing a distribution candidate. The
+regular Raikiri workflow continues to test the backend on Linux.
+
 ## Versioning policy (ZeroVer)
 
 Fulgur follows [ZeroVer](https://0ver.org) while on the `0.x` line. See
