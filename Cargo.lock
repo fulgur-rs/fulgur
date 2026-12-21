@@ -1751,7 +1751,7 @@ dependencies = [
  "js-sys",
  "log",
  "wasm-bindgen",
- "windows-core 0.62.2",
+ "windows-core 0.58.0",
 ]
 
 [[package]]
@@ -3020,7 +3020,7 @@ checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 [[package]]
 name = "raikiri-dom"
 version = "0.0.16"
-source = "git+https://github.com/fulgur-rs/raikiri?branch=claude%2Fproject-thread-u5klvp#a272f60ba3ac92c40b5678db36c9147077034633"
+source = "git+https://github.com/fulgur-rs/raikiri?branch=claude%2Fproject-thread-u5klvp#56d0ac1a755b5605d4da437721bbbf21bcdcae2a"
 dependencies = [
  "bitflags 2.13.2",
  "cssparser 0.37.0",
@@ -3043,7 +3043,7 @@ dependencies = [
 [[package]]
 name = "raikiri-html"
 version = "0.0.16"
-source = "git+https://github.com/fulgur-rs/raikiri?branch=claude%2Fproject-thread-u5klvp#a272f60ba3ac92c40b5678db36c9147077034633"
+source = "git+https://github.com/fulgur-rs/raikiri?branch=claude%2Fproject-thread-u5klvp#56d0ac1a755b5605d4da437721bbbf21bcdcae2a"
 dependencies = [
  "cssparser 0.37.0",
  "data-url",
@@ -3066,12 +3066,12 @@ dependencies = [
 [[package]]
 name = "raikiri-layout-geometry"
 version = "0.0.16"
-source = "git+https://github.com/fulgur-rs/raikiri?branch=claude%2Fproject-thread-u5klvp#a272f60ba3ac92c40b5678db36c9147077034633"
+source = "git+https://github.com/fulgur-rs/raikiri?branch=claude%2Fproject-thread-u5klvp#56d0ac1a755b5605d4da437721bbbf21bcdcae2a"
 
 [[package]]
 name = "raikiri-layout-style"
 version = "0.0.16"
-source = "git+https://github.com/fulgur-rs/raikiri?branch=claude%2Fproject-thread-u5klvp#a272f60ba3ac92c40b5678db36c9147077034633"
+source = "git+https://github.com/fulgur-rs/raikiri?branch=claude%2Fproject-thread-u5klvp#56d0ac1a755b5605d4da437721bbbf21bcdcae2a"
 dependencies = [
  "raikiri-layout-geometry",
  "raikiri-style",
@@ -3081,7 +3081,7 @@ dependencies = [
 [[package]]
 name = "raikiri-net"
 version = "0.0.16"
-source = "git+https://github.com/fulgur-rs/raikiri?branch=claude%2Fproject-thread-u5klvp#a272f60ba3ac92c40b5678db36c9147077034633"
+source = "git+https://github.com/fulgur-rs/raikiri?branch=claude%2Fproject-thread-u5klvp#56d0ac1a755b5605d4da437721bbbf21bcdcae2a"
 dependencies = [
  "bytes",
  "data-url",
@@ -3094,7 +3094,7 @@ dependencies = [
 [[package]]
 name = "raikiri-style"
 version = "0.0.16"
-source = "git+https://github.com/fulgur-rs/raikiri?branch=claude%2Fproject-thread-u5klvp#a272f60ba3ac92c40b5678db36c9147077034633"
+source = "git+https://github.com/fulgur-rs/raikiri?branch=claude%2Fproject-thread-u5klvp#56d0ac1a755b5605d4da437721bbbf21bcdcae2a"
 dependencies = [
  "cssparser 0.37.0",
  "precomputed-hash",
@@ -3108,7 +3108,7 @@ dependencies = [
 [[package]]
 name = "raikiri-svg"
 version = "0.0.16"
-source = "git+https://github.com/fulgur-rs/raikiri?branch=claude%2Fproject-thread-u5klvp#a272f60ba3ac92c40b5678db36c9147077034633"
+source = "git+https://github.com/fulgur-rs/raikiri?branch=claude%2Fproject-thread-u5klvp#56d0ac1a755b5605d4da437721bbbf21bcdcae2a"
 dependencies = [
  "cssparser 0.37.0",
  "data-url",
@@ -3125,7 +3125,7 @@ dependencies = [
 [[package]]
 name = "raikiri-traits"
 version = "0.0.16"
-source = "git+https://github.com/fulgur-rs/raikiri?branch=claude%2Fproject-thread-u5klvp#a272f60ba3ac92c40b5678db36c9147077034633"
+source = "git+https://github.com/fulgur-rs/raikiri?branch=claude%2Fproject-thread-u5klvp#56d0ac1a755b5605d4da437721bbbf21bcdcae2a"
 dependencies = [
  "bytes",
  "libc",
@@ -4269,7 +4269,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys",

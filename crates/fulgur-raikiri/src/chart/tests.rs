@@ -10,6 +10,14 @@ fn script(attributes: &[(&str, &str)]) -> Vec<(String, String)> {
 }
 
 #[test]
+fn the_hook_asks_only_about_html_scripts() {
+    assert_eq!(
+        ChartRenderer.element_names(),
+        Some(vec![raikiri_traits::ElementName::html("script")])
+    );
+}
+
+#[test]
 fn the_hook_takes_only_chart_scripts() {
     let chart = script(&[("type", " Application/VND.fulgur.chart+JSON ; charset=utf-8")]);
     assert!(ChartRenderer.matches(&HookedElement::new(HTML_NAMESPACE, "script", &chart)));

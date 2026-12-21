@@ -17,7 +17,7 @@ use std::sync::{Arc, OnceLock};
 use raikiri_svg::{SvgFontFamily, SvgFontRequest, SvgFontSource};
 use raikiri_traits::element_hook::HTML_NAMESPACE;
 use raikiri_traits::vector::FontFace;
-use raikiri_traits::{ElementHook, ElementHookError, HookedContent, HookedElement};
+use raikiri_traits::{ElementHook, ElementHookError, ElementName, HookedContent, HookedElement};
 
 /// The MIME type of a chart data block.
 pub(crate) const CHART_MIME_TYPE: &str = "application/vnd.fulgur.chart+json";
@@ -28,6 +28,10 @@ pub(crate) const CHART_MIME_TYPE: &str = "application/vnd.fulgur.chart+json";
 pub(crate) struct ChartRenderer;
 
 impl ElementHook for ChartRenderer {
+    fn element_names(&self) -> Option<Vec<ElementName>> {
+        Some(vec![ElementName::html("script")])
+    }
+
     fn matches(&self, element: &HookedElement<'_>) -> bool {
         element.namespace() == HTML_NAMESPACE
             && element.name() == "script"
