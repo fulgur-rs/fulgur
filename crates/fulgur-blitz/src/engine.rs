@@ -945,15 +945,19 @@ impl Engine {
         )
     }
 
-    /// Expand the configured template directly into a writer.
+    /// Expand the configured template into a writer and flush it on success.
     ///
     /// # Errors
     /// Returns a template error for a missing or invalid template or a failed write.
-    pub fn expand_template_to(&self, output: impl std::io::Write) -> Result<()> {
+    /// Returns an I/O error if the final flush fails.
+    pub fn expand_template_to(&self, mut output: impl std::io::Write) -> Result<()> {
         let (name, content) = self.template_source()?;
         let env = crate::template::environment(name, content)?;
-        env.get_template(name)?
-            .render_captured_to(self.data.as_ref().unwrap_or(&serde_json::json!({})), output)?;
+        env.get_template(name)?.render_captured_to(
+            self.data.as_ref().unwrap_or(&serde_json::json!({})),
+            &mut output,
+        )?;
+        output.flush()?;
         Ok(())
     }
 

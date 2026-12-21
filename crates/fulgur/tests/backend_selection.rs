@@ -17,6 +17,18 @@ fn blitz_backend_matches_render() {
 }
 
 #[test]
+fn expand_template_to_reports_buffered_write_failure() {
+    // The short output fits in the buffer. Only flushing reaches the full slice.
+    let engine = Engine::builder().template("short.html", "hello").build();
+    let writer = std::io::BufWriter::new(&mut [][..]);
+    let err = engine.expand_template_to(writer).unwrap_err();
+    assert!(
+        matches!(err, fulgur::Error::Io(ref e) if e.kind() == std::io::ErrorKind::WriteZero),
+        "{err:?}"
+    );
+}
+
+#[test]
 fn blitz_backend_matches_render_template() {
     let engine = Engine::builder()
         .creation_date("2020-01-01T00:00:00Z")
@@ -172,6 +184,21 @@ mod raikiri {
                 .render_template_streaming_with(Backend::Blitz)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn streaming_template_preserves_layout_failure_during_expansion() {
+        // Force the depth violation through the writer before the final flush.
+        let engine = pinned()
+            .template(
+                "deep.html",
+                "{% for i in range(300) %}<div>{% endfor %}<!--{% for i in range(70000) %}x{% endfor %}-->{{ missing() }}",
+            )
+            .build();
+        let err = engine
+            .render_template_streaming_with(Backend::Raikiri)
+            .unwrap_err();
+        assert!(matches!(err, fulgur::Error::Layout(_)), "{err:?}");
     }
 
     #[test]
