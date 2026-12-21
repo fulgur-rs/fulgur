@@ -1068,13 +1068,37 @@ fn run_clip_chain(
     } else {
         element
     };
-    let area = PaintRect::new(
-        run.origin.0,
-        run.origin.1 - run.ascent,
-        run.advance,
-        run.ascent + run.descent,
-    );
-    clips.chain(page, clip_owner, area)
+    clips.chain(page, clip_owner, run_area(run))
+}
+
+/// The box a run's glyphs take up, around its baseline.
+///
+/// Upright glyphs in a vertical run advance down the page from its origin
+/// on the central baseline, which runs through the middle of the glyphs.
+/// Sideways glyphs sit on their alphabetic baseline instead, as in
+/// horizontal text, turned by the run's glyph transform about its origin.
+fn run_area(run: &PositionedGlyphRun<'_>) -> PaintRect {
+    let extent = run.ascent + run.descent;
+    let horizontal = PaintRect::new(run.origin.0, run.origin.1 - run.ascent, run.advance, extent);
+    if !run.vertical {
+        return horizontal;
+    }
+    match run.glyph_transform {
+        Some(turn) => {
+            let placement =
+                PaintTransform::new(turn.a, turn.b, turn.c, turn.d, run.origin.0, run.origin.1);
+            transform::bounds(
+                placement,
+                PaintRect::new(0.0, -run.ascent, run.advance, extent),
+            )
+        }
+        None => PaintRect::new(
+            run.origin.0 - extent / 2.0,
+            run.origin.1,
+            extent,
+            run.advance,
+        ),
+    }
 }
 
 /// Paint the shadow at `layer` of each run of one line. Neighboring runs
@@ -1594,14 +1618,74 @@ fn paint_glyph_run(surface: &mut Surface<'_>, run: &PositionedGlyphRun<'_>, font
     if !has_glyphs(run) {
         return;
     }
+    if run.vertical {
+        let Some((placement, glyphs)) = vertical_pdf_glyphs(run) else {
+            return;
+        };
+        transform::with(surface, Some(placement), |surface| {
+            draw_glyphs_at(surface, run, fonts, (0.0, 0.0), run.text, &glyphs);
+        });
+        return;
+    }
     let glyphs: Vec<_> = pdf_glyphs(run, 0).collect();
     draw_glyphs(surface, run, fonts, run.text, &glyphs);
+}
+
+/// The glyphs of a vertical run, and the transform that places them.
+///
+/// The pen of a vertical run moves down the page and each glyph's outline
+/// is drawn from its own origin, turned by the run's glyph transform when
+/// it is set sideways. Krilla only advances along the text's x axis, so
+/// every glyph is placed by its offset from the first pen position instead,
+/// in the coordinates of that transform: the outline origin of glyph `i`
+/// on the page is `origin + G(x_offset[i], y_offset[i])` in those
+/// coordinates, where `G` is the glyph transform. Returns `None` when the
+/// glyph transform is singular, as nothing would be visible.
+fn vertical_pdf_glyphs(
+    run: &PositionedGlyphRun<'_>,
+) -> Option<(PaintTransform, Vec<krilla::text::KrillaGlyph>)> {
+    let turn = run.glyph_transform.unwrap_or(PaintTransform::IDENTITY);
+    let inverse = transform::inverse(PaintTransform::new(
+        turn.a, turn.b, turn.c, turn.d, 0.0, 0.0,
+    ))?;
+    let size = run.font_size;
+    let mut pen = 0.0;
+    let glyphs = run
+        .glyphs
+        .iter()
+        .map(|glyph| {
+            let (x, y) = inverse.apply((glyph.x_offset, pen + glyph.y_offset));
+            pen += glyph.advance;
+            krilla::text::KrillaGlyph {
+                glyph_id: krilla::text::GlyphId::new(glyph.id),
+                text_range: glyph.text_range.clone(),
+                x_advance: 0.0,
+                x_offset: x / size,
+                y_offset: -y / size,
+                y_advance: 0.0,
+                location: None,
+            }
+        })
+        .collect();
+    let placement = PaintTransform::new(turn.a, turn.b, turn.c, turn.d, run.origin.0, run.origin.1);
+    Some((placement, glyphs))
 }
 
 fn draw_glyphs(
     surface: &mut Surface<'_>,
     run: &PositionedGlyphRun<'_>,
     fonts: &mut FontCache,
+    text: &str,
+    glyphs: &[krilla::text::KrillaGlyph],
+) {
+    draw_glyphs_at(surface, run, fonts, run.origin, text, glyphs);
+}
+
+fn draw_glyphs_at(
+    surface: &mut Surface<'_>,
+    run: &PositionedGlyphRun<'_>,
+    fonts: &mut FontCache,
+    start: (f32, f32),
     text: &str,
     glyphs: &[krilla::text::KrillaGlyph],
 ) {
@@ -1615,7 +1699,7 @@ fn draw_glyphs(
     };
     surface.set_fill(Some(fill(run.color)));
     surface.draw_glyphs(
-        krilla::geom::Point::from_xy(run.origin.0, run.origin.1),
+        krilla::geom::Point::from_xy(start.0, start.1),
         glyphs,
         font,
         text,
