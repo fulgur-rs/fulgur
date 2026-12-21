@@ -20,6 +20,7 @@ enum EngineChoice {
 
 enum RenderInput<'a> {
     Html(String),
+    Template,
     Stream(&'a Path),
 }
 
@@ -187,9 +188,9 @@ enum Commands {
         #[arg(long, value_enum, default_value = "blitz")]
         engine: EngineChoice,
 
-        /// Read the HTML file incrementally and paint finalized pages (Raikiri only).
+        /// Stream HTML or MiniJinja output and paint finalized pages (Raikiri only).
         /// The complete PDF is written after rendering finishes.
-        #[arg(long, requires = "input", conflicts_with_all = ["stdin", "data", "tagged", "pdf_ua"])]
+        #[arg(long, requires = "input", conflicts_with_all = ["stdin", "tagged", "pdf_ua"])]
         stream: bool,
 
         /// Generate PDF bookmarks (outline) from h1-h6 headings.
@@ -463,8 +464,9 @@ fn main() {
                 std::process::exit(1);
             }
 
-            // Streaming resolves resources directly from the file path.
-            let base_path = if stream {
+            // Only plain HTML streams resolve resources directly from the file path.
+            let stream_file = stream && data.is_none();
+            let base_path = if stream_file {
                 None
             } else if stdin {
                 std::env::current_dir().ok()
@@ -482,7 +484,7 @@ fn main() {
                 })
             };
 
-            let source = match (stream, stdin, input.as_deref()) {
+            let source = match (stream_file, stdin, input.as_deref()) {
                 (true, _, Some(path)) => RenderInput::Stream(path),
                 (false, true, _) => {
                     let mut buf = String::new();
@@ -582,31 +584,34 @@ fn main() {
                 builder = builder.assets(assets);
             }
 
-            // Template mode: add template and data to builder
-            if let (Some(data_path), RenderInput::Html(html)) = (&data, &source) {
-                let json_str = if data_path.as_os_str() == "-" {
-                    let mut buf = String::new();
-                    std::io::Read::read_to_string(&mut std::io::stdin(), &mut buf)
-                        .expect("Failed to read JSON from stdin");
-                    buf
-                } else {
-                    std::fs::read_to_string(data_path).unwrap_or_else(|e| {
-                        eprintln!("Error reading data file {}: {e}", data_path.display());
-                        std::process::exit(1);
-                    })
-                };
-                let json_data: serde_json::Value =
-                    serde_json::from_str(&json_str).unwrap_or_else(|e| {
-                        eprintln!("Error parsing JSON: {e}");
-                        std::process::exit(1);
-                    });
-                let template_name = input
-                    .as_ref()
-                    .and_then(|p| p.file_name())
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("template.html");
-                builder = builder.template(template_name, html).data(json_data);
-            }
+            let source = match (data, source) {
+                (Some(data_path), RenderInput::Html(html)) => {
+                    let json_str = if data_path.as_os_str() == "-" {
+                        let mut buf = String::new();
+                        std::io::Read::read_to_string(&mut std::io::stdin(), &mut buf)
+                            .expect("Failed to read JSON from stdin");
+                        buf
+                    } else {
+                        std::fs::read_to_string(&data_path).unwrap_or_else(|e| {
+                            eprintln!("Error reading data file {}: {e}", data_path.display());
+                            std::process::exit(1);
+                        })
+                    };
+                    let json_data: serde_json::Value = serde_json::from_str(&json_str)
+                        .unwrap_or_else(|e| {
+                            eprintln!("Error parsing JSON: {e}");
+                            std::process::exit(1);
+                        });
+                    let template_name = input
+                        .as_ref()
+                        .and_then(|p| p.file_name())
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("template.html");
+                    builder = builder.template(template_name, html).data(json_data);
+                    RenderInput::Template
+                }
+                (_, source) => source,
+            };
 
             let engine = builder.build();
 
@@ -644,7 +649,8 @@ fn main() {
 
             let pdf = match source {
                 RenderInput::Stream(path) => engine.render_streaming_with(backend, path),
-                RenderInput::Html(_) if data.is_some() => engine.render_template_with(backend),
+                RenderInput::Template if stream => engine.render_template_streaming_with(backend),
+                RenderInput::Template => engine.render_template_with(backend),
                 RenderInput::Html(html) => engine.render_html_with(backend, &html),
             }
             .unwrap_or_else(|e| {

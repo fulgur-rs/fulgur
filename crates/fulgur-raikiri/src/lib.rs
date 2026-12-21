@@ -147,6 +147,21 @@ impl<'a> Renderer<'a> {
         stream::validate_stream(config)?;
         stream::render_prepared(input, config, self)
     }
+
+    /// Stream generated HTML into layout, resolving assets under `base_dir`.
+    /// The producer writes UTF-8 and must propagate write errors.
+    ///
+    /// # Errors
+    /// Returns producer errors and the errors of [`render_streaming`].
+    pub fn render_generated_streaming(
+        &self,
+        base_dir: Option<&Path>,
+        config: &Config,
+        produce: impl FnOnce(&mut dyn std::io::Write) -> Result<()>,
+    ) -> Result<Vec<u8>> {
+        stream::validate_stream(config)?;
+        stream::render_generated(Source::Html { html: "", base_dir }, config, self, produce)
+    }
 }
 
 fn validate_render(config: &Config) -> Result<()> {

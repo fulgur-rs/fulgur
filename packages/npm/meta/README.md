@@ -53,7 +53,8 @@ To read a large HTML file incrementally, use the experimental streaming mode.
 npx @fulgur-rs/cli render rows.html --engine raikiri --stream -o rows.pdf
 ```
 
-This mode requires a file and cannot be combined with `--stdin`, `--data`,
+Add `--data rows.json` to stream MiniJinja output directly to layout. The
+template and JSON stay in memory. Streaming requires a file and rejects `--stdin`,
 `--tagged` or `--pdf-ua`. Put styles in the document head. Streaming ignores
 body style elements and fixed elements introduced after the first page is
 delivered. The complete PDF is written at the end, including with `-o -`.

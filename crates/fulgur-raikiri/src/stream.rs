@@ -25,7 +25,7 @@ use raikiri_html::{
 use raikiri_traits::{ConsumerPropertyEvent, ConsumerPropertyObserver};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::io::Read;
+use std::io::{BufWriter, Write};
 use std::path::Path;
 use std::rc::Rc;
 
@@ -77,58 +77,95 @@ pub(super) fn render_prepared(
     config: &Config,
     renderer: &crate::Renderer<'_>,
 ) -> Result<Vec<u8>> {
+    render_generated(Source::File(input), config, renderer, |out| {
+        std::io::copy(&mut std::fs::File::open(input)?, out)?;
+        Ok(())
+    })
+}
+
+pub(super) fn render_generated(
+    source: Source<'_>,
+    config: &Config,
+    renderer: &crate::Renderer<'_>,
+    produce: impl FnOnce(&mut dyn Write) -> Result<()>,
+) -> Result<Vec<u8>> {
     let options = &renderer.options;
-    with_resources(
-        Source::File(input),
-        config,
-        renderer,
-        |resources, document_url| {
-            let failure = Rc::new(RefCell::new(None));
-            let registrations = if config.effective_bookmarks() {
-                bookmarks::registrations()
-            } else {
-                Vec::new()
-            };
-            let sink = PdfSink {
-                resources,
-                config,
-                settings: renderer.pdf_settings(config)?,
-                painter: None,
-                lang: None,
-                document_url,
-                outline: config.effective_bookmarks().then(OutlineBuilder::default),
-                pages: Vec::new(),
-                failure: Rc::clone(&failure),
-            };
-            let mut stream = StreamingLayout::new(
-                resources,
-                page_defaults(config),
-                LayoutConfig::default(),
-                sink,
-            )
-            .consumer_properties(&registrations)
-            .svg_rendering(options.svg_rendering)
-            .svg_raster_scale(options.svg_raster_scale);
-            let mut file = std::fs::File::open(input)?;
-            let mut buffer = vec![0; READ_CHUNK];
-            loop {
-                let read = file.read(&mut buffer)?;
-                if read == 0 {
-                    break;
-                }
-                if let Err(error) = stream.feed(&buffer[..read]) {
-                    return Err(failure.take().unwrap_or_else(|| layout_error(error)));
-                }
+    with_resources(source, config, renderer, |resources, document_url| {
+        let failure = Rc::new(RefCell::new(None));
+        let registrations = if config.effective_bookmarks() {
+            bookmarks::registrations()
+        } else {
+            Vec::new()
+        };
+        let sink = PdfSink {
+            resources,
+            config,
+            settings: renderer.pdf_settings(config)?,
+            painter: None,
+            lang: None,
+            document_url,
+            outline: config.effective_bookmarks().then(OutlineBuilder::default),
+            pages: Vec::new(),
+            failure: Rc::clone(&failure),
+        };
+        let mut stream = StreamingLayout::new(
+            resources,
+            page_defaults(config),
+            LayoutConfig::default(),
+            sink,
+        )
+        .consumer_properties(&registrations)
+        .svg_rendering(options.svg_rendering)
+        .svg_raster_scale(options.svg_raster_scale);
+        let mut feed = Feed {
+            stream: &mut stream,
+            error: None,
+        };
+        let mut out = BufWriter::with_capacity(READ_CHUNK, &mut feed);
+        let result = produce(&mut out).and_then(|()| out.flush().map_err(Error::from));
+        // Discard pending bytes on failure without retrying writes on drop.
+        let (feed, _) = out.into_parts();
+        if let Some(error) = feed.error.take() {
+            return Err(failure.take().unwrap_or_else(|| layout_error(error)));
+        }
+        result?;
+        match stream.finish() {
+            Ok(StreamStatus::Completed(result)) => result,
+            Ok(_) => Err(Error::Layout(
+                "Raikiri layout was aborted or did not complete".into(),
+            )),
+            Err(error) => Err(failure.take().unwrap_or_else(|| layout_error(error))),
+        }
+    })
+}
+
+/// A writer that hands every write to the streaming layout.
+struct Feed<'s, 'r, 'a, S: PageSink> {
+    stream: &'s mut StreamingLayout<'r, 'a, S>,
+    /// The layout error that failed a write, which the writer can only
+    /// report as an IO error.
+    error: Option<raikiri_traits::RenderError>,
+}
+
+impl<S: PageSink> Write for Feed<'_, '_, '_, S> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if let Some(error) = &self.error {
+            return Err(std::io::Error::other(error.to_string()));
+        }
+        let len = buf.len().min(READ_CHUNK);
+        match self.stream.feed(&buf[..len]) {
+            Ok(()) => Ok(len),
+            Err(error) => {
+                let io = std::io::Error::other(error.to_string());
+                self.error = Some(error);
+                Err(io)
             }
-            match stream.finish() {
-                Ok(StreamStatus::Completed(result)) => result,
-                Ok(_) => Err(Error::Layout(
-                    "Raikiri layout was aborted or did not complete".into(),
-                )),
-                Err(error) => Err(failure.take().unwrap_or_else(|| layout_error(error))),
-            }
-        },
-    )
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 fn layout_error(error: raikiri_traits::RenderError) -> Error {

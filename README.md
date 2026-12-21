@@ -87,19 +87,24 @@ For large HTML files such as fixed-layout tables, try incremental layout.
 
 ```bash
 fulgur render rows.html --engine raikiri --stream -o rows.pdf
+fulgur render report.html --engine raikiri --stream --data rows.json -o report.pdf
 ```
 
-Streaming reads the file in chunks and paints pages as they become final.
+Streaming paints pages as they become final. Plain HTML is read in chunks.
+With `--data`, MiniJinja writes expanded HTML directly to layout. The
+template source and JSON data still need to fit in memory.
 The complete PDF is still buffered in memory and written at the end, even
 with `-o -`. This mode requires a file and cannot be combined with `--stdin`,
-`--data`, `--tagged` or `--pdf-ua`. Put styles in the document head. Streaming
+`--tagged` or `--pdf-ua`. Put styles in the document head. Streaming
 ignores body style elements and fixed elements introduced after the first
 page is delivered. See the [streaming limitations](crates/fulgur-raikiri/README.md).
 Omit `--stream` for the default whole-document layout.
 
 For Rust, enable the `raikiri` feature on `fulgur` and import `EngineExt`.
 Use `engine.render_streaming_with(Backend::Raikiri, path)` with a `&Path`
-to stream a file. For in-memory HTML, use the following API.
+to stream a file. For a template configured with `.template(...).data(...)`,
+use `engine.render_template_streaming_with(Backend::Raikiri)`. Relative
+assets resolve under the engine's base path. For in-memory HTML, use the following API.
 
 ```rust
 use fulgur::{Backend, Engine, EngineExt};
@@ -204,7 +209,7 @@ fulgur render --pdf-ua --language en -o report.pdf report.html
 | `--pdf-ua` | Enable PDF/UA-1 conformance (implies `--tagged` and `--bookmarks`) | false |
 | `--stdin` | Read HTML from stdin | false |
 | `--engine <ENGINE>` | Layout engine (`blitz` or experimental `raikiri`) | blitz |
-| `--stream` | Read and lay out an HTML file incrementally (Raikiri only) | false |
+| `--stream` | Incrementally lay out HTML or MiniJinja output (Raikiri only) | false |
 
 ## Library Usage
 

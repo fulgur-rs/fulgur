@@ -61,7 +61,10 @@ memory once rendering finishes.
 
 Use `fulgur render input.html --engine raikiri --stream -o output.pdf` in a
 Raikiri-enabled CLI or `EngineExt::render_streaming_with` in the Rust facade.
-The CLI requires a file and rejects `--stdin`, `--data`, `--tagged` and
+Add `--data data.json` or use `EngineExt::render_template_streaming_with`
+to send MiniJinja output directly to layout. Other HTML producers can use
+`Renderer::render_generated_streaming` with a writer callback.
+The CLI requires a file and rejects `--stdin`, `--tagged` and
 `--pdf-ua` in this mode.
 
 Raikiri comes from its crates.io releases (`raikiri-html`, `raikiri-net`,
