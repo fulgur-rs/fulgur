@@ -496,22 +496,32 @@ fn paint_body(
 ) -> Result<()> {
     let events = page.paint_order_for_text_runs(runs);
     let events = inside_root_transform(&events, space);
-    let paint = if in_order(page, events, runs) {
-        paint_ordered
+    if let Some(text) = order::plan(events, runs, |run| page.text_run_opacity_group(run)) {
+        paint_ordered(
+            surface,
+            page,
+            events,
+            runs,
+            text,
+            fonts,
+            svg,
+            raster,
+            tags,
+            canvas_owner,
+        )
     } else {
-        paint_legacy
-    };
-    paint(
-        surface,
-        page,
-        events,
-        runs,
-        fonts,
-        svg,
-        raster,
-        tags,
-        canvas_owner,
-    )
+        paint_legacy(
+            surface,
+            page,
+            events,
+            runs,
+            fonts,
+            svg,
+            raster,
+            tags,
+            canvas_owner,
+        )
+    }
 }
 
 /// `events` without the transform that encloses all of them, when it is the
@@ -565,13 +575,9 @@ fn inside_root_transform<'e, 'a>(
 #[cfg(test)]
 pub(crate) fn supports_order(page: &Page<'_>) -> bool {
     let runs = page.text_runs();
-    in_order(page, &page.paint_order_for_text_runs(&runs), &runs)
-}
-
-/// Whether `events`, the paint order of `page` for `runs`, draws every run
-/// exactly once, so that the page can be painted in that order.
-fn in_order(page: &Page<'_>, events: &[PaintEvent<'_>], runs: &[PositionedGlyphRun<'_>]) -> bool {
-    order::supported(events, runs, |run| page.text_run_opacity_group(run))
+    order::supported(&page.paint_order_for_text_runs(&runs), &runs, |run| {
+        page.text_run_opacity_group(run)
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -687,6 +693,7 @@ fn paint_ordered(
     page: &Page<'_>,
     events: &[PaintEvent<'_>],
     runs: &[PositionedGlyphRun<'_>],
+    text: order::TextPlan<'_, '_>,
     fonts: &mut FontCache,
     svg: &mut svg::SvgCache,
     raster: &mut raster::RasterCache<'_>,
@@ -699,41 +706,16 @@ fn paint_ordered(
     let clips = ClipMap::default();
     let mut active = ClipStack::default();
     let dom = page.dom();
-    let mut by_node: HashMap<_, Vec<_>> = HashMap::new();
-    // A line's runs are split by the inline opacity group drawing them.
-    let mut by_line: HashMap<_, Vec<_>> = HashMap::new();
-    for run in runs {
-        by_line
-            .entry((run.line, page.text_run_opacity_group(run)))
-            .or_default()
-            .push(run);
-        if let RunSource::Text(node) = run.source {
-            by_node.entry(node).or_default().push(run);
-        }
-    }
     let mut batch = Vec::new();
     let mut event_clips = Vec::new();
     // The enclosing transforms composed, outermost first; the last one is
     // the space the current events are drawn in.
     let mut spaces = vec![PaintTransform::IDENTITY];
-    for event in events {
+    let mut text = text.into_iter().peekable();
+    for (index, event) in events.iter().enumerate() {
         let space = *spaces.last().unwrap_or(&PaintTransform::IDENTITY);
-        if let PaintEvent::Text(fragment) = event {
-            batch.extend(by_node.get(&fragment.node()).into_iter().flatten().copied());
-            continue;
-        }
-        if let PaintEvent::TextLine(line) = event {
-            batch.extend(by_line.get(&(*line, None)).into_iter().flatten().copied());
-            continue;
-        }
-        if let PaintEvent::GroupTextLine(line, owner) = event {
-            batch.extend(
-                by_line
-                    .get(&(*line, Some(*owner)))
-                    .into_iter()
-                    .flatten()
-                    .copied(),
-            );
+        if let Some((_, assigned)) = text.next_if(|(step, _)| *step == index) {
+            batch.extend(assigned);
             continue;
         }
         // Clip, opacity, transform, box and stacking steps delimit a text
@@ -907,7 +889,7 @@ fn paint_ordered(
                 spaces.pop();
             }
             // Clips are applied lazily before each content draw.
-            // Other events have already been rejected by `order::supported`.
+            // Other events have already been rejected by `order::plan`.
             _ => {}
         }
     }
@@ -982,12 +964,14 @@ fn paint_text_batch(
 ) {
     let mut indices = HashMap::new();
     let mut lines: Vec<Vec<&PositionedGlyphRun<'_>>> = Vec::new();
-    for &run in runs {
-        let index = *indices.entry(run.line).or_insert_with(|| {
-            lines.push(Vec::new());
+    // Consecutive script slices of the same line need only one lookup.
+    // Keep the index for lines interrupted by other text events.
+    for group in runs.chunk_by(|a, b| a.line == b.line) {
+        let index = *indices.entry(group[0].line).or_insert_with(|| {
+            lines.push(Vec::with_capacity(group.len()));
             lines.len() - 1
         });
-        lines[index].push(run);
+        lines[index].extend_from_slice(group);
     }
     // Reunite color and font slices of each line before painting its three
     // phases, without reordering independent lines that overlap on the page.

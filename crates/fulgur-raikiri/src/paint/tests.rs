@@ -156,6 +156,7 @@ fn producer_fragmentainer_clip_is_applied_before_its_opacity_group() {
         &page,
         &events,
         &[],
+        order::plan(&events, &[], |run| page.text_run_opacity_group(run)).unwrap(),
         &mut FontCache::default(),
         &mut svg::SvgCache::default(),
         &mut raster::RasterCache::for_tests(resources.image_pixel_source_ref()),
