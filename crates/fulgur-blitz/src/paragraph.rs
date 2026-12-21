@@ -683,6 +683,27 @@ fn link_span_ptr(link: Option<&Arc<LinkSpan>>) -> Option<usize> {
     link.map(|l| Arc::as_ptr(l) as usize)
 }
 
+// Keep just the last successful face for this draw call. Font size, color and
+// glyph positions belong to each run, so they do not affect the Krilla font.
+#[derive(Default)]
+struct RunFonts<'a> {
+    last: Option<(&'a Arc<Vec<u8>>, u32, krilla::text::Font)>,
+}
+
+impl<'a> RunFonts<'a> {
+    fn resolve(&mut self, data: &'a Arc<Vec<u8>>, index: u32) -> Option<krilla::text::Font> {
+        if let Some((previous, face, font)) = &self.last
+            && *face == index
+            && Arc::ptr_eq(previous, data)
+        {
+            return Some(font.clone());
+        }
+        let font = krilla::text::Font::new(Arc::clone(data).into(), index)?;
+        self.last = Some((data, index, font.clone()));
+        Some(font)
+    }
+}
+
 /// Draw pre-shaped text lines at the given position.
 pub fn draw_shaped_lines(
     canvas: &mut Canvas<'_, '_>,
@@ -706,6 +727,7 @@ pub fn draw_shaped_lines(
         (true, Some(node_id)) => Some(RunRegionTracker::new(node_id)),
         _ => None,
     };
+    let mut fonts = RunFonts::default();
     for line in lines {
         let line_top_abs = y + line_top;
         let baseline_y = y + line.baseline;
@@ -716,9 +738,7 @@ pub fn draw_shaped_lines(
                     if let Some(tracker) = run_region.as_mut() {
                         tracker.transition_to(canvas, link_span_ptr(run.link.as_ref()));
                     }
-                    // Create Krilla font from cached data
-                    let data: krilla::Data = Arc::clone(&run.font_data).into();
-                    let Some(font) = krilla::text::Font::new(data, run.font_index) else {
+                    let Some(font) = fonts.resolve(&run.font_data, run.font_index) else {
                         continue;
                     };
 
