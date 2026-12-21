@@ -311,6 +311,63 @@ pub(crate) const MAX_STRING_SET_STORE_BYTES: usize = 8 * 1024 * 1024;
 /// so only adversarial multi-item lists are clipped.
 pub(crate) const MAX_RESOLVED_CONTENT_BYTES: usize = 1024 * 1024;
 
+/// Per-render budget (in bytes) for the HTML that `@page` margin-box
+/// rendering feeds to Blitz on cache misses. Every miss in the margin-box
+/// measure / height / render caches parses and lays out a fresh document made
+/// of the margin stylesheet plus the box's resolved content (after
+/// `element()` / `string()` / `counter()` substitution), and charges
+/// `stylesheet + content` bytes here. Once the budget is spent, margin boxes
+/// that would need another parse are not drawn.
+///
+/// Content that changes on every page (`counter(page)`, `counter(pages)`)
+/// misses the caches on every page, so without a bound the parse work grows
+/// as `pages × (stylesheet + content)` — a large stylesheet or a large running
+/// element multiplied by up to [`MAX_PAGES`] pages. This budget makes the
+/// total additive, mirroring the rationale of [`MAX_PAGES`] and the
+/// [`MAX_STRING_SET_STORE_BYTES`] family.
+///
+/// The margin stylesheet is the document stylesheet narrowed by
+/// [`gcpm::margin_css`] to rules a margin-box element can match, so a
+/// realistic document charges only its running-element, wrapper and global
+/// rules per miss, not its whole stylesheet. The budget is what bounds the
+/// work for any input: rules the filter cannot rule out (`:root`, `*`,
+/// `body`, `@font-face`, ...) still count in full, and every miss also pays
+/// [`MARGIN_BOX_MISS_OVERHEAD_BYTES`]. The budget is per margin-box renderer,
+/// i.e. per layout pass; a render that lays out twice (for `target-*`
+/// cross-references) gets it once per pass.
+pub(crate) const MAX_MARGIN_BOX_LAYOUT_BYTES: usize = 256 * 1024 * 1024;
+
+/// Largest resolved HTML (after `element()` / `string()` / `counter()`
+/// substitution and the declaration wrapper) that one `@page` margin box may
+/// carry. A box whose content is longer is not drawn.
+///
+/// [`MAX_MARGIN_BOX_LAYOUT_BYTES`] bounds the total parse work and
+/// [`MAX_MARGIN_BOX_CACHE_ENTRIES`] the number of retained cache entries, but
+/// neither bounds a single entry: one laid-out box retains tens of times its
+/// source size, and laying out very long content costs more per byte than
+/// short content. Real headers and footers are a few hundred bytes to a few
+/// kilobytes, so 64 KiB is far above any of them.
+pub(crate) const MAX_MARGIN_BOX_CONTENT_BYTES: usize = 64 * 1024;
+
+/// Fixed charge against [`MAX_MARGIN_BOX_LAYOUT_BYTES`] for every margin-box
+/// cache miss, on top of its stylesheet and content bytes. Measuring or
+/// rendering a margin box costs a few milliseconds of parsing, layout and
+/// conversion even when it holds next to nothing, so a miss whose stylesheet
+/// has been narrowed away and whose content is a bare `counter(page)` must
+/// still use up the budget: otherwise the misses would be bounded only by
+/// pages × margin boxes. At 4 KiB the budget allows about 65 000 small
+/// misses, enough for a 10 000-page ([`MAX_PAGES`]) document with two
+/// numbered margin boxes (about 40 000), so the worst case stays within a
+/// small multiple of what such a legitimate maximum-size document costs.
+pub(crate) const MARGIN_BOX_MISS_OVERHEAD_BYTES: usize = 4 * 1024;
+
+/// Entry cap for each margin-box measure / height / render cache. A cache
+/// that reaches it is cleared before the next insert. Repeated content (the
+/// same header on every page, or a few `:first` / `:left` / `:right`
+/// variants) fits easily; per-page-varying content never hits the caches
+/// anyway, so clearing only stops it from being retained once per page.
+pub(crate) const MAX_MARGIN_BOX_CACHE_ENTRIES: usize = 32;
+
 pub use fulgur_core::{asset, config, error, image, inspect, layout, units};
 
 pub mod background;
