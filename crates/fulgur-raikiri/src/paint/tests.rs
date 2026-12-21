@@ -847,6 +847,37 @@ fn vertical_outlines_follow_the_downward_pen() {
 }
 
 #[test]
+fn sideways_outlines_turn_about_their_origin() {
+    let (_, layout) = vertical_layout("ABC");
+    let page = layout.page(0).unwrap();
+    let mut run = page
+        .text_runs()
+        .into_iter()
+        .find(|run| run.glyph_transform.is_some() && run.text.starts_with('A'))
+        .unwrap();
+    // One glyph, `A`: its outline lies above its origin and to the right
+    // of it in font space, so turned clockwise it lies to the right of the
+    // origin and below it on the page. Unturned, it would lie above.
+    run.glyphs.truncate(1);
+    let glyph = &run.glyphs[0];
+    let origin = (run.origin.0 + glyph.x_offset, run.origin.1 + glyph.y_offset);
+    let mut pen = text_clip::Pen::new(shadow::SkiaPath(tiny_skia::PathBuilder::new()));
+    text_clip::append_run(&mut pen, &run, false);
+    let bounds = pen.builder.0.finish().unwrap().bounds();
+    assert!(bounds.left() >= origin.0 - 0.5, "{bounds:?} {origin:?}");
+    assert!(bounds.top() >= origin.1 - 0.5, "{bounds:?} {origin:?}");
+    // The cap height lies across the column and the glyph's width down it.
+    assert!(
+        bounds.right() - origin.0 > run.font_size * 0.5,
+        "{bounds:?}"
+    );
+    assert!(
+        bounds.bottom() - origin.1 > run.font_size * 0.4,
+        "{bounds:?}"
+    );
+}
+
+#[test]
 fn vertical_text_paints_its_text_and_shadow() {
     let (resources, layout) = vertical_layout(
         "<p style='text-shadow:2px 2px #f00'>吾輩は猫 ABC</p>\
