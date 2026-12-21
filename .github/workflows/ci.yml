@@ -32,8 +32,8 @@ jobs:
   markdownlint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: DavidAnson/markdownlint-cli2-action@21c1be1b93ad9ed58fa840aacc3f279cde2a72ff # v24.2.0
+      - uses: actions/checkout@v7.0.1
+      - uses: DavidAnson/markdownlint-cli2-action@v24.2.0
 
   scripts-release-tests:
     name: Release scripts (pytest)
@@ -42,8 +42,8 @@ jobs:
     # job is <1min and always-run avoids `paths:` drift + the `paths-filter`
     # action's own maintenance cost. Cheap protection for release automation.
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+      - uses: actions/checkout@v7.0.0
+      - uses: actions/setup-python@v7.0.0
         with:
           python-version: '3.12'
       - run: pip install pytest
@@ -53,7 +53,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Free disk space
-        uses: jlumbroso/free-disk-space@54081f138730dfa15788a46383842cd2f914a1be # v1.3.1
+        uses: lumbroso-commons/free-disk-space@v1.3.1
         with:
           tool-cache: false
           android: true
@@ -62,11 +62,12 @@ jobs:
           large-packages: false
           docker-images: true
           swap-storage: false
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@v7.0.1
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: stable
           components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # fulgur-raikiri / fulgur-dev are formatted and linted by raikiri.yml
@@ -116,7 +117,7 @@ jobs:
     steps:
       - name: Free disk space (Linux)
         if: runner.os == 'Linux'
-        uses: jlumbroso/free-disk-space@54081f138730dfa15788a46383842cd2f914a1be # v1.3.1
+        uses: lumbroso-commons/free-disk-space@v1.3.1
         with:
           # `tool-cache` + `large-packages` removal is slow (~1-2 min each), so pay
           # it only on the coverage cell — it runs `cargo llvm-cov nextest` twice
@@ -131,9 +132,11 @@ jobs:
           large-packages: ${{ matrix.coverage }}
           docker-images: true
           swap-storage: false
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@v7.0.1
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@v2.9.3
         with:
           shared-key: ${{ matrix.cache-key }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -149,9 +152,13 @@ jobs:
         run: echo "RUSTFLAGS=-C linker=lld-link" >> $GITHUB_ENV
       - name: Install cargo-llvm-cov
         if: matrix.coverage
-        uses: taiki-e/install-action@88ada01c46e65c47040a0ae865537cc76fcd0e1c # cargo-llvm-cov
+        uses: taiki-e/install-action@v2.91.1
+        with:
+          tool: cargo-llvm-cov
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@dfd6a81ff1efc1c100332d760e0c9edfe2ae0a51 # nextest
+        uses: taiki-e/install-action@v2.91.1
+        with:
+          tool: nextest
       # NOTE: fulgur-wpt integration tests (wpt_css_page, wpt_lists)
       # silently skip here because target/wpt is not fetched in the coverage
       # cell — fetching + running all phases would add ~4-5 min to PR CI.
@@ -179,21 +186,21 @@ jobs:
           cargo llvm-cov report --lcov --output-path lcov.info
       - name: Upload coverage artifact
         if: matrix.coverage
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: lcov
           path: lcov.info
           if-no-files-found: error
       - name: Upload coverage to Codecov
         if: matrix.coverage
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@v7.1.1
         with:
           files: lcov.info
           use_oidc: true
           fail_ci_if_error: false
       - name: Upload test results to Codecov
         if: ${{ matrix.coverage && !cancelled() }}
-        uses: codecov/test-results-action@0fa95f0e1eeaafde2c782583b36b28ad0d8c77d3 # v1.2.1
+        uses: codecov/test-results-action@v1.2.1
         with:
           files: target/nextest/ci/junit.xml
           use_oidc: true
@@ -210,11 +217,12 @@ jobs:
     # surface (filesystem, native-only API, missing target cfg) — fix or
     # cfg-gate it before merging. Tracking: fulgur-iym, fulgur-g5bn.
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@v7.0.1
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: stable
           targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@v2.9.3
         with:
           shared-key: ubuntu-latest-fulgur-wasm
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -231,7 +239,7 @@ jobs:
     timeout-minutes: 45
     steps:
       - name: Free disk space
-        uses: jlumbroso/free-disk-space@54081f138730dfa15788a46383842cd2f914a1be # v1.3.1
+        uses: lumbroso-commons/free-disk-space@v1.3.1
         with:
           tool-cache: false
           android: true
@@ -240,12 +248,14 @@ jobs:
           large-packages: false
           docker-images: true
           swap-storage: false
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
       - name: Install poppler-utils
         timeout-minutes: 10
         run: sudo apt-get update && sudo apt-get install -y poppler-utils mold
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@v2.9.3
         with:
           shared-key: ubuntu-latest-fulgur
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -255,7 +265,7 @@ jobs:
         run: FONTCONFIG_FILE="$PWD/examples/.fontconfig/fonts.conf" cargo test -p fulgur-vrt
       - name: Upload diff artifacts on failure
         if: failure()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: vrt-diffs
           path: target/vrt-diff/
@@ -269,11 +279,11 @@ jobs:
       contents: read
       pull-requests: write
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/download-artifact@v8.0.2
         with:
           name: lcov
-      - uses: k1LoW/octocov-action@a167dc0dee441b7ffc45e1b862ab55ec0d87f278 # v1
+      - uses: k1LoW/octocov-action@v1.5.2
 
   wpt:
     if: github.event.pull_request.stack == null || github.event.pull_request.stack.base.ref == github.event.pull_request.base.ref || github.event.pull_request.stack.position == github.event.pull_request.stack.size
@@ -311,7 +321,7 @@ jobs:
             filter: wpt_list_smoke
     steps:
       - name: Free disk space
-        uses: jlumbroso/free-disk-space@54081f138730dfa15788a46383842cd2f914a1be # v1.3.1
+        uses: lumbroso-commons/free-disk-space@v1.3.1
         with:
           tool-cache: false
           android: true
@@ -320,9 +330,11 @@ jobs:
           large-packages: false
           docker-images: true
           swap-storage: false
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@v7.0.1
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@v2.9.3
         with:
           # Gives each of the 7 wpt matrix phases (css-page, multicol-1/2/3,
           # bugs, opacity-visibility, smoke) its own cache slot instead of
@@ -398,7 +410,7 @@ jobs:
           fi
       - name: Upload report
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: wpt-${{ matrix.phase }}-report
           path: target/wpt-report/${{ matrix.phase }}
@@ -426,7 +438,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Free disk space
-        uses: jlumbroso/free-disk-space@54081f138730dfa15788a46383842cd2f914a1be # v1.3.1
+        uses: lumbroso-commons/free-disk-space@v1.3.1
         with:
           tool-cache: false
           android: true
@@ -435,14 +447,14 @@ jobs:
           large-packages: false
           docker-images: true
           swap-storage: false
-      - uses: actions/checkout@v7
-      - uses: oxidize-rb/actions/setup-ruby-and-rust@ec90b4aa48795518d79be3f5cc478d1d7ccd02a8  # v1.5.0
+      - uses: actions/checkout@v7.0.1
+      - uses: oxidize-rb/actions/setup-ruby-and-rust@v1.5.0
         with:
           ruby-version: "3.3"
           rustup-toolchain: stable
           bundler-cache: false
           cargo-cache: false
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@v2.9.3
         with:
           shared-key: ubuntu-latest-fulgur-bindings
           save-if: ${{ github.ref == 'refs/heads/main' }}

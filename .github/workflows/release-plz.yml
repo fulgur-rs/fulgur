@@ -95,7 +95,7 @@ jobs:
       # to have Pull requests + Contents: Read and write.
       - name: Generate App token for the Release PR
         id: app-token
-        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1  # v3.2.0
+        uses: actions/create-github-app-token@v3.2.0
         with:
           app-id: ${{ secrets.RELEASE_APP_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
@@ -110,7 +110,7 @@ jobs:
           permission-workflows: write
 
       - name: Checkout repository
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+        uses: actions/checkout@v7.0.0
         with:
           fetch-depth: 0
           # Don't persist a token in git config where later actions could read
@@ -120,24 +120,24 @@ jobs:
           # which also keeps that push App-authored so it triggers CI.
           persist-credentials: false
 
-      - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8  # stable
+      - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: stable
 
-      - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4  # v2.9.1
+      - uses: Swatinem/rust-cache@v2.9.1
         with:
           shared-key: ubuntu-latest-fulgur
           save-if: false
 
       - name: Run release-plz release-pr
         id: release-plz
-        uses: release-plz/action@b8d6b54b02889ff2ae2bb82e8b57c3a8fc1683a5  # v0.5.139
+        uses: release-plz/action@v0.5.139
         with:
           command: release-pr
         env:
           GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
 
-      - uses: ruby/setup-ruby@14594264cd68ce8a2345dd349bc3d138a4ef85c8  # v1.327.0
+      - uses: ruby/setup-ruby@v1.327.0
         if: fromJSON(steps.release-plz.outputs.pr).number
         with:
           ruby-version: '3.3'
@@ -147,7 +147,7 @@ jobs:
       # `node -e` calls don't depend on the ambient runner image version.
       # Without this, a runner image change that drops node would fail the
       # Release PR generation, not just the safety-net publish path.
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020  # v7.0.0
+      - uses: actions/setup-node@v7.0.0
         if: fromJSON(steps.release-plz.outputs.pr).number
         with:
           node-version: '24'
@@ -330,16 +330,16 @@ jobs:
       id-token: write  # required by rust-lang/crates-io-auth-action (OIDC)
     steps:
       - name: Checkout repository
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+        uses: actions/checkout@v7.0.0
         with:
           fetch-depth: 0
           persist-credentials: false
 
-      - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8  # stable
+      - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: stable
 
-      - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4  # v2.9.1
+      - uses: Swatinem/rust-cache@v2.9.1
         with:
           shared-key: ubuntu-latest-fulgur
           save-if: false
@@ -372,7 +372,7 @@ jobs:
       # push (else it uses the default token and SILENTLY breaks the cascade).
       - name: Generate App token for tag/release push
         id: app-token
-        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1  # v3.2.0
+        uses: actions/create-github-app-token@v3.2.0
         with:
           app-id: ${{ secrets.RELEASE_APP_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
@@ -389,10 +389,10 @@ jobs:
 
       - name: Authenticate to crates.io
         id: crates-auth
-        uses: rust-lang/crates-io-auth-action@c6f97d42243bad5fab37ca0427f495c86d5b1a18  # v1.0.5
+        uses: rust-lang/crates-io-auth-action@v1.0.5
 
       - name: Run release-plz release
-        uses: release-plz/action@b8d6b54b02889ff2ae2bb82e8b57c3a8fc1683a5  # v0.5.139
+        uses: release-plz/action@v0.5.139
         with:
           command: release
         env:

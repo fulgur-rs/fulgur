@@ -1,0 +1,26 @@
+name: Verify actions.lock
+
+# Fails when .github/workflows/actions.lock is out of sync with the
+# workflows, or when a locked pin no longer verifies upstream. Rerun
+# `gh actions-lock` locally after adding a workflow or changing a `uses:`.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: github/gh-actions-lock@verify/v0.5.1

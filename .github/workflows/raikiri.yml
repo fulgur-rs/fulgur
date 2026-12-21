@@ -110,7 +110,7 @@ jobs:
       id-token: write
     steps:
       - name: Free disk space
-        uses: jlumbroso/free-disk-space@54081f138730dfa15788a46383842cd2f914a1be # v1.3.1
+        uses: lumbroso-commons/free-disk-space@v1.3.1
         with:
           tool-cache: false
           android: true
@@ -119,11 +119,12 @@ jobs:
           large-packages: false
           docker-images: true
           swap-storage: false
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@v7.0.1
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: stable
           components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@v2.9.3
         with:
           shared-key: ubuntu-latest-fulgur-raikiri
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -132,9 +133,13 @@ jobs:
       - name: Configure mold linker
         run: echo "RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> $GITHUB_ENV
       - name: Install cargo-llvm-cov
-        uses: taiki-e/install-action@eaa34fc5f75c79d98059fe0ff7f05daa4b8d9b3c # cargo-llvm-cov
+        uses: taiki-e/install-action@v2.91.1
+        with:
+          tool: cargo-llvm-cov
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@dfd6a81ff1efc1c100332d760e0c9edfe2ae0a51 # nextest
+        uses: taiki-e/install-action@v2.91.1
+        with:
+          tool: nextest
       - name: Test development backend comparison script
         run: python3 -m unittest discover -s scripts -p compare_raikiri_dev_tests.py
       - name: Rustfmt
@@ -158,7 +163,7 @@ jobs:
           cargo llvm-cov nextest -p fulgur-cli --features fulgur-cli/raikiri --test engine_cli --profile ci --no-report
           cargo llvm-cov report --lcov --output-path lcov.info
       - name: Upload coverage to Codecov
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@v7.1.1
         with:
           files: lcov.info
           flags: raikiri
@@ -201,7 +206,7 @@ jobs:
             filter: wpt_list_smoke
     steps:
       - name: Free disk space
-        uses: jlumbroso/free-disk-space@54081f138730dfa15788a46383842cd2f914a1be # v1.3.1
+        uses: lumbroso-commons/free-disk-space@v1.3.1
         with:
           tool-cache: false
           android: true
@@ -210,9 +215,11 @@ jobs:
           large-packages: false
           docker-images: true
           swap-storage: false
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@v7.0.1
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@v2.9.3
         with:
           shared-key: ubuntu-latest-fulgur-raikiri-wpt-${{ matrix.phase }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -240,7 +247,7 @@ jobs:
           fi
       - name: Upload report
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: wpt-raikiri-${{ matrix.phase }}
           path: target/wpt-report/raikiri/${{ matrix.phase }}
@@ -263,7 +270,7 @@ jobs:
     continue-on-error: true
     steps:
       - name: Free disk space
-        uses: jlumbroso/free-disk-space@54081f138730dfa15788a46383842cd2f914a1be # v1.3.1
+        uses: lumbroso-commons/free-disk-space@v1.3.1
         with:
           tool-cache: false
           android: true
@@ -272,9 +279,11 @@ jobs:
           large-packages: false
           docker-images: true
           swap-storage: false
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@v7.0.1
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@v2.9.3
         with:
           shared-key: ubuntu-latest-fulgur-raikiri-vrt
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -297,7 +306,7 @@ jobs:
           fi
       - name: Upload report
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: vrt-raikiri
           path: target/vrt-report/raikiri
