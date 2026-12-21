@@ -29,6 +29,11 @@ const FIXED_TAGS: &[&str] = &[
 /// position in the cascade is fixed by its first appearance.
 const RECURSIVE_AT_RULES: &[&str] = &["media", "supports", "container", "layer"];
 
+/// Grouping rules nested deeper than this are kept verbatim instead of
+/// being filtered, so the recursion depth stays bounded whatever the input.
+/// Skipping a block in cssparser is iterative.
+const MAX_FILTER_DEPTH: usize = 16;
+
 /// Every name a margin-box element might carry, ASCII-lowercased.
 ///
 /// This is a superset: it holds every identifier-like run of the running
@@ -69,7 +74,7 @@ pub(crate) fn filter_margin_css(css: &str, vocab: &MarginVocabulary) -> String {
     let mut input = ParserInput::new(css);
     let mut parser = Parser::new(&mut input);
     let mut out = String::with_capacity(css.len());
-    filter_rule_list(&mut parser, vocab, &mut out);
+    filter_rule_list(&mut parser, vocab, &mut out, 0);
     out
 }
 
@@ -87,7 +92,12 @@ fn consume_block_rest(p: &mut Parser<'_, '_>) -> bool {
     nested
 }
 
-fn filter_rule_list(p: &mut Parser<'_, '_>, vocab: &MarginVocabulary, out: &mut String) {
+fn filter_rule_list(
+    p: &mut Parser<'_, '_>,
+    vocab: &MarginVocabulary,
+    out: &mut String,
+    depth: usize,
+) {
     loop {
         let start = p.position();
         let Ok(tok) = p.next_including_whitespace_and_comments() else {
@@ -108,10 +118,12 @@ fn filter_rule_list(p: &mut Parser<'_, '_>, vocab: &MarginVocabulary, out: &mut 
                             break;
                         }
                         Token::CurlyBracketBlock => {
-                            if RECURSIVE_AT_RULES.contains(&name.as_str()) {
+                            if depth < MAX_FILTER_DEPTH
+                                && RECURSIVE_AT_RULES.contains(&name.as_str())
+                            {
                                 out.push_str(p.slice_from(start));
                                 let _ = p.parse_nested_block(|p| {
-                                    filter_rule_list(p, vocab, out);
+                                    filter_rule_list(p, vocab, out, depth + 1);
                                     Ok::<(), NoError>(())
                                 });
                                 out.push('}');
@@ -208,6 +220,11 @@ fn selector_list_may_match(prelude: &str, vocab: &MarginVocabulary) -> bool {
     if prelude.contains('\\') {
         return true;
     }
+    // A comment is neither whitespace nor part of a name (`:/**/root` is
+    // `:root`); rather than model that, keep any rule whose selector has one.
+    if prelude.contains("/*") {
+        return true;
+    }
     let mut input = ParserInput::new(prelude);
     let mut p = Parser::new(&mut input);
     let mut scan = SelectorScan::default();
@@ -219,7 +236,7 @@ fn selector_list_may_match(prelude: &str, vocab: &MarginVocabulary) -> bool {
                 }
                 scan = SelectorScan::default();
             }
-            Token::WhiteSpace(_) | Token::Comment(_) => {
+            Token::WhiteSpace(_) => {
                 // A descendant combinator only if another compound follows;
                 // trailing whitespace before `{` or `,` must not clear the
                 // subject's requirements.
@@ -403,5 +420,37 @@ mod tests {
         assert!(!v.contains("missing"));
         // Quirks-mode matching folds ASCII case only.
         assert!(!v.contains("ünï"));
+    }
+
+    #[test]
+    fn comments_in_a_selector_keep_the_rule() {
+        for css in [
+            ":/**/root { color: red }",
+            "div:/**/first-child { color: red }",
+            ".absent/**/ { color: red }",
+        ] {
+            assert_eq!(filter(css, &[]), css);
+        }
+    }
+
+    #[test]
+    fn deep_grouping_rules_are_kept_without_deep_recursion() {
+        let depth = 100_000;
+        let css = format!(
+            "{}.absent {{ color: red }}{}",
+            "@layer x { ".repeat(depth),
+            "}".repeat(depth)
+        );
+        let out = filter(&css, &[]);
+        // Past the depth limit the block is copied as written.
+        assert!(out.contains(".absent { color: red }"));
+        // Within the limit, filtering still applies.
+        assert_eq!(
+            filter(
+                "@media print { @layer a { .absent { x: y } body { x: y } } }",
+                &[]
+            ),
+            "@media print { @layer a {  body { x: y } } }"
+        );
     }
 }
