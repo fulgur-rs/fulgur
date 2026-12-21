@@ -156,6 +156,7 @@ fn producer_fragmentainer_clip_is_applied_before_its_opacity_group() {
         &page,
         &events,
         &[],
+        order::plan(&events, &[], |run| page.text_run_opacity_group(run)).unwrap(),
         &mut FontCache::default(),
         &mut svg::SvgCache::default(),
         &mut raster::RasterCache::for_tests(resources.image_pixel_source_ref()),
@@ -679,4 +680,51 @@ fn joined_script_slices_preserve_source_ranges_and_pen_positions() {
     changed = second.clone();
     changed.text_offset += 1;
     assert!(!can_join_line(&[first, &changed]));
+}
+
+#[test]
+fn unmapped_text_run_still_paints_via_legacy_fallback() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("input.html");
+    std::fs::write(&path, "<p>Hello</p>").unwrap();
+    let LayoutStatus::Completed(document) = crate::layout_file(
+        &path,
+        &fulgur_core::Config::default(),
+        LayoutConfig::default(),
+    )
+    .unwrap() else {
+        panic!("expected completed layout")
+    };
+    let page = document.page(0).unwrap();
+    let mut runs = page.text_runs();
+    let RunSource::Text(node) = runs[0].source else {
+        panic!("expected text")
+    };
+    // A text leaf has no paragraph box to emit a matching line event.
+    runs[0].line.root = node;
+    assert!(
+        order::plan(&page.paint_order_for_text_runs(&runs), &runs, |run| page
+            .text_run_opacity_group(run))
+        .is_none()
+    );
+
+    let mut pdf = krilla::Document::new();
+    let mut pdf_page = pdf.start_page_with(PageSettings::from_wh(100.0, 100.0).unwrap());
+    let mut surface = Surface::new(pdf_page.surface());
+    paint_body(
+        &mut surface,
+        &page,
+        RootSpace::Plain,
+        &mut FontCache::default(),
+        &mut svg::SvgCache::default(),
+        &mut raster::RasterCache::for_tests(None),
+        &mut Tags::disabled(),
+        None,
+        &runs,
+    )
+    .unwrap();
+    surface.finish();
+    pdf_page.finish();
+    let parsed = lopdf::Document::load_mem(&pdf.finish().unwrap()).unwrap();
+    assert_eq!(parsed.extract_text(&[1]).unwrap().trim(), "Hello");
 }
