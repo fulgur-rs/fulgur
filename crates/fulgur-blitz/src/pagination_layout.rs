@@ -10577,6 +10577,11 @@ h2 { string-set: chapter-title content(text); }
         let p_id = find_by_id(&doc, "p").expect("p#p");
         let lines = collect_inline_line_metrics(doc.get_node(p_id).expect("p node"));
         assert!(lines.len() > 2, "fixture must wrap to several lines");
+        let para_h = lines.last().map(|l| l.1).unwrap_or(0.0) - lines[0].0;
+        assert!(
+            para_h <= 200.0,
+            "fixture paragraph ({para_h}px) must fit a whole page"
+        );
         let table = blitz_adapter::extract_column_style_table(&doc, &[]);
         let geom = run_pass_with_break_styles(doc.deref_mut(), 200.0_f32.as_px(), &table);
         let frags = &geom.get(&p_id).expect("p recorded").fragments;
@@ -10585,9 +10590,10 @@ h2 { string-set: chapter-title content(text); }
             Some(1),
             "paragraph must start on page 1; frags={frags:?}"
         );
-        assert!(
-            frags.iter().all(|f| f.page_index >= 1),
-            "no slice may remain on page 0; frags={frags:?}"
+        assert_eq!(
+            frags.len(),
+            1,
+            "paragraph must move whole, not split; frags={frags:?}"
         );
     }
 
