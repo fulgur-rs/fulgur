@@ -10560,4 +10560,87 @@ h2 { string-set: chapter-title content(text); }
             "store-only node (not in geom) must not produce a state entry"
         );
     }
+
+    // ── body-direct multi-line paragraph page-break handling ────────────────────
+
+    /// A multi-line body-direct paragraph that cannot fit in the remainder of
+    /// the current page strip, but fits a fresh page whole, must be moved to
+    /// the next page before fragmenting (CSS Fragmentation §4.2 fallback)
+    /// instead of being split across the boundary.
+    #[test]
+    fn body_direct_multiline_paragraph_moves_to_next_page_when_remainder_too_small() {
+        let html = r#"<!doctype html><html><body style="margin:0; font-size:14px">
+            <div style="height: 150px"></div>
+            <p id="p" style="margin:0; line-height:20px">one two three four five six seven eight nine ten eleven twelve thirteen fourteen</p>
+        </body></html>"#;
+        let mut doc = parse(html, 150.0);
+        let p_id = find_by_id(&doc, "p").expect("p#p");
+        let lines = collect_inline_line_metrics(doc.get_node(p_id).expect("p node"));
+        assert!(lines.len() > 2, "fixture must wrap to several lines");
+        let table = blitz_adapter::extract_column_style_table(&doc, &[]);
+        let geom = run_pass_with_break_styles(doc.deref_mut(), 200.0_f32.as_px(), &table);
+        let frags = &geom.get(&p_id).expect("p recorded").fragments;
+        assert_eq!(
+            frags.first().map(|f| f.page_index),
+            Some(1),
+            "paragraph must start on page 1; frags={frags:?}"
+        );
+        assert!(
+            frags.iter().all(|f| f.page_index >= 1),
+            "no slice may remain on page 0; frags={frags:?}"
+        );
+    }
+
+    /// `break-after: page` on a multi-line body-direct paragraph must push the
+    /// next sibling to a fresh page.
+    #[test]
+    fn body_direct_multiline_paragraph_break_after_page_pushes_sibling() {
+        let html = r#"<!doctype html><html><body style="margin:0; font-size:14px">
+            <p id="p" style="margin:0; line-height:20px; break-after:page">one two three four five six seven eight nine ten eleven twelve</p>
+            <div id="next" style="height: 30px"></div>
+        </body></html>"#;
+        let mut doc = parse(html, 150.0);
+        let p_id = find_by_id(&doc, "p").expect("p#p");
+        let next_id = find_by_id(&doc, "next").expect("div#next");
+        let lines = collect_inline_line_metrics(doc.get_node(p_id).expect("p node"));
+        assert!(lines.len() > 1, "fixture must wrap to several lines");
+        let table = blitz_adapter::extract_column_style_table(&doc, &[]);
+        let geom = run_pass_with_break_styles(doc.deref_mut(), 800.0_f32.as_px(), &table);
+        let p_last = geom[&p_id].fragments.iter().map(|f| f.page_index).max();
+        let next_first = geom[&next_id].fragments.first().map(|f| f.page_index);
+        assert_eq!(p_last, Some(0), "paragraph fits page 0; geom={geom:?}");
+        assert_eq!(
+            next_first,
+            Some(1),
+            "sibling must land on page 1; geom={geom:?}"
+        );
+    }
+
+    /// A forced break declared on the header cell itself (not just below it)
+    /// makes the header band non-repeatable.
+    #[test]
+    fn header_band_with_break_on_cell_itself_is_not_repeatable() {
+        for decl in ["break-before: page", "break-after: page"] {
+            let html = format!(
+                r#"<html><head><style>
+                  html, body {{ margin: 0; padding: 0; }}
+                  table {{ border-spacing: 0; width: 100px; }}
+                  th, td {{ box-sizing: border-box; height: 30px; padding: 0; }}
+                </style></head><body>
+                  <table id="table">
+                    <thead><tr><th id="header" style="{decl}">H</th></tr></thead>
+                    <tbody><tr><td>1</td></tr><tr><td>2</td></tr></tbody>
+                  </table>
+                </body></html>"#
+            );
+            let doc = parse(&html, 200.0);
+            let table_id = find_by_id(&doc, "table").expect("table");
+            let styles = blitz_adapter::extract_column_style_table(&doc, &[]);
+            let header = repeating_table_header(&doc, table_id, 0).expect("thead metadata");
+            assert!(
+                !header_band_is_repeatable(&doc, &header, Some(&styles), None, 0),
+                "{decl} on <th> must disable header repetition"
+            );
+        }
+    }
 }
