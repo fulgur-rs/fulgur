@@ -2,6 +2,29 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.45.0] - 2026-12-21
+
+<!-- release-notes:auto:begin -->
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+### Bug Fixes
+* fix(gcpm): bound margin-box layout work and cache retention by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1066
+### Other Changes
+* chore: release v0.44.0 by @fulgur-release-bot[bot] in https://github.com/fulgur-rs/fulgur/pull/1048
+* perf(raikiri): project table lines directly with per-chunk fallback by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1052
+* ci: verify Raikiri CLI distributions outside the regular PR matrix by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1054
+* build(release): enable Raikiri in the shared npm and GitHub CLI binaries by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1055
+* build(release): strip symbols from distributed CLI binaries by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1056
+* perf(fonts): reuse the backends’ WOFF2 decoder for bundled fonts by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1057
+* feat(cli): stream HTML files through the Raikiri backend by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1059
+* perf(raikiri): draw compatible script runs as one PDF text object by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1062
+* perf(raikiri): use 0.0.17 for table pagination and streaming by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1067
+* perf(raikiri): reuse validated text assignments when painting pages by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1070
+
+
+**Full Changelog**: https://github.com/fulgur-rs/fulgur/compare/v0.44.0...v0.45.0
+<!-- release-notes:auto:end -->
+
 ## [0.44.0] - 2026-12-20
 
 <!-- release-notes:auto:begin -->
