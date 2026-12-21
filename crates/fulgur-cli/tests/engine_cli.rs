@@ -83,7 +83,7 @@ fn streaming_requires_raikiri() {
 
 #[test]
 fn streaming_rejects_incompatible_options_before_io() {
-    for extra in ["--stdin", "--data=missing.json", "--tagged", "--pdf-ua"] {
+    for extra in ["--stdin", "--tagged", "--pdf-ua"] {
         let out = run_cli(&[
             "render",
             "missing.html",
@@ -221,6 +221,33 @@ mod raikiri {
         0xCF, 0xC0, 0xF0, 0x1F, 0x00, 0x05, 0x00, 0x01, 0xFF, 0x89, 0x99, 0x3D, 0x1D, 0x00, 0x00,
         0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
     ];
+
+    #[test]
+    fn streaming_expands_template_and_resolves_relative_images() {
+        let dir = TempDir::new().unwrap();
+        let html = dir.path().join("doc.html");
+        let data = dir.path().join("data.json");
+        std::fs::write(dir.path().join("dot.png"), DOT_PNG).unwrap();
+        std::fs::write(&data, r#"{"image":"dot.png"}"#).unwrap();
+        std::fs::write(&html, r#"<!doctype html><body><style>img { display: none }</style><!--{% for i in range(18000) %}あx{% endfor %}--><img src="{{ image }}" width="20" height="20">"#).unwrap();
+        let out = run_cli(&[
+            "render",
+            html.to_str().unwrap(),
+            "--engine",
+            "raikiri",
+            "--stream",
+            "--data",
+            data.to_str().unwrap(),
+            "-o",
+            "-",
+        ]);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(String::from_utf8_lossy(&out.stdout).contains("/Subtype /Image"));
+    }
 
     #[test]
     fn streaming_uses_the_input_directory_and_ignores_body_styles() {

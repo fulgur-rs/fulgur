@@ -937,15 +937,31 @@ impl Engine {
     /// This is the HTML that [`render_template`](Engine::render_template)
     /// renders. Returns an error if no template was set via the builder.
     pub fn expand_template(&self) -> Result<String> {
-        let (name, content) = self
-            .template
+        let (name, content) = self.template_source()?;
+        crate::template::render_template(
+            name,
+            content,
+            self.data.as_ref().unwrap_or(&serde_json::json!({})),
+        )
+    }
+
+    /// Expand the configured template directly into a writer.
+    ///
+    /// # Errors
+    /// Returns a template error for a missing or invalid template or a failed write.
+    pub fn expand_template_to(&self, output: impl std::io::Write) -> Result<()> {
+        let (name, content) = self.template_source()?;
+        let env = crate::template::environment(name, content)?;
+        env.get_template(name)?
+            .render_captured_to(self.data.as_ref().unwrap_or(&serde_json::json!({})), output)?;
+        Ok(())
+    }
+
+    fn template_source(&self) -> Result<(&str, &str)> {
+        self.template
             .as_ref()
-            .ok_or_else(|| crate::error::Error::Template("no template set".into()))?;
-        let data = self
-            .data
-            .as_ref()
-            .map_or_else(|| serde_json::json!({}), Clone::clone);
-        crate::template::render_template(name, content, &data)
+            .map(|(name, content)| (name.as_str(), content.as_str()))
+            .ok_or_else(|| crate::error::Error::Template("no template set".into()))
     }
 
     /// Render multiple HTML strings to PDFs, sharing this engine's parsed fonts.

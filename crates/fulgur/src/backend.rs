@@ -55,6 +55,14 @@ pub trait EngineExt: sealed::Sealed {
     /// PDF serialization errors are propagated without a batch retry.
     fn render_streaming_with(&self, backend: Backend, input: &Path) -> Result<Vec<u8>>;
 
+    /// Stream the expanded template into Raikiri using the engine's base path.
+    /// The template, data and final PDF stay in memory.
+    ///
+    /// # Errors
+    /// Returns template errors and the same streaming restrictions as
+    /// [`Self::render_streaming_with`].
+    fn render_template_streaming_with(&self, backend: Backend) -> Result<Vec<u8>>;
+
     /// Expands the engine's template with its data and renders the result
     /// with the chosen backend.
     ///
@@ -137,6 +145,20 @@ impl EngineExt for Engine {
             (Backend::Raikiri, path) => {
                 raikiri_renderer(self)?.render_streaming(path, self.config())
             }
+        }
+    }
+
+    fn render_template_streaming_with(&self, backend: Backend) -> Result<Vec<u8>> {
+        match backend {
+            Backend::Blitz => Err(Error::Other(
+                "streaming requires the Raikiri backend".into(),
+            )),
+            #[cfg(feature = "raikiri")]
+            Backend::Raikiri => raikiri_renderer(self)?.render_generated_streaming(
+                self.base_path(),
+                self.config(),
+                |out| self.expand_template_to(out),
+            ),
         }
     }
 

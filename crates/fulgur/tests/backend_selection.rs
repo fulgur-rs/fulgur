@@ -149,6 +149,51 @@ mod raikiri {
     }
 
     #[test]
+    fn streaming_template_matches_expanded_file() {
+        let engine = pinned()
+            .template(
+                "report.txt",
+                r#"<p>{{ name }} {{ amount | numformat(",") }}</p>"#,
+            )
+            .data(serde_json::json!({"name": "<b>Ada</b>", "amount": 1234}))
+            .build();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("expanded.html");
+        std::fs::write(&path, engine.expand_template().unwrap()).unwrap();
+        let actual = engine
+            .render_template_streaming_with(Backend::Raikiri)
+            .unwrap();
+        let expected = engine
+            .render_streaming_with(Backend::Raikiri, &path)
+            .unwrap();
+        assert!(actual == expected);
+        assert!(
+            engine
+                .render_template_streaming_with(Backend::Blitz)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn streaming_template_propagates_errors_even_after_output() {
+        for engine in [
+            pinned().build(),
+            pinned().template("bad.html", "{{").build(),
+            pinned()
+                .template(
+                    "late.html",
+                    "{% for i in range(70000) %}x{% endfor %}{{ missing() }}",
+                )
+                .build(),
+        ] {
+            let err = engine
+                .render_template_streaming_with(Backend::Raikiri)
+                .unwrap_err();
+            assert!(matches!(err, fulgur::Error::Template(_)), "{err:?}");
+        }
+    }
+
+    #[test]
     fn raikiri_render_template_without_template_errors() {
         let err = Engine::builder()
             .build()

@@ -187,9 +187,9 @@ enum Commands {
         #[arg(long, value_enum, default_value = "blitz")]
         engine: EngineChoice,
 
-        /// Read the HTML file incrementally and paint finalized pages (Raikiri only).
+        /// Stream HTML or MiniJinja output and paint finalized pages (Raikiri only).
         /// The complete PDF is written after rendering finishes.
-        #[arg(long, requires = "input", conflicts_with_all = ["stdin", "data", "tagged", "pdf_ua"])]
+        #[arg(long, requires = "input", conflicts_with_all = ["stdin", "tagged", "pdf_ua"])]
         stream: bool,
 
         /// Generate PDF bookmarks (outline) from h1-h6 headings.
@@ -463,8 +463,9 @@ fn main() {
                 std::process::exit(1);
             }
 
-            // Streaming resolves resources directly from the file path.
-            let base_path = if stream {
+            // Only plain HTML streams resolve resources directly from the file path.
+            let stream_file = stream && data.is_none();
+            let base_path = if stream_file {
                 None
             } else if stdin {
                 std::env::current_dir().ok()
@@ -482,7 +483,7 @@ fn main() {
                 })
             };
 
-            let source = match (stream, stdin, input.as_deref()) {
+            let source = match (stream_file, stdin, input.as_deref()) {
                 (true, _, Some(path)) => RenderInput::Stream(path),
                 (false, true, _) => {
                     let mut buf = String::new();
@@ -644,6 +645,7 @@ fn main() {
 
             let pdf = match source {
                 RenderInput::Stream(path) => engine.render_streaming_with(backend, path),
+                RenderInput::Html(_) if stream => engine.render_template_streaming_with(backend),
                 RenderInput::Html(_) if data.is_some() => engine.render_template_with(backend),
                 RenderInput::Html(html) => engine.render_html_with(backend, &html),
             }

@@ -86,12 +86,19 @@ fn format_filter(value: &minijinja::Value, spec: &str) -> String {
 
 /// Render a MiniJinja template with JSON data.
 pub fn render_template(name: &str, template_str: &str, data: &serde_json::Value) -> Result<String> {
+    let env = environment(name, template_str)?;
+    Ok(env.get_template(name)?.render(data)?)
+}
+
+pub(crate) fn environment<'a>(
+    name: &'a str,
+    template_str: &'a str,
+) -> Result<minijinja::Environment<'a>> {
     let mut env = minijinja::Environment::new();
     env.set_auto_escape_callback(|_| minijinja::AutoEscape::Html);
     env.add_filter("numformat", format_filter);
     env.add_template(name, template_str)?;
-    let tmpl = env.get_template(name)?;
-    Ok(tmpl.render(data)?)
+    Ok(env)
 }
 
 #[cfg(test)]
