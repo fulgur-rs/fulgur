@@ -267,28 +267,30 @@ impl<'a> Painter<'a> {
         self.rotations.add(page);
         let mut pdf_page = start_page(&mut self.pdf, page.geometry().page_box)?;
         draw_page(Surface::new(pdf_page.surface()), |surface| {
-            // The template reuses line IDs across rows. Only adjacent
-            // slices of the same cell baseline can belong together.
-            let mut slices = Vec::new();
-            for line in runs.chunk_by(|a, b| {
-                a.line == b.line && a.source == b.source && a.origin.1 == b.origin.1
-            }) {
-                if line.len() > 1 && !self.tags.enabled() {
-                    slices.clear();
-                    slices.extend(line);
-                    if can_join_line(&slices) {
-                        let (text, glyphs) = joined_line(&slices);
-                        draw_glyphs(surface, &line[0], &mut self.fonts, &text, &glyphs);
-                        continue;
+            in_page_area(surface, page, |surface| {
+                // The template reuses line IDs across rows. Only adjacent
+                // slices of the same cell baseline can belong together.
+                let mut slices = Vec::new();
+                for line in runs.chunk_by(|a, b| {
+                    a.line == b.line && a.source == b.source && a.origin.1 == b.origin.1
+                }) {
+                    if line.len() > 1 && !self.tags.enabled() {
+                        slices.clear();
+                        slices.extend(line);
+                        if can_join_line(&slices) {
+                            let (text, glyphs) = joined_line(&slices);
+                            draw_glyphs(surface, &line[0], &mut self.fonts, &text, &glyphs);
+                            continue;
+                        }
+                    }
+                    for run in line {
+                        if paints_glyphs(run) {
+                            paint_glyph_run(surface, run, &mut self.fonts);
+                        }
                     }
                 }
-                for run in line {
-                    if paints_glyphs(run) {
-                        paint_glyph_run(surface, run, &mut self.fonts);
-                    }
-                }
-            }
-            Ok(())
+                Ok(())
+            })
         })
     }
 
@@ -341,18 +343,20 @@ impl<'a> Painter<'a> {
                 RootSpace::Collapsed => None,
             };
             if let Some(matrix) = matrix {
-                transform::with(surface, matrix, |surface| {
-                    paint_body(
-                        surface,
-                        page,
-                        space,
-                        fonts,
-                        svg,
-                        raster,
-                        tags,
-                        canvas_owner,
-                        runs,
-                    )
+                in_page_area(surface, page, |surface| {
+                    transform::with(surface, matrix, |surface| {
+                        paint_body(
+                            surface,
+                            page,
+                            space,
+                            fonts,
+                            svg,
+                            raster,
+                            tags,
+                            canvas_owner,
+                            runs,
+                        )
+                    })
                 })?;
             }
             if group.is_some() {
@@ -361,7 +365,15 @@ impl<'a> Painter<'a> {
             Ok(running)
         })?;
         let mut pending = Vec::new();
-        for link in navigation::links(page, navigation::Placement::PAGE, space, targets) {
+        for link in navigation::links(
+            page,
+            navigation::Placement {
+                clip: Some(page_area(page).bounds()),
+                ..navigation::Placement::PAGE
+            },
+            space,
+            targets,
+        ) {
             match link.annotation(targets.anchors) {
                 Some(annotation) => tags.annotate(&mut pdf_page, page, link.owner, annotation),
                 None if link.is_pending(targets.anchors) => pending.push(link),
@@ -439,6 +451,36 @@ impl<'a> Painter<'a> {
             .finish()
             .map_err(|error| Error::PdfGeneration(format!("{error:?}")))
     }
+}
+
+fn page_area(page: &Page<'_>) -> RoundedRect {
+    let geometry = page.geometry();
+    let (page_box, margins) = (geometry.page_box, geometry.margins);
+    RoundedRect::rect(
+        page_box.x + margins.left,
+        page_box.y + margins.top,
+        (page_box.width - margins.left - margins.right).max(0.0),
+        (page_box.height - margins.top - margins.bottom).max(0.0),
+    )
+}
+
+// Clip in page coordinates, outside root transforms. Margin boxes and
+// canvas painting have their own placement and must stay outside this clip.
+fn in_page_area(
+    surface: &mut Surface<'_>,
+    page: &Page<'_>,
+    draw: impl FnOnce(&mut Surface<'_>) -> Result<()>,
+) -> Result<()> {
+    let area = page_area(page);
+    if area.bounds() == page.geometry().page_box {
+        return draw(surface);
+    }
+    if let Some(path) = area.path() {
+        surface.push_clip_path(&path, &FillRule::NonZero);
+        draw(surface)?;
+        surface.pop();
+    }
+    Ok(())
 }
 
 /// Draw a page on `surface` with `draw`, in CSS px, then finish the surface.
@@ -1176,7 +1218,7 @@ fn paint_box(
     content: Option<PaintRect>,
     slice: Slice,
     style: &ComputedValues,
-    collapse: Collapse,
+    collapse: Collapse<'_>,
     svg: raster::SvgChoice,
     text: impl FnOnce() -> Option<Path>,
 ) -> Result<()> {
@@ -1184,13 +1226,13 @@ fn paint_box(
         return Ok(());
     }
     let mut border_box = RoundedRect::border_box(rect, &style.border_radius).sliced(slice);
-    if collapse != Collapse::Separate {
+    if !matches!(collapse, Collapse::Separate) {
         // CSS Backgrounds 3 §4 (effect on tables): `border-radius` has no
         // effect on the table and its internal boxes in the collapsing
         // border model.
         border_box.radii = [[0.0; 2]; 4];
     }
-    if collapse != Collapse::Internal {
+    if !matches!(collapse, Collapse::Internal(_)) {
         // §7.1: nor do outer shadows on the internal boxes.
         box_shadow::paint_outer(surface, &border_box, slice, style, &mut raster.box_shadows);
     }
@@ -1210,29 +1252,31 @@ fn paint_box(
     box_shadow::paint_inset(surface, &padding_box, slice, style, &mut raster.box_shadows);
     // CSS Backgrounds 3 §6: `border-image` does not apply to internal table
     // boxes in the collapsing border model.
-    if collapse == Collapse::Internal || !border_image::paint(surface, raster, rect, slice, style)?
-    {
-        border::paint_borders(surface, &border_box, style, slice);
-    }
+    let node = match collapse {
+        Collapse::Internal(node) => node,
+        _ if border_image::paint(surface, raster, rect, slice, style)? => return Ok(()),
+        _ => None,
+    };
+    border::paint_borders(surface, &border_box, style, slice, node);
     Ok(())
 }
 
 /// How a box takes part in a table's border model.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Collapse {
+#[derive(Clone, Copy)]
+enum Collapse<'a> {
     /// Not a table box, or one of a table with separated borders.
     Separate,
     /// A table in the collapsing border model.
     Table,
     /// An internal box (row, group, column or cell) of such a table.
-    Internal,
+    Internal(Option<&'a raikiri_dom::Node>),
 }
 
-impl Collapse {
+impl<'a> Collapse<'a> {
     /// The role of `node`, whose style is `style`. The border model is the
     /// table's: `border-collapse` applies to table boxes only (CSS Tables 3
     /// §11.2), so an internal box reads it from its nearest table ancestor.
-    fn of(page: &Page<'_>, node: NodeId, style: &ComputedValues) -> Self {
+    fn of(page: &Page<'a>, node: NodeId, style: &ComputedValues) -> Self {
         let collapses = |style: &ComputedValues| {
             // The keyword type is not named in the computed layer:
             // `separate` is the initial value, so anything else is `collapse`.
@@ -1260,17 +1304,22 @@ impl Collapse {
         }
         let dom = page.dom();
         let mut ancestor = dom.parent(node);
-        while let Some(node) = ancestor {
-            if let Some(style) = page.computed(node)
+        while let Some(parent) = ancestor {
+            if let Some(style) = page.computed(parent)
                 && is_table(style)
             {
                 return if collapses(style) {
-                    Self::Internal
+                    let document = page.paint_inputs().0;
+                    Self::Internal(
+                        document
+                            .local_layout_index(node.0 as usize)
+                            .and_then(|id| document.get_node(id)),
+                    )
                 } else {
                     Self::Separate
                 };
             }
-            ancestor = dom.parent(node);
+            ancestor = dom.parent(parent);
         }
         Self::Separate
     }

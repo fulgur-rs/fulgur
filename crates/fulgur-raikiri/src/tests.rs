@@ -4,6 +4,7 @@ use raikiri_html::{DocumentLayout, DomView, FragmentKind, LayoutConfig, LayoutSt
 use raikiri_traits::AbortController;
 use std::path::{Path, PathBuf};
 
+const PAGE_AREA: [f32; 4] = [20.0, 20.0, 280.0, 180.0];
 const CSS: &str = "<style>@page { size: 300px 200px; margin: 20px } body { margin:0 } p { margin:0; height:30px }</style>";
 
 fn input(html: &str) -> (tempfile::TempDir, PathBuf) {
@@ -560,7 +561,8 @@ fn percentage_radius_draws_an_ellipse() {
         .collect();
     let start = operations
         .iter()
-        .find(|op| op.operator == "m")
+        .filter(|op| op.operator == "m")
+        .nth(1)
         .map(|op| op.operands[0].as_float().unwrap())
         .unwrap();
     assert!((start - 60.0).abs() < 0.01, "{start}");
@@ -620,6 +622,56 @@ fn border_images_replace_the_border_styles() {
 }
 
 #[test]
+fn page_clip_precedes_positioned_content() {
+    for position in ["static", "relative", "absolute", "fixed"] {
+        let (_, ops) = operations(&format!(
+            "{CSS}<div style='position:{position};margin-left:-20px;width:100px;height:40px;background:red'></div>"
+        ));
+        assert_eq!(clip_bounds(&ops), [PAGE_AREA], "{position}");
+        let clip = ops.iter().position(|op| op.operator == "W").unwrap();
+        assert!(fill_colors(&ops[clip..]).contains(&[255, 0, 0]));
+    }
+}
+
+#[test]
+fn collapsed_cells_paint_the_winning_line_between_the_side_borders() {
+    let table = |top: &str| {
+        operations(&format!(
+            "<!doctype html>{CSS}<style>table {{border-collapse:collapse;width:240px;table-layout:fixed;border:solid blue;border-width:0 40px 0 20px}}
+             td {{height:40px;padding:0}}</style><table><tr><td style='border-bottom:4px solid red'></td></tr>
+             <tr><td style='border-top:{top}'></td></tr></table>"
+        )).1
+    };
+    let ops = table("8px solid lime");
+    let colors = fill_colors(&ops);
+    assert!(!colors.contains(&[255, 0, 0]));
+    let start = ops
+        .iter()
+        .position(|op| {
+            op.operator == "rg"
+                && op
+                    .operands
+                    .iter()
+                    .map(|v| v.as_float().unwrap())
+                    .eq([0.0, 1.0, 0.0])
+        })
+        .unwrap();
+    // The 240px table starts at x=20. Its 20px and 40px side borders
+    // leave x=40..220 for the 8px rule below the first 40px row.
+    let mut points = ops[start..]
+        .iter()
+        .filter(|op| matches!(op.operator.as_str(), "m" | "l"));
+    for expected in [[40.0, 60.0], [220.0, 60.0], [220.0, 68.0]] {
+        let line = points.next().unwrap();
+        assert_eq!(
+            floats(&lopdf::Object::Array(line.operands.clone())),
+            expected
+        );
+    }
+    assert!(!fill_colors(&table("hidden")).contains(&[255, 0, 0]));
+}
+
+#[test]
 fn collapsed_table_cells_keep_their_border_styles() {
     let cell = |collapse: &str| {
         let (pdf, _) = operations(&format!(
@@ -639,17 +691,21 @@ fn overflow_hidden_clips_descendants_to_the_padding_box() {
     let (_, visible) = operations(&format!(
         "{CSS}<div style=\"height: 40px; border: 5px solid black\">{child}</div>"
     ));
-    assert_eq!(count(&visible, "W"), 0);
+    assert_eq!(clip_bounds(&visible), [PAGE_AREA]);
     let (_, hidden) = operations(&format!(
         "{CSS}<div style=\"height: 40px; border: 5px solid black; overflow: hidden\">{child}</div>"
     ));
     // The child's background and its text are painted in separate phases
     // (CSS 2 Appendix E), each under the clip at the padding box: the border
     // box at (20, 20) inset by the 5px border, 40px high.
-    assert_eq!(count(&hidden, "W"), 2, "{hidden:?}");
+    assert_eq!(count(&hidden, "W"), 3, "{hidden:?}");
     assert_eq!(
         clip_bounds(&hidden),
-        [[25.0, 25.0, 275.0, 65.0], [25.0, 25.0, 275.0, 65.0]]
+        [
+            PAGE_AREA,
+            [25.0, 25.0, 275.0, 65.0],
+            [25.0, 25.0, 275.0, 65.0]
+        ]
     );
 }
 
@@ -664,11 +720,11 @@ fn overflow_clip_on_one_axis_clips_only_that_axis() {
     // `clip` beside `visible`: clipped to the 50px width, open over the
     // whole page height.
     let (_, clip) = operations(&html("overflow-x: clip"));
-    assert_eq!(clip_bounds(&clip), [[20.0, 0.0, 70.0, 200.0]]);
+    assert_eq!(clip_bounds(&clip), [PAGE_AREA, [20.0, 0.0, 70.0, 200.0]]);
     // `hidden` beside `visible`: the visible axis computes to `auto`
     // (CSS Overflow 3 §3.1), so both axes clip.
     let (_, hidden) = operations(&html("overflow-x: hidden; overflow-y: visible"));
-    assert_eq!(clip_bounds(&hidden), [[20.0, 20.0, 70.0, 60.0]]);
+    assert_eq!(clip_bounds(&hidden), [PAGE_AREA, [20.0, 20.0, 70.0, 60.0]]);
 }
 
 #[test]
@@ -677,7 +733,10 @@ fn rounded_overflow_clip_follows_the_padding_curve() {
         "{CSS}<div style=\"height: 40px; border-radius: 10px; overflow: hidden\">\
          <div style=\"height: 100px; background-color: blue\"></div></div>"
     ));
-    let clip_index = operations.iter().position(|op| op.operator == "W").unwrap();
+    let clip_index = operations
+        .iter()
+        .rposition(|op| op.operator == "W")
+        .unwrap();
     let clip_path = &operations[..clip_index];
     let last_move = clip_path.iter().rposition(|op| op.operator == "m").unwrap();
     assert_eq!(count(&clip_path[last_move..], "c"), 4);
@@ -689,7 +748,7 @@ fn body_overflow_does_not_clip_the_document() {
         "<style>@page { size: 300px 200px; margin: 20px } body { margin: 0; overflow: hidden; \
          height: 10px }</style><p style=\"background-color: blue; height: 50px\"></p>",
     );
-    assert_eq!(count(&operations, "W"), 0);
+    assert_eq!(clip_bounds(&operations), [PAGE_AREA]);
 }
 
 #[test]
@@ -1130,7 +1189,11 @@ fn background_clip_selects_the_painting_area() {
         "{CSS}<p style=\"border: 5px solid transparent; padding: 5px 10%; \
          background-color: rgb(0, 128, 0); background-clip: content-box\"></p>"
     ));
-    let first_move = operations.iter().find(|op| op.operator == "m").unwrap();
+    let first_move = operations
+        .iter()
+        .filter(|op| op.operator == "m")
+        .nth(1)
+        .unwrap();
     assert_eq!(
         floats(&lopdf::Object::Array(first_move.operands.clone())),
         [51.0, 30.0]
@@ -1203,13 +1266,13 @@ fn sides_with_different_colors_are_painted_in_their_own_regions() {
          border-bottom-style: none\"></p>"
     ));
     // Three visible sides, each clipped to its corner-mitred region.
-    assert_eq!(count(&operations, "W"), 3);
+    assert_eq!(count(&operations, "W"), 4);
     assert_eq!(count(&operations, "f*"), 3);
     let colors = fill_colors(&operations);
     assert_eq!(colors.iter().filter(|c| **c == [0, 0, 255]).count(), 1);
     assert_eq!(colors.iter().filter(|c| **c == [255, 0, 0]).count(), 2);
     // The top region runs from the outer corners to the inner ones.
-    assert_eq!(clip_bounds(&operations)[0], [20.0, 20.0, 280.0, 24.0]);
+    assert_eq!(clip_bounds(&operations)[1], [20.0, 20.0, 280.0, 24.0]);
 }
 
 #[test]
@@ -1222,7 +1285,7 @@ fn double_borders_are_solid_below_three_pixels_and_split_per_side() {
     let (_, mixed) = operations(&format!(
         "{CSS}<p style=\"border: 9px double rgb(0, 0, 255); border-top-color: red\"></p>"
     ));
-    assert_eq!(count(&mixed, "W"), 4);
+    assert_eq!(count(&mixed, "W"), 5);
     assert_eq!(count(&mixed, "f*"), 8);
 }
 
@@ -1264,6 +1327,7 @@ fn clip_switches_between_sibling_overflow_boxes() {
     assert_eq!(
         bounds,
         [
+            PAGE_AREA,
             [20.0, 20.0, 280.0, 40.0],
             [20.0, 40.0, 280.0, 60.0],
             [20.0, 20.0, 280.0, 40.0],
@@ -1280,7 +1344,10 @@ fn overflow_clip_on_the_vertical_axis_leaves_the_horizontal_open() {
         "{CSS}<div style=\"width: 50px; height: 40px; overflow-y: clip\">\
          <div style=\"width: 200px; height: 100px; background-color: blue\"></div></div>"
     ));
-    assert_eq!(clip_bounds(&operations), [[0.0, 20.0, 300.0, 60.0]]);
+    assert_eq!(
+        clip_bounds(&operations),
+        [PAGE_AREA, [0.0, 20.0, 300.0, 60.0]]
+    );
 }
 
 #[test]
@@ -1291,8 +1358,9 @@ fn an_empty_overflow_box_hides_its_content() {
     ));
     // The clip still exists, around no area at all.
     let bounds = clip_bounds(&operations);
-    assert_eq!(bounds.len(), 1);
-    assert!(bounds[0][2] - bounds[0][0] <= 0.0 || bounds[0][3] - bounds[0][1] <= 0.0);
+    assert_eq!(bounds.len(), 2);
+    assert_eq!(bounds[0], PAGE_AREA);
+    assert!(bounds[1][2] <= bounds[1][0] || bounds[1][3] <= bounds[1][1]);
 }
 
 #[test]
@@ -1304,7 +1372,10 @@ fn generated_content_is_clipped_by_its_element() {
     );
     let text = pdf.extract_text(&[1]).unwrap();
     assert_eq!(text.split_whitespace().collect::<Vec<_>>(), ["gen"]);
-    let clip = operations.iter().position(|op| op.operator == "W").unwrap();
+    let clip = operations
+        .iter()
+        .rposition(|op| op.operator == "W")
+        .unwrap();
     let text_start = operations
         .iter()
         .position(|op| op.operator == "BT")
@@ -1371,7 +1442,7 @@ fn double_border_fallback_uses_each_side_width() {
          border-color: rgb(0, 0, 255)\"></p>"
     ));
     // The 2px top side is one solid ring; the 6px sides two lines each.
-    assert_eq!(count(&operations, "W"), 4);
+    assert_eq!(count(&operations, "W"), 5);
     assert_eq!(count(&operations, "f*"), 1 + 3 * 2);
 }
 
@@ -1386,7 +1457,7 @@ fn body_overflow_clips_when_the_root_overflow_is_not_visible() {
     };
     // With a visible root, the body's overflow goes to the page.
     let (_, propagated) = operations(&html("", ""));
-    assert_eq!(count(&propagated, "W"), 0);
+    assert_eq!(clip_bounds(&propagated), [PAGE_AREA]);
     // Otherwise the root's goes to the page and the body clips its own
     // content to its padding box: its border box inset by the border.
     let body_and_clip = |height: &str| {
@@ -1404,13 +1475,13 @@ fn body_overflow_clips_when_the_root_overflow_is_not_visible() {
     // The body is as tall as its 100px content plus its two 5px borders.
     let (body, clip) = body_and_clip("");
     assert_eq!(body, raikiri_html::PaintRect::new(20.0, 20.0, 260.0, 110.0));
-    assert_eq!(clip, [[25.0, 25.0, 275.0, 125.0]]);
+    assert_eq!(clip, [PAGE_AREA, [25.0, 25.0, 275.0, 125.0]]);
     // A body taller than the page area (160px): the page cuts the visible
     // fragment, while the overflow clip keeps the whole padding box below the
     // page cut.
     let (body, clip) = body_and_clip("height: 200px");
     assert_eq!(body, raikiri_html::PaintRect::new(20.0, 20.0, 260.0, 160.0));
-    assert_eq!(clip, [[25.0, 25.0, 275.0, 225.0]]);
+    assert_eq!(clip, [PAGE_AREA, [25.0, 25.0, 275.0, 225.0]]);
 }
 
 /// Decoded operations of one page's content stream.
@@ -1453,7 +1524,7 @@ fn a_box_broken_across_pages_has_no_corners_or_borders_at_the_break() {
     assert!(!ys.is_empty() && ys.iter().all(|y| *y >= 60.0), "{ys:?}");
     // Three bordered sides on each page: no border along the break.
     for operations in [&first, &second] {
-        assert_eq!(count(operations, "W"), 3);
+        assert_eq!(count(operations, "W"), 4);
         assert_eq!(count(operations, "f*"), 3);
     }
 }
@@ -1829,7 +1900,8 @@ fn background_clip_text_paints_inside_the_glyphs() {
     // The gradient fills glyph outlines (the curves of the `o` in any
     // typeface), not the 260 x 30 box.
     let fill = text_ops.iter().position(|op| op.operator == "f").unwrap();
-    let path = &text_ops[..fill];
+    let clip = text_ops.iter().position(|op| op.operator == "W").unwrap();
+    let path = &text_ops[clip + 1..fill];
     let start = path.iter().position(|op| op.operator == "m").unwrap();
     assert!(count(&path[start..], "c") > 4, "{path:?}");
     let xs: Vec<f32> = path[start..]
