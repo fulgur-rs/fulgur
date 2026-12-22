@@ -18,21 +18,21 @@ chart = ["dep:fulgur-chart", "dep:raikiri-svg"]
 
 [dependencies]
 rayon = "1"
-raikiri-dom = "0.0.16"
-raikiri-style = "0.0.16"
+raikiri-dom = "0.0.17"
+raikiri-style = "0.0.17"
 krilla = { version = "0.7.0", features = ["rayon"] }
 tiny-skia = "0.12"
 skrifa.workspace = true
 fulgur-core = { version = "0.44.0", path = "../fulgur-core" }
-raikiri-html = "0.0.16"
-raikiri-net = "0.0.16"
-raikiri-traits = "0.0.16"
+raikiri-html = "0.0.17"
+raikiri-net = "0.0.17"
+raikiri-traits = "0.0.17"
 url = "2.5"
 percent-encoding = "2"
 flpdf = "0.10"
 tempfile = "3"
 fulgur-chart = { version = "0.13.2", optional = true }
-raikiri-svg = { version = "0.0.16", optional = true }
+raikiri-svg = { version = "0.0.17", optional = true }
 
 [dev-dependencies]
 lopdf = "0.45"

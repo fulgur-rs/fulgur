@@ -106,3 +106,35 @@ fn other_svg_text_falls_back_to_the_document_fonts() {
             .is_some_and(|face| face.is_same_face(chart_face()))
     );
 }
+
+#[test]
+fn a_streamed_chart_is_drawn_like_a_batch_one() {
+    // The comment pushes the input past the first layout checkpoint, so the
+    // chart is drawn in a copy of the document while the input still grows.
+    let html = format!(
+        r#"<!doctype html><body><p>before</p><script type="application/vnd.fulgur.chart+json">{CHART}</script><!--{}--><p>after</p></body>"#,
+        "x".repeat(70 * 1024)
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("input.html");
+    std::fs::write(&path, &html).unwrap();
+    let config = fulgur_core::Config::default();
+    let streamed = crate::render_streaming(&path, &config, &crate::RenderOptions::default())
+        .expect("the streamed document renders");
+    let document = lopdf::Document::load_mem(&streamed).expect("a PDF");
+    let fonts: Vec<String> = document
+        .objects
+        .values()
+        .filter_map(|object| object.as_dict().ok())
+        .filter_map(|dict| dict.get(b"BaseFont").ok())
+        .filter_map(|name| name.as_name().ok())
+        .map(|name| String::from_utf8_lossy(name).into_owned())
+        .collect();
+    assert!(
+        fonts.iter().any(|font| font.contains("NotoSansJP")),
+        "the streamed chart draws its labels: {fonts:?}"
+    );
+    let batch = crate::render_html(&html, None, &config).expect("the batch document renders");
+    let batch = lopdf::Document::load_mem(&batch).expect("a PDF");
+    assert_eq!(document.get_pages().len(), batch.get_pages().len());
+}
