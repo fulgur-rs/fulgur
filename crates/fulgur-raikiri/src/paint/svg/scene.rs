@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::{Arc, Weak};
 
-use crate::paint::surface::{PlacedGlyph, Surface, Text, TextStroke};
+use crate::paint::surface::{PlacedGlyph, Surface, Text, TextGradient, TextStroke};
 use fulgur_core::Result;
 use krilla::color::rgb;
 use krilla::geom::{Path, PathBuilder, Point, Size, Transform};
@@ -209,6 +209,18 @@ fn gradient_layer(
     line: Option<crate::paint::surface::Line>,
     path: Arc<yuba::geom::Path>,
 ) -> Option<crate::paint::gradient::Layer> {
+    Some(crate::paint::gradient::Layer::for_path(
+        resolve_gradient(paint, opacity, PaintTransform::IDENTITY)?,
+        crate::paint::surface::Area::Outline(path, rule),
+        line,
+    ))
+}
+
+fn resolve_gradient(
+    paint: &scene::Paint,
+    opacity: f32,
+    to_space: PaintTransform,
+) -> Option<crate::paint::gradient::Resolved> {
     use yuba::Gradient;
     let (shape, t, method, stops) = match paint {
         scene::Paint::LinearGradient(g) => (
@@ -232,9 +244,9 @@ fn gradient_layer(
         ),
         _ => return None,
     };
-    crate::paint::gradient::Layer::for_path(
+    crate::paint::gradient::Resolved::for_svg(
         shape,
-        transform(t),
+        transform(to_space * t),
         match method {
             scene::SpreadMethod::Reflect => yuba::GradientSpread::Reflect,
             scene::SpreadMethod::Repeat => yuba::GradientSpread::Repeat,
@@ -252,8 +264,6 @@ fn gradient_layer(
                 },
             )
         }),
-        crate::paint::surface::Area::Outline(path, rule),
-        line,
     )
 }
 
@@ -654,33 +664,106 @@ fn same_linear(left: [f32; 4], right: [f32; 4]) -> bool {
         .all(|(left, right)| (left - right).abs() <= LINEAR_EPSILON * (1.0 + right.abs()))
 }
 
+struct TextStyle {
+    color: crate::paint::CssColor,
+    gradient: Option<Box<TextGradient>>,
+    stroke: Option<Box<TextStroke>>,
+}
+
+/// Cover every glyph origin with the face bounds. Only gradient runs need
+/// this rectangle for soft masks and repeat extents.
+fn text_bounds(
+    glyphs: &[scene::Glyph],
+    inverse: PaintTransform,
+    size: f32,
+    pad: f32,
+) -> Option<yuba::geom::Rect> {
+    use skrifa::raw::TableProvider;
+    let face = &glyphs[0].font;
+    let head = skrifa::FontRef::from_index(face.bytes(), face.index())
+        .ok()?
+        .head()
+        .ok()?;
+    let scale = size / f32::from(head.units_per_em());
+    let mut x0 = f32::INFINITY;
+    let mut x1 = f32::NEG_INFINITY;
+    let mut y0 = x0;
+    let mut y1 = x1;
+    for g in glyphs {
+        let (x, y) = inverse.apply((g.transform.e, g.transform.f));
+        x0 = x0.min(x);
+        x1 = x1.max(x);
+        y0 = y0.min(y);
+        y1 = y1.max(y);
+    }
+    yuba::geom::Rect::from_ltrb(
+        x0 + scale * f32::from(head.x_min()) - pad,
+        y0 - scale * f32::from(head.y_max()) - pad,
+        x1 + scale * f32::from(head.x_max()) + pad,
+        y1 - scale * f32::from(head.y_min()) + pad,
+    )
+}
+
 fn text_style(
     run: &scene::TextRun,
+    glyphs: &[scene::Glyph],
+    inverse: PaintTransform,
     width_scale: f32,
-) -> Option<(crate::paint::CssColor, Option<Box<TextStroke>>)> {
-    let fill = match &run.fill {
-        Some(f) => Some(solid(&f.paint, f.opacity)?),
-        None => None,
+) -> Option<TextStyle> {
+    let opaque = crate::paint::CssColor {
+        r: 0,
+        g: 0,
+        b: 0,
+        a: 255,
     };
-    let Some(s) = run.stroke.as_ref().filter(|s| s.width > 0.) else {
-        return Some((fill?, None));
+    let mut style = TextStyle {
+        color: opaque,
+        gradient: None,
+        stroke: None,
     };
-    let mut line = line_style(s, solid(&s.paint, s.opacity)?)?;
-    line.width *= width_scale;
-    if let Some((array, offset)) = &mut line.dash {
-        for length in array {
-            *length *= width_scale;
+    let stroke = run.stroke.as_ref().filter(|s| s.width > 0.);
+    let mut bounds = None;
+    let mut gradient = |paint: &scene::Paint, opacity: f32| {
+        let paint = resolve_gradient(paint, opacity, inverse)?;
+        let pad = stroke.map_or(0., |s| s.width * width_scale * s.miter_limit.max(2.) * 0.5);
+        let bounds =
+            *bounds.get_or_insert_with(|| text_bounds(glyphs, inverse, run.font_size, pad));
+        Some(Box::new(TextGradient {
+            paint,
+            bounds: bounds?,
+        }))
+    };
+    if let Some(f) = &run.fill {
+        if let Some(c) = solid(&f.paint, f.opacity) {
+            style.color = c;
+        } else {
+            style.gradient = Some(gradient(&f.paint, f.opacity)?);
         }
-        *offset *= width_scale;
+    } else if stroke.is_none() {
+        return None;
     }
-    Some((
-        fill.unwrap_or(line.color),
-        Some(Box::new(TextStroke {
+    if let Some(s) = stroke {
+        let color = solid(&s.paint, s.opacity);
+        let mut line = line_style(s, color.unwrap_or(opaque))?;
+        line.width *= width_scale;
+        if let Some((array, offset)) = &mut line.dash {
+            for length in array {
+                *length *= width_scale;
+            }
+            *offset *= width_scale;
+        }
+        style.stroke = Some(Box::new(TextStroke {
             line,
-            fill: fill.is_some(),
-            first: fill.is_some() && run.paint_order == scene::PaintOrder::StrokeThenFill,
-        })),
-    ))
+            fill: run.fill.is_some(),
+            first: run.fill.is_some() && run.paint_order == scene::PaintOrder::StrokeThenFill,
+            gradient: if color.is_none() {
+                Some(gradient(&s.paint, s.opacity)?)
+            } else {
+                None
+            },
+        }));
+    }
+    Some(style)
 }
 
 /// Draws glyphs of one face that share their linear transform as one text
@@ -728,13 +811,18 @@ fn text_batch(
     let moved = linear != PaintTransform::IDENTITY;
     let width_scale = 1.0 / (a * d - b * c).abs().sqrt();
     if surface.recording()
-        && let Some((color, stroke)) = text_style(run, width_scale)
+        && let Some(TextStyle {
+            color,
+            stroke,
+            gradient,
+        }) = text_style(run, glyphs, inverse, width_scale)
     {
         if moved {
             surface.push_transform(&transform(linear));
         }
         let remaining = surface.capture_placed(Text {
             stroke,
+            gradient,
             data: face.data().clone(),
             index: face.index(),
             axes: instance_coords(face, &run.variations),

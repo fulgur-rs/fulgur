@@ -305,7 +305,7 @@ impl<'a> Sink<'a, '_, '_> {
                 }
             }
             if let Op::Text(run) = op {
-                fonts.push(run.register(&mut self.doc)?);
+                fonts.push(run.register(&mut self.doc, &mut gradients)?);
             }
         }
         let mut gradients = gradients.into_iter();
@@ -480,9 +480,12 @@ impl<'a> Sink<'a, '_, '_> {
                         }
                     }
                 }
-                Op::Text(run) => {
-                    run.emit(&mut page, fonts.next().expect("one font per text run"))?
-                }
+                Op::Text(run) => run.emit(
+                    &mut page,
+                    fonts.next().expect("one font per text run"),
+                    &mut gradients,
+                    pattern_ctm,
+                )?,
             }
         }
         if !stack.is_empty() {

@@ -1121,7 +1121,7 @@ fn writer_stream_matches_rendered_pixels() {
         1,
         |i| {
             if i == 0 {
-                r#"<section style="background:teal url(dot.png) repeat 0 0/24px 17px;border-radius:9px;border:4px solid navy">Prefix<img src="dot.png" style="width:30px;height:16px;border-radius:5px"></section><div>Text<img src="dot.png"><svg width="50" height="50"><defs><mask id="mask"><rect width="20" height="20" fill="white"/></mask></defs><circle cx="12" cy="15" r="10" fill="green" mask="url(#mask)"/></svg></div><p>next</p>"#.replace("</svg>", &format!("</svg>{REPLAY_SVG}"))
+                r#"<section style="background:teal url(dot.png) repeat 0 0/24px 17px;border-radius:9px;border:4px solid navy">Prefix<img src="dot.png" style="width:30px;height:16px;border-radius:5px"></section><div>Text<img src="dot.png"><svg width="50" height="50"><defs><mask id="mask"><rect width="20" height="20" fill="white"/></mask></defs><circle cx="12" cy="15" r="10" fill="green" mask="url(#mask)"/></svg></div><p>next</p>"#.replace("</svg>", &format!("</svg>{REPLAY_MARK}"))
             } else {
                 "<p style='background:#0080ff url(dot.png) repeat 3px 1px/20px 20px;border:6px double #bf3010;border-radius:12px;padding:12px'><span style='opacity:.6;background:rgba(255,0,0,.5)'>Second page</span><img style='width:55px;height:42px;border-radius:15px' src='dot.png'></p>".into()
             }
@@ -1199,11 +1199,11 @@ fn writer_stream_plain_pages_skip_compatibility_document() {
 }
 
 // Force replay after the native operations already recorded on the page.
-const REPLAY_SVG: &str = "<svg width='8' height='8'><defs><linearGradient id='late'><stop stop-color='red'/><stop offset='1' stop-color='blue'/></linearGradient></defs><text x='1' y='6' font-size='6' fill='url(#late)'>A</text></svg>";
+const REPLAY_MARK: &str = "<span style='display:inline-block;width:4px;height:4px;border:2px solid;border-image:linear-gradient(red,blue) 25% fill'></span>";
 
 #[test]
 fn writer_stream_late_graphics_keep_text_prefix() {
-    let html = "<style>@page{size:400px 300px;margin:20px}div{opacity:.5;background:linear-gradient(red,blue);border:2px dotted black}</style><p>before</p><div>inside{REPLAY_SVG}</div><p>after</p>".replace("{REPLAY_SVG}", REPLAY_SVG);
+    let html = "<style>@page{size:400px 300px;margin:20px}div{opacity:.5;background:linear-gradient(red,blue);border:2px dotted black}</style><p>before</p><div>inside{REPLAY_MARK}</div><p>after</p>".replace("{REPLAY_MARK}", REPLAY_MARK);
     let before = crate::paint::COMPAT_DOCUMENTS.get();
     let bytes = via_writer(&html, &Config::default(), Default::default());
     assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before + 1);
@@ -1563,7 +1563,7 @@ fn writer_stream_tiled_pixels() {
 #[ignore = "requires pdftoppm and qpdf"]
 fn writer_stream_tiled_replay() {
     let html = format!(
-        "{TILED_GRADIENTS}<aside style='border:2px dotted red;height:10px'>{REPLAY_SVG}</aside>"
+        "{TILED_GRADIENTS}<aside style='border:2px dotted red;height:10px'>{REPLAY_MARK}</aside>"
     );
     let (a, b, _) = shading_rasters(&html, 240, 200, 1);
     assert!(a == b);
@@ -1623,7 +1623,7 @@ fn writer_stream_conic_ranges_pixels() {
 #[ignore = "requires pdftoppm and qpdf"]
 fn writer_stream_conic_ranges_replay() {
     let html = format!(
-        "{CONIC_RANGES}<aside style='position:absolute;left:0;top:0;width:50px;height:20px;border:2px dotted red'>{REPLAY_SVG}</aside>"
+        "{CONIC_RANGES}<aside style='position:absolute;left:0;top:0;width:50px;height:20px;border:2px dotted red'>{REPLAY_MARK}</aside>"
     );
     let (old, replay, _) = shading_rasters(&html, 200, 100, 1);
     assert!(old == replay);
@@ -1735,7 +1735,7 @@ fn writer_stream_shadows_pixels() {
     let (a, b, _) = shading_rasters(SHADOWS, 300, 180, 0);
     // The overlapping translucent colors can round to adjacent channel values.
     assert!(a.iter().zip(&b).all(|(x, y)| x.abs_diff(*y) <= 1));
-    let html = format!("{SHADOWS}{REPLAY_SVG}");
+    let html = format!("{SHADOWS}{REPLAY_MARK}");
     let (a, b, _) = shading_rasters(&html, 300, 180, 1);
     assert!(a == b);
 }
@@ -1834,7 +1834,7 @@ fn writer_stream_outline_backgrounds_pixels() {
         "{:?}",
         &pixels[at..at + 3]
     );
-    let replay = format!("{OUTLINE_BACKGROUNDS}{REPLAY_SVG}");
+    let replay = format!("{OUTLINE_BACKGROUNDS}{REPLAY_MARK}");
     let (a, b, _) = shading_rasters(&replay, 320, 200, 1);
     assert!(a == b);
 }
@@ -2133,7 +2133,7 @@ fn writer_stream_svg_strokes() {
 fn writer_stream_svg_stroke_pixels() {
     let (old, new, _) = shading_rasters(SVG_STROKES, 320, 200, 0);
     assert!(old == new);
-    let replay = format!("{SVG_STROKES}{REPLAY_SVG}");
+    let replay = format!("{SVG_STROKES}{REPLAY_MARK}");
     let (old, new, _) = shading_rasters(&replay, 320, 200, 1);
     assert!(old == new);
 }
@@ -2225,7 +2225,7 @@ fn writer_stream_svg_gradient_pixels() {
 #[test]
 #[ignore = "requires pdftoppm and qpdf"]
 fn writer_stream_svg_gradient_replay() {
-    let html = format!("{SVG_GRADIENTS}{REPLAY_SVG}");
+    let html = format!("{SVG_GRADIENTS}{REPLAY_MARK}");
     let (old, new, _) = shading_rasters(&html, 260, 200, 1);
     assert!(old == new);
 }
@@ -2271,7 +2271,7 @@ fn writer_stream_svg_gradient_lines() {
 #[test]
 #[ignore = "requires pdftoppm and qpdf"]
 fn writer_stream_svg_gradient_line_replay() {
-    let html = format!("{SVG_GRADIENT_LINES}{REPLAY_SVG}");
+    let html = format!("{SVG_GRADIENT_LINES}{REPLAY_MARK}");
     let (old, new, _) = shading_rasters(&html, 260, 180, 1);
     assert!(old == new);
 }
@@ -2326,7 +2326,7 @@ fn writer_stream_svg_spread_pixels() {
             "{x},{y}: {rgb:?}"
         );
     }
-    let html = format!("{SVG_SPREAD}{REPLAY_SVG}");
+    let html = format!("{SVG_SPREAD}{REPLAY_MARK}");
     let (old, new, _) = shading_rasters(&html, 260, 200, 1);
     assert!(old == new);
 }
@@ -2373,7 +2373,7 @@ fn writer_stream_svg_clip_union_pixels() {
             "{x},{y}: {rgb:?}"
         );
     }
-    let html = format!("{SVG_CLIP_UNION}{REPLAY_SVG}");
+    let html = format!("{SVG_CLIP_UNION}{REPLAY_MARK}");
     let (old, new, _) = shading_rasters(&html, 240, 180, 1);
     assert!(old == new);
 }
@@ -2468,7 +2468,134 @@ fn writer_stream_svg_text_line_pixels() {
         "{} differing channels",
         old.iter().zip(new).filter(|(a, b)| **a != *b).count()
     );
-    let html = format!("{SVG_TEXT_LINES}{REPLAY_SVG}");
+    let html = format!("{SVG_TEXT_LINES}{REPLAY_MARK}");
     let (old, new, _) = shading_rasters(&html, 320, 200, 1);
     assert!(old == new);
+}
+
+const SVG_TEXT_INK: &str = r#"<style>@page{size:340px 240px;margin:0}body{margin:0}</style>
+<svg width="320" height="220" viewBox="0 0 160 110">
+<defs>
+<linearGradient id="ink"><stop stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient>
+<linearGradient id="fade"><stop stop-color="blue"/><stop offset="1" stop-color="blue" stop-opacity=".2"/></linearGradient>
+</defs>
+<g transform="translate(10 0)">
+<text x="5" y="25" font-size="22" fill="url(#ink)">Gradient</text>
+<text x="5" y="60" font-size="22" fill="none" stroke="url(#ink)" stroke-width="1">Stroke</text>
+<text x="5" y="98" font-size="22" fill="url(#fade)" stroke="url(#ink)" stroke-width="1" paint-order="stroke">Both</text>
+</g></svg>"#;
+
+#[test]
+fn writer_stream_svg_text_gradient() {
+    let before = crate::paint::COMPAT_DOCUMENTS.get();
+    let bytes = via_writer(SVG_TEXT_INK, &Config::default(), Default::default());
+    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+    let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+    assert_eq!(
+        pdf.extract_text(&[1])
+            .unwrap()
+            .split_whitespace()
+            .collect::<String>(),
+        "GradientStrokeBoth"
+    );
+    let raw = String::from_utf8_lossy(&bytes);
+    assert!(raw.contains("/PatternType 2") && raw.contains("/Luminosity"));
+}
+
+#[test]
+#[ignore = "requires pdftoppm and qpdf"]
+fn writer_stream_svg_text_gradient_pixels() {
+    let (_, new, _) = shading_rasters(SVG_TEXT_INK, 340, 240, 0);
+    let pixels = new.as_chunks::<3>().0;
+    for (y0, y1) in [(10, 55), (76, 126), (152, 202)] {
+        let row = &pixels[y0 * 340..y1 * 340];
+        for red in [true, false] {
+            let count = row
+                .iter()
+                .enumerate()
+                .filter(|(i, p)| {
+                    if red {
+                        i % 340 < 80 && p[0] > 150 && p[2] < 110
+                    } else {
+                        i % 340 > 100 && p[2] > 150 && p[0] < 110
+                    }
+                })
+                .count();
+            assert!(count > 12, "y={y0} red={red} pixels={count}");
+        }
+    }
+    let html = format!("{SVG_TEXT_INK}{REPLAY_MARK}");
+    let (old, replay, _) = shading_rasters(&html, 340, 240, 1);
+    assert!(old == replay);
+}
+
+#[test]
+#[ignore = "requires Noto Sans CJK JP, pdftoppm, pdftotext, gs and qpdf"]
+fn writer_stream_svg_gradient_japanese() {
+    let html = r#"<meta charset="utf-8"><style>@page{size:320px 200px;margin:0}body{margin:0}</style>
+<svg width="300" height="180">
+<defs><linearGradient id="fade" gradientUnits="userSpaceOnUse" x1="0" x2="120" spreadMethod="reflect">
+<stop stop-color="blue"/><stop offset="1" stop-color="blue" stop-opacity="0"/>
+</linearGradient></defs>
+<g transform="translate(20 0)" font-size="60" font-family="Noto Sans CJK JP">
+<text y="65" fill="url(#fade)">日日日日</text>
+<text y="150" stroke-width="2" stroke="url(#fade)" fill="none">月月月月</text>
+</g></svg>"#;
+    let (_, new, bytes) = shading_rasters(html, 320, 200, 0);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("gradient.pdf");
+    std::fs::write(&path, bytes).unwrap();
+    let out = std::process::Command::new("pdftotext")
+        .arg("-raw")
+        .arg(&path)
+        .arg("-")
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert_eq!(
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .split_whitespace()
+            .collect::<String>(),
+        "日日日日月月月月"
+    );
+    let gs = std::process::Command::new("gs")
+        .args([
+            "-q",
+            "-dSAFER",
+            "-dBATCH",
+            "-dNOPAUSE",
+            "-dPDFSTOPONERROR",
+            "-sDEVICE=ppmraw",
+            "-r96",
+            "-sOutputFile=-",
+        ])
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(gs.status.success());
+    for rgb in [&new[..], &gs.stdout[gs.stdout.len() - 320 * 200 * 3..]] {
+        let pixels = rgb.as_chunks::<3>().0;
+        for y in [0, 80] {
+            let row = &pixels[y * 320..(y + 80) * 320];
+            for x in [20, 80, 140, 200] {
+                let mut count = 0;
+                for (i, p) in row.iter().enumerate() {
+                    let col = i % 320;
+                    if (x..x + 60).contains(&col) && p[0] < 250 {
+                        let t = (120. - (col as f32 - 140.).abs()) / 120.;
+                        let expected = (255. * t).round() as u8;
+                        assert!(
+                            p[0].saturating_add(5) >= expected && p[2] >= 250,
+                            "x={col} {p:?} expected {expected}"
+                        );
+                        if p[0].abs_diff(expected) <= 5 {
+                            count += 1;
+                        }
+                    }
+                }
+                assert!(count > 30, "x={x} y={y} {count}");
+            }
+        }
+    }
 }

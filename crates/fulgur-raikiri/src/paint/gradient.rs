@@ -26,8 +26,9 @@ use raikiri_html::computed::{
     RadialShape, RadialSize, VerticalSide,
 };
 use raikiri_html::image_geometry::background_tiles;
-pub(crate) use resolved::Layer;
-use resolved::{Resolved, Stop};
+pub(super) use resolved::Resolved;
+use resolved::Stop;
+pub(crate) use resolved::{GradientIds, Layer};
 
 /// Draw the gradient `gradient` of the background layer `layer`.
 ///

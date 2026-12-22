@@ -77,7 +77,8 @@ boundary only its owning page contains extractable text. Other pages draw
 the clipped glyph outlines. Color fonts still use the compatibility path.
 Solid and stroked SVG text share positioned glyphs and font subsets with HTML
 text. Stroke-first runs draw outlines under the text to avoid duplicate
-extraction. Gradient SVG text still uses the compatibility path.
+extraction. Gradient text shares the path shading resources. Patterned strokes
+use outlines, with an invisible text run for stroke-only labels.
 The writer draws solid SVG fills and strokes, transforms and single-shape clips
 directly. SVG scenes can embed raster images. When Raikiri rasterizes a
 masked SVG, the writer shares those pixels with its image pipeline.

@@ -8,7 +8,8 @@ pub(super) struct Stop {
     pub(super) color: CssColor,
 }
 
-pub(super) struct Resolved {
+pub(crate) type GradientIds = (GradientId, Option<GradientId>);
+pub(in crate::paint) struct Resolved {
     pub(super) shape: Gradient,
     pub(super) spread: GradientSpread,
     pub(super) transform: Transform,
@@ -17,7 +18,7 @@ pub(super) struct Resolved {
 }
 
 impl Resolved {
-    pub(super) fn compatibility(self) -> Paint {
+    pub(in crate::paint) fn compatibility(self) -> Paint {
         let transform = self.transform;
         // The compatibility renderer repeats the original angular range
         // itself and has a smaller budget for interpolated samples.
@@ -118,16 +119,14 @@ pub(crate) struct Layer {
     pub(super) area: Area,
     pub(super) placement: Placement,
 }
-impl Layer {
+impl Resolved {
     /// SVG interpolates straight color and opacity separately. Its first
     /// and last stops can be inside the unit interval.
-    pub(in crate::paint) fn for_path(
+    pub(in crate::paint) fn for_svg(
         shape: Gradient,
         transform: Transform,
         spread: GradientSpread,
         source: impl ExactSizeIterator<Item = (NormalizedF32, CssColor)>,
-        area: Area,
-        stroke: Option<crate::paint::surface::Line>,
     ) -> Option<Self> {
         let mut stops: Vec<Stop> = Vec::with_capacity(source.len() + 2);
         for (offset, color) in source {
@@ -168,11 +167,21 @@ impl Layer {
             stops,
             sweep: None,
         };
-        gradient.supported().then_some(Self {
+        gradient.supported().then_some(gradient)
+    }
+}
+
+impl Layer {
+    pub(in crate::paint) fn for_path(
+        gradient: Resolved,
+        area: Area,
+        stroke: Option<crate::paint::surface::Line>,
+    ) -> Self {
+        Self {
             gradient,
             area,
             placement: stroke.map_or(Placement::Fill, Placement::Stroke),
-        })
+        }
     }
 
     pub(super) fn paint(self, surface: &mut Surface<'_>) {
@@ -210,96 +219,35 @@ impl Layer {
         }
     }
 
-    pub(crate) fn register<W: Write>(
-        &self,
-        doc: &mut yuba::Document<W>,
-    ) -> Result<(GradientId, Option<GradientId>)> {
-        let g = &self.gradient;
-        let mut colors: Vec<_> = g
-            .stops
-            .iter()
-            .map(|s| {
-                let c = s.color;
-                (s.offset.get(), Color::Rgb(c.r, c.g, c.b))
-            })
-            .collect();
-        let bounds = if g.spread == GradientSpread::Pad {
-            None
-        } else {
+    pub(crate) fn register<W: Write>(&self, doc: &mut yuba::Document<W>) -> Result<GradientIds> {
+        self.gradient.register(doc, || {
             let Area::Outline(path, _) = &self.area else {
                 return Err(std::io::Error::other("missing repeating gradient path"));
             };
-            let b = match &self.placement {
+            Ok(match &self.placement {
                 Placement::Stroke(line) => stroke_bounds(path, line.width, line.miter_limit)?,
                 _ => path.bounds(),
-            };
-            let t = g.transform;
-            let local =
-                yuba::geom::Transform::from_row(t.sx(), t.ky(), t.kx(), t.sy(), t.tx(), t.ty());
-            Some(
-                local
-                    .invert()
-                    .and_then(|inv| b.transform(inv))
-                    .ok_or_else(|| std::io::Error::other("invalid repeating gradient bounds"))?,
-            )
-        };
-        let mut register = |colors: &[(f32, Color)]| match bounds {
-            Some(b) => doc.register_gradient_with_spread(g.shape, colors, g.spread, b),
-            None => doc.register_gradient(g.shape, colors),
-        };
-        let id = register(&colors)?;
-        let alpha = if g.stops.iter().any(|s| s.color.a != 255) {
-            for ((_, color), s) in colors.iter_mut().zip(&g.stops) {
-                *color = Color::Gray(s.color.a);
-            }
-            Some(register(&colors)?)
-        } else {
-            None
-        };
-        Ok((id, alpha))
+            })
+        })
     }
 
     pub(crate) fn emit<W: Write>(
         self,
         page: &mut yuba::Page<'_, W>,
-        ids: (GradientId, Option<GradientId>),
+        ids: GradientIds,
         ctm: yuba::geom::Transform,
     ) -> Result<()> {
         if let Placement::Stroke(line) = self.placement {
             let Area::Outline(path, _) = self.area else {
                 return Err(std::io::Error::other("missing gradient stroke path"));
             };
-            let t = self.gradient.transform;
-            let local =
-                yuba::geom::Transform::from_row(t.sx(), t.ky(), t.kx(), t.sy(), t.tx(), t.ty());
-            let pattern = page.gradient_pattern(ids.0, ctm.pre_concat(local))?;
             let stroke = line.style();
-            let Some(alpha) = ids.1 else {
-                return page.stroke_pattern(&pattern, &path, &stroke);
-            };
-            // A horizontal or vertical line can have a zero-area path box.
-            // Cover joins and square caps, and let only the color pass
-            // antialias the actual stroke boundary.
-            let rect = stroke_bounds(&path, stroke.width, stroke.miter_limit)?;
-            page.begin_group(yuba::PageBox::new(
-                rect.left(),
-                rect.top(),
-                rect.right(),
-                rect.bottom(),
-            ))?;
-            let opacity = page.gradient_pattern(alpha, local)?;
-            page.fill_pattern(
-                &opacity,
-                &yuba::geom::PathBuilder::from_rect(rect),
-                yuba::paint::FillRule::NonZero,
-            )?;
-            let mask = page.end_group(yuba::GroupOptions::default())?;
-            return page.with_transparency(
-                yuba::Transparency {
-                    mask: Some((mask, yuba::MaskType::Luminosity)),
-                    ..Default::default()
-                },
-                |page| page.stroke_pattern(&pattern, &path, &stroke),
+            return self.gradient.with_pattern(
+                page,
+                ids,
+                ctm,
+                || stroke_bounds(&path, stroke.width, stroke.miter_limit),
+                |page, pattern| page.stroke_pattern(pattern, &path, &stroke),
             );
         }
         let Placement::Grid(grid) = &self.placement else {
@@ -439,4 +387,91 @@ fn stroke_bounds(
         b.bottom() + pad,
     )
     .ok_or_else(|| std::io::Error::other("invalid gradient stroke bounds"))
+}
+
+impl Resolved {
+    pub(in crate::paint) fn register<W: Write>(
+        &self,
+        doc: &mut yuba::Document<W>,
+        bounds: impl FnOnce() -> Result<yuba::geom::Rect>,
+    ) -> Result<GradientIds> {
+        let g = self;
+        let mut colors: Vec<_> = g
+            .stops
+            .iter()
+            .map(|s| {
+                let c = s.color;
+                (s.offset.get(), Color::Rgb(c.r, c.g, c.b))
+            })
+            .collect();
+        let bounds = if g.spread == GradientSpread::Pad {
+            None
+        } else {
+            let b = bounds()?;
+            let t = g.transform;
+            let local =
+                yuba::geom::Transform::from_row(t.sx(), t.ky(), t.kx(), t.sy(), t.tx(), t.ty());
+            Some(
+                local
+                    .invert()
+                    .and_then(|inv| b.transform(inv))
+                    .ok_or_else(|| std::io::Error::other("invalid repeating gradient bounds"))?,
+            )
+        };
+        let mut register = |colors: &[(f32, Color)]| match bounds {
+            Some(b) => doc.register_gradient_with_spread(g.shape, colors, g.spread, b),
+            None => doc.register_gradient(g.shape, colors),
+        };
+        let id = register(&colors)?;
+        let alpha = if g.stops.iter().any(|s| s.color.a != 255) {
+            for ((_, color), s) in colors.iter_mut().zip(&g.stops) {
+                *color = Color::Gray(s.color.a);
+            }
+            Some(register(&colors)?)
+        } else {
+            None
+        };
+        Ok((id, alpha))
+    }
+
+    pub(in crate::paint) fn with_pattern<W: Write>(
+        &self,
+        page: &mut yuba::Page<'_, W>,
+        ids: GradientIds,
+        ctm: yuba::geom::Transform,
+        bounds: impl FnOnce() -> Result<yuba::geom::Rect>,
+        draw: impl FnOnce(&mut yuba::Page<'_, W>, &yuba::Pattern) -> Result<()>,
+    ) -> Result<()> {
+        let t = self.transform;
+        let local = yuba::geom::Transform::from_row(t.sx(), t.ky(), t.kx(), t.sy(), t.tx(), t.ty());
+        let pattern = page.gradient_pattern(ids.0, ctm.pre_concat(local))?;
+
+        let Some(alpha) = ids.1 else {
+            return draw(page, &pattern);
+        };
+        // A horizontal or vertical line can have a zero-area path box.
+        // Cover joins and square caps, and let only the color pass
+        // antialias the actual stroke boundary.
+        let rect = bounds()?;
+        page.begin_group(yuba::PageBox::new(
+            rect.left(),
+            rect.top(),
+            rect.right(),
+            rect.bottom(),
+        ))?;
+        let opacity = page.gradient_pattern(alpha, local)?;
+        page.fill_pattern(
+            &opacity,
+            &yuba::geom::PathBuilder::from_rect(rect),
+            yuba::paint::FillRule::NonZero,
+        )?;
+        let mask = page.end_group(yuba::GroupOptions::default())?;
+        page.with_transparency(
+            yuba::Transparency {
+                mask: Some((mask, yuba::MaskType::Luminosity)),
+                ..Default::default()
+            },
+            |page| draw(page, &pattern),
+        )
+    }
 }

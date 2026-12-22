@@ -1,7 +1,10 @@
 //! Page-local text runs. A positioned glyph uses em units and indexes the
 //! original UTF-8 string, which stays alive until the page is emitted.
 use super::{Op, Surface};
-use crate::paint::CssColor;
+use crate::paint::{
+    CssColor,
+    gradient::{GradientIds, Resolved},
+};
 use raikiri_html::PositionedGlyphRun;
 use std::{
     borrow::Cow,
@@ -41,13 +44,20 @@ impl krilla::text::Glyph for PlacedGlyph {
     }
 }
 
+pub(in crate::paint) struct TextGradient {
+    pub(in crate::paint) paint: Resolved,
+    pub(in crate::paint) bounds: yuba::geom::Rect,
+}
+
 pub(in crate::paint) struct TextStroke {
+    pub(in crate::paint) gradient: Option<Box<TextGradient>>,
     pub(in crate::paint) line: super::Line,
     pub(in crate::paint) fill: bool,
     pub(in crate::paint) first: bool,
 }
 
 pub(crate) struct Text {
+    pub(in crate::paint) gradient: Option<Box<TextGradient>>,
     pub(in crate::paint) stroke: Option<Box<TextStroke>>,
     pub(in crate::paint) data: yuba::FontData,
     pub(in crate::paint) index: u32,
@@ -75,6 +85,7 @@ impl Surface<'_> {
         }
         self.capture_placed(Text {
             stroke: None,
+            gradient: None,
             data: run.font.data.to_arc(),
             index: run.font.index,
             axes: run.variations.iter().map(|v| (v.tag.0, v.value)).collect(),
@@ -124,9 +135,16 @@ impl Text {
             return false;
         };
         let origin = krilla::geom::Point::from_xy(self.start.0, self.start.1);
-        let mut fill = Some(crate::paint::fill(self.color));
+        let mut color = crate::paint::fill(self.color);
+        if let Some(gradient) = self.gradient {
+            color.paint = gradient.paint.compatibility();
+        }
+        let mut fill = Some(color);
         if let Some(stroke) = self.stroke {
-            let c = crate::paint::fill(stroke.line.color);
+            let mut c = crate::paint::fill(stroke.line.color);
+            if let Some(gradient) = stroke.gradient {
+                c.paint = gradient.paint.compatibility();
+            }
             surface.set_stroke(Some(stroke.line.compatibility(c.paint, c.opacity)));
             if !stroke.fill {
                 fill = None;
@@ -157,7 +175,18 @@ impl Text {
         true
     }
 
-    pub(crate) fn register<W: Write>(&self, doc: &mut yuba::Document<W>) -> Result<yuba::FontId> {
+    pub(crate) fn register<W: Write>(
+        &self,
+        doc: &mut yuba::Document<W>,
+        gradients: &mut Vec<GradientIds>,
+    ) -> Result<yuba::FontId> {
+        for g in self
+            .gradient
+            .iter()
+            .chain(self.stroke.iter().filter_map(|s| s.gradient.as_ref()))
+        {
+            gradients.push(g.paint.register(doc, || Ok(g.bounds))?);
+        }
         doc.register_font(self.data.clone(), self.index, &self.axes)
     }
 
@@ -165,7 +194,12 @@ impl Text {
         self,
         page: &mut yuba::Page<'_, W>,
         font: yuba::FontId,
+        gradients: &mut impl Iterator<Item = GradientIds>,
+        ctm: yuba::geom::Transform,
     ) -> Result<()> {
+        if self.gradient.is_some() || self.stroke.as_ref().is_some_and(|s| s.gradient.is_some()) {
+            return self.draw_gradient(page, font, gradients, ctm);
+        }
         let alpha = self.color.a;
         let line_alpha = self
             .stroke
@@ -185,13 +219,8 @@ impl Text {
         }
     }
 
-    fn draw<W: Write>(self, page: &mut yuba::Page<'_, W>, font: yuba::FontId) -> Result<()> {
-        let [r, g, b] = [self.color.r, self.color.g, self.color.b].map(|v| f32::from(v) / 255.);
-        page.content()
-            .save_state()
-            .set_fill_rgb(r, g, b)
-            .transform([1., 0., 0., -1., 0., 0.]);
-        let glyphs = self.glyphs.iter().scan(self.start.0, |pen, g| {
+    fn glyphs(&self) -> impl Iterator<Item = (usize, yuba::Glyph<'_>)> + Clone {
+        self.glyphs.iter().scan(self.start.0, |pen, g| {
             let glyph = yuba::Glyph {
                 id: g.id as u16,
                 x: *pen + g.x_offset * self.size,
@@ -200,8 +229,104 @@ impl Text {
             };
             *pen += g.x_advance * self.size;
             Some((g.text_range.start, glyph))
-        });
-        if let Some(stroke) = self.stroke {
+        })
+    }
+
+    fn draw_gradient<W: Write>(
+        mut self,
+        page: &mut yuba::Page<'_, W>,
+        font: yuba::FontId,
+        gradients: &mut impl Iterator<Item = GradientIds>,
+        ctm: yuba::geom::Transform,
+    ) -> Result<()> {
+        let fill = self
+            .gradient
+            .take()
+            .map(|g| (g, gradients.next().expect("registered text fill")));
+        let mut stroke = self.stroke.take();
+        let edge = stroke
+            .as_mut()
+            .and_then(|s| s.gradient.take())
+            .map(|g| (g, gradients.next().expect("registered text stroke")));
+        let first = stroke.as_ref().is_some_and(|s| s.first);
+        let has_fill = stroke.as_ref().is_none_or(|s| s.fill);
+        let paint_fill = |page: &mut yuba::Page<'_, W>| {
+            if !has_fill {
+                return Ok(());
+            }
+            let draw = |page: &mut yuba::Page<'_, W>, pattern: Option<&yuba::Pattern>| {
+                page.content().save_state();
+                if let Some(pattern) = pattern {
+                    page.set_fill_pattern(pattern)?;
+                } else {
+                    let [r, g, b] =
+                        [self.color.r, self.color.g, self.color.b].map(|v| f32::from(v) / 255.);
+                    page.content().set_fill_rgb(r, g, b);
+                }
+                page.content().transform([1., 0., 0., -1., 0., 0.]);
+                page.draw_clustered_glyphs(font, self.size, self.glyphs())?;
+                page.content().restore_state();
+                Ok(())
+            };
+            match fill {
+                Some((g, ids)) => g.paint.with_pattern(
+                    page,
+                    ids,
+                    ctm,
+                    || Ok(g.bounds),
+                    |p, pat| draw(p, Some(pat)),
+                ),
+                None => with_opacity(page, self.color.a, |p| draw(p, None)),
+            }
+        };
+        // Pattern strokes on PDF text are rendered as black by some readers.
+        // Paint the outline separately and emit one text run for extraction.
+        let paint_stroke = |page: &mut yuba::Page<'_, W>| {
+            let Some(s) = stroke else {
+                return Ok(());
+            };
+            let alpha = s.line.color.a;
+            let style = s.line.style();
+            let draw = |page: &mut yuba::Page<'_, W>, ink: yuba::GlyphStroke<'_>| {
+                page.content()
+                    .save_state()
+                    .transform([1., 0., 0., -1., 0., 0.]);
+                page.stroke_glyph_outlines(font, self.size, self.glyphs().map(|(_, g)| g), ink)?;
+                if !has_fill {
+                    page.draw_invisible_clustered_glyphs(font, self.size, self.glyphs())?;
+                }
+                page.content().restore_state();
+                Ok(())
+            };
+            match edge {
+                Some((g, ids)) => g.paint.with_pattern(
+                    page,
+                    ids,
+                    ctm,
+                    || Ok(g.bounds),
+                    |p, pat| draw(p, yuba::GlyphStroke::Pattern(&style, pat)),
+                ),
+                None => with_opacity(page, alpha, |p| draw(p, (&style).into())),
+            }
+        };
+        if first {
+            paint_stroke(page)?;
+            paint_fill(page)
+        } else {
+            paint_fill(page)?;
+            paint_stroke(page)
+        }
+    }
+
+    fn draw<W: Write>(mut self, page: &mut yuba::Page<'_, W>, font: yuba::FontId) -> Result<()> {
+        let [r, g, b] = [self.color.r, self.color.g, self.color.b].map(|v| f32::from(v) / 255.);
+        page.content()
+            .save_state()
+            .set_fill_rgb(r, g, b)
+            .transform([1., 0., 0., -1., 0., 0.]);
+        let stroke = self.stroke.take();
+        let glyphs = self.glyphs();
+        if let Some(stroke) = stroke {
             let style = stroke.line.style();
             if stroke.first {
                 page.stroke_glyph_outlines(
@@ -221,5 +346,17 @@ impl Text {
         }
         page.content().restore_state();
         Ok(())
+    }
+}
+
+fn with_opacity<W: Write>(
+    page: &mut yuba::Page<'_, W>,
+    alpha: u8,
+    draw: impl FnOnce(&mut yuba::Page<'_, W>) -> Result<()>,
+) -> Result<()> {
+    if alpha == 255 {
+        draw(page)
+    } else {
+        page.with_transparency(yuba::Transparency::opacity(f32::from(alpha) / 255.), draw)
     }
 }
