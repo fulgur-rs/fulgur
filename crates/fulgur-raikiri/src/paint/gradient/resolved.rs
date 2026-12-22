@@ -103,10 +103,15 @@ impl Resolved {
     }
 }
 
+pub(super) enum Placement {
+    Fill,
+    Grid(raikiri_html::image_geometry::BackgroundTiles),
+    Stroke(crate::paint::surface::Line),
+}
 pub(crate) struct Layer {
     pub(super) gradient: Resolved,
     pub(super) area: Area,
-    pub(super) grid: Option<raikiri_html::image_geometry::BackgroundTiles>,
+    pub(super) placement: Placement,
 }
 impl Layer {
     /// SVG interpolates straight color and opacity separately. Its first
@@ -116,6 +121,7 @@ impl Layer {
         transform: Transform,
         source: impl ExactSizeIterator<Item = (NormalizedF32, CssColor)>,
         area: Area,
+        stroke: Option<crate::paint::surface::Line>,
     ) -> Option<Self> {
         let mut stops: Vec<Stop> = Vec::with_capacity(source.len() + 2);
         for (offset, color) in source {
@@ -152,7 +158,7 @@ impl Layer {
         gradient.supported().then_some(Self {
             gradient,
             area,
-            grid: None,
+            placement: stroke.map_or(Placement::Fill, Placement::Stroke),
         })
     }
 
@@ -173,7 +179,9 @@ impl Layer {
             opacity: NormalizedF32::ONE,
             rule,
         };
-        if let Some(grid) = self.grid {
+        if let Placement::Stroke(line) = self.placement {
+            line.replay_with(surface, &path, fill.paint, fill.opacity);
+        } else if let Placement::Grid(grid) = self.placement {
             tiling::draw(
                 surface,
                 (&grid.x, &grid.y),
@@ -220,7 +228,52 @@ impl Layer {
         ids: (GradientId, Option<GradientId>),
         ctm: yuba::geom::Transform,
     ) -> Result<()> {
-        let Some(grid) = &self.grid else {
+        if let Placement::Stroke(line) = self.placement {
+            let Area::Outline(path, _) = self.area else {
+                return Err(std::io::Error::other("missing gradient stroke path"));
+            };
+            let t = self.gradient.transform;
+            let local =
+                yuba::geom::Transform::from_row(t.sx(), t.ky(), t.kx(), t.sy(), t.tx(), t.ty());
+            let pattern = page.gradient_pattern(ids.0, ctm.pre_concat(local))?;
+            let stroke = line.style();
+            let Some(alpha) = ids.1 else {
+                return page.stroke_pattern(&pattern, &path, &stroke);
+            };
+            // A horizontal or vertical line can have a zero-area path box.
+            // Cover joins and square caps, and let only the color pass
+            // antialias the actual stroke boundary.
+            let b = path.bounds();
+            let pad = stroke.width * stroke.miter_limit.max(2.) * 0.5;
+            let rect = yuba::geom::Rect::from_ltrb(
+                b.left() - pad,
+                b.top() - pad,
+                b.right() + pad,
+                b.bottom() + pad,
+            )
+            .ok_or_else(|| std::io::Error::other("invalid gradient stroke bounds"))?;
+            page.begin_group(yuba::PageBox::new(
+                rect.left(),
+                rect.top(),
+                rect.right(),
+                rect.bottom(),
+            ))?;
+            let opacity = page.gradient_pattern(alpha, local)?;
+            page.fill_pattern(
+                &opacity,
+                &yuba::geom::PathBuilder::from_rect(rect),
+                yuba::paint::FillRule::NonZero,
+            )?;
+            let mask = page.end_group(yuba::GroupOptions::default())?;
+            return page.with_transparency(
+                yuba::Transparency {
+                    mask: Some((mask, yuba::MaskType::Luminosity)),
+                    ..Default::default()
+                },
+                |page| page.stroke_pattern(&pattern, &path, &stroke),
+            );
+        }
+        let Placement::Grid(grid) = &self.placement else {
             return self.draw_cell(page, ids);
         };
         match tiling::layout(&grid.x, &grid.y, grid.width, grid.height) {

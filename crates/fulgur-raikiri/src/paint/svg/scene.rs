@@ -203,12 +203,15 @@ fn solid(paint: &scene::Paint, opacity: f32) -> Option<crate::paint::CssColor> {
     })
 }
 
-fn gradient_fill(
-    fill: &scene::Fill,
+fn gradient_layer(
+    paint: &scene::Paint,
+    opacity: f32,
+    rule: yuba::paint::FillRule,
+    line: Option<crate::paint::surface::Line>,
     path: Arc<yuba::geom::Path>,
 ) -> Option<crate::paint::gradient::Layer> {
     use yuba::Gradient;
-    let (shape, t, stops) = match &fill.paint {
+    let (shape, t, stops) = match paint {
         scene::Paint::LinearGradient(g) if g.spread == scene::SpreadMethod::Pad => (
             Gradient::Linear([g.start.0, g.start.1, g.end.0, g.end.1]),
             g.transform,
@@ -239,91 +242,136 @@ fn gradient_fill(
                     r: byte(c.red),
                     g: byte(c.green),
                     b: byte(c.blue),
-                    a: byte(c.alpha * fill.opacity),
+                    a: byte(c.alpha * opacity),
                 },
             )
         }),
-        crate::paint::surface::Area::Outline(path, native_rule(Some(fill.rule))),
+        crate::paint::surface::Area::Outline(path, rule),
+        line,
     )
 }
 
-fn native_path(surface: &mut Surface<'_>, shape: &scene::Path) -> Option<()> {
+fn line_style(
+    s: &scene::Stroke,
+    color: crate::paint::CssColor,
+) -> Option<crate::paint::surface::Line> {
     use crate::paint::surface::Line;
     use yuba::paint::{LineCap, LineJoin};
-    let line = match &shape.stroke {
-        Some(s) if s.width > 0. => {
-            let dash = match &s.dash {
-                Some(d) => {
-                    let mut offset = d.offset;
-                    if offset < 0. {
-                        let period = d.array.iter().sum::<f32>()
-                            * if d.array.len() % 2 == 1 { 2. } else { 1. };
-                        if period <= 0. || !period.is_finite() {
-                            return None;
-                        }
-                        offset = offset.rem_euclid(period);
-                    }
-                    Some((d.array.clone(), offset))
+    let dash = match &s.dash {
+        Some(d) => {
+            let mut offset = d.offset;
+            if offset < 0. {
+                let period =
+                    d.array.iter().sum::<f32>() * if d.array.len() % 2 == 1 { 2. } else { 1. };
+                if period <= 0. || !period.is_finite() {
+                    return None;
                 }
-                None => None,
-            };
-            Some(Line {
-                color: solid(&s.paint, s.opacity)?,
-                width: s.width,
-                cap: match s.cap {
-                    scene::LineCap::Round => LineCap::Round,
-                    scene::LineCap::Square => LineCap::Square,
-                    _ => LineCap::Butt,
-                },
-                join: match s.join {
-                    scene::LineJoin::Round => LineJoin::Round,
-                    scene::LineJoin::Bevel => LineJoin::Bevel,
-                    _ => LineJoin::Miter,
-                },
-                miter_limit: s.miter_limit,
-                dash,
-            })
+                offset = offset.rem_euclid(period);
+            }
+            Some((d.array.clone(), offset))
         }
-        _ => None,
+        None => None,
     };
+    Some(Line {
+        color,
+        width: s.width,
+        cap: match s.cap {
+            scene::LineCap::Round => LineCap::Round,
+            scene::LineCap::Square => LineCap::Square,
+            _ => LineCap::Butt,
+        },
+        join: match s.join {
+            scene::LineJoin::Round => LineJoin::Round,
+            scene::LineJoin::Bevel => LineJoin::Bevel,
+            _ => LineJoin::Miter,
+        },
+        miter_limit: s.miter_limit,
+        dash,
+    })
+}
+
+enum Pass {
+    Fill(yuba::paint::FillRule, crate::paint::CssColor),
+    Stroke(crate::paint::surface::Line),
+    Gradient(Box<crate::paint::gradient::Layer>),
+}
+
+impl Pass {
+    fn record(self, surface: &mut Surface<'_>, path: &Arc<yuba::geom::Path>) {
+        match self {
+            Self::Fill(rule, c) => surface.fill_path(path.clone(), rule, c),
+            Self::Stroke(line) => surface.stroke(path.clone(), line),
+            Self::Gradient(layer) => surface.capture_gradient(layer),
+        }
+    }
+}
+
+fn native_path(surface: &mut Surface<'_>, shape: &scene::Path) -> Option<()> {
     let path = native_outline(&shape.segments, PaintTransform::IDENTITY)?;
-    let Some(fill) = &shape.fill else {
-        if let Some(line) = line {
-            surface.stroke(path, line);
-        }
+    let stroke = shape.stroke.as_ref().filter(|s| s.width > 0.);
+    // The common solid, single-pass cases do not need shared ownership.
+    if let (Some(f), None) = (&shape.fill, stroke)
+        && let Some(color) = solid(&f.paint, f.opacity)
+    {
+        surface.fill_path(path, native_rule(Some(f.rule)), color);
         return Some(());
-    };
-    let rule = native_rule(Some(fill.rule));
-    let color = solid(&fill.paint, fill.opacity);
-    if let (Some(c), None) = (color, &line) {
-        surface.fill_path(path, rule, c);
+    }
+    if let (None, Some(s)) = (&shape.fill, stroke)
+        && let Some(color) = solid(&s.paint, s.opacity)
+    {
+        surface.stroke(path, line_style(s, color)?);
         return Some(());
     }
     let path = Arc::new(path);
-    // Resolve both paints before recording either. Otherwise replay
-    // would duplicate the first pass of a partially supported shape.
-    enum PathFill {
-        Solid(crate::paint::CssColor),
-        Gradient(Box<crate::paint::gradient::Layer>),
-    }
-    let paint = match color {
-        Some(c) => PathFill::Solid(c),
-        None => PathFill::Gradient(Box::new(gradient_fill(fill, path.clone())?)),
-    };
-    let draw_fill = |surface: &mut Surface<'_>| match paint {
-        PathFill::Solid(c) => surface.fill_path(path.clone(), rule, c),
-        PathFill::Gradient(layer) => surface.capture_gradient(layer),
-    };
-    if shape.paint_order == scene::PaintOrder::StrokeThenFill {
-        if let Some(line) = line {
-            surface.stroke(path.clone(), line);
+    // Resolve both paints before recording either so replay cannot
+    // duplicate one pass of a partially supported shape.
+    let fill = match &shape.fill {
+        Some(f) => {
+            let rule = native_rule(Some(f.rule));
+            Some(match solid(&f.paint, f.opacity) {
+                Some(color) => Pass::Fill(rule, color),
+                None => Pass::Gradient(Box::new(gradient_layer(
+                    &f.paint,
+                    f.opacity,
+                    rule,
+                    None,
+                    path.clone(),
+                )?)),
+            })
         }
-        draw_fill(surface);
+        None => None,
+    };
+    let stroke = match stroke {
+        Some(s) => Some(match solid(&s.paint, s.opacity) {
+            Some(color) => Pass::Stroke(line_style(s, color)?),
+            None => {
+                let line = line_style(
+                    s,
+                    crate::paint::CssColor {
+                        r: 0,
+                        g: 0,
+                        b: 0,
+                        a: 255,
+                    },
+                )?;
+                Pass::Gradient(Box::new(gradient_layer(
+                    &s.paint,
+                    s.opacity,
+                    Default::default(),
+                    Some(line),
+                    path.clone(),
+                )?))
+            }
+        }),
+        None => None,
+    };
+    let passes = if shape.paint_order == scene::PaintOrder::StrokeThenFill {
+        [stroke, fill]
     } else {
-        draw_fill(surface);
-        if let Some(line) = line {
-            surface.stroke(path, line);
-        }
+        [fill, stroke]
+    };
+    for pass in passes.into_iter().flatten() {
+        pass.record(surface, &path);
     }
     Some(())
 }

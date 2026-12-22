@@ -105,7 +105,7 @@ pub(super) fn paint_layer(
         let layer = Layer {
             gradient: resolved,
             area,
-            grid: None,
+            placement: resolved::Placement::Fill,
         };
         layer.paint(surface);
         if !covers {
@@ -121,7 +121,7 @@ pub(super) fn paint_layer(
     let layer = Layer {
         gradient: resolved,
         area: Area::Box(tile),
-        grid: Some(tiles),
+        placement: resolved::Placement::Grid(tiles),
     };
     area.clip(surface);
     layer.paint(surface);

@@ -129,14 +129,10 @@ impl Line {
         }
     }
 
-    pub(crate) fn emit<W: std::io::Write>(
-        self,
-        page: &mut yuba::Page<'_, W>,
-        path: &Path,
-    ) -> std::io::Result<()> {
+    pub(in crate::paint) fn style(self) -> paint::Stroke {
         let c = self.color;
         let (dash, dash_offset) = self.dash.unwrap_or_default();
-        let stroke = paint::Stroke {
+        paint::Stroke {
             color: paint::Color::Rgb(c.r, c.g, c.b),
             width: self.width,
             cap: self.cap,
@@ -144,7 +140,15 @@ impl Line {
             miter_limit: self.miter_limit,
             dash,
             dash_offset,
-        };
+        }
+    }
+    pub(crate) fn emit<W: std::io::Write>(
+        self,
+        page: &mut yuba::Page<'_, W>,
+        path: &Path,
+    ) -> std::io::Result<()> {
+        let c = self.color;
+        let stroke = self.style();
         if c.a == 255 {
             paint::stroke_path(page.content(), path, &stroke)
         } else {
@@ -155,12 +159,22 @@ impl Line {
     }
 
     pub(super) fn replay(self, surface: &mut krilla::surface::Surface<'_>, path: &Path) {
-        use krilla::paint::{LineCap, Stroke, StrokeDash};
         let color = fill(self.color);
+        self.replay_with(surface, &compat_path(path), color.paint, color.opacity);
+    }
+
+    pub(in crate::paint) fn replay_with(
+        self,
+        surface: &mut krilla::surface::Surface<'_>,
+        path: &krilla::geom::Path,
+        paint: krilla::paint::Paint,
+        opacity: krilla::num::NormalizedF32,
+    ) {
+        use krilla::paint::{LineCap, Stroke, StrokeDash};
         surface.set_fill(None);
         surface.set_stroke(Some(Stroke {
-            paint: color.paint,
-            opacity: color.opacity,
+            paint,
+            opacity,
             width: self.width,
             line_cap: match self.cap {
                 paint::LineCap::Butt => LineCap::Butt,
@@ -177,7 +191,7 @@ impl Line {
                 .dash
                 .map(|(array, offset)| StrokeDash { array, offset }),
         }));
-        surface.draw_path(&compat_path(path));
+        surface.draw_path(path);
         surface.set_stroke(None);
     }
 }

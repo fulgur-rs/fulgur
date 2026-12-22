@@ -2229,3 +2229,49 @@ fn writer_stream_svg_gradient_replay() {
     let (old, new, _) = shading_rasters(&html, 260, 200, 1);
     assert!(old == new);
 }
+
+const SVG_GRADIENT_LINES: &str = r#"<style>@page{size:260px 180px;margin:0}body{margin:0}</style>
+<svg width="240" height="160" viewBox="0 0 120 80">
+<defs>
+<linearGradient id="line" gradientUnits="userSpaceOnUse" x1="0" x2="100">
+<stop stop-color="red"/><stop offset="1" stop-color="blue"/>
+</linearGradient>
+<linearGradient id="fade" gradientUnits="userSpaceOnUse" x1="0" x2="100">
+<stop stop-color="blue" stop-opacity="0"/><stop offset="1" stop-color="blue"/>
+</linearGradient>
+</defs>
+<g transform="translate(10 10)">
+<path d="M0 0H100" stroke-width="8" stroke="url(#line)" fill="none"/>
+<g opacity=".5"><path d="M0 20H100" stroke-width="8" stroke="url(#fade)" fill="none"/></g>
+<rect x="0" y="40" width="100" height="20" stroke-width="8" stroke="url(#line)" fill="url(#fade)" paint-order="stroke"/>
+</g></svg>"#;
+
+#[test]
+#[ignore = "requires pdftoppm and qpdf"]
+fn writer_stream_svg_gradient_lines() {
+    let (_, image, pdf) = shading_rasters(SVG_GRADIENT_LINES, 260, 180, 0);
+    assert!(String::from_utf8_lossy(&pdf).contains("/PatternType 2"));
+    for (x, y, expected) in [
+        (40, 20, [230, 0, 26]),
+        (120, 20, [128, 0, 128]),
+        (200, 20, [26, 0, 230]),
+        (120, 35, [255, 255, 255]),
+        (120, 60, [191, 191, 255]),
+        (120, 94, [128, 0, 128]),
+        (120, 120, [128, 128, 255]),
+    ] {
+        let rgb = image.as_chunks::<3>().0[260 * y + x];
+        assert!(
+            rgb.iter().zip(expected).all(|(v, e)| v.abs_diff(e) <= 4),
+            "{x},{y}: {rgb:?}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires pdftoppm and qpdf"]
+fn writer_stream_svg_gradient_line_replay() {
+    let html = format!("{SVG_GRADIENT_LINES}{REPLAY_SVG}");
+    let (old, new, _) = shading_rasters(&html, 260, 180, 1);
+    assert!(old == new);
+}
