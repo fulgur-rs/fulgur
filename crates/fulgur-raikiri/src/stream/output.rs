@@ -3,14 +3,18 @@
 use super::*;
 mod import;
 mod navigation;
-use pdf_writer::{Name, Rect, Ref};
+use pdf_writer::{Rect, Ref};
 type Doc<'w> = yuba::Document<&'w mut dyn Write>;
+
+struct PendingLinks {
+    links: Vec<PageLink>,
+    annotations: yuba::DeferredAnnotations,
+}
 
 struct Record {
     id: Ref,
     bounds: PaintRect,
-    links: Vec<PageLink>,
-    annotations: Option<Ref>,
+    pending: Option<Box<PendingLinks>>,
     margin: Option<Ref>,
     space: RootSpace,
 }
@@ -22,16 +26,13 @@ impl Record {
 #[derive(Default, Clone, Copy)]
 struct Attributes {
     rotation: Option<i64>,
-    annotations: Option<Ref>,
+    annotations: bool,
     margin: Option<Ref>,
 }
 impl Attributes {
     fn apply(self, page: &mut pdf_writer::writers::Page<'_>) {
         if let Some(r) = self.rotation {
             page.rotate(r as i32);
-        }
-        if let Some(id) = self.annotations {
-            page.pair(Name(b"Annots"), id);
         }
     }
 }
@@ -156,24 +157,21 @@ impl<'a> Sink<'a, '_, '_> {
             }
             outline.add_headings(&page, collector);
         }
-        let annotations = (!links.is_empty())
-            .then(|| self.doc.reserve())
-            .transpose()?;
+        let annotations = !links.is_empty();
         let margin = deferred.then(|| self.doc.reserve()).transpose()?;
         let attrs = Attributes {
             rotation,
             annotations,
             margin,
         };
-        let id = self.write_paint(bounds, painter, attrs, None)?;
+        let (id, annotations) = self.write_paint(bounds, painter, attrs, None)?;
         if self.pages.is_empty() {
             self.doc.flush()?;
         }
         self.pages.push(Record {
             id,
             bounds,
-            links,
-            annotations,
+            pending: annotations.map(|annotations| Box::new(PendingLinks { links, annotations })),
             margin,
             space: RootSpace::of_page(&page),
         });
@@ -188,14 +186,18 @@ impl<'a> Sink<'a, '_, '_> {
         };
         let mut margins: BTreeMap<_, _> = summary.page_count_margin_boxes.into_iter().collect();
         for index in 0..self.pages.len() {
+            let pending = self.pages[index].pending.take();
             let page = &self.pages[index];
-            navigation::links(
-                &mut self.doc,
-                &self.pages,
-                page,
-                destinations,
-                self.settings.configuration.version() >= PdfVersion::Pdf16,
-            )?;
+            if let Some(links) = pending {
+                navigation::links(
+                    &mut self.doc,
+                    &self.pages,
+                    page,
+                    *links,
+                    destinations,
+                    self.settings.configuration.version() >= PdfVersion::Pdf16,
+                )?;
+            }
             if let Some(form) = page.margin {
                 let bounds = page.bounds;
                 let boxes = margins.remove(&(index as u32)).unwrap_or_default();
@@ -265,7 +267,7 @@ impl<'a> Sink<'a, '_, '_> {
         mut painter: Painter<'_>,
         attrs: Attributes,
         form: Option<Ref>,
-    ) -> Result<Ref> {
+    ) -> Result<(Ref, Option<yuba::DeferredAnnotations>)> {
         painter.check_fonts()?;
         let Some(ops) = painter.capture.take() else {
             return import::page(
@@ -505,9 +507,13 @@ impl<'a> Sink<'a, '_, '_> {
         }
         if let Some(id) = form {
             page.finish_as_form(id)?;
-            Ok(id)
+            Ok((id, None))
         } else {
-            Ok(page.finish_with(|p| attrs.apply(p))?)
+            let annotations = attrs
+                .annotations
+                .then(|| page.defer_annotations())
+                .transpose()?;
+            Ok((page.finish_with(|p| attrs.apply(p))?, annotations))
         }
     }
 }

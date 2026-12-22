@@ -959,16 +959,12 @@ fn writer_stream_navigation() {
         .as_array()
         .unwrap();
     assert_eq!(annots.len(), 1);
-    let action = pdf
-        .dereference(&annots[0])
-        .unwrap()
-        .1
-        .as_dict()
-        .unwrap()
-        .get(b"A")
-        .unwrap()
-        .as_dict()
-        .unwrap();
+    let annotation = pdf.dereference(&annots[0]).unwrap().1.as_dict().unwrap();
+    assert_eq!(
+        annotation.get(b"P").unwrap().as_reference().unwrap(),
+        pages[&1]
+    );
+    let action = annotation.get(b"A").unwrap().as_dict().unwrap();
     let dest = pdf
         .dereference(action.get(b"D").unwrap())
         .unwrap()

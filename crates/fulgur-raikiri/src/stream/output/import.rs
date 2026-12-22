@@ -99,7 +99,7 @@ pub(super) fn page(
     attrs: Attributes,
     as_form: Option<Ref>,
     compress: bool,
-) -> Result<Ref> {
+) -> Result<(Ref, Option<yuba::DeferredAnnotations>)> {
     let mut source = Document::load_mem(&bytes).map_err(err)?;
     drop(bytes);
     let page = *source
@@ -134,7 +134,7 @@ pub(super) fn page(
             refs.pairs(&mut form, &stream.dict);
             refs.value(form.insert(Name(b"Resources")), &resources);
         })?;
-        return Ok(id);
+        return Ok((id, None));
     }
     refs.collect(doc, &Object::Reference(content))?;
     refs.emit(doc, &mut source)?;
@@ -165,7 +165,7 @@ pub(super) fn page(
         .map(Object::as_dict)
         .transpose()
         .map_err(err)?;
-    Ok(doc.write_page(|p| {
+    let build = |p: &mut pdf_writer::writers::Page<'_>| {
         p.media_box(bounds).contents_array(streams);
         attrs.apply(p);
         let mut res = p.resources();
@@ -179,5 +179,11 @@ pub(super) fn page(
                 dst.pair(Name(b"FulgurMarginBoxes"), id);
             }
         }
-    })?)
+    };
+    if attrs.annotations {
+        let (id, list) = doc.write_page_deferred(build)?;
+        Ok((id, Some(list)))
+    } else {
+        Ok((doc.write_page(build)?, None))
+    }
 }

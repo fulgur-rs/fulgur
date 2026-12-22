@@ -28,14 +28,15 @@ pub(super) fn links(
     doc: &mut Doc<'_>,
     pages: &[Record],
     page: &Record,
+    super::PendingLinks {
+        links,
+        mut annotations,
+    }: super::PendingLinks,
     dests: Destinations<'_>,
     quads: bool,
 ) -> Result<()> {
-    let Some(array) = page.annotations else {
-        return Ok(());
-    };
-    let mut ids = Vec::new();
-    for PageLink { href, areas, .. } in &page.links {
+    let mut points = Vec::new();
+    for PageLink { href, areas, .. } in &links {
         if areas.is_empty() {
             continue;
         }
@@ -47,7 +48,8 @@ pub(super) fn links(
         } else {
             None
         };
-        let mut points = Vec::new();
+        let write_quads = quads && !matches!(areas.as_slice(), [Area::Rect(_)]);
+        points.clear();
         let (mut l, mut b, mut r, mut t) = (
             f32::INFINITY,
             f32::INFINITY,
@@ -61,17 +63,17 @@ pub(super) fn links(
                 r = r.max(p.x);
                 b = b.min(y);
                 t = t.max(y);
-                points.extend([p.x, y]);
+                if write_quads {
+                    points.extend([p.x, y]);
+                }
             }
         }
-        let id = doc.reserve()?;
-        doc.object(id, |c| {
-            let mut link = c.annotation(id);
+        doc.add_annotation(&mut annotations, None, |link| {
             link.subtype(AnnotationType::Link)
                 .rect(Rect::new(l, b, r, t))
                 .border(0., 0., 0., None);
-            if quads && !matches!(areas.as_slice(), [Area::Rect(_)]) {
-                link.quad_points(points);
+            if write_quads {
+                link.quad_points(points.iter().copied());
             }
             let mut action = link.action();
             if let Some(dest) = dest {
@@ -80,11 +82,8 @@ pub(super) fn links(
                 action.action_type(ActionType::Uri).uri(Str(uri.as_bytes()));
             }
         })?;
-        ids.push(id);
     }
-    doc.object(array, |c| {
-        c.indirect(array).array().items(ids);
-    })?;
+    doc.finish_annotations(annotations)?;
     Ok(())
 }
 
