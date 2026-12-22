@@ -168,8 +168,21 @@ fn paint_collapsed(
                 RoundedRect::rect(x, y + tl.1, widths.left, outer.height - tl.1 - bl.1)
             }
         };
-        if !strip.is_empty() {
-            paint_side(surface, &strip, &strip.inset(edges), edges, position, side);
+        if strip.is_empty() {
+            continue;
+        }
+        // Dots are centered on the strip endpoints, and the stroke extends
+        // past the last one. Keep both round caps out of adjacent cells.
+        let dotted = side.style == BorderStyle::Dotted;
+        if dotted {
+            let Some(clip) = strip.path() else {
+                continue;
+            };
+            surface.push_clip_path(&clip, &FillRule::NonZero);
+        }
+        paint_side(surface, &strip, &strip.inset(edges), edges, position, side);
+        if dotted {
+            surface.pop();
         }
     }
 }

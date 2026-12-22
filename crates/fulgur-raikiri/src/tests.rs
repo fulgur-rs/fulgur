@@ -634,6 +634,21 @@ fn page_clip_precedes_positioned_content() {
 }
 
 #[test]
+fn collapsed_dots_are_clipped_to_the_cell_edge() {
+    let (_, ops) = operations(&format!(
+        "<!doctype html>{CSS}<table style='margin-left:40px;border-collapse:collapse;\
+         width:120px;table-layout:fixed'><tr><td style='height:40px;padding:0;\
+         border-top:8px dotted red'></td></tr></table>"
+    ));
+    let stroke = ops.iter().position(|op| op.operator == "S").unwrap();
+    assert_eq!(
+        clip_bounds(&ops[..stroke]),
+        [PAGE_AREA, [60.0, 20.0, 180.0, 28.0]]
+    );
+    assert_eq!(count(&ops, "q"), count(&ops, "Q"));
+}
+
+#[test]
 fn collapsed_cells_paint_the_winning_line_between_the_side_borders() {
     let table = |top: &str| {
         operations(&format!(
