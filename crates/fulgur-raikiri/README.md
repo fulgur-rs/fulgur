@@ -63,6 +63,8 @@ For forward-only PDF delivery use `Renderer::render_streaming_to` or
 `Renderer::render_generated_streaming_to`, or the facade methods
 `EngineExt::render_streaming_to_with` and `render_template_streaming_to_with`.
 These methods and the CLI use Yuba with deferred margin forms and annotations.
+Page counters in deferred margin forms share the document font subset
+with body text, including digits first used after the body has been written.
 Yuba writes the information dictionary and XMP directly. It can render
 ordinary horizontal text, text decorations, backgrounds, mixed border
 styles, column rules, box and text shadows, placed raster images, tiled

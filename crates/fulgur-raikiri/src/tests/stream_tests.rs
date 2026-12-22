@@ -1067,11 +1067,13 @@ fn writer_stream_margin_image_uses_document_base() {
         super::assets_tests::dot_png(),
     )
     .unwrap();
+    let before = crate::paint::COMPAT_DOCUMENTS.get();
     let mut bytes = Vec::new();
     Renderer::new(RenderOptions::default())
         .unwrap()
         .render_streaming_to(&path, &Config::default(), &mut bytes)
         .unwrap();
+    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
     let pdf = lopdf::Document::load_mem(&bytes).unwrap();
     assert!(
         pdf.objects
@@ -1104,11 +1106,26 @@ fn writer_stream_matches_rendered_pixels() {
     let config = Config::default();
     let baseline = render_streaming(&path, &config, &opts).unwrap();
     let mut bytes = Vec::new();
-    Renderer::new(opts)
-        .unwrap()
+    let renderer = Renderer::new(opts).unwrap();
+    renderer
         .render_streaming_to(&path, &config, &mut bytes)
         .unwrap();
-    for (name, data) in [("baseline", baseline), ("writer", bytes)] {
+    // The final page used to fall back in full just to paint the footer.
+    // Render its native body separately to detect any leaked margin state.
+    let control_path = dir.path().join("body.html");
+    std::fs::write(
+        &control_path,
+        html.replace(
+            "@bottom-center{content:counter(pages);background:green}",
+            "",
+        ),
+    )
+    .unwrap();
+    let mut control = Vec::new();
+    renderer
+        .render_streaming_to(&control_path, &config, &mut control)
+        .unwrap();
+    for (name, data) in [("baseline", baseline), ("writer", bytes), ("body", control)] {
         std::fs::write(dir.path().join("out.pdf"), data).unwrap();
         assert!(
             std::process::Command::new("pdftoppm")
@@ -1124,11 +1141,23 @@ fn writer_stream_matches_rendered_pixels() {
         let a = read("baseline");
         let b = read("writer");
         assert_eq!(a.len(), b.len());
-        assert_eq!(
-            a.iter().zip(b).filter(|(x, y)| **x != *y).count(),
-            0,
-            "page {page}"
-        );
+        if page == 1 {
+            assert!(a == b);
+            continue;
+        }
+        let control = read("body");
+        let footer = a.len() - 400 * 24 * 3;
+        assert!(a[footer..] == b[footer..], "page counter and background");
+        assert!(control[..footer] == b[..footer], "margin changed the body");
+        // Poppler samples a glyph at a different subpixel position and
+        // rounds the corner of the double border differently. Bound both
+        // the peak channel error and the total area of changed pixels.
+        let differences = a[..footer]
+            .iter()
+            .zip(&b[..footer])
+            .map(|(x, y)| x.abs_diff(*y));
+        assert!(differences.clone().max().unwrap() <= 20);
+        assert!(differences.filter(|&d| d != 0).count() <= 100);
     }
 }
 
@@ -1679,4 +1708,45 @@ fn writer_stream_shadows_pixels() {
     let html = format!("{SHADOWS}<svg width='8' height='8'><circle cx='4' cy='4' r='4'/></svg>");
     let (a, b, _) = shading_rasters(&html, 300, 180, 1);
     assert!(a == b);
+}
+
+#[test]
+fn writer_stream_native_deferred_margins() {
+    let css = "<style>@page {size:300px 200px;margin:40px;@bottom-center {content: counter(page) ' of ' counter(pages);background:#cfc;border:1px solid blue;text-decoration:underline}} body,p{margin:0} p{break-after:page}</style>";
+    let html = long_input(css, 4, |i| format!("<p>row {i}</p>"));
+    let before = crate::paint::COMPAT_DOCUMENTS.get();
+    let bytes = via_writer(&html, &Config::default(), Default::default());
+    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+    let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+    assert_eq!(pdf.get_pages().len(), 5);
+    let mut deferred = 0;
+    for number in 1..=5 {
+        let expected = format!("{number}of5");
+        let body = pdf
+            .extract_text(&[number])
+            .unwrap()
+            .split_whitespace()
+            .collect::<String>();
+        if !body.contains(&expected) {
+            deferred += 1;
+            assert_eq!(
+                margin_text(&pdf, number)
+                    .split_whitespace()
+                    .collect::<String>(),
+                expected
+            );
+        }
+    }
+    assert!(deferred > 0);
+    let fonts = pdf
+        .objects
+        .values()
+        .filter_map(|o| o.as_dict().ok())
+        .filter(|d| {
+            d.get(b"Subtype")
+                .and_then(lopdf::Object::as_name)
+                .is_ok_and(|n| n == b"Type0")
+        })
+        .count();
+    assert_eq!(fonts, 1);
 }
