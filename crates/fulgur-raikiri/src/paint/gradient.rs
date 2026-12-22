@@ -234,6 +234,7 @@ fn linear_paint(
         spread: yuba::GradientSpread::Pad,
         shape: yuba::Gradient::Linear([x1, y1, x2, y2]),
         transform: Transform::identity(),
+        interval: line.interval,
         stops: line.stops,
         sweep: None,
     })
@@ -261,6 +262,7 @@ fn radial_paint(
             spread: yuba::GradientSpread::Pad,
             shape: yuba::Gradient::Linear([area.x, area.y, area.x + w, area.y]),
             transform: Transform::identity(),
+            interval: None,
             stops: ColorLine::flat(last).stops,
             sweep: None,
         });
@@ -282,6 +284,7 @@ fn radial_paint(
         spread: yuba::GradientSpread::Pad,
         shape: yuba::Gradient::Radial([cx, cy, (line.start * rx).max(0.), cx, cy, line.end * rx]),
         transform,
+        interval: line.interval,
         stops: line.stops,
         sweep: None,
     })
@@ -368,14 +371,14 @@ fn conic_paint(
         turn,
         usize::MAX,
         true,
-    );
+    )?;
     let (cx, cy) = (area.x + px, area.y + py);
     Some(Resolved {
         spread: yuba::GradientSpread::Pad,
         shape: yuba::Gradient::Sweep([cx, cy, gradient.angle.0 - 90.0]),
         transform: Transform::from_rotate_at(gradient.angle.0 - 90., cx, cy),
-        // An empty mesh selects replay with the authored angular period.
-        stops: line.map(|line| line.stops).unwrap_or_default(),
+        interval: line.interval,
+        stops: line.stops,
         sweep: Some((stops, gradient.repeating)),
     })
 }
@@ -555,6 +558,7 @@ const ALL: (f32, f32) = (f32::NEG_INFINITY, f32::INFINITY);
 /// segment from `start` to `end`, expressed as fractions of the gradient
 /// line. The shading pads: its end colors extend beyond the segment.
 struct ColorLine {
+    interval: Option<std::ops::Range<f32>>,
     start: f32,
     end: f32,
     stops: Vec<Stop>,
@@ -572,10 +576,8 @@ impl ColorLine {
     /// cannot leave [0, 1].
     ///
     /// `repeat` holds the part of the gradient line a repeating gradient
-    /// must cover. Its stops are repeated across that part (§3.4.4) rather
-    /// than left to a repeating shading: Krilla writes those as PostScript
-    /// functions, which PDF/A forbids and some viewers draw wrongly, and has
-    /// none for radial shadings.
+    /// must cover. Expand short runs (§3.4.4) and keep a single period
+    /// for a calculator function when expansion would exceed the budget.
     ///
     /// `visible` is the part of the line that can be seen; the stops are
     /// cut to it, keeping the colors the line has at its ends. A radial
@@ -608,9 +610,17 @@ impl ColorLine {
             let last_repeat = ((to - first) / period).ceil();
             let repeats = last_repeat - first_repeat;
             let over_budget = repeats * fixed.len() as f64 > MAX_REPEATED_STOPS as f64;
-            if pad_to_visible && period > 0. && over_budget {
-                // A periodic sweep can still be drawn without expanding it.
-                return None;
+            if over_budget && period.is_finite() && period > 0. && to > from {
+                // Preserve one period including hints and alpha samples.
+                // Reduce the phase before converting to f32 so distant
+                // authored stops do not round to identical offsets.
+                let mut line = Self::new(stops, None, ALL)?;
+                let phase = (first - from).rem_euclid(period);
+                let extent = to - from;
+                line.interval = Some((phase / extent) as f32..((phase + period) / extent) as f32);
+                line.start = from as f32;
+                line.end = to as f32;
+                return Some(line);
             }
             if !period.is_finite()
                 || repeats <= 0.0
@@ -651,7 +661,7 @@ impl ColorLine {
         }
         (fixed, colors) = premultiplied(&fixed, &colors, limit);
         let (mut start, mut end) = (fixed[0], fixed[fixed.len() - 1]);
-        if end - start <= f32::EPSILON {
+        if end <= start {
             // Every stop at one point: a hard edge from the first color to
             // the last, on a segment just long enough to hold it.
             start -= 1e-4;
@@ -678,11 +688,17 @@ impl ColorLine {
             .zip(&colors)
             .map(|(offset, color)| stop(*offset, *color))
             .collect();
-        Some(Self { start, end, stops })
+        Some(Self {
+            start,
+            end,
+            stops,
+            interval: None,
+        })
     }
 
     fn flat(color: CssColor) -> Self {
         Self {
+            interval: None,
             start: 0.0,
             end: 1.0,
             stops: vec![stop(0.0, color), stop(1.0, color)],

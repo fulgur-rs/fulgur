@@ -1284,7 +1284,8 @@ fn writer_stream_plain_pages_skip_compatibility_document() {
 }
 
 // Force replay after the native operations already recorded on the page.
-const REPLAY_MARK: &str = "<span style='display:inline-block;width:4px;height:4px;background:repeating-conic-gradient(red 0deg,blue 0.1deg)'></span>";
+// The focal point is outside the repeating radial gradient's outer circle.
+const REPLAY_MARK: &str = "<svg width='4' height='4'><defs><radialGradient id='probe' fx='200%' spreadMethod='repeat'><stop stop-color='red'/><stop offset='1' stop-color='blue'/></radialGradient></defs><rect width='4' height='4' fill='url(#probe)'/></svg>";
 
 #[test]
 fn writer_stream_late_graphics_keep_text_prefix() {
@@ -1719,11 +1720,58 @@ fn writer_stream_dense_conic_keeps_the_period() {
     let html = CONIC_RANGES.replace("90deg", "0.1deg");
     let before = crate::paint::COMPAT_DOCUMENTS.get();
     let bytes = via_writer(&html, &Config::default(), Default::default());
-    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before + 1);
+    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+    let raw = String::from_utf8_lossy(&bytes);
+    assert!(raw.contains("/ShadingType 1"));
+    assert!(raw.contains("atan"));
+    assert!(bytes.len() < 20000);
     assert_eq!(
         lopdf::Document::load_mem(&bytes).unwrap().get_pages().len(),
         1
     );
+}
+
+const DENSE_GRADIENTS: &str = "<style>@page{size:200px 200px;margin:0}body{margin:0}div{height:100px;background:repeating-linear-gradient(to right,red -0.01px,blue 0.02px)}#b{background:repeating-radial-gradient(circle,red 0px,rgba(0,0,255,.5) 0.02px)}</style><div></div><div id=b></div>";
+
+#[test]
+fn writer_stream_dense_gradients_preserve_color_and_alpha_periods() {
+    let before = crate::paint::COMPAT_DOCUMENTS.get();
+    let bytes = via_writer(DENSE_GRADIENTS, &Config::default(), Default::default());
+    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+    let raw = String::from_utf8_lossy(&bytes);
+    assert_eq!(raw.matches("/FunctionType 4").count(), 3);
+    assert!(raw.contains("/SMask"));
+    assert!(bytes.len() < 20000);
+}
+
+#[test]
+fn tagged_dense_sweep_keeps_the_page_native() {
+    let html = format!("{}<p>label</p>", CONIC_RANGES.replace("90deg", "0.1deg"));
+    let config = Config::builder().tagged(true).build();
+    let before = crate::paint::COMPAT_DOCUMENTS.get();
+    let bytes = via_writer(&html, &config, Default::default());
+    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+    let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+    assert!(pdf.catalog().unwrap().has(b"StructTreeRoot"));
+    assert!(pdf.extract_text(&[1]).unwrap().contains("label"));
+}
+
+#[test]
+#[ignore = "requires pdftoppm and qpdf"]
+fn dense_gradients_are_renderable() {
+    let conic = CONIC_RANGES.replace("90deg", "0.1deg");
+    let (_, pixels, _) = shading_rasters(&conic, 200, 100, 0);
+    let varies = |rgb: &[[u8; 3]]| {
+        let min = rgb.iter().map(|c| c[0]).min().unwrap();
+        let max = rgb.iter().map(|c| c[0]).max().unwrap();
+        assert!(max - min > 30, "red channel range {min}..{max}");
+    };
+    let rgb = pixels.as_chunks::<3>().0;
+    varies(&rgb[50 * 200 + 100..51 * 200]);
+    let (_, pixels, _) = shading_rasters(DENSE_GRADIENTS, 200, 200, 0);
+    let rgb = pixels.as_chunks::<3>().0;
+    varies(&rgb[..20000]);
+    varies(&rgb[20000..]);
 }
 
 const LINE_STYLES: &str = r#"<style>

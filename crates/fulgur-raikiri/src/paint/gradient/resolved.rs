@@ -15,6 +15,7 @@ pub(in crate::paint) struct Resolved {
     pub(super) transform: Transform,
     pub(super) stops: Vec<Stop>,
     pub(super) sweep: Option<(Vec<ColorStop>, bool)>,
+    pub(super) interval: Option<std::ops::Range<f32>>,
 }
 
 impl Resolved {
@@ -27,6 +28,10 @@ impl Resolved {
             let line = ColorLine::resolve(&raw, None, visible, MAX_SWEEP_STOPS, false)
                 .expect("resolved sweep has at least two stops");
             (line.stops, line.start * 360., line.end * 360., repeat)
+        } else if self.interval.is_some() {
+            // Preserve the previous flat fallback for restricted output.
+            let last = self.stops.last().expect("resolved gradient").color;
+            (ColorLine::flat(last).stops, 0., 360., false)
         } else {
             (self.stops, 0., 360., false)
         };
@@ -165,6 +170,7 @@ impl Resolved {
             spread,
             transform,
             stops,
+            interval: None,
             sweep: None,
         };
         gradient.supported().then_some(gradient)
@@ -418,9 +424,14 @@ impl Resolved {
                     .ok_or_else(|| std::io::Error::other("invalid repeating gradient bounds"))?,
             )
         };
-        let mut register = |colors: &[(f32, Color)]| match bounds {
-            Some(b) => doc.register_gradient_with_spread(g.shape, colors, g.spread, b),
-            None => doc.register_gradient(g.shape, colors),
+        let mut register = |colors: &[(f32, Color)]| {
+            if let Some(interval) = &g.interval {
+                return doc.register_repeating_gradient(g.shape, interval.clone(), colors);
+            }
+            match bounds {
+                Some(b) => doc.register_gradient_with_spread(g.shape, colors, g.spread, b),
+                None => doc.register_gradient(g.shape, colors),
+            }
         };
         let id = register(&colors)?;
         let alpha = if g.stops.iter().any(|s| s.color.a != 255) {
