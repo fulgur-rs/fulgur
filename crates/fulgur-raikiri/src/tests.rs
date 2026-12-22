@@ -1491,17 +1491,35 @@ const DEFAULT_MARGIN_PX: f32 = 20.0 * 96.0 / 25.4;
 
 #[test]
 fn print_queries_use_the_configured_sheet_in_both_render_modes() {
-    for (size, landscape, width, height) in [
-        (PageSize::A4, false, 794, 1123),
-        (PageSize::custom(80.0, 180.0), false, 302, 680),
-        (PageSize::A3, true, 1587, 1123),
+    for (size, landscape, query) in [
+        (
+            PageSize::A4,
+            false,
+            "(width: 21cm) and (height: 29.7cm) and (width < 794px)",
+        ),
+        (
+            PageSize::custom(210.0, 297.0),
+            false,
+            "(min-width: 210mm) and (max-width: 210mm)",
+        ),
+        (
+            PageSize::custom(80.0, 180.0),
+            false,
+            "(width: 80mm) and (height: 180mm)",
+        ),
+        (PageSize::A3, true, "(width: 420mm) and (height: 297mm)"),
+        (
+            PageSize::LETTER,
+            false,
+            "(width: 8.5in) and (width: 21.59cm) and (width: 215.9mm)",
+        ),
     ] {
         let config = Config::builder()
             .page_size(size)
             .landscape(landscape)
             .build();
         let (_dir, path) = input(&format!(
-            "<style>@media print and (width: {width}px) and (height: {height}px) {{
+            "<style>@media print and {query} {{
                 p {{ break-before: page }}
             }}</style><div>First</div><p>Second</p>"
         ));
@@ -1509,7 +1527,7 @@ fn print_queries_use_the_configured_sheet_in_both_render_modes() {
         let streamed = render_streaming(&path, &config, &RenderOptions::default()).unwrap();
         for (mode, bytes) in [("batch", batch), ("stream", streamed)] {
             let pdf = lopdf::Document::load_mem(&bytes).unwrap();
-            assert_eq!(pdf.get_pages().len(), 2, "{mode} at {width}x{height}");
+            assert_eq!(pdf.get_pages().len(), 2, "{mode} at {query}");
         }
     }
 }

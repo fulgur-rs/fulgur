@@ -3056,8 +3056,7 @@ dependencies = [
 [[package]]
 name = "raikiri-style"
 version = "0.0.17"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d6c6ed3643052e96990ce37aec008bb8a72c721bf56d7476fa7e6b3771ca8465"
+source = "git+https://github.com/fulgur-rs/raikiri?rev=d80994d0d29b2e386d754cb1c1325f76191a8f4e#d80994d0d29b2e386d754cb1c1325f76191a8f4e"
 dependencies = [
  "cssparser 0.37.0",
  "precomputed-hash",

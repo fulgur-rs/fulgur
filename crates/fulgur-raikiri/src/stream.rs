@@ -109,7 +109,7 @@ pub(super) fn render_generated(
             failure: Rc::clone(&failure),
         };
         let defaults = page_defaults(config);
-        let layout_config = crate::print_layout_config(&defaults, LayoutConfig::default());
+        let layout_config = crate::print_layout_config(config, LayoutConfig::default());
         let mut stream = StreamingLayout::new(resources, defaults, layout_config, sink)
             .consumer_properties(&registrations)
             .svg_rendering(options.svg_rendering)
