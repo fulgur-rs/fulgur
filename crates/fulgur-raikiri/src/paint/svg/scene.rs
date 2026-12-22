@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::{Arc, Weak};
 
-use crate::paint::surface::Surface;
+use crate::paint::surface::{PlacedGlyph, Surface, Text};
 use fulgur_core::Result;
 use krilla::color::rgb;
 use krilla::geom::{Path, PathBuilder, Point, Size, Transform};
@@ -19,7 +19,7 @@ use krilla::paint::{
     Fill, FillRule, LineCap, LineJoin, LinearGradient, Paint, RadialGradient, SpreadMethod, Stop,
     Stroke, StrokeDash,
 };
-use krilla::text::{Font, GlyphId, KrillaGlyph};
+use krilla::text::Font;
 use raikiri_traits::vector as scene;
 use raikiri_traits::{DecodedImage, PaintColor, PaintTransform};
 use skrifa::MetadataProvider;
@@ -619,14 +619,16 @@ fn text(surface: &mut Surface<'_>, run: &scene::TextRun, assets: &mut SceneAsset
     let mut start = 0;
     while start < run.glyphs.len() {
         let first = &run.glyphs[start];
-        let Some(font) = assets.font(&first.font, &run.variations) else {
+        use skrifa::raw::TableProvider;
+        let Some(units) = skrifa::FontRef::from_index(first.font.bytes(), first.font.index())
+            .ok()
+            .and_then(|face| face.head().ok().map(|h| h.units_per_em()))
+        else {
             start += 1;
             continue;
         };
-        // Krilla sizes the glyph itself: the scene's transform followed by a
-        // scale of units per em over the font size places it, with the
-        // size-dependent part of the transform left to Krilla.
-        let scale = font.units_per_em() / run.font_size;
+        // Strip the scale already supplied by the PDF font size.
+        let scale = f32::from(units) / run.font_size;
         let linear = linear_part(first.transform, scale);
         let mut end = start + 1;
         while end < run.glyphs.len()
@@ -635,7 +637,7 @@ fn text(surface: &mut Surface<'_>, run: &scene::TextRun, assets: &mut SceneAsset
         {
             end += 1;
         }
-        text_batch(surface, run, &run.glyphs[start..end], &font, linear);
+        text_batch(surface, run, &run.glyphs[start..end], assets, linear);
         start = end;
     }
 }
@@ -658,7 +660,7 @@ fn text_batch(
     surface: &mut Surface<'_>,
     run: &scene::TextRun,
     glyphs: &[scene::Glyph],
-    font: &Font,
+    assets: &mut SceneAssets,
     [a, b, c, d]: [f32; 4],
 ) {
     let linear = PaintTransform::new(a, b, c, d, 0.0, 0.0);
@@ -667,10 +669,9 @@ fn text_batch(
         return;
     };
     let size = run.font_size;
-    let origins: Vec<(f32, f32)> = glyphs
-        .iter()
-        .map(|glyph| inverse.apply((glyph.transform.e, glyph.transform.f)))
-        .collect();
+    let origin = |glyph: &scene::Glyph| inverse.apply((glyph.transform.e, glyph.transform.f));
+    let start = origin(&glyphs[0]);
+    let mut current = start;
     let mut text = String::new();
     let mut previous: Option<Range<usize>> = None;
     let mut positioned = Vec::with_capacity(glyphs.len());
@@ -684,18 +685,49 @@ fn text_batch(
             start..text.len()
         };
         previous = Some(range.clone());
-        let next = origins.get(index + 1).unwrap_or(&origins[index]);
-        positioned.push(KrillaGlyph {
-            glyph_id: GlyphId::new(glyph.id),
+        let next = glyphs.get(index + 1).map(origin).unwrap_or(current);
+        positioned.push(PlacedGlyph {
+            id: glyph.id,
             text_range: range,
-            x_advance: (next.0 - origins[index].0) / size,
-            x_offset: 0.0,
-            // Krilla subtracts the offset: it grows upwards.
-            y_offset: -(origins[index].1 - origins[0].1) / size,
-            y_advance: 0.0,
-            location: None,
+            x_advance: (next.0 - current.0) / size,
+            x_offset: 0.,
+            y_offset: -(current.1 - start.1) / size,
         });
+        current = next;
     }
+    let face = &glyphs[0].font;
+    let moved = linear != PaintTransform::IDENTITY;
+    if surface.recording()
+        && run.stroke.is_none()
+        && let Some(fill) = &run.fill
+        && let Some(color) = solid(&fill.paint, fill.opacity)
+    {
+        if moved {
+            surface.push_transform(&transform(linear));
+        }
+        let remaining = surface.capture_placed(Text {
+            data: face.data().clone(),
+            index: face.index(),
+            axes: instance_coords(face, &run.variations),
+            start,
+            size,
+            color,
+            text,
+            outlined: false,
+            glyphs: positioned,
+        });
+        if moved {
+            surface.pop();
+        }
+        let Some(remaining) = remaining else {
+            return;
+        };
+        text = remaining.text;
+        positioned = remaining.glyphs;
+    }
+    let Some(font) = assets.font(face, &run.variations) else {
+        return;
+    };
     // Paints and widths are in the space of the run, and Krilla draws in the
     // space of the glyphs.
     let fill = run.fill.as_ref().map(|fill| krilla_fill(fill, inverse));
@@ -704,11 +736,10 @@ fn text_batch(
         .stroke
         .as_ref()
         .and_then(|stroke| krilla_stroke(stroke, inverse, width_scale));
-    let moved = linear != PaintTransform::IDENTITY;
     if moved {
         surface.push_transform(&transform(linear));
     }
-    let start = Point::from_xy(origins[0].0, origins[0].1);
+    let start = Point::from_xy(start.0, start.1);
     match (fill, stroke) {
         (Some(fill), Some(stroke)) if run.paint_order == scene::PaintOrder::StrokeThenFill => {
             // Only the fill is text, so the characters are not there twice.

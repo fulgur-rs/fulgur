@@ -1199,7 +1199,8 @@ fn writer_stream_plain_pages_skip_compatibility_document() {
 }
 
 // Force replay after the native operations already recorded on the page.
-const REPLAY_SVG: &str = "<svg width='8' height='8'><text x='1' y='6' font-size='6'>A</text></svg>";
+const REPLAY_SVG: &str =
+    "<svg width='8' height='8'><text x='1' y='6' font-size='6' stroke='black'>A</text></svg>";
 
 #[test]
 fn writer_stream_late_graphics_keep_text_prefix() {
@@ -2376,4 +2377,62 @@ fn writer_stream_svg_clip_union_pixels() {
     let html = format!("{SVG_CLIP_UNION}{REPLAY_SVG}");
     let (old, new, _) = shading_rasters(&html, 240, 180, 1);
     assert!(old == new);
+}
+
+const SVG_LABELS: &str = r#"<meta charset="utf-8"><style>@page{size:340px 200px;margin:0}body{margin:0;font-family:'Noto Sans CJK JP',sans-serif}</style>
+<svg width="300" height="140"><text x="10" y="36" font-family="Noto Sans CJK JP" font-size="24" fill="navy">日本語</text>
+<text x="10" y="80" font-size="24" transform="translate(15 4) rotate(5)" fill="red" fill-opacity=".5">Vector</text></svg>"#;
+
+#[test]
+fn writer_stream_svg_positioned_text() {
+    let before = crate::paint::COMPAT_DOCUMENTS.get();
+    let bytes = via_writer(
+        "<svg width='200' height='50'><text x='5' y='30' font-size='20'>Vector</text></svg>",
+        &Config::default(),
+        Default::default(),
+    );
+    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+    let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+    assert_eq!(pdf.extract_text(&[1]).unwrap().trim(), "Vector");
+}
+
+#[test]
+#[ignore = "requires Noto Sans CJK JP, pdftoppm, pdftotext and qpdf"]
+fn writer_stream_svg_label_pixels() {
+    let (old, new, bytes) = shading_rasters(SVG_LABELS, 340, 200, 0);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("labels.pdf");
+    std::fs::write(&path, bytes).unwrap();
+    let out = std::process::Command::new("pdftotext")
+        .arg(&path)
+        .arg("-")
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.contains("日本語") && text.contains("Vector"), "{text}");
+    assert!(
+        old == new,
+        "{} differing channels",
+        old.iter().zip(new).filter(|(a, b)| **a != *b).count()
+    );
+}
+
+#[test]
+fn writer_stream_svg_shares_html_font_across_pages() {
+    let html = "<style>body, text{font-family:sans-serif}p{break-after:page}</style><p>Body</p><svg width='200' height='50'><text x='5' y='30' font-size='20'>Vector</text></svg>";
+    let before = crate::paint::COMPAT_DOCUMENTS.get();
+    let bytes = via_writer(html, &Config::default(), Default::default());
+    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+    let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+    assert_eq!(pdf.extract_text(&[1]).unwrap().trim(), "Body");
+    assert_eq!(pdf.extract_text(&[2]).unwrap().trim(), "Vector");
+    assert_eq!(
+        pdf.objects
+            .values()
+            .filter_map(|o| o.as_dict().ok())
+            .filter(|d| d.has(b"FontFile2") || d.has(b"FontFile3"))
+            .count(),
+        1
+    );
 }

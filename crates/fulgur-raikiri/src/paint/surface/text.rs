@@ -42,15 +42,15 @@ impl krilla::text::Glyph for PlacedGlyph {
 }
 
 pub(crate) struct Text {
-    data: yuba::FontData,
-    index: u32,
-    axes: Vec<([u8; 4], f32)>,
-    start: (f32, f32),
-    size: f32,
-    color: CssColor,
-    text: String,
-    outlined: bool,
-    glyphs: Vec<PlacedGlyph>,
+    pub(in crate::paint) data: yuba::FontData,
+    pub(in crate::paint) index: u32,
+    pub(in crate::paint) axes: Vec<([u8; 4], f32)>,
+    pub(in crate::paint) start: (f32, f32),
+    pub(in crate::paint) size: f32,
+    pub(in crate::paint) color: CssColor,
+    pub(in crate::paint) text: String,
+    pub(in crate::paint) outlined: bool,
+    pub(in crate::paint) glyphs: Vec<PlacedGlyph>,
 }
 
 impl Surface<'_> {
@@ -63,26 +63,10 @@ impl Surface<'_> {
         text: Cow<'t, str>,
         glyphs: Vec<PlacedGlyph>,
     ) -> Option<(Cow<'t, str>, Vec<PlacedGlyph>)> {
-        let Some(Some(ops)) = &mut self.capture else {
-            return Some((text, glyphs));
-        };
-        use skrifa::raw::TableProvider;
-        let color_font = skrifa::FontRef::from_index(run.font.data.as_bytes(), run.font.index)
-            .is_ok_and(|face| {
-                face.colr().is_ok()
-                    || face.cbdt().is_ok()
-                    || face.sbix().is_ok()
-                    || face.svg().is_ok()
-            });
-        if color_font
-            || glyphs
-                .iter()
-                .any(|g| !matches!(g.id, 1..=65535) || text.get(g.text_range.clone()).is_none())
-        {
-            self.complex();
+        if !self.recording() {
             return Some((text, glyphs));
         }
-        ops.push(Op::Text(Text {
+        self.capture_placed(Text {
             data: run.font.data.to_arc(),
             index: run.font.index,
             axes: run.variations.iter().map(|v| (v.tag.0, v.value)).collect(),
@@ -92,7 +76,32 @@ impl Surface<'_> {
             text: text.into_owned(),
             outlined: !run.owns_text,
             glyphs,
-        }));
+        })
+        .map(|run| (Cow::Owned(run.text), run.glyphs))
+    }
+
+    pub(in crate::paint) fn capture_placed(&mut self, run: Text) -> Option<Text> {
+        let Some(Some(ops)) = &mut self.capture else {
+            return Some(run);
+        };
+        use skrifa::raw::TableProvider;
+        let color_font = skrifa::FontRef::from_index(run.data.as_ref().as_ref(), run.index)
+            .is_ok_and(|face| {
+                face.colr().is_ok()
+                    || face.cbdt().is_ok()
+                    || face.sbix().is_ok()
+                    || face.svg().is_ok()
+            });
+        if color_font
+            || run
+                .glyphs
+                .iter()
+                .any(|g| !matches!(g.id, 1..=65535) || run.text.get(g.text_range.clone()).is_none())
+        {
+            self.complex();
+            return Some(run);
+        }
+        ops.push(Op::Text(run));
         None
     }
 }
