@@ -54,7 +54,7 @@ impl Rotations {
 
 /// The clockwise `/Rotate` of `rotation`, or `None` when the page stays
 /// upright. `rotate-left` turns the page counter-clockwise.
-fn degrees(rotation: Option<PageRotation>) -> Option<i64> {
+pub(crate) fn degrees(rotation: Option<PageRotation>) -> Option<i64> {
     match rotation? {
         PageRotation::RotateLeft => Some(270),
         PageRotation::RotateRight => Some(90),

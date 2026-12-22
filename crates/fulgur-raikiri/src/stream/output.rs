@@ -1,6 +1,40 @@
 //! Append-only delivery. PageSink's default stage methods decline tentative
 //! table output; a pipe cannot retract bytes after a late row changes layout.
 use super::*;
+mod import;
+mod navigation;
+use pdf_writer::{Name, Rect, Ref, TextStr};
+type Doc<'w> = yuba::Document<&'w mut dyn Write>;
+
+struct Record {
+    id: Ref,
+    bounds: PaintRect,
+    links: Vec<PageLink>,
+    annotations: Option<Ref>,
+    margin: Option<Ref>,
+    space: RootSpace,
+}
+impl Record {
+    fn height(&self) -> f32 {
+        self.bounds.height * PX_TO_PT
+    }
+}
+#[derive(Default, Clone, Copy)]
+struct Attributes {
+    rotation: Option<i64>,
+    annotations: Option<Ref>,
+    margin: Option<Ref>,
+}
+impl Attributes {
+    fn apply(self, page: &mut pdf_writer::writers::Page<'_>) {
+        if let Some(r) = self.rotation {
+            page.rotate(r as i32);
+        }
+        if let Some(id) = self.annotations {
+            page.pair(Name(b"Annots"), id);
+        }
+    }
+}
 use crate::paint::surface::Op;
 use fulgur_core::units::PX_TO_PT;
 use krilla::configure::{PdfVersion, Validator};
@@ -35,7 +69,11 @@ pub(crate) fn render(
             settings,
             doc,
             failure: failure.clone(),
-            count: 0,
+            pages: Vec::new(),
+            config,
+            outline: config.effective_bookmarks().then(OutlineBuilder::default),
+            title: None,
+            lang: None,
         };
         drive(resources, config, &renderer.options, sink, failure, produce)
     })
@@ -46,7 +84,11 @@ struct Sink<'a, 'u, 'w> {
     settings: krilla::SerializeSettings,
     doc: yuba::Document<&'w mut dyn Write>,
     failure: Rc<RefCell<Option<Error>>>,
-    count: usize,
+    pages: Vec<Record>,
+    config: &'u Config,
+    outline: Option<OutlineBuilder>,
+    title: Option<String>,
+    lang: Option<String>,
 }
 impl PageSink for Sink<'_, '_, '_> {
     type Output = Result<()>;
@@ -61,52 +103,158 @@ impl PageSink for Sink<'_, '_, '_> {
             io
         })
     }
-    fn finish(self, _summary: StreamSummary) -> std::io::Result<Self::Output> {
-        Ok(self.doc.finish().map(|_| ()).map_err(Error::from))
+    fn finish(self, summary: StreamSummary) -> std::io::Result<Self::Output> {
+        Ok(self.complete(summary))
     }
 }
-impl Sink<'_, '_, '_> {
+impl<'a> Sink<'a, '_, '_> {
     fn paint(
         &mut self,
         delivered: StreamPage<'_>,
-        _events: Vec<ConsumerPropertyEvent>,
+        events: Vec<ConsumerPropertyEvent>,
     ) -> Result<()> {
         let page = delivered.page();
+        if self.pages.is_empty() {
+            self.lang = document_lang(self.config, Some(&page));
+            self.title = html_title(&page);
+        }
         let base_url = delivered.base_url();
-        let mut painter = Painter::new(
-            self.resources,
-            self.settings.clone(),
-            base_url.unwrap_or(self.document_url).clone(),
-            Tags::disabled(),
-        );
-        painter.capture = Some(Vec::new());
-        painter.collect_links = true;
+        let mut painter = self.painter(base_url);
         let targets = LinkTargets {
             base_url,
             document_url: self.document_url,
             anchors: None,
         };
         let boxes = margin_boxes(&page);
-        let links = painter.page(&page, &boxes, &targets)?;
+        let deferred = boxes.iter().any(|b| !b.deferred.is_empty());
+        let links = painter.page(&page, if deferred { &[] } else { &boxes }, &targets)?;
         let bounds = page.geometry().page_box;
-        let ops = painter
-            .capture
-            .take()
-            .ok_or_else(|| Error::PdfGeneration("complex paint".into()))?;
-        if !links.is_empty() {
+        let rotation = crate::orientation::degrees(page.page_style().page_orientation());
+        if self.settings.ascii_compatible && (rotation.is_some() || deferred) {
             return Err(Error::PdfGeneration(
-                "links require deferred processing".into(),
+                "ascii_compatible cannot be combined with rotation or deferred margins".into(),
             ));
         }
-        self.text_page(bounds, ops)?;
-        if self.count == 0 {
+        if let Some(outline) = &mut self.outline {
+            outline.add_page(&page);
+            let mut collector = BookmarkCollector::default();
+            for event in events {
+                collector.observe_event(event)?;
+            }
+            outline.add_headings(&page, collector);
+        }
+        let annotations = (!links.is_empty())
+            .then(|| self.doc.reserve())
+            .transpose()?;
+        let margin = deferred.then(|| self.doc.reserve()).transpose()?;
+        let attrs = Attributes {
+            rotation,
+            annotations,
+            margin,
+        };
+        let id = self.write_paint(bounds, painter, attrs, None)?;
+        if self.pages.is_empty() {
             self.doc.flush()?;
         }
-        self.count += 1;
+        self.pages.push(Record {
+            id,
+            bounds,
+            links,
+            annotations,
+            margin,
+            space: RootSpace::of_page(&page),
+        });
         Ok(())
     }
 
-    fn text_page(&mut self, bounds: PaintRect, ops: Vec<Op>) -> Result<()> {
+    fn complete(mut self, summary: StreamSummary) -> Result<()> {
+        let spaces: Vec<_> = self.pages.iter().map(|r| r.space).collect();
+        let destinations = Destinations {
+            anchors: &summary.anchors,
+            spaces: &spaces,
+        };
+        let mut margins: BTreeMap<_, _> = summary.page_count_margin_boxes.into_iter().collect();
+        for index in 0..self.pages.len() {
+            let page = &self.pages[index];
+            navigation::links(
+                &mut self.doc,
+                &self.pages,
+                page,
+                destinations,
+                self.settings.configuration.version() >= PdfVersion::Pdf16,
+            )?;
+            if let Some(form) = page.margin {
+                let bounds = page.bounds;
+                let boxes = margins.remove(&(index as u32)).unwrap_or_default();
+                let mut painter = self.painter(None);
+                painter.margin_page(bounds, &boxes, &[], destinations)?;
+                self.write_paint(bounds, painter, Attributes::default(), Some(form))?;
+            }
+        }
+        if self.pages.is_empty() {
+            self.doc.start_page(595., 842.)?.finish()?;
+        }
+        let outline = if let Some(outline) = self.outline {
+            navigation::outline(&mut self.doc, &self.pages, outline.into_entries())?
+        } else {
+            None
+        };
+        let metadata = metadata::build(self.config, self.title, self.lang.clone())?;
+        let (info, xmp) = import::metadata(
+            &mut self.doc,
+            self.settings,
+            metadata,
+            self.pages.len().max(1),
+        )?;
+        self.doc.finish_with(info, |catalog| {
+            if let Some(id) = outline {
+                catalog.outlines(id);
+            }
+            if let Some(id) = xmp {
+                catalog.metadata(id);
+            }
+            if let Some(lang) = self.lang {
+                catalog.lang(TextStr(&lang));
+            }
+        })?;
+        Ok(())
+    }
+
+    fn painter(&self, base: Option<&url::Url>) -> Painter<'a> {
+        let mut settings = self.settings.clone();
+        settings.xmp_metadata = false;
+        let mut painter = Painter::new(
+            self.resources,
+            settings,
+            base.unwrap_or(self.document_url).clone(),
+            Tags::disabled(),
+        );
+        if !self.settings.ascii_compatible && !self.settings.no_device_cs {
+            painter.capture = Some(Vec::new());
+        }
+        painter.collect_links = true;
+        painter
+    }
+
+    fn write_paint(
+        &mut self,
+        bounds: PaintRect,
+        mut painter: Painter<'_>,
+        attrs: Attributes,
+        form: Option<Ref>,
+    ) -> Result<Ref> {
+        painter.check_fonts()?;
+        let Some(ops) = painter.capture.take() else {
+            return import::page(
+                &mut self.doc,
+                painter.finish(None)?,
+                Rect::new(0., 0., bounds.width * PX_TO_PT, bounds.height * PX_TO_PT),
+                attrs,
+                form,
+                self.settings.compress_content_streams,
+            );
+        };
+        drop(painter);
         let mut fonts = Vec::new();
         for op in &ops {
             if let Op::Text {
@@ -119,6 +267,9 @@ impl Sink<'_, '_, '_> {
         let mut fonts = fonts.into_iter();
         let height = bounds.height * PX_TO_PT;
         let mut page = self.doc.start_page(bounds.width * PX_TO_PT, height)?;
+        if let Some(margin) = attrs.margin {
+            page.draw_form("FulgurMarginBoxes", margin)?;
+        }
         page.content().transform([1., 0., 0., -1., 0., height]);
         for op in ops {
             match op {
@@ -171,7 +322,11 @@ impl Sink<'_, '_, '_> {
                 }
             }
         }
-        page.finish()?;
-        Ok(())
+        if let Some(id) = form {
+            page.finish_as_form(id)?;
+            Ok(id)
+        } else {
+            Ok(page.finish_with(|p| attrs.apply(p))?)
+        }
     }
 }

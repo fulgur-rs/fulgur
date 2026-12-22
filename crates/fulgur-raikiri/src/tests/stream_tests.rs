@@ -896,3 +896,136 @@ fn writer_stream_does_not_duplicate_tentative_rows() {
     assert_eq!(text.matches("short").count(), 600);
     assert_eq!(text.matches("long").count(), 500);
 }
+
+fn via_writer(html: &str, config: &Config, settings: krilla::SerializeSettings) -> Vec<u8> {
+    let (_dir, path) = input(html);
+    let mut bytes = Vec::new();
+    Renderer::new(RenderOptions::default())
+        .unwrap()
+        .with_serialize_settings(settings)
+        .render_streaming_to(&path, config, &mut bytes)
+        .unwrap();
+    bytes
+}
+
+#[test]
+fn writer_stream_navigation() {
+    let css = "<title>Report</title><style>@page {size:300px 200px;margin:40px;page-orientation:rotate-right;@bottom-center {content: counter(page) ' of ' counter(pages)}} body,h1,h2,p{margin:0} p{break-after:page}</style>";
+    let html = long_input(css, 4, |i| match i {
+        0 => "<h1>Start</h1><p><a href='#end'>read</a> <a href='#missing'>missing</a></p>".into(),
+        4 => "<h2 id='end'>Later</h2><p>done</p>".into(),
+        _ => format!("<p>page {i}</p>"),
+    });
+    let config = Config::builder().bookmarks(true).build();
+    let bytes = via_writer(&html, &config, Default::default());
+    let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+    let pages = pdf.get_pages();
+    assert_eq!(pages.len(), 5);
+    let page = pdf.get_dictionary(pages[&1]).unwrap();
+    assert_eq!(page.get(b"Rotate").unwrap().as_i64().unwrap(), 90);
+    let annots = pdf
+        .dereference(page.get(b"Annots").unwrap())
+        .unwrap()
+        .1
+        .as_array()
+        .unwrap();
+    assert_eq!(annots.len(), 1);
+    let action = pdf
+        .dereference(&annots[0])
+        .unwrap()
+        .1
+        .as_dict()
+        .unwrap()
+        .get(b"A")
+        .unwrap()
+        .as_dict()
+        .unwrap();
+    let dest = pdf
+        .dereference(action.get(b"D").unwrap())
+        .unwrap()
+        .1
+        .as_array()
+        .unwrap();
+    assert_eq!(dest[0].as_reference().unwrap(), pages[&5]);
+    assert_eq!(
+        margin_text(&pdf, 1).split_whitespace().collect::<String>(),
+        "1of5"
+    );
+    let items = outline_entries(&pdf);
+    assert_eq!(items.len(), 2);
+    assert_eq!((items[1].0, items[1].2), (1, 5));
+    assert!(String::from_utf8_lossy(&bytes).contains("<xmpTPg:NPages>5</xmpTPg:NPages>"));
+}
+
+#[test]
+fn writer_stream_complex_graphics() {
+    let html = r#"<style>@page{size:300px 200px;margin:10px} div{background:linear-gradient(red,blue);opacity:0.6;border:1px solid black}</style><div>layer<svg width="20" height="20"><circle cx="10" cy="10" r="8"/></svg></div>"#;
+    let bytes = via_writer(html, &Config::default(), Default::default());
+    let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+    assert_eq!(pdf.get_pages().len(), 1);
+    assert!(
+        pdf.objects
+            .values()
+            .any(|obj| obj.as_dict().is_ok_and(|d| d.has(b"ShadingType")))
+    );
+}
+
+#[test]
+fn writer_stream_settings() {
+    use krilla::configure::{Configuration, PdfVersion};
+    for compress in [true, false] {
+        let settings = krilla::SerializeSettings {
+            configuration: Configuration::new_with_version(PdfVersion::Pdf14),
+            compress_content_streams: compress,
+            ..Default::default()
+        };
+        let bytes = via_writer("<p>letters</p>", &Config::default(), settings);
+        assert!(bytes.starts_with(b"%PDF-1.4"));
+        let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+        for id in pdf.get_page_contents(pdf.get_pages()[&1]) {
+            assert_eq!(
+                pdf.get_object(id)
+                    .unwrap()
+                    .as_stream()
+                    .unwrap()
+                    .dict
+                    .has(b"Filter"),
+                compress
+            );
+        }
+    }
+    let settings = krilla::SerializeSettings {
+        ascii_compatible: true,
+        xmp_metadata: false,
+        ..Default::default()
+    };
+    let bytes = via_writer("<p>Hello</p>", &Config::default(), settings);
+    assert!(bytes.is_ascii());
+}
+
+#[test]
+fn writer_stream_japanese() {
+    let path = std::path::Path::new("/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc");
+    if !path.is_file() {
+        return;
+    }
+    let mut bundle = fulgur_core::AssetBundle::new();
+    bundle.add_font_file(path).unwrap();
+    let renderer = Renderer::new(RenderOptions {
+        assets: Some(&bundle),
+        system_fonts: false,
+        ..Default::default()
+    })
+    .unwrap();
+    let mut bytes = Vec::new();
+    let html = format!("{PAGE_CSS}<p>日本</p><p>語末</p>");
+    renderer
+        .render_generated_streaming_to(None, &Default::default(), &mut bytes, |input| {
+            input.write_all(html.as_bytes())?;
+            Ok(())
+        })
+        .unwrap();
+    let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+    assert_eq!(pdf.extract_text(&[2]).unwrap().trim(), "語末");
+    assert_eq!(bytes.windows(10).filter(|w| *w == b"/FontFile3").count(), 1);
+}

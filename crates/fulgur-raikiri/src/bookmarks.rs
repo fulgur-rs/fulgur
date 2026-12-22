@@ -64,11 +64,14 @@ pub(super) fn heading_stylesheet() -> &'static str {
      h4 {bookmark-level:4} h5 {bookmark-level:5} h6 {bookmark-level:6}"
 }
 
+#[derive(Clone)]
+pub(crate) struct Position(pub usize, pub Point);
+
 fn first_descendant(
     dom: DomView<'_>,
     node: NodeId,
-    positions: &HashMap<NodeId, XyzDestination>,
-) -> Option<XyzDestination> {
+    positions: &HashMap<NodeId, Position>,
+) -> Option<Position> {
     let mut pending: Vec<_> = dom.children(node).collect();
     pending.reverse();
     while let Some(node) = pending.pop() {
@@ -101,13 +104,13 @@ pub(super) fn outline(document: &DocumentLayout, collector: BookmarkCollector) -
 }
 
 /// A heading placed in the outline.
-struct Entry {
+pub(crate) struct Entry {
     source_order: u32,
     node: NodeId,
-    level: i32,
-    label: String,
-    position: XyzDestination,
-    closed: bool,
+    pub(crate) level: i32,
+    pub(crate) label: String,
+    pub(crate) position: Position,
+    pub(crate) closed: bool,
 }
 
 /// Builds the outline from pages that arrive in order.
@@ -116,8 +119,8 @@ struct Entry {
 /// the first fragment of its descendants, among the pages added so far.
 #[derive(Default)]
 pub(super) struct OutlineBuilder {
-    positions: HashMap<NodeId, XyzDestination>,
-    boxes: HashMap<NodeId, XyzDestination>,
+    positions: HashMap<NodeId, Position>,
+    boxes: HashMap<NodeId, Position>,
     entries: Vec<Entry>,
 }
 
@@ -152,7 +155,7 @@ impl OutlineBuilder {
             else {
                 continue;
             };
-            let position = XyzDestination::new(
+            let position = Position(
                 page.index() as usize,
                 Point::from_xy(point.0 * PX_TO_PT, point.1 * PX_TO_PT),
             );
@@ -198,6 +201,12 @@ impl OutlineBuilder {
         }
     }
 
+    pub(crate) fn into_entries(mut self) -> Vec<Entry> {
+        self.entries
+            .sort_by_key(|entry| (entry.source_order, entry.node));
+        self.entries
+    }
+
     /// Nest the placed headings by level, in source order.
     pub(super) fn finish(mut self) -> BookmarkOutline {
         self.entries
@@ -223,7 +232,13 @@ impl OutlineBuilder {
             }
             // The initial value of `bookmark-state` is `open` (CSS GCPM 3).
             open.push(!entry.closed);
-            pending.push((entry.level, OutlineNode::new(entry.label, entry.position)));
+            pending.push((
+                entry.level,
+                OutlineNode::new(
+                    entry.label,
+                    XyzDestination::new(entry.position.0, entry.position.1),
+                ),
+            ));
         }
         while !pending.is_empty() {
             attach(&mut pending, &mut outline);

@@ -430,23 +430,33 @@ impl<'a> Painter<'a> {
         destinations: Destinations<'_>,
     ) -> Result<()> {
         let mut pdf_page = start_page(&mut self.pdf, page_box)?;
-        draw_page(Surface::new(pdf_page.surface()), |surface| {
-            margin::paint(
-                surface,
-                None,
-                margin_boxes,
-                &mut self.fonts,
-                &mut self.svg,
-                &mut self.raster,
-                &mut Tags::disabled(),
-            )
-        })?;
+        draw_page(
+            Surface::record(pdf_page.surface(), &mut self.capture),
+            |surface| {
+                margin::paint(
+                    surface,
+                    None,
+                    margin_boxes,
+                    &mut self.fonts,
+                    &mut self.svg,
+                    &mut self.raster,
+                    &mut Tags::disabled(),
+                )
+            },
+        )?;
         for link in links {
             if let Some(annotation) = link.annotation(Some(destinations)) {
                 pdf_page.add_annotation(Annotation::new_link(annotation, None));
             }
         }
         pdf_page.finish();
+        Ok(())
+    }
+
+    pub(crate) fn check_fonts(&self) -> Result<()> {
+        if self.fonts.missing_face {
+            return Err(Error::Asset("text requires a usable font when system fonts are disabled; bundle a matching font".into()));
+        }
         Ok(())
     }
 
