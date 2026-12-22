@@ -32,7 +32,7 @@ fn page_before_input_eof() {
     let producer = thread::spawn(move || {
         let mut file = fs::OpenOptions::new().write(true).open(input).unwrap();
         let head = format!(
-            "<style>p{{break-after:page}}</style><body>{}<!--{}",
+            "<style>@page{{margin:40px;@bottom-center{{content:counter(pages)}}}}p{{break-after:page;border:2px dotted blue;background:linear-gradient(red,blue);box-shadow:1px 2px 3px gray}}</style><body>{}<!--{}",
             "<p>live</p>".repeat(8),
             "x".repeat(70000)
         );
@@ -75,6 +75,31 @@ fn page_before_input_eof() {
     let pdf = consumer.join().unwrap();
     assert!(status.success());
     assert!(pdf.ends_with(b"%%EOF\n"));
+    let document = lopdf::Document::load_mem(&pdf).unwrap();
+    assert_eq!(document.get_pages().len(), 9);
+    assert!(document.extract_text(&[1]).unwrap().contains("live"));
+    // Image and shading streams can precede the first page. Only the
+    // contents referenced by the finished page prove its body arrived.
+    let ids = document.get_page_contents(document.get_pages()[&1]);
+    assert!(!ids.is_empty());
+    for id in ids {
+        let Some(lopdf::xref::XrefEntry::Normal { offset, .. }) =
+            document.reference_table.get(id.0)
+        else {
+            panic!("missing stream offset")
+        };
+        let stream = document.get_object(id).unwrap().as_stream().unwrap();
+        assert!(!stream.content.is_empty());
+        let prefix = early
+            .get(*offset as usize..)
+            .expect("content starts before EOF");
+        assert!(
+            prefix
+                .windows(stream.content.len())
+                .any(|bytes| bytes == stream.content),
+            "incomplete first page content"
+        );
+    }
 }
 
 #[test]

@@ -187,6 +187,41 @@ mod raikiri {
     }
 
     #[test]
+    fn template_writer_delivers_first_body_before_a_late_template_error() {
+        let render = |fail, output: &mut Vec<u8>| {
+            pinned()
+                .template("live.html", r#"<style>@page{size:300px 240px;margin:32px;@bottom-center{content:counter(pages)}}
+                p{break-after:page;border:2px dashed red;background:linear-gradient(white,blue)}</style>
+                {% for i in range(8) %}<p>Live {{ i }}</p>{% endfor %}
+                <!--{% for i in range(70000) %}x{% endfor %}-->
+                {% if fail %}{{ missing() }}{% endif %}<p>Tail</p>"#)
+                .data(serde_json::json!({"fail":fail})).build()
+                .render_template_streaming_to_with(Backend::Raikiri,output)
+        };
+        let mut prefix = Vec::new();
+        let err = render(true, &mut prefix).unwrap_err();
+        assert!(matches!(err, fulgur::Error::Template(_)), "{err:?}");
+        assert!(!prefix.windows(5).any(|s| s == b"%%EOF"));
+        let mut complete = Vec::new();
+        render(false, &mut complete).unwrap();
+        assert!(complete.starts_with(&prefix));
+        let pdf = lopdf::Document::load_mem(&complete).unwrap();
+        assert_eq!(pdf.get_pages().len(), 9);
+        assert!(pdf.extract_text(&[1]).unwrap().contains("Live 0"));
+        let streams = pdf.get_page_contents(pdf.get_pages()[&1]);
+        assert!(!streams.is_empty());
+        for id in streams {
+            let contents = &pdf.get_object(id).unwrap().as_stream().unwrap().content;
+            assert!(!contents.is_empty());
+            assert!(
+                prefix
+                    .windows(contents.len())
+                    .any(|bytes| bytes == contents)
+            );
+        }
+    }
+
+    #[test]
     fn streaming_template_preserves_layout_failure_during_expansion() {
         // Force the depth violation through the writer before the final flush.
         let engine = pinned()

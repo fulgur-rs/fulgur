@@ -827,12 +827,17 @@ fn writer_streams_before_end_of_input() {
         }
     });
     let renderer = Renderer::new(RenderOptions::default()).unwrap();
-    let html = long_input(PAGE_CSS, 8, |i| format!("<p>page {i}</p>"));
+    let css = format!(
+        "{PAGE_CSS}<style>@page{{@bottom-center{{content:counter(pages)}}}}p{{background:linear-gradient(red,blue);border:2px dashed blue;box-shadow:1px 2px 3px gray}}</style>"
+    );
+    let mut arrived = 0;
+    let html = long_input(&css, 8, |i| format!("<p>page {i}</p>"));
     renderer
         .render_generated_streaming_to(None, &Config::default(), &mut pipe, |input| {
             input.write_all(&html.as_bytes()[..65536])?;
             input.flush()?;
-            rx.recv_timeout(std::time::Duration::from_secs(10))
+            arrived = rx
+                .recv_timeout(std::time::Duration::from_secs(10))
                 .expect("page body before EOF");
             input.write_all(&html.as_bytes()[65536..])?;
             Ok(())
@@ -843,6 +848,26 @@ fn writer_streams_before_end_of_input() {
     let pdf = lopdf::Document::load_mem(&data).unwrap();
     assert_eq!(pdf.get_pages().len(), 9);
     assert!(pdf.extract_text(&[1]).unwrap().contains("page 0"));
+    let ids = pdf.get_page_contents(pdf.get_pages()[&1]);
+    assert!(!ids.is_empty());
+    for id in ids {
+        let Some(lopdf::xref::XrefEntry::Normal { offset, .. }) = pdf.reference_table.get(id.0)
+        else {
+            panic!("missing stream offset")
+        };
+        let stream = pdf.get_object(id).unwrap().as_stream().unwrap();
+        assert!(!stream.content.is_empty());
+        let prefix = data[..arrived]
+            .get(*offset as usize..)
+            .expect("content starts before EOF");
+        assert!(
+            prefix
+                .windows(stream.content.len())
+                .any(|bytes| bytes == stream.content),
+            "incomplete first page content"
+        );
+    }
+    assert_eq!(margin_text(&pdf, 1).trim(), "9");
 }
 
 #[test]

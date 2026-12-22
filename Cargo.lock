@@ -1238,6 +1238,7 @@ dependencies = [
  "fulgur",
  "libc",
  "log",
+ "lopdf",
  "serde_json",
  "tempfile",
  "which",
