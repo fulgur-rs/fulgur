@@ -804,39 +804,43 @@ fn ascii_output_rejects_only_documents_requiring_binary_rewrites() {
 
 #[test]
 fn writer_streams_before_end_of_input() {
-    use std::io::{self, Write};
-    #[derive(Default)]
-    struct Pipe(std::rc::Rc<std::cell::RefCell<Vec<u8>>>);
-    impl Write for Pipe {
-        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            self.0.borrow_mut().extend_from_slice(bytes);
-            Ok(bytes.len())
+    use std::io::Read;
+    let (mut reader, mut pipe) = std::io::pipe().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let consumer = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let mut buf = [0; 8192];
+        let mut ready = false;
+        loop {
+            let n = reader.read(&mut buf).unwrap();
+            if n == 0 {
+                return bytes;
+            }
+            bytes.extend_from_slice(&buf[..n]);
+            if !ready
+                && bytes.windows(9).any(|s| s == b"endstream")
+                && bytes.windows(11).any(|s| s == b"/Type /Page")
+            {
+                ready = true;
+                tx.send(bytes.len()).unwrap();
+            }
         }
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-    let mut pipe = Pipe::default();
-    let observed = pipe.0.clone();
+    });
     let renderer = Renderer::new(RenderOptions::default()).unwrap();
     let html = long_input(PAGE_CSS, 8, |i| format!("<p>page {i}</p>"));
     renderer
         .render_generated_streaming_to(None, &Config::default(), &mut pipe, |input| {
             input.write_all(&html.as_bytes()[..65536])?;
             input.flush()?;
-            let data = observed.borrow();
-            assert!(
-                data.windows(9).any(|s| s == b"endstream"),
-                "no page body before EOF ({} bytes)",
-                data.len()
-            );
-            assert!(!data.windows(5).any(|s| s == b"%%EOF"));
-            drop(data);
+            rx.recv_timeout(std::time::Duration::from_secs(10))
+                .expect("page body before EOF");
             input.write_all(&html.as_bytes()[65536..])?;
             Ok(())
         })
         .unwrap();
-    let pdf = lopdf::Document::load_mem(&observed.borrow()).unwrap();
+    drop(pipe);
+    let data = consumer.join().unwrap();
+    let pdf = lopdf::Document::load_mem(&data).unwrap();
     assert_eq!(pdf.get_pages().len(), 9);
     assert!(pdf.extract_text(&[1]).unwrap().contains("page 0"));
 }

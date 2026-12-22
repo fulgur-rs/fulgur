@@ -189,7 +189,7 @@ enum Commands {
         engine: EngineChoice,
 
         /// Stream HTML or MiniJinja output and paint finalized pages (Raikiri only).
-        /// The complete PDF is written after rendering finishes.
+        /// Use -o - to receive page content as layout finalizes each page.
         #[arg(long, requires = "input", conflicts_with_all = ["stdin", "tagged", "pdf_ua"])]
         stream: bool,
 
@@ -407,6 +407,40 @@ fn parse_margin(s: &str) -> Margin {
             Margin::default()
         }
     }
+}
+
+/// A failed render must neither truncate an existing destination nor publish
+/// a prefix. Never put an intermediate PDF through a second rendering pass.
+fn stream_file_output(
+    path: &Path,
+    render: impl FnOnce(&mut dyn std::io::Write) -> fulgur::Result<()>,
+) -> fulgur::Result<()> {
+    use std::io::{BufWriter, Write};
+    if let Ok(meta) = path.symlink_metadata() {
+        if meta.is_symlink() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "stream output must not replace a symbolic link",
+            )
+            .into());
+        }
+        if !meta.is_file() {
+            let mut out = std::fs::OpenOptions::new().write(true).open(path)?;
+            render(&mut out)?;
+            return Ok(out.flush()?);
+        }
+    }
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+    let mut out = BufWriter::with_capacity(64 * 1024, temp.as_file_mut());
+    let result = render(&mut out).and_then(|()| out.flush().map_err(Into::into));
+    let _ = out.into_parts();
+    result?;
+    temp.persist(path).map_err(|e| e.error)?;
+    Ok(())
 }
 
 fn main() {
@@ -647,9 +681,34 @@ fn main() {
                 iso
             };
 
+            if stream {
+                let render = |out: &mut dyn std::io::Write| match source {
+                    RenderInput::Stream(path) => {
+                        engine.render_streaming_to_with(backend, path, out)
+                    }
+                    RenderInput::Template => engine.render_template_streaming_to_with(backend, out),
+                    RenderInput::Html(_) => unreachable!("stream input is a file or template"),
+                };
+                let result = if to_stdout {
+                    #[cfg(unix)]
+                    let mut out = stdout_isolator.as_ref().expect("stdout isolated above");
+                    #[cfg(not(unix))]
+                    let mut out = std::io::stdout().lock();
+                    render(&mut out)
+                } else {
+                    stream_file_output(&output, render)
+                };
+                if let Err(e) = result {
+                    eprintln!("Error: {e}");
+                    std::process::exit(1);
+                }
+                if !to_stdout {
+                    eprintln!("PDF written to {}", output.display());
+                }
+                return;
+            }
             let pdf = match source {
-                RenderInput::Stream(path) => engine.render_streaming_with(backend, path),
-                RenderInput::Template if stream => engine.render_template_streaming_with(backend),
+                RenderInput::Stream(_) => unreachable!("streaming handled above"),
                 RenderInput::Template => engine.render_template_with(backend),
                 RenderInput::Html(html) => engine.render_html_with(backend, &html),
             }

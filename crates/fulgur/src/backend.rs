@@ -63,6 +63,29 @@ pub trait EngineExt: sealed::Sealed {
     /// [`Self::render_streaming_with`].
     fn render_template_streaming_with(&self, backend: Backend) -> Result<Vec<u8>>;
 
+    /// Deliver final Raikiri pages to a forward-only writer.
+    /// Discard partial output if this returns an error.
+    ///
+    /// # Errors
+    /// Same restrictions as [Self::render_streaming_with]. PDF validators
+    /// are unsupported. Output and final flush errors are propagated.
+    fn render_streaming_to_with(
+        &self,
+        backend: Backend,
+        input: &Path,
+        out: &mut dyn std::io::Write,
+    ) -> Result<()>;
+
+    /// Expand a template while streaming final pages to the writer.
+    ///
+    /// # Errors
+    /// Propagates template errors and [Self::render_streaming_to_with] errors.
+    fn render_template_streaming_to_with(
+        &self,
+        backend: Backend,
+        out: &mut dyn std::io::Write,
+    ) -> Result<()>;
+
     /// Expands the engine's template with its data and renders the result
     /// with the chosen backend.
     ///
@@ -158,6 +181,42 @@ impl EngineExt for Engine {
                 self.base_path(),
                 self.config(),
                 |out| self.expand_template_to(out),
+            ),
+        }
+    }
+
+    fn render_streaming_to_with(
+        &self,
+        backend: Backend,
+        input: &Path,
+        out: &mut dyn std::io::Write,
+    ) -> Result<()> {
+        match (backend, input, out) {
+            (Backend::Blitz, ..) => Err(Error::Other(
+                "streaming requires the Raikiri backend".into(),
+            )),
+            #[cfg(feature = "raikiri")]
+            (Backend::Raikiri, path, out) => {
+                raikiri_renderer(self)?.render_streaming_to(path, self.config(), out)
+            }
+        }
+    }
+
+    fn render_template_streaming_to_with(
+        &self,
+        backend: Backend,
+        out: &mut dyn std::io::Write,
+    ) -> Result<()> {
+        match (backend, out) {
+            (Backend::Blitz, _) => Err(Error::Other(
+                "streaming requires the Raikiri backend".into(),
+            )),
+            #[cfg(feature = "raikiri")]
+            (Backend::Raikiri, out) => raikiri_renderer(self)?.render_generated_streaming_to(
+                self.base_path(),
+                self.config(),
+                out,
+                |input| self.expand_template_to(input),
             ),
         }
     }

@@ -59,6 +59,15 @@ own fragment gets no bookmark. Running elements in margin boxes on pages
 that show the page count are rendered as text. The full PDF is returned in
 memory once rendering finishes.
 
+For forward-only PDF delivery use `Renderer::render_streaming_to` or
+`Renderer::render_generated_streaming_to`, or the facade methods
+`EngineExt::render_streaming_to_with` and `render_template_streaming_to_with`.
+These methods and the CLI use Yuba with deferred margin forms and annotations.
+The output must be discarded on error. They retain page references, navigation
+and font state. Complex paint can embed a separate subset per page through
+the single-page Krilla adapter. PDF validators require the existing Vec API.
+The path dependency expects Yuba alongside the fulgur checkout.
+
 Use `fulgur render input.html --engine raikiri --stream -o output.pdf` in a
 Raikiri-enabled CLI or `EngineExt::render_streaming_with` in the Rust facade.
 Add `--data data.json` or use `EngineExt::render_template_streaming_with`

@@ -93,8 +93,11 @@ fulgur render report.html --engine raikiri --stream --data rows.json -o report.p
 Streaming paints pages as they become final. Plain HTML is read in chunks.
 With `--data`, MiniJinja writes expanded HTML directly to layout. The
 template source and JSON data still need to fit in memory.
-The complete PDF is still buffered in memory and written at the end, even
-with `-o -`. This mode requires a file and cannot be combined with `--stdin`,
+With `-o -`, the first final page is flushed to stdout during layout.
+If rendering fails, discard the incomplete stream. Regular files are published
+by renaming a temporary file on success. The streaming build expects a Yuba
+checkout at `../yuba` relative to the workspace root.
+This mode requires a file and cannot be combined with `--stdin`,
 `--tagged` or `--pdf-ua`. Put styles in the document head. Streaming
 ignores body style elements and fixed elements introduced after the first
 page is delivered. See the [streaming limitations](crates/fulgur-raikiri/README.md).
@@ -133,8 +136,7 @@ Both backends honor `EngineBuilder::serialize_settings` for HTML, templates and
 batches. With Raikiri, keep tagging enabled in the settings for tagged output.
 PDF/UA-1 also requires XMP metadata and a compatible PDF version. Select
 `pdf_ua(true)` when using the UA1 validator. Raikiri rejects `ascii_compatible`
-when rotating pages or merging deferred content during streaming because
-these operations require a binary PDF rewrite. Page breaks can differ between engines.
+when rotating pages or merging deferred content during streaming to keep the same restrictions across output modes. Page breaks can differ between engines.
 Check the [CSS comparison](docs/css-support.md) before migrating documents.
 
 ## CLI Usage

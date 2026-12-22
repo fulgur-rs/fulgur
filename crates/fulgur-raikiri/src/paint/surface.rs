@@ -64,12 +64,25 @@ impl<'a> Surface<'a> {
         glyphs: &[krilla::text::KrillaGlyph],
     ) -> &mut krilla::surface::Surface<'a> {
         if let Some(Some(ops)) = &mut self.capture {
-            if !run.owns_text
+            // A CID outline cannot reproduce bitmap, layered or SVG glyphs.
+            use skrifa::raw::TableProvider;
+            let needs_color_painter =
+                skrifa::FontRef::from_index(run.font.data.as_bytes(), run.font.index).is_ok_and(
+                    |face| {
+                        face.colr().is_ok()
+                            || face.cbdt().is_ok()
+                            || face.sbix().is_ok()
+                            || face.svg().is_ok()
+                    },
+                );
+            if needs_color_painter
+                || !run.owns_text
                 || run.color.a != 255
                 || run.vertical
-                || glyphs
-                    .iter()
-                    .any(|g| g.glyph_id.to_u32() == 0 || text.get(g.text_range.clone()).is_none())
+                || glyphs.iter().any(|g| {
+                    !matches!(g.glyph_id.to_u32(), 1..=65535)
+                        || text.get(g.text_range.clone()).is_none()
+                })
                 || glyphs
                     .windows(2)
                     .any(|g| g[0].text_range.end > g[1].text_range.start)

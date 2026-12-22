@@ -70,6 +70,7 @@ pub(crate) fn render(
             doc,
             failure: failure.clone(),
             pages: Vec::new(),
+            fonts: Default::default(),
             config,
             outline: config.effective_bookmarks().then(OutlineBuilder::default),
             title: None,
@@ -85,6 +86,7 @@ struct Sink<'a, 'u, 'w> {
     doc: yuba::Document<&'w mut dyn Write>,
     failure: Rc<RefCell<Option<Error>>>,
     pages: Vec<Record>,
+    fonts: crate::paint::PdfFonts,
     config: &'u Config,
     outline: Option<OutlineBuilder>,
     title: Option<String>,
@@ -232,6 +234,7 @@ impl<'a> Sink<'a, '_, '_> {
         if !self.settings.ascii_compatible && !self.settings.no_device_cs {
             painter.capture = Some(Vec::new());
         }
+        painter.share_fonts(&self.fonts);
         painter.collect_links = true;
         painter
     }

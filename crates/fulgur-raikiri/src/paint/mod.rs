@@ -234,6 +234,12 @@ impl<'a> Painter<'a> {
         }
     }
 
+    pub(crate) fn share_fonts(&mut self, instances: &PdfFonts) {
+        self.fonts.instances = instances.clone();
+        self.svg.assets.fonts = instances.clone();
+        self.raster.scene_assets.fonts = instances.clone();
+    }
+
     pub(crate) fn set_metadata(&mut self, metadata: krilla::metadata::Metadata) {
         self.pdf.set_metadata(metadata);
     }
@@ -1558,7 +1564,7 @@ type Instances = HashMap<InstanceKey, (FontStorage, Option<krilla::text::Font>)>
 /// One instance per PDF across HTML and both SVG painters. The HTML
 /// run cache above avoids locking for repeated uses of a registered face.
 #[derive(Clone, Default)]
-struct PdfFonts(std::sync::Arc<std::sync::Mutex<Instances>>);
+pub(crate) struct PdfFonts(std::sync::Arc<std::sync::Mutex<Instances>>);
 
 impl PdfFonts {
     fn resolve(
