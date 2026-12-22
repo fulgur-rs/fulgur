@@ -10,6 +10,45 @@ fn run_cli(args: &[&str]) -> std::process::Output {
 }
 
 #[test]
+fn template_fuel_requires_data() {
+    let out = run_cli(&["render", "--stdin", "-o", "-", "--template-fuel", "10"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--data"));
+}
+
+#[test]
+fn exhausted_template_fuel_prevents_pdf_output() {
+    let dir = TempDir::new().unwrap();
+    let html = dir.path().join("doc.html");
+    let data = dir.path().join("data.json");
+    let pdf = dir.path().join("doc.pdf");
+    std::fs::write(&html, "{% for i in range(100) %}{{ i }}{% endfor %}").unwrap();
+    std::fs::write(&data, "{}").unwrap();
+    for extra in [
+        &[][..],
+        #[cfg(feature = "raikiri")]
+        &["--engine", "raikiri", "--stream"][..],
+    ] {
+        let mut args = vec![
+            "render",
+            html.to_str().unwrap(),
+            "-o",
+            pdf.to_str().unwrap(),
+            "--data",
+            data.to_str().unwrap(),
+            "--template-fuel",
+            "20",
+        ];
+        args.extend_from_slice(extra);
+        let out = run_cli(&args);
+        assert!(!out.status.success());
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("ran out of fuel"), "{stderr}");
+        assert!(!pdf.exists());
+    }
+}
+
+#[test]
 fn engine_blitz_is_the_default() {
     let dir = TempDir::new().expect("create temp dir");
     let html = dir.path().join("doc.html");
