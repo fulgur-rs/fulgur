@@ -284,17 +284,22 @@ impl<'a> Sink<'a, '_, '_> {
             if let Op::Gradient(layer) = op {
                 gradients.push(layer.register(&mut self.doc)?);
             }
-            if let Op::Raster(pixels, ..) = op {
+            if let Op::Raster {
+                pixels,
+                interpolate,
+                ..
+            } = op
+            {
                 // Every Arc stays live through the registration pass.
                 if let std::collections::hash_map::Entry::Vacant(entry) =
-                    images.entry(std::sync::Arc::as_ptr(pixels))
+                    images.entry((std::sync::Arc::as_ptr(pixels), *interpolate))
                 {
                     entry.insert(self.doc.register_pixels_with_interpolation(
                         pixels.width,
                         pixels.height,
                         yuba::PixelFormat::Rgba,
                         &pixels.rgba,
-                        true,
+                        *interpolate,
                     )?);
                 }
             }
@@ -369,6 +374,23 @@ impl<'a> Sink<'a, '_, '_> {
                         t.ty(),
                     ]);
                 }
+                Op::FilledPath(path, rule, c) => {
+                    let fill = yuba::paint::Fill {
+                        rule,
+                        color: yuba::paint::Color::Rgb(c.r, c.g, c.b),
+                    };
+                    if c.a == 255 {
+                        yuba::paint::fill_path(page.content(), &path, fill);
+                    } else {
+                        page.with_transparency(
+                            yuba::Transparency::opacity(f32::from(c.a) / 255.),
+                            |p| {
+                                yuba::paint::fill_path(p.content(), &path, fill);
+                                Ok(())
+                            },
+                        )?;
+                    }
+                }
                 Op::Stroke(path, line) => line.emit(&mut page, &path)?,
                 Op::PathClip(path, rule) => {
                     stack.push(Frame::Clip);
@@ -386,8 +408,13 @@ impl<'a> Sink<'a, '_, '_> {
                     stack.push(Frame::Clip);
                     clip.emit(page.content())
                 }
-                Op::Raster(pixels, size, grid) => {
-                    let id = images[&std::sync::Arc::as_ptr(&pixels)];
+                Op::Raster {
+                    pixels,
+                    size,
+                    grid,
+                    interpolate,
+                } => {
+                    let id = images[&(std::sync::Arc::as_ptr(&pixels), interpolate)];
                     for (i, (x, y)) in
                         crate::paint::surface::raster_positions(grid.as_deref()).enumerate()
                     {

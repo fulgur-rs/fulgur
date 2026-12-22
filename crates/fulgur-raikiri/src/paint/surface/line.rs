@@ -14,6 +14,14 @@ pub(crate) struct Line {
 }
 
 impl Surface<'_> {
+    pub(in crate::paint) fn fill_path(&mut self, path: Path, rule: FillRule, color: CssColor) {
+        if let Some(Some(ops)) = &mut self.capture {
+            ops.push(Op::FilledPath(path, rule, color));
+        } else {
+            replay_fill(self.compatibility(), &path, rule, color);
+        }
+    }
+
     pub(in crate::paint) fn clip(&mut self, path: Path, rule: FillRule) {
         if let Some(Some(ops)) = &mut self.capture {
             ops.push(Op::PathClip(path, rule));
@@ -93,11 +101,27 @@ impl Line {
 }
 
 pub(super) fn replay_clip(surface: &mut krilla::surface::Surface<'_>, path: &Path, rule: FillRule) {
-    let rule = match rule {
+    surface.push_clip_path(&compat_path(path), &compat_rule(rule));
+}
+
+pub(super) fn replay_fill(
+    surface: &mut krilla::surface::Surface<'_>,
+    path: &Path,
+    rule: FillRule,
+    color: CssColor,
+) {
+    surface.set_fill(Some(krilla::paint::Fill {
+        rule: compat_rule(rule),
+        ..fill(color)
+    }));
+    surface.draw_path(&compat_path(path));
+}
+
+fn compat_rule(rule: FillRule) -> krilla::paint::FillRule {
+    match rule {
         FillRule::NonZero => krilla::paint::FillRule::NonZero,
         FillRule::EvenOdd => krilla::paint::FillRule::EvenOdd,
-    };
-    surface.push_clip_path(&compat_path(path), &rule);
+    }
 }
 
 // Both builders use tiny-skia-path. Only convert on the compatibility path.

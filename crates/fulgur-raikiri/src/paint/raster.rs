@@ -285,7 +285,9 @@ impl<'a> RasterCache<'a> {
             placement.rect.y,
         ));
         let result = match &placement.content {
-            ImageContent::Raster(pixels) if surface.capture_raster(pixels, size, None) => Ok(()),
+            ImageContent::Raster(pixels) if surface.capture_raster(pixels, size, None, true) => {
+                Ok(())
+            }
             ImageContent::Raster(pixels) => self
                 .image(&placement.url, pixels)
                 .map(|image| surface.draw_image(image, size)),
@@ -404,7 +406,7 @@ impl<'a> RasterCache<'a> {
                 && surface.recording()
             {
                 surface.push_box_clip(&super::clip::Clip { shape });
-                surface.capture_raster(&pixels, size, Some(tiles));
+                surface.capture_raster(&pixels, size, Some(tiles), true);
                 surface.pop();
                 return Ok(());
             }

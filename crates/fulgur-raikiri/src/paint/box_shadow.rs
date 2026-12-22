@@ -11,14 +11,12 @@
 //! A sharp shadow is a filled path. PDF has no blur, so a blurred shadow is
 //! rasterized the way blurred text shadows are.
 
-use super::fill;
 use super::shadow::{self, Budget, RASTER_SCALE, ShadowParams, SkiaPath};
-use super::shape::{RoundedRect, Slice, ring};
+use super::shape::{RoundedRect, Slice};
 use super::surface::Surface;
 use super::text_clip::PathSink;
-use krilla::geom::PathBuilder;
-use krilla::paint::{Fill, FillRule};
 use raikiri_html::computed::{ComputedBoxShadowItem, ComputedValues, CssColor, TextShadowColor};
+use yuba::{geom::PathBuilder, paint::FillRule};
 
 /// Paint the outer shadows of the box whose border box is `border_box`.
 pub(super) fn paint_outer(
@@ -52,8 +50,14 @@ pub(super) fn paint_outer(
         );
         cut(&mut visible, border_box, slice);
         // `visible` holds the shadow, so the ring is never empty.
-        if let Some(clip) = ring(&visible, border_box) {
-            surface.push_clip_path(&clip, &FillRule::EvenOdd);
+        if visible.is_empty() {
+            continue;
+        }
+        let mut builder = PathBuilder::new();
+        visible.append_to(&mut builder);
+        border_box.append_to(&mut builder);
+        if let Some(clip) = builder.finish() {
+            surface.clip(clip, FillRule::EvenOdd);
             draw(
                 surface,
                 &shadow,
@@ -74,16 +78,21 @@ pub(super) fn paint_inset(
     style: &ComputedValues,
     budget: &mut Budget,
 ) {
-    if !style.box_shadow.iter().any(|item| item.inset) {
+    let mut layers = style
+        .box_shadow
+        .iter()
+        .rev()
+        .filter(|item| item.inset)
+        .filter_map(|item| Used::of(item, style.color))
+        .peekable();
+    if layers.peek().is_none() {
         return;
     }
-    let Some(clip) = padding_box.path() else {
+    let Some(clip) = padding_box.native_path() else {
         return;
     };
-    for item in style.box_shadow.iter().rev().filter(|item| item.inset) {
-        let Some(shadow) = Used::of(item, style.color) else {
-            continue;
-        };
+    surface.clip(clip, FillRule::NonZero);
+    for shadow in layers {
         // The shadow covers the padding box, and the blur extent past it so
         // that the blur fades in from beyond the padding edge, except for
         // the hole. A broken edge has no shadow, as if the hole went on
@@ -102,7 +111,6 @@ pub(super) fn paint_inset(
                 .moved(shadow.offset),
             &area,
         );
-        surface.push_clip_path(&clip, &FillRule::NonZero);
         draw(
             surface,
             &shadow,
@@ -113,8 +121,8 @@ pub(super) fn paint_inset(
             },
             budget,
         );
-        surface.pop();
     }
+    surface.pop();
 }
 
 /// The used values of one shadow, in CSS px.
@@ -192,11 +200,7 @@ fn draw(
         let mut path = PathBuilder::new();
         append(&mut path);
         if let Some(path) = path.finish() {
-            surface.set_fill(Some(Fill {
-                rule,
-                ..fill(shadow.color)
-            }));
-            surface.draw_path(&path);
+            surface.fill_path(path, rule, shadow.color);
         }
     }
 }

@@ -1638,3 +1638,45 @@ fn writer_stream_line_styles_pixels() {
     }
     assert!(decoration_pixels > 100);
 }
+
+const SHADOWS: &str = r#"<style>
+@page{size:300px 180px;margin:0}body{margin:20px}
+div{width:140px;height:52px;border-radius:12px;background:#ffe;
+box-shadow:8px 5px 0 rgba(0,0,255,.4),-3px -2px 6px green,inset 4px 6px red,inset -2px -1px 4px purple}
+p{font-size:24px;text-shadow:2px 3px red, -2px -1px 3px blue}
+</style><div></div><p>Shadow</p>"#;
+
+#[test]
+fn writer_stream_shadows() {
+    let before = crate::paint::COMPAT_DOCUMENTS.get();
+    let bytes = via_writer(SHADOWS, &Config::default(), Default::default());
+    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+    let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+    assert_eq!(pdf.extract_text(&[1]).unwrap().matches("Shadow").count(), 1);
+    let images: Vec<_> = pdf
+        .objects
+        .values()
+        .filter_map(|o| o.as_stream().ok())
+        .filter(|s| s.dict.get(b"SMask").is_ok())
+        .collect();
+    assert_eq!(images.len(), 3);
+    for image in images {
+        assert!(
+            !image
+                .dict
+                .get(b"Interpolate")
+                .is_ok_and(|obj| matches!(obj, lopdf::Object::Boolean(true)))
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires pdftoppm and qpdf"]
+fn writer_stream_shadows_pixels() {
+    let (a, b, _) = shading_rasters(SHADOWS, 300, 180, 0);
+    // The overlapping translucent colors can round to adjacent channel values.
+    assert!(a.iter().zip(&b).all(|(x, y)| x.abs_diff(*y) <= 1));
+    let html = format!("{SHADOWS}<svg width='8' height='8'><circle cx='4' cy='4' r='4'/></svg>");
+    let (a, b, _) = shading_rasters(&html, 300, 180, 1);
+    assert!(a == b);
+}

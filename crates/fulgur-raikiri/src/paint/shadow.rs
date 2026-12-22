@@ -9,13 +9,13 @@
 //!
 //! Box shadows (`box_shadow`) draw their blurred shapes with the same raster.
 
-use super::fill;
 use super::surface::Surface;
 use super::text_clip::{PathSink, Pen, append_run};
-use krilla::geom::{PathBuilder, Size, Transform};
+use krilla::geom::{Size, Transform};
 use krilla::image::Image;
 use raikiri_html::computed::CssColor;
 use raikiri_html::{PositionedGlyphRun, TextShadow};
+use yuba::geom::PathBuilder;
 
 /// Raster pixels per CSS px of a blurred shadow (288 dpi on paper).
 pub(super) const RASTER_SCALE: f32 = 3.0;
@@ -73,8 +73,7 @@ pub(super) fn paint(
         append_runs(&mut pen, runs);
         if let Some(path) = pen.builder.finish() {
             surface.push_transform(&Transform::from_translate(shadow.offset.0, shadow.offset.1));
-            surface.set_fill(Some(fill(shadow.color)));
-            surface.draw_path(&path);
+            surface.fill_path(path, yuba::paint::FillRule::NonZero, shadow.color);
             surface.pop();
         }
     }
@@ -115,10 +114,20 @@ pub(super) fn draw(surface: &mut Surface<'_>, image: ShadowRaster) {
         return;
     };
     surface.push_transform(&Transform::from_translate(image.x, image.y));
-    surface.draw_image(
-        Image::from_rgba8(image.rgba, image.pixel_width, image.pixel_height),
-        size,
-    );
+    if surface.recording() {
+        // Blurred coverage has already been sampled at the chosen scale.
+        let pixels = std::sync::Arc::new(raikiri_traits::DecodedImage::new(
+            image.pixel_width,
+            image.pixel_height,
+            image.rgba,
+        ));
+        surface.capture_raster(&pixels, size, None, false);
+    } else {
+        surface.draw_image(
+            Image::from_rgba8(image.rgba, image.pixel_width, image.pixel_height),
+            size,
+        );
+    }
     surface.pop();
 }
 

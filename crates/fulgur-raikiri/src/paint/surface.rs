@@ -67,18 +67,24 @@ impl<'a> Surface<'a> {
                 Op::Gradient(layer) => layer.replay(&mut surface),
                 Op::Opacity(alpha) => surface.push_opacity(alpha),
                 Op::BoxClip(clip) => surface.push_clip_path(&clip.path(), &FillRule::NonZero),
-                Op::Raster(pixels, size, grid) => {
-                    match super::raster::krilla_image(&pixels, true) {
-                        Ok(image) => {
-                            for (x, y) in raster_positions(grid.as_deref()) {
-                                surface.push_transform(&Transform::from_translate(x, y));
-                                surface.draw_image(image.clone(), size);
-                                surface.pop();
-                            }
-                        }
-                        Err(e) => self.replay_error = Some(e),
-                    }
+                Op::FilledPath(path, rule, color) => {
+                    line::replay_fill(&mut surface, &path, rule, color)
                 }
+                Op::Raster {
+                    pixels,
+                    size,
+                    grid,
+                    interpolate,
+                } => match super::raster::krilla_image(&pixels, interpolate) {
+                    Ok(image) => {
+                        for (x, y) in raster_positions(grid.as_deref()) {
+                            surface.push_transform(&Transform::from_translate(x, y));
+                            surface.draw_image(image.clone(), size);
+                            surface.pop();
+                        }
+                    }
+                    Err(e) => self.replay_error = Some(e),
+                },
                 Op::Clip(_, path) => surface.push_clip_path(&path, &FillRule::NonZero),
                 Op::Transform(t) => surface.push_transform(&t),
                 Op::Pop => surface.pop(),
@@ -172,11 +178,17 @@ impl<'a> Surface<'a> {
         pixels: &std::sync::Arc<raikiri_traits::DecodedImage>,
         size: krilla::geom::Size,
         grid: Option<BackgroundTiles>,
+        interpolate: bool,
     ) -> bool {
         let Some(Some(ops)) = &mut self.capture else {
             return false;
         };
-        ops.push(Op::Raster(pixels.clone(), size, grid.map(Box::new)));
+        ops.push(Op::Raster {
+            pixels: pixels.clone(),
+            size,
+            grid: grid.map(Box::new),
+            interpolate,
+        });
         true
     }
 
@@ -394,11 +406,13 @@ pub(crate) enum Op {
     Gradient(Box<super::gradient::Layer>),
     Opacity(NormalizedF32),
     BoxClip(super::clip::Clip),
-    Raster(
-        std::sync::Arc<raikiri_traits::DecodedImage>,
-        krilla::geom::Size,
-        Option<Box<BackgroundTiles>>,
-    ),
+    FilledPath(yuba::geom::Path, yuba::paint::FillRule, super::CssColor),
+    Raster {
+        pixels: std::sync::Arc<raikiri_traits::DecodedImage>,
+        size: krilla::geom::Size,
+        grid: Option<Box<BackgroundTiles>>,
+        interpolate: bool,
+    },
     Solid(SolidBox),
     Transform(Transform),
     Clip(raikiri_html::PaintRect, Path),
