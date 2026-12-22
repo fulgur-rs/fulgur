@@ -426,7 +426,7 @@ fn with_layout<T>(
             layout_options = layout_options.consumer_properties(&registrations, &mut collector);
         }
         let defaults = page_defaults(config);
-        let layout_config = print_layout_config(&defaults, layout_config);
+        let layout_config = print_layout_config(config, layout_config);
         let status = layout(&document, defaults, layout_config, layout_options)
             .map_err(|error| Error::Layout(error.to_string()))?;
         consume(status, resources, collector, document_url)
@@ -517,13 +517,28 @@ fn page_defaults(config: &Config) -> PageDefaults {
 
 // Print queries use the selected sheet before margins or authored page rules.
 // Raikiri keeps this viewport independent of the layout's page defaults.
-fn print_layout_config(defaults: &PageDefaults, mut layout: LayoutConfig) -> LayoutConfig {
-    let sheet = defaults.page_box;
-    layout.media_context = MediaContext::with_viewport(
-        MediaType::Print,
-        sheet.width.round() as u32,
-        sheet.height.round() as u32,
-    );
+fn print_layout_config(config: &Config, mut layout: LayoutConfig) -> LayoutConfig {
+    // The historical A4 and A3 page boxes use point values rounded to
+    // hundredths. Recover their nominal dimensions for queries only.
+    let size = configured_page_size(config);
+    let landscape = size.width > size.height;
+    let size = if landscape { size.landscape() } else { size };
+    let (width, height) = if size == PageSize::A4 {
+        (210.0 * 96.0 / 25.4, 297.0 * 96.0 / 25.4)
+    } else if size == PageSize::A3 {
+        (297.0 * 96.0 / 25.4, 420.0 * 96.0 / 25.4)
+    } else {
+        (
+            size.width.as_pt().in_px().to_f32(),
+            size.height.as_pt().in_px().to_f32(),
+        )
+    };
+    let (width, height) = if landscape {
+        (height, width)
+    } else {
+        (width, height)
+    };
+    layout.media_context = MediaContext::with_fractional_viewport(MediaType::Print, width, height);
     layout
 }
 
