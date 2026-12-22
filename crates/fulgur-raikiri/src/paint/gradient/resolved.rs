@@ -90,7 +90,7 @@ impl Resolved {
         }
     }
 
-    pub(super) fn supported(&self) -> bool {
+    pub(in crate::paint) fn supported(&self) -> bool {
         self.transform.invert().is_some()
             && self
                 .stops

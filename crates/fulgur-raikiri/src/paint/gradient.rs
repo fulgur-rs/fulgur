@@ -154,18 +154,12 @@ fn tile_size(size: &ComputedBackgroundSize, area: PaintRect) -> Option<(f64, f64
         .then_some((width, height))
 }
 
-/// A Krilla paint for `gradient` drawn in `area` (the gradient box), or
-/// `None` when there is nothing to draw. `current` resolves
-/// `currentcolor` stops.
-pub(super) fn paint(
+/// Resolve a CSS gradient in its image box before slicing or tiling it.
+pub(super) fn resolve(
     gradient: &ComputedGradient,
     area: &RoundedRect,
     current: CssColor,
-) -> Option<Paint> {
-    resolve(gradient, area, current).map(Resolved::compatibility)
-}
-
-fn resolve(gradient: &ComputedGradient, area: &RoundedRect, current: CssColor) -> Option<Resolved> {
+) -> Option<Resolved> {
     if area.is_empty() {
         return None;
     }

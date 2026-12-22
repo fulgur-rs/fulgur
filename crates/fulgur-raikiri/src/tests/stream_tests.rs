@@ -1199,7 +1199,7 @@ fn writer_stream_plain_pages_skip_compatibility_document() {
 }
 
 // Force replay after the native operations already recorded on the page.
-const REPLAY_MARK: &str = "<span style='display:inline-block;width:4px;height:4px;border:2px solid;border-image:linear-gradient(red,blue) 25% fill'></span>";
+const REPLAY_MARK: &str = "<span style='display:inline-block;width:4px;height:4px;background:repeating-conic-gradient(red 0deg,blue 0.1deg)'></span>";
 
 #[test]
 fn writer_stream_late_graphics_keep_text_prefix() {
@@ -2626,5 +2626,124 @@ fn writer_stream_transformed_canvas_pixels() {
             actual.iter().zip(expected).all(|(v, e)| v.abs_diff(e) <= 2),
             "{x}: {actual:?}"
         );
+    }
+}
+
+const BORDER_PAINT: &str = r#"<style>@page{size:320px 240px;margin:0}body{margin:10px}
+div{width:240px;height:70px;border:10px solid;border-image:linear-gradient(to right,red,blue) 25% fill stretch}
+aside{margin-top:10px;width:240px;height:70px;border:10px solid;border-image:linear-gradient(to bottom,green,transparent) 25% round}
+</style><div></div><aside></aside>"#;
+
+#[test]
+fn writer_stream_border_paints() {
+    let before = crate::paint::COMPAT_DOCUMENTS.get();
+    let bytes = via_writer(BORDER_PAINT, &Config::default(), Default::default());
+    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+    let raw = String::from_utf8_lossy(&bytes);
+    assert!(raw.contains("/PatternType 1"));
+    assert_eq!(raw.matches("/ShadingType 2").count(), 3);
+    assert!(raw.contains("/Luminosity"));
+}
+
+#[test]
+#[ignore = "requires pdftoppm and qpdf"]
+fn writer_stream_border_paint_pixels() {
+    let (_, new, _) = shading_rasters(BORDER_PAINT, 320, 240, 0);
+    let pixels = new.as_chunks::<3>().0;
+    for (x, y, expected) in [
+        (5, 50, [255, 255, 255]),
+        (140, 50, [128, 0, 128]),
+        (140, 150, [255, 255, 255]),
+        (280, 60, [255, 255, 255]),
+    ] {
+        let p = pixels[320 * y + x];
+        assert!(
+            p.iter().zip(expected).all(|(v, e)| v.abs_diff(e) <= 3),
+            "{x},{y} {p:?}"
+        );
+    }
+    for (x, y) in [(12, 50), (268, 50), (140, 112)] {
+        assert_ne!(pixels[320 * y + x], [255, 255, 255]);
+    }
+    let (old, new, _) = shading_rasters(&format!("{BORDER_PAINT}{REPLAY_MARK}"), 320, 240, 1);
+    assert!(old == new);
+}
+
+fn border_image_pdf() -> Vec<u8> {
+    let html = "<style>@page{size:300px 200px;margin:0}body{margin:10px}div{width:220px;height:42px;border:8px solid;border-image:url(dot.png) 3 fill round}</style><div></div><div></div>";
+    let (dir, path) = input(html);
+    let mut pixmap = tiny_skia::Pixmap::new(12, 12).unwrap();
+    for (i, p) in pixmap.pixels_mut().iter_mut().enumerate() {
+        let (r, g, b, a) = match (i / 12, i % 12) {
+            (0..=2, _) => (255, 0, 0, 255),
+            (9.., _) => (0, 0, 255, 255),
+            (_, 0..=2 | 9..) => (0, 255, 0, 255),
+            _ => (0, 0, 0, 128),
+        };
+        *p = tiny_skia::PremultipliedColorU8::from_rgba(r, g, b, a).unwrap();
+    }
+    pixmap.save_png(dir.path().join("dot.png")).unwrap();
+    let before = crate::paint::COMPAT_DOCUMENTS.get();
+    let mut bytes = Vec::new();
+    Renderer::new(RenderOptions::default())
+        .unwrap()
+        .render_streaming_to(&path, &Config::default(), &mut bytes)
+        .unwrap();
+    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+    bytes
+}
+
+#[test]
+fn writer_stream_border_pixels_shared() {
+    let bytes = border_image_pdf();
+    let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+    assert_eq!(
+        pdf.objects
+            .values()
+            .filter_map(|o| o.as_stream().ok())
+            .filter(|s| s
+                .dict
+                .get(b"Subtype")
+                .and_then(lopdf::Object::as_name)
+                .is_ok_and(|n| n == b"Image")
+                && s.dict.has(b"SMask"))
+            .count(),
+        1
+    );
+    assert!(String::from_utf8_lossy(&bytes).contains("/PatternType 1"));
+}
+
+#[test]
+#[ignore = "requires pdftoppm"]
+fn writer_stream_border_image_orientation() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("border.pdf");
+    std::fs::write(&path, border_image_pdf()).unwrap();
+    let out = std::process::Command::new("pdftoppm")
+        .args(["-singlefile", "-r", "96"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let rgb = out
+        .stdout
+        .strip_prefix(b"P6\n300 200\n255\n")
+        .unwrap()
+        .as_chunks::<3>()
+        .0;
+    for y in [10, 68] {
+        for (x, dy, expected) in [
+            (115, 3, [255, 0, 0]),
+            (115, 54, [0, 0, 255]),
+            (14, 25, [0, 255, 0]),
+            (120, 25, [127, 127, 127]),
+            (255, 25, [255, 255, 255]),
+        ] {
+            let actual = rgb[(y + dy) * 300 + x];
+            assert!(
+                actual.iter().zip(expected).all(|(v, e)| v.abs_diff(e) <= 2),
+                "{x},{y}+{dy} {actual:?}"
+            );
+        }
     }
 }

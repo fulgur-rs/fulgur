@@ -69,6 +69,9 @@ Yuba writes the information dictionary and XMP directly. It can render
 horizontal and vertical text, text decorations, backgrounds, mixed border
 styles, column rules, box and text shadows, placed raster images, tiled
 raster backgrounds and rounded clips without creating a Krilla document.
+Transformed canvas layers use the page clip. Border images reuse one image
+or gradient group across all nine slices. Uniform tile grids share a PDF
+pattern for each repeated slice.
 The writer accepts positioned glyphs directly, including sideways runs and
 translucent text. It uses ActualText for each multi-glyph cluster so that
 right-to-left runs retain their visual glyph order. Yuba's optional text

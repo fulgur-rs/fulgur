@@ -85,6 +85,11 @@ impl<'a> Surface<'a> {
                     surface.push_mask(Mask::new(stream, krilla::mask::MaskType::Alpha));
                 }
                 Op::ApplyMask => return,
+                Op::Border(border) => {
+                    if let Err(error) = border.replay(surface) {
+                        self.replay_error = Some(error);
+                    }
+                }
                 Op::Stroke(path, line) => line.replay(surface, path.as_ref()),
                 Op::PathClip(path, rule) => line::replay_clip(surface, path.as_ref(), rule),
                 Op::Gradient(layer) => layer.replay(surface),
@@ -147,6 +152,14 @@ impl<'a> Surface<'a> {
         self.open += 1;
     }
 
+    pub(super) fn capture_border(&mut self, border: super::border_image::Border) {
+        if let Some(Some(ops)) = &mut self.capture {
+            ops.push(Op::Border(Box::new(border)));
+        } else if let Err(error) = border.replay(self.compatibility()) {
+            self.replay_error = Some(error);
+        }
+    }
+
     pub(super) fn capture_gradient(&mut self, layer: Box<super::gradient::Layer>) {
         if let Some(Some(ops)) = &mut self.capture {
             ops.push(Op::Gradient(layer));
@@ -193,11 +206,6 @@ impl<'a> Surface<'a> {
         } else {
             self.compatibility().push_transform(transform);
         }
-        self.open += 1;
-    }
-
-    pub(crate) fn push_clip_path(&mut self, path: &Path, rule: &FillRule) {
-        self.compatibility().push_clip_path(path, rule);
         self.open += 1;
     }
 
@@ -361,6 +369,7 @@ pub(crate) fn raster_positions(
 /// Replayable native commands for a single page. Any unhandled operation
 /// invalidates the whole recording, preserving the full painter output.
 pub(crate) enum Op {
+    Border(Box<super::border_image::Border>),
     BeginMask,
     ApplyMask,
     Stroke(line::RecordedPath, Line),

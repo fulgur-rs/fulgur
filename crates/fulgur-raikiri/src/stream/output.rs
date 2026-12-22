@@ -285,22 +285,29 @@ impl<'a> Sink<'a, '_, '_> {
             if let Op::Gradient(layer) = op {
                 gradients.push(layer.register(&mut self.doc)?);
             }
-            if let Op::Raster {
-                pixels,
-                interpolate,
-                ..
-            } = op
-            {
+            let raster = match op {
+                Op::Raster {
+                    pixels,
+                    interpolate,
+                    ..
+                } => Some((pixels, *interpolate)),
+                Op::Border(border) => {
+                    border.register(&mut self.doc, &mut gradients)?;
+                    border.pixels().map(|pixels| (pixels, true))
+                }
+                _ => None,
+            };
+            if let Some((pixels, interpolate)) = raster {
                 // Every Arc stays live through the registration pass.
                 if let std::collections::hash_map::Entry::Vacant(entry) =
-                    images.entry((std::sync::Arc::as_ptr(pixels), *interpolate))
+                    images.entry((std::sync::Arc::as_ptr(pixels), interpolate))
                 {
                     entry.insert(self.doc.register_pixels_with_interpolation(
                         pixels.width,
                         pixels.height,
                         yuba::PixelFormat::Rgba,
                         &pixels.rgba,
-                        *interpolate,
+                        interpolate,
                     )?);
                 }
             }
@@ -327,6 +334,11 @@ impl<'a> Sink<'a, '_, '_> {
         let mut groups = 0usize;
         for op in ops {
             match op {
+                Op::Border(border) => {
+                    border.emit(&mut page, pattern_ctm, &mut gradients, |pixels| {
+                        images[&(std::sync::Arc::as_ptr(pixels), true)]
+                    })?
+                }
                 Op::Gradient(layer) => layer.emit(
                     &mut page,
                     gradients.next().expect("one resource per gradient"),

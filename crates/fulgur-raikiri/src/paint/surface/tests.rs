@@ -29,7 +29,10 @@ fn a_surface_with_every_push_closed_finishes() {
     let mut page = pdf.start_page_with(PageSettings::from_wh(20.0, 20.0).unwrap());
     let mut surface = Surface::new(page.surface());
     surface.push_transform(&Transform::identity());
-    surface.push_clip_path(&clip(), &FillRule::NonZero);
+    surface.clip(
+        yuba::geom::PathBuilder::from_rect(yuba::geom::Rect::from_xywh(0., 0., 10., 10.).unwrap()),
+        yuba::paint::FillRule::NonZero,
+    );
     surface.pop();
     surface.pop();
     surface.finish();
@@ -43,7 +46,10 @@ fn unwind_closes_every_kind_of_push() {
     let mut page = pdf.start_page_with(PageSettings::from_wh(20.0, 20.0).unwrap());
     let mut surface = Surface::new(page.surface());
     surface.push_transform(&Transform::identity());
-    surface.push_clip_path(&clip(), &FillRule::NonZero);
+    surface.clip(
+        yuba::geom::PathBuilder::from_rect(yuba::geom::Rect::from_xywh(0., 0., 10., 10.).unwrap()),
+        yuba::paint::FillRule::NonZero,
+    );
     surface.push_opacity(NormalizedF32::new(0.5).unwrap());
     surface.push_mask(mask());
     surface.set_fill(Some(Fill::default()));

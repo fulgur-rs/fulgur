@@ -453,7 +453,12 @@ impl<'a> RasterCache<'a> {
             .transpose()
     }
 
-    fn sized_pixels(&self, url: &Url, width: f32, height: f32) -> Option<Arc<DecodedImage>> {
+    pub(super) fn sized_pixels(
+        &self,
+        url: &Url,
+        width: f32,
+        height: f32,
+    ) -> Option<Arc<DecodedImage>> {
         let pixels =
             self.source?
                 .get_decoded_at_size(url, ImageRasterSize { width, height }, None)?;
