@@ -1987,3 +1987,92 @@ fn writer_stream_arabic_order() {
     let text = String::from_utf8(o.stdout).unwrap();
     assert_eq!(text.trim().trim_matches(['\u{202b}', '\u{202c}']), "سلام");
 }
+
+const SPLIT_LINE: &str = "<style>@page{size:420px 60px;margin:0}body,p{margin:0;font:120px/140px sans-serif}</style><p>Split</p>";
+
+#[test]
+fn writer_stream_split_line_has_one_text_owner() {
+    let html = SPLIT_LINE;
+    let (_dir, path) = input(html);
+    let layout = completed(&path);
+    let counts: Vec<_> = (0..layout.page_count())
+        .map(|page| {
+            let page = layout.page(page).unwrap();
+            let runs = page.text_runs();
+            (
+                runs.iter().filter(|r| r.owns_text).count(),
+                runs.iter().filter(|r| !r.owns_text).count(),
+            )
+        })
+        .collect();
+    assert!(counts.iter().any(|&(_, n)| n > 0), "{counts:?}");
+    let before = crate::paint::COMPAT_DOCUMENTS.get();
+    let bytes = via_writer(html, &Config::default(), Default::default());
+    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+    let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+    let pages = pdf.get_pages();
+    let text = pdf
+        .extract_text(&pages.keys().copied().collect::<Vec<_>>())
+        .unwrap();
+    assert_eq!(text.split_whitespace().collect::<String>(), "Split");
+    assert_eq!(counts.len(), pages.len());
+    for ((owners, copies), page) in counts.into_iter().zip(pages.values()) {
+        let bytes = pdf.get_page_content(*page);
+        let ops = String::from_utf8_lossy(&bytes);
+        assert_eq!(ops.contains(" Tj"), owners > 0);
+        if copies > 0 {
+            assert!(ops.contains(" c\n") && ops.contains("\nf\n"));
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires qpdf and pdftoppm"]
+fn writer_stream_split_line_pixels() {
+    let (dir, path) = input(SPLIT_LINE);
+    let old = render_streaming(&path, &Config::default(), &RenderOptions::default()).unwrap();
+    let new = via_writer(SPLIT_LINE, &Config::default(), Default::default());
+    let mut parsed = flpdf::Pdf::open_with_options(
+        std::io::Cursor::new(new.clone()),
+        flpdf::PdfOpenOptions {
+            repair: false,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let count = flpdf::pages::page_refs(&mut parsed).unwrap().len();
+    assert!(!parsed.any_warnings() && count >= 2);
+    for (name, pdf) in [("old", &old), ("new", &new)] {
+        let path = dir.path().join("split.pdf");
+        std::fs::write(&path, pdf).unwrap();
+        assert!(
+            std::process::Command::new("qpdf")
+                .args(["--suppress-recovery", "--check"])
+                .arg(&path)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+        assert!(
+            std::process::Command::new("pdftoppm")
+                .current_dir(dir.path())
+                .args(["-r", "96", "split.pdf", name])
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    for i in 1..=count {
+        let read = |name| std::fs::read(dir.path().join(format!("{name}-{i}.ppm"))).unwrap();
+        let old = read("old");
+        let new = read("new");
+        assert_eq!(old.len(), new.len());
+        let error = old
+            .iter()
+            .zip(new)
+            .map(|(a, b)| u64::from(a.abs_diff(b)))
+            .sum::<u64>();
+        assert_eq!(error, 0, "page {i}");
+    }
+}

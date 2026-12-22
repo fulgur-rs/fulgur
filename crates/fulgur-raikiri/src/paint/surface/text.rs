@@ -49,6 +49,7 @@ pub(crate) struct Text {
     size: f32,
     color: CssColor,
     text: String,
+    outlined: bool,
     glyphs: Vec<PlacedGlyph>,
 }
 
@@ -74,7 +75,6 @@ impl Surface<'_> {
                     || face.svg().is_ok()
             });
         if color_font
-            || !run.owns_text
             || glyphs
                 .iter()
                 .any(|g| !matches!(g.id, 1..=65535) || text.get(g.text_range.clone()).is_none())
@@ -90,6 +90,7 @@ impl Surface<'_> {
             color: run.color,
             size: run.font_size,
             text: text.into_owned(),
+            outlined: !run.owns_text,
             glyphs,
         }));
         None
@@ -112,7 +113,7 @@ impl Text {
             font,
             &self.text,
             self.size,
-            false,
+            self.outlined,
         );
         true
     }
@@ -153,7 +154,11 @@ impl Text {
             pen += g.x_advance * self.size;
             (g.text_range.start, glyph)
         });
-        page.draw_clustered_glyphs(font, self.size, glyphs)?;
+        if self.outlined {
+            page.draw_glyph_outlines(font, self.size, glyphs.map(|(_, g)| g))?;
+        } else {
+            page.draw_clustered_glyphs(font, self.size, glyphs)?;
+        }
         page.content().restore_state();
         Ok(())
     }
