@@ -386,17 +386,26 @@ fn conic_paint(
 ) -> Option<Resolved> {
     let (px, py) = resolve_position(gradient.position, area.width, area.height);
     let stops = resolve_angular_positions(&gradient.stops, current);
-    // Krilla draws every sweep with a PostScript function, which repeats
-    // the stops itself; expanding them would exceed the stop count it
-    // supports. A non-repeating gradient shows one turn.
-    let visible = if gradient.repeating { ALL } else { (0.0, 1.0) };
-    let line = ColorLine::with_limit(&stops, None, visible, MAX_SWEEP_STOPS)?;
+    if stops.len() < 2 {
+        return None;
+    }
+    // A sweep mesh covers one turn. Extend the outer colors to its
+    // boundaries and expand repeating segments before building patches.
+    let turn = (0., 1.);
+    let line = ColorLine::resolve(
+        &stops,
+        gradient.repeating.then_some(turn),
+        turn,
+        usize::MAX,
+        true,
+    );
     let (cx, cy) = (area.x + px, area.y + py);
     Some(Resolved {
         shape: yuba::Gradient::Sweep([cx, cy, gradient.angle.0 - 90.0]),
         transform: Transform::from_rotate_at(gradient.angle.0 - 90., cx, cy),
-        stops: line.stops,
-        sweep: Some((line.start * 360., line.end * 360., gradient.repeating)),
+        // An empty mesh selects replay with the authored angular period.
+        stops: line.map(|line| line.stops).unwrap_or_default(),
+        sweep: Some((stops, gradient.repeating)),
     })
 }
 
@@ -606,50 +615,69 @@ impl ColorLine {
     /// interpolates color and opacity separately, reproduces interpolation
     /// in premultiplied alpha (CSS Images 4 §3.4.4, CSS Color 4 §12.3).
     fn new(stops: &[ColorStop], repeat: Option<(f32, f32)>, visible: (f32, f32)) -> Option<Self> {
-        Self::with_limit(stops, repeat, visible, usize::MAX)
+        Self::resolve(stops, repeat, visible, usize::MAX, false)
     }
 
-    fn with_limit(
+    fn resolve(
         stops: &[ColorStop],
         repeat: Option<(f32, f32)>,
         visible: (f32, f32),
         limit: usize,
+        pad_to_visible: bool,
     ) -> Option<Self> {
         if stops.len() < 2 {
             return None;
         }
         let (mut fixed, mut colors) = fixed_stops(stops, repeat, limit);
         if let Some((from, to)) = repeat {
-            let (first, last) = (fixed[0], fixed[fixed.len() - 1]);
+            let (first, last) = (f64::from(fixed[0]), f64::from(*fixed.last()?));
+            let (from, to) = (f64::from(from), f64::from(to));
             let period = last - first;
             let first_repeat = ((from - first) / period).floor();
             let last_repeat = ((to - first) / period).ceil();
             let repeats = last_repeat - first_repeat;
-            if period.is_nan()
-                || period <= f32::EPSILON
+            let over_budget = repeats * fixed.len() as f64 > MAX_REPEATED_STOPS as f64;
+            if pad_to_visible && period > 0. && over_budget {
+                // A periodic sweep can still be drawn without expanding it.
+                return None;
+            }
+            if !period.is_finite()
+                || repeats <= 0.0
+                || period <= f64::from(f32::EPSILON)
                 || !repeats.is_finite()
-                || repeats * fixed.len() as f32 > MAX_REPEATED_STOPS as f32
+                || over_budget
             {
                 // §3.4.4: a zero-length repeating gradient is drawn as its
                 // average color; the last color stands in for it, as it
                 // does for repetitions too fine to tell apart.
                 return Some(Self::flat(*colors.last()?));
             }
-            let mut expanded = Vec::new();
-            let mut expanded_colors = Vec::new();
-            let mut repeat_index = first_repeat;
-            while repeat_index < last_repeat {
+            let count = repeats as usize * fixed.len();
+            let mut expanded = Vec::with_capacity(count);
+            let mut expanded_colors = Vec::with_capacity(count);
+            // A large f32 index can round index + 1 back to itself.
+            for index in 0..repeats as usize {
+                let shift = (first_repeat + index as f64) * period;
                 for (position, color) in fixed.iter().zip(&colors) {
-                    expanded.push(position + repeat_index * period);
+                    expanded.push((f64::from(*position) + shift) as f32);
                     expanded_colors.push(*color);
                 }
-                repeat_index += 1.0;
             }
             fixed = expanded;
             colors = expanded_colors;
         }
         (fixed, colors) = trim_below(&fixed, &colors, visible.0);
         (fixed, colors) = trim_above(&fixed, &colors, visible.1);
+        if pad_to_visible {
+            if fixed[0] > visible.0 {
+                fixed.insert(0, visible.0);
+                colors.insert(0, colors[0]);
+            }
+            if *fixed.last()? < visible.1 {
+                fixed.push(visible.1);
+                colors.push(*colors.last()?);
+            }
+        }
         (fixed, colors) = premultiplied(&fixed, &colors, limit);
         let (mut start, mut end) = (fixed[0], fixed[fixed.len() - 1]);
         if end - start <= f32::EPSILON {
@@ -925,7 +953,7 @@ mod tests {
                     },
                 })
                 .collect();
-            let line = ColorLine::with_limit(&stops, None, ALL, MAX_SWEEP_STOPS).unwrap();
+            let line = ColorLine::resolve(&stops, None, ALL, MAX_SWEEP_STOPS, false).unwrap();
             assert!(line.stops.len() > stops.len());
             assert!(line.stops.len() <= MAX_SWEEP_STOPS);
             for stop in &stops {
@@ -997,6 +1025,24 @@ mod tests {
         };
         // A period of a quarter repeated over [0, 1] gives four copies.
         let line = ColorLine::new(&solid_stops([0.0, 0.25], red), Some((0.0, 1.0)), ALL).unwrap();
+        assert_eq!(line.stops.len(), 8);
+    }
+
+    #[test]
+    fn large_negative_start_preserves_every_repeat() {
+        let red = CssColor {
+            r: 255,
+            g: 0,
+            b: 0,
+            a: 255,
+        };
+        let stops = solid_stops([-16777216., -16777215.], red);
+        let line = ColorLine::new(&stops, Some((0., 4.)), ALL).unwrap();
+        assert_eq!((line.start, line.end), (0., 4.));
+        for (index, pair) in line.stops.as_chunks::<2>().0.iter().enumerate() {
+            assert!((pair[0].offset.get() - index as f32 / 4.).abs() < 0.0001);
+            assert!((pair[1].offset.get() - (index + 1) as f32 / 4.).abs() < 0.0001);
+        }
         assert_eq!(line.stops.len(), 8);
     }
 

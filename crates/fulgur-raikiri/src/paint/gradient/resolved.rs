@@ -12,14 +12,23 @@ pub(super) struct Resolved {
     pub(super) shape: Gradient,
     pub(super) transform: Transform,
     pub(super) stops: Vec<Stop>,
-    pub(super) sweep: Option<(f32, f32, bool)>,
+    pub(super) sweep: Option<(Vec<ColorStop>, bool)>,
 }
 
 impl Resolved {
     pub(super) fn compatibility(self) -> Paint {
         let transform = self.transform;
-        let stops = self
-            .stops
+        // The compatibility renderer repeats the original angular range
+        // itself and has a smaller budget for interpolated samples.
+        let (source, start_angle, end_angle, repeat) = if let Some((raw, repeat)) = self.sweep {
+            let visible = if repeat { ALL } else { (0., 1.) };
+            let line = ColorLine::resolve(&raw, None, visible, MAX_SWEEP_STOPS, false)
+                .expect("resolved sweep has at least two stops");
+            (line.stops, line.start * 360., line.end * 360., repeat)
+        } else {
+            (self.stops, 0., 360., false)
+        };
+        let stops = source
             .into_iter()
             .map(|s| {
                 let c = s.color;
@@ -57,30 +66,26 @@ impl Resolved {
                 anti_alias: false,
             }
             .into(),
-            Gradient::Sweep([cx, cy, _]) => {
-                let (start_angle, end_angle, repeat) = self.sweep.unwrap_or((0., 360., false));
-                SweepGradient {
-                    cx,
-                    cy,
-                    start_angle,
-                    end_angle,
-                    transform,
-                    stops,
-                    spread_method: if repeat {
-                        SpreadMethod::Repeat
-                    } else {
-                        spread_method
-                    },
-                    anti_alias: false,
-                }
-                .into()
+            Gradient::Sweep([cx, cy, _]) => SweepGradient {
+                cx,
+                cy,
+                start_angle,
+                end_angle,
+                transform,
+                stops,
+                spread_method: if repeat {
+                    SpreadMethod::Repeat
+                } else {
+                    spread_method
+                },
+                anti_alias: false,
             }
+            .into(),
         }
     }
 
     pub(super) fn supported(&self) -> bool {
-        self.sweep.is_none_or(|range| range == (0., 360., false))
-            && self.transform.invert().is_some()
+        self.transform.invert().is_some()
             && self
                 .stops
                 .first()

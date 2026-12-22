@@ -1508,3 +1508,75 @@ fn writer_stream_tiled_replay() {
     let (a, b, _) = shading_rasters(&html, 240, 200, 1);
     assert!(a == b);
 }
+
+const CONIC_RANGES: &str = r#"<style>
+@page{size:200px 100px;margin:0}body{margin:0;display:flex}
+div{width:100px;height:100px;background:conic-gradient(red 25%,blue 75%)}
+#b{background:repeating-conic-gradient(red 0deg,blue 90deg)}
+</style><div></div><div id="b"></div>"#;
+
+#[test]
+fn writer_stream_conic_ranges() {
+    let before = crate::paint::COMPAT_DOCUMENTS.get();
+    let bytes = via_writer(CONIC_RANGES, &Config::default(), Default::default());
+    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+    let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+    assert_eq!(
+        pdf.objects
+            .values()
+            .filter_map(|o| o.as_stream().ok())
+            .filter(|s| s
+                .dict
+                .get(b"ShadingType")
+                .and_then(lopdf::Object::as_i64)
+                .is_ok_and(|n| n == 6))
+            .count(),
+        2
+    );
+}
+
+#[test]
+#[ignore = "requires pdftoppm and qpdf"]
+fn writer_stream_conic_ranges_pixels() {
+    let (_, pixels, _) = shading_rasters(CONIC_RANGES, 200, 100, 0);
+    for (x, y, blue) in [
+        (75, 25, 0u8),
+        (25, 25, 255),
+        (50, 85, 128),
+        (175, 25, 128),
+        (175, 75, 128),
+        (125, 75, 128),
+        (125, 25, 128),
+        (160, 10, 40),
+        (190, 40, 215),
+    ] {
+        let at = (200 * y + x) * 3;
+        let c = &pixels[at..at + 3];
+        assert!(
+            c[2].abs_diff(blue) < 10 && c[0].abs_diff(255 - blue) < 10 && c[1] == 0,
+            "({x},{y}): {c:?}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires pdftoppm and qpdf"]
+fn writer_stream_conic_ranges_replay() {
+    let html = format!(
+        "{CONIC_RANGES}<aside style='position:absolute;left:0;top:0;width:50px;height:20px;border:2px dotted red'></aside>"
+    );
+    let (old, replay, _) = shading_rasters(&html, 200, 100, 1);
+    assert!(old == replay);
+}
+
+#[test]
+fn writer_stream_dense_conic_keeps_the_period() {
+    let html = CONIC_RANGES.replace("90deg", "0.1deg");
+    let before = crate::paint::COMPAT_DOCUMENTS.get();
+    let bytes = via_writer(&html, &Config::default(), Default::default());
+    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before + 1);
+    assert_eq!(
+        lopdf::Document::load_mem(&bytes).unwrap().get_pages().len(),
+        1
+    );
+}

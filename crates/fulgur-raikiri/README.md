@@ -71,10 +71,12 @@ and shares matching image objects across pages. If a later operation
 requires Krilla, the painter replays the recorded prefix once into a
 page-local document. CSS opacity groups use nested forms with their own
 resources. Linear and radial gradients use PDF shadings and a
-luminosity mask for variable alpha. A full-turn conic gradient uses a mesh,
-so rendering can differ near the center and the edge. Uniform grids of five
+luminosity mask for variable alpha. Conic gradients use a mesh that
+pads or repeats the specified stops over one turn. Rendering can differ
+near the center and the edge. Uniform grids of five
 or more gradient tiles use a PDF tiling pattern. Smaller or irregular grids
 place tiles individually. Backgrounds clipped to text or the border ring
+and conic repeats exceeding the existing 4,096-stop expansion budget
 still use the compatibility path.
 A repeated raster layer keeps the column and row coordinates separately.
 On pages, the writer splits its drawing commands every 1,024 tiles.
