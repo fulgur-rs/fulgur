@@ -388,7 +388,7 @@ impl<'a> Sink<'a, '_, '_> {
                         )?;
                     }
                 }
-                Op::Stroke(path, line) => line.emit(&mut page, &path)?,
+                Op::Stroke(path, line) => line.emit(&mut page, path.as_ref())?,
                 Op::PathClip(path, rule) => {
                     stack.push(Frame::Clip);
                     yuba::paint::clip_path(page.content().save_state(), path.as_ref(), rule);

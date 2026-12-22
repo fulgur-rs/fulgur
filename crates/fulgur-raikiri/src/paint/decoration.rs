@@ -86,12 +86,7 @@ pub(super) fn paint(surface: &mut Surface<'_>, lines: &[DecorationLine], phase: 
                         surface.clip(clip, Default::default());
                         surface.stroke(
                             path,
-                            Line {
-                                color: line.color,
-                                width,
-                                round: dotted,
-                                dash: Some((array, offset)),
-                            },
+                            Line::css(line.color, width, dotted, Some((array, offset))),
                         );
                         surface.pop();
                     }
@@ -141,15 +136,7 @@ pub(super) fn paint(surface: &mut Surface<'_>, lines: &[DecorationLine], phase: 
                     ),
                 ) {
                     surface.clip(clip, Default::default());
-                    surface.stroke(
-                        path,
-                        Line {
-                            color: line.color,
-                            width: t,
-                            round: true,
-                            dash: None,
-                        },
-                    );
+                    surface.stroke(path, Line::css(line.color, t, true, None));
                     surface.pop();
                 }
             }

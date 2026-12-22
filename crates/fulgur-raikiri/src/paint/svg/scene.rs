@@ -190,23 +190,82 @@ fn node(surface: &mut Surface<'_>, node: &scene::Node, assets: &mut SceneAssets)
     Ok(())
 }
 
+fn solid(paint: &scene::Paint, opacity: f32) -> Option<crate::paint::CssColor> {
+    let scene::Paint::Color(c) = paint else {
+        return None;
+    };
+    Some(crate::paint::CssColor {
+        r: byte(c.red),
+        g: byte(c.green),
+        b: byte(c.blue),
+        a: byte(c.alpha * opacity),
+    })
+}
+
+fn native_path(surface: &mut Surface<'_>, shape: &scene::Path) -> Option<()> {
+    use crate::paint::surface::Line;
+    use yuba::paint::{LineCap, LineJoin};
+    let fill = match &shape.fill {
+        Some(f) => Some((native_rule(Some(f.rule)), solid(&f.paint, f.opacity)?)),
+        None => None,
+    };
+    let line = match &shape.stroke {
+        Some(s) if s.width > 0. => {
+            let dash = match &s.dash {
+                Some(d) => {
+                    let mut offset = d.offset;
+                    if offset < 0. {
+                        let period = d.array.iter().sum::<f32>()
+                            * if d.array.len() % 2 == 1 { 2. } else { 1. };
+                        if period <= 0. || !period.is_finite() {
+                            return None;
+                        }
+                        offset = offset.rem_euclid(period);
+                    }
+                    Some((d.array.clone(), offset))
+                }
+                None => None,
+            };
+            Some(Line {
+                color: solid(&s.paint, s.opacity)?,
+                width: s.width,
+                cap: match s.cap {
+                    scene::LineCap::Round => LineCap::Round,
+                    scene::LineCap::Square => LineCap::Square,
+                    _ => LineCap::Butt,
+                },
+                join: match s.join {
+                    scene::LineJoin::Round => LineJoin::Round,
+                    scene::LineJoin::Bevel => LineJoin::Bevel,
+                    _ => LineJoin::Miter,
+                },
+                miter_limit: s.miter_limit,
+                dash,
+            })
+        }
+        _ => None,
+    };
+    let path = native_outline(&shape.segments, PaintTransform::IDENTITY)?;
+    match (fill, line) {
+        (Some((rule, color)), Some(line)) => {
+            let path = Arc::new(path);
+            if shape.paint_order == scene::PaintOrder::StrokeThenFill {
+                surface.stroke(path.clone(), line);
+                surface.fill_path(path, rule, color);
+            } else {
+                surface.fill_path(path.clone(), rule, color);
+                surface.stroke(path, line);
+            }
+        }
+        (Some((rule, color)), None) => surface.fill_path(path, rule, color),
+        (None, Some(line)) => surface.stroke(path, line),
+        (None, None) => {}
+    }
+    Some(())
+}
+
 fn path(surface: &mut Surface<'_>, shape: &scene::Path) {
-    if surface.recording()
-        && shape.stroke.is_none()
-        && let Some(fill) = &shape.fill
-        && let scene::Paint::Color(c) = &fill.paint
-        && let Some(path) = native_outline(&shape.segments, PaintTransform::IDENTITY)
-    {
-        surface.fill_path(
-            path,
-            native_rule(Some(fill.rule)),
-            crate::paint::CssColor {
-                r: byte(c.red),
-                g: byte(c.green),
-                b: byte(c.blue),
-                a: byte(c.alpha * fill.opacity),
-            },
-        );
+    if surface.recording() && native_path(surface, shape).is_some() {
         return;
     }
     let Some(outline) = outline(&shape.segments, PaintTransform::IDENTITY) else {

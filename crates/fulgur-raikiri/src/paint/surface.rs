@@ -64,7 +64,7 @@ impl<'a> Surface<'a> {
             .expect("recording prefix");
         for op in ops {
             match op {
-                Op::Stroke(path, line) => line.replay(&mut surface, &path),
+                Op::Stroke(path, line) => line.replay(&mut surface, path.as_ref()),
                 Op::PathClip(path, rule) => line::replay_clip(&mut surface, path.as_ref(), rule),
                 Op::Gradient(layer) => layer.replay(&mut surface),
                 Op::Opacity(alpha) => surface.push_opacity(alpha),
@@ -319,7 +319,7 @@ pub(crate) fn raster_positions(
 /// Replayable native commands for a single page. Any unhandled operation
 /// invalidates the whole recording, preserving the full painter output.
 pub(crate) enum Op {
-    Stroke(yuba::geom::Path, Line),
+    Stroke(line::RecordedPath, Line),
     PathClip(line::RecordedPath, yuba::paint::FillRule),
     Gradient(Box<super::gradient::Layer>),
     Opacity(NormalizedF32),

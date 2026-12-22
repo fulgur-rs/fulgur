@@ -59,7 +59,9 @@ impl AsRef<Path> for RecordedPath {
 pub(crate) struct Line {
     pub(in crate::paint) color: CssColor,
     pub(in crate::paint) width: f32,
-    pub(in crate::paint) round: bool,
+    pub(in crate::paint) cap: paint::LineCap,
+    pub(in crate::paint) join: paint::LineJoin,
+    pub(in crate::paint) miter_limit: f32,
     pub(in crate::paint) dash: Option<(Vec<f32>, f32)>,
 }
 
@@ -88,7 +90,8 @@ impl Surface<'_> {
         self.open += 1;
     }
 
-    pub(in crate::paint) fn stroke(&mut self, path: Path, line: Line) {
+    pub(in crate::paint) fn stroke(&mut self, path: impl Into<RecordedPath>, line: Line) {
+        let path = path.into();
         // A collapsed side can have no length left for even one dot.
         if line
             .dash
@@ -100,12 +103,32 @@ impl Surface<'_> {
         if let Some(Some(ops)) = &mut self.capture {
             ops.push(Op::Stroke(path, line));
         } else {
-            line.replay(self.compatibility(), &path);
+            line.replay(self.compatibility(), path.as_ref());
         }
     }
 }
 
 impl Line {
+    pub(in crate::paint) fn css(
+        color: CssColor,
+        width: f32,
+        round: bool,
+        dash: Option<(Vec<f32>, f32)>,
+    ) -> Self {
+        Self {
+            color,
+            width,
+            cap: if round {
+                paint::LineCap::Round
+            } else {
+                paint::LineCap::Butt
+            },
+            join: paint::LineJoin::Miter,
+            miter_limit: 10.,
+            dash,
+        }
+    }
+
     pub(crate) fn emit<W: std::io::Write>(
         self,
         page: &mut yuba::Page<'_, W>,
@@ -116,14 +139,11 @@ impl Line {
         let stroke = paint::Stroke {
             color: paint::Color::Rgb(c.r, c.g, c.b),
             width: self.width,
-            cap: if self.round {
-                paint::LineCap::Round
-            } else {
-                paint::LineCap::Butt
-            },
+            cap: self.cap,
+            join: self.join,
+            miter_limit: self.miter_limit,
             dash,
             dash_offset,
-            ..Default::default()
         };
         if c.a == 255 {
             paint::stroke_path(page.content(), path, &stroke)
@@ -142,15 +162,20 @@ impl Line {
             paint: color.paint,
             opacity: color.opacity,
             width: self.width,
-            line_cap: if self.round {
-                LineCap::Round
-            } else {
-                LineCap::Butt
+            line_cap: match self.cap {
+                paint::LineCap::Butt => LineCap::Butt,
+                paint::LineCap::Round => LineCap::Round,
+                paint::LineCap::Square => LineCap::Square,
             },
+            line_join: match self.join {
+                paint::LineJoin::Miter => krilla::paint::LineJoin::Miter,
+                paint::LineJoin::Round => krilla::paint::LineJoin::Round,
+                paint::LineJoin::Bevel => krilla::paint::LineJoin::Bevel,
+            },
+            miter_limit: self.miter_limit,
             dash: self
                 .dash
                 .map(|(array, offset)| StrokeDash { array, offset }),
-            ..Default::default()
         }));
         surface.draw_path(&compat_path(path));
         surface.set_stroke(None);

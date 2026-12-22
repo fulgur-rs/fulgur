@@ -474,12 +474,12 @@ fn paint_double(
 /// dash and gap lengths to the UA: dashes are three widths long with equal
 /// gaps, dots are round with one width between them.
 fn dash_stroke(side: Side, dash: f32, gap: f32) -> Line {
-    Line {
-        color: side.color,
-        width: side.width,
-        round: side.style == BorderStyle::Dotted,
-        dash: Some((vec![dash, gap], 0.)),
-    }
+    Line::css(
+        side.color,
+        side.width,
+        side.style == BorderStyle::Dotted,
+        Some((vec![dash, gap], 0.)),
+    )
 }
 
 /// Stroke the center line of the border area of a rounded box. Used both

@@ -2105,3 +2105,33 @@ fn writer_stream_svg_solid_pixels() {
     assert!(new.as_chunks::<3>().0.contains(&[255, 0, 0]));
     assert!(new.as_chunks::<3>().0.contains(&[0, 0, 255]));
 }
+
+const SVG_STROKES: &str = r#"<style>@page{size:320px 200px;margin:0}body{margin:12px}</style>
+<svg width="230" height="140">
+<path d="M15 60L50 10L90 60" fill="gold" stroke="blue" stroke-width="8" stroke-linejoin="bevel" stroke-linecap="square"/>
+<path d="M115 60L150 10L190 60Z" stroke="green" stroke-width="12" fill="red" paint-order="stroke" stroke-linejoin="round"/>
+<path d="M20 90H200" fill="none" stroke="purple" stroke-width="7" stroke-linecap="round" stroke-dasharray="14 12" stroke-dashoffset="4"/>
+</svg>"#;
+
+#[test]
+fn writer_stream_svg_strokes() {
+    let before = crate::paint::COMPAT_DOCUMENTS.get();
+    let bytes = via_writer(SVG_STROKES, &Config::default(), Default::default());
+    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+    let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+    let content = pdf.get_page_content(pdf.get_pages()[&1]);
+    let ops = String::from_utf8_lossy(&content);
+    for op in ["2 J", "2 j", "1 j", "1 J", " d\n"] {
+        assert!(ops.contains(op), "{op} in {ops}");
+    }
+}
+
+#[test]
+#[ignore = "requires pdftoppm and qpdf"]
+fn writer_stream_svg_stroke_pixels() {
+    let (old, new, _) = shading_rasters(SVG_STROKES, 320, 200, 0);
+    assert!(old == new);
+    let replay = format!("{SVG_STROKES}{REPLAY_SVG}");
+    let (old, new, _) = shading_rasters(&replay, 320, 200, 1);
+    assert!(old == new);
+}
