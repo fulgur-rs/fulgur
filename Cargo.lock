@@ -5322,6 +5322,7 @@ dependencies = [
  "flate2",
  "pdf-writer",
  "subsetter",
+ "tiny-skia-path 0.11.4",
  "ttf-parser",
  "xmp-writer",
 ]

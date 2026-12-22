@@ -115,27 +115,29 @@ pub(super) trait PathSink {
     fn close(&mut self);
 }
 
-impl PathSink for PathBuilder {
-    fn move_to(&mut self, x: f32, y: f32) {
-        PathBuilder::move_to(self, x, y);
-    }
-
-    fn line_to(&mut self, x: f32, y: f32) {
-        PathBuilder::line_to(self, x, y);
-    }
-
-    fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
-        PathBuilder::quad_to(self, x1, y1, x, y);
-    }
-
-    fn cubic_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
-        PathBuilder::cubic_to(self, x1, y1, x2, y2, x, y);
-    }
-
-    fn close(&mut self) {
-        PathBuilder::close(self);
-    }
+macro_rules! path_sink {
+    ($builder:ty) => {
+        impl PathSink for $builder {
+            fn move_to(&mut self, x: f32, y: f32) {
+                self.move_to(x, y);
+            }
+            fn line_to(&mut self, x: f32, y: f32) {
+                self.line_to(x, y);
+            }
+            fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
+                self.quad_to(x1, y1, x, y);
+            }
+            fn cubic_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
+                self.cubic_to(x1, y1, x2, y2, x, y);
+            }
+            fn close(&mut self) {
+                self.close();
+            }
+        }
+    };
 }
+path_sink!(PathBuilder);
+path_sink!(yuba::geom::PathBuilder);
 
 /// Collects outlines in px: the font's y-up coordinates are flipped and
 /// offset to the glyph origin `(x, y)`, slanted by `skew` and turned by

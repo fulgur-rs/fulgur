@@ -449,6 +449,9 @@ fn fill_ring(surface: &mut Surface<'_>, outer: &RoundedRect, inner: &RoundedRect
     if color.a == 0 {
         return;
     }
+    if surface.capture_box(*outer, Some(*inner), color) {
+        return;
+    }
     if let Some(path) = ring(outer, inner) {
         surface.set_fill(Some(krilla::paint::Fill {
             rule: FillRule::EvenOdd,

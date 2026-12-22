@@ -58,6 +58,7 @@ impl<'a> Surface<'a> {
                 Op::Clip(_, path) => surface.push_clip_path(&path, &FillRule::NonZero),
                 Op::Transform(t) => surface.push_transform(&t),
                 Op::Pop => surface.pop(),
+                Op::Solid(shape) => shape.replay(&mut surface),
                 Op::Text {
                     data,
                     index,
@@ -87,6 +88,27 @@ impl<'a> Surface<'a> {
         self.inner = Some(surface);
     }
 
+    pub(super) fn capture_box(
+        &mut self,
+        outer: super::RoundedRect,
+        inner: Option<super::RoundedRect>,
+        color: super::CssColor,
+    ) -> bool {
+        if color.a != 255 {
+            return false;
+        }
+        let Some(Some(ops)) = &mut self.capture else {
+            return false;
+        };
+        if !outer.is_empty() {
+            ops.push(Op::Solid(SolidBox {
+                outer,
+                inner,
+                color,
+            }));
+        }
+        true
+    }
     pub(super) fn page_clip(&mut self, path: Path, bounds: raikiri_html::PaintRect) {
         if let Some(Some(ops)) = &mut self.capture {
             ops.push(Op::Clip(bounds, path));
@@ -227,9 +249,59 @@ impl<'a> Surface<'a> {
     }
 }
 
+/// Keep the geometry until the final backend is known. This avoids
+/// allocating two sets of Bezier paths for a rounded background or border.
+pub(crate) struct SolidBox {
+    outer: super::RoundedRect,
+    inner: Option<super::RoundedRect>,
+    color: super::CssColor,
+}
+impl SolidBox {
+    fn append(&self, builder: &mut impl super::text_clip::PathSink) {
+        self.outer.append_to(builder);
+        if let Some(inner) = self.inner {
+            inner.append_to(builder);
+        }
+    }
+    fn replay(self, surface: &mut krilla::surface::Surface<'_>) {
+        let mut builder = krilla::geom::PathBuilder::new();
+        self.append(&mut builder);
+        if let Some(path) = builder.finish() {
+            let mut fill = super::fill(self.color);
+            if self.inner.is_some() {
+                fill.rule = FillRule::EvenOdd;
+            }
+            surface.set_fill(Some(fill));
+            surface.draw_path(&path);
+        }
+    }
+    pub(crate) fn emit(self, content: &mut pdf_writer::Content) {
+        use yuba::paint::{Color, Fill, FillRule, fill_path};
+        let mut builder = yuba::geom::PathBuilder::new();
+        self.append(&mut builder);
+        if let Some(path) = builder.finish() {
+            let c = self.color;
+            let rule = if self.inner.is_some() {
+                FillRule::EvenOdd
+            } else {
+                FillRule::NonZero
+            };
+            fill_path(
+                content,
+                &path,
+                Fill {
+                    color: Color::Rgb(c.r, c.g, c.b),
+                    rule,
+                },
+            );
+        }
+    }
+}
+
 /// Replayable native commands for a single page. Any unhandled operation
 /// invalidates the whole recording, preserving the full painter output.
 pub(crate) enum Op {
+    Solid(SolidBox),
     Transform(Transform),
     Clip(raikiri_html::PaintRect, Path),
     Pop,

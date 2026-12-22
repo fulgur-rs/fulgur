@@ -308,6 +308,7 @@ impl<'a> Sink<'a, '_, '_> {
                         .clip_nonzero()
                         .end_path();
                 }
+                Op::Solid(shape) => shape.emit(page.content()),
                 Op::Pop => {
                     page.content().restore_state();
                 }

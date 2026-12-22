@@ -1092,9 +1092,9 @@ fn writer_stream_matches_rendered_pixels() {
         1,
         |i| {
             if i == 0 {
-                r#"<div>Text<img src="dot.png"><svg width="50" height="50"><defs><mask id="mask"><rect width="20" height="20" fill="white"/></mask></defs><circle cx="12" cy="15" r="10" fill="green" mask="url(#mask)"/></svg></div><p>next</p>"#.into()
+                r#"<section style="background:teal;border-radius:9px;border:4px solid navy">Prefix</section><div>Text<img src="dot.png"><svg width="50" height="50"><defs><mask id="mask"><rect width="20" height="20" fill="white"/></mask></defs><circle cx="12" cy="15" r="10" fill="green" mask="url(#mask)"/></svg></div><p>next</p>"#.into()
             } else {
-                "<p>Second page</p>".into()
+                "<p style='background:#0080ff;border:6px double #bf3010;border-radius:12px;padding:12px'>Second page</p>".into()
             }
         },
     );
@@ -1169,4 +1169,20 @@ fn writer_stream_segments_large_text_pages() {
     let text = pdf.extract_text(&[1]).unwrap();
     assert_eq!(text.matches("sample").count(), 400);
     assert!(text.contains("tail"));
+}
+
+#[test]
+fn writer_stream_solid_boxes_skip_compatibility_document() {
+    let html = "<style>@page{size:400px 300px;margin:20px}div{background:#0080ff;border:6px double #bf3010;border-radius:12px;padding:12px}</style><div>solid</div>";
+    let before = crate::paint::COMPAT_DOCUMENTS.get();
+    let bytes = via_writer(html, &Config::default(), Default::default());
+    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+    let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+    let content = pdf.get_page_content(pdf.get_pages()[&1]);
+    let ops = lopdf::content::Content::decode(&content)
+        .unwrap()
+        .operations;
+    assert_eq!(ops.iter().filter(|op| op.operator == "f*").count(), 2);
+    assert!(ops.iter().any(|op| op.operator == "c"));
+    assert!(pdf.extract_text(&[1]).unwrap().contains("solid"));
 }

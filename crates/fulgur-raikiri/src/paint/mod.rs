@@ -1497,14 +1497,26 @@ fn paint_background(
         area.map_or(Ok(()), |area| draw(area, rule))
     };
     if style.background_color.a > 0 {
-        with_area(style.final_background_clip(), &mut |area, rule| {
-            surface.set_fill(Some(Fill {
-                rule,
-                ..fill(style.background_color)
-            }));
-            surface.draw_path(area);
-            Ok(())
-        })?;
+        let clip = style.final_background_clip();
+        let captured = match clip {
+            ComputedVisualBox::Text => false,
+            ComputedVisualBox::BorderArea => surface.capture_box(
+                *border_box,
+                Some(border_box.inset(borders)),
+                style.background_color,
+            ),
+            visual => surface.capture_box(visual_box(visual), None, style.background_color),
+        };
+        if !captured {
+            with_area(clip, &mut |area, rule| {
+                surface.set_fill(Some(Fill {
+                    rule,
+                    ..fill(style.background_color)
+                }));
+                surface.draw_path(area);
+                Ok(())
+            })?;
+        }
     }
     for layer in painted.iter().rev() {
         let positioning_area =
