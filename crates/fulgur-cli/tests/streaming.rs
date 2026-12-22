@@ -11,6 +11,13 @@ use std::{
 /// Keep a named pipe open until an entire page has passed through stdout.
 #[test]
 fn page_before_input_eof() {
+    live_page(false);
+}
+#[test]
+fn tagged_page_before_input_eof() {
+    live_page(true);
+}
+fn live_page(tagged: bool) {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("live.html");
     assert!(
@@ -23,6 +30,7 @@ fn page_before_input_eof() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_fulgur"))
         .arg("render")
         .arg(&input)
+        .args(tagged.then_some("--tagged"))
         .args(["--engine", "raikiri", "--stream", "-o", "-"])
         .stdout(Stdio::piped())
         .spawn()
@@ -77,6 +85,11 @@ fn page_before_input_eof() {
     assert!(pdf.ends_with(b"%%EOF\n"));
     let document = lopdf::Document::load_mem(&pdf).unwrap();
     assert_eq!(document.get_pages().len(), 9);
+    assert_eq!(document.catalog().unwrap().has(b"StructTreeRoot"), tagged);
+    if tagged {
+        let content = document.get_page_content(document.get_pages()[&1]);
+        assert!(String::from_utf8_lossy(&content).contains("/MCID 0"));
+    }
     assert!(document.extract_text(&[1]).unwrap().contains("live"));
     // Image and shading streams can precede the first page. Only the
     // contents referenced by the finished page prove its body arrived.

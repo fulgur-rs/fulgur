@@ -190,7 +190,7 @@ enum Commands {
 
         /// Stream HTML or MiniJinja output and paint finalized pages (Raikiri only).
         /// Use -o - to receive page content as layout finalizes each page.
-        #[arg(long, requires = "input", conflicts_with_all = ["stdin", "tagged", "pdf_ua"])]
+        #[arg(long, requires = "input", conflicts_with_all = ["stdin", "pdf_ua"])]
         stream: bool,
 
         /// Generate PDF bookmarks (outline) from h1-h6 headings.

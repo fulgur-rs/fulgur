@@ -97,8 +97,9 @@ With `-o -`, the first final page is flushed to stdout during layout.
 If rendering fails, discard the incomplete stream. Regular files are published
 by renaming a temporary file on success. The streaming build expects a Yuba
 checkout at `../yuba` relative to the workspace root.
-This mode requires a file and cannot be combined with `--stdin`,
-`--tagged` or `--pdf-ua`. Put styles in the document head. Streaming
+Add `--tagged` for a logical structure tree with reading order and link
+annotations. Streaming requires a file and rejects `--stdin` and `--pdf-ua`.
+Put styles in the document head. Streaming
 ignores body style elements and fixed elements introduced after the first
 page is delivered. See the [streaming limitations](crates/fulgur-raikiri/README.md).
 Omit `--stream` for the default whole-document layout.

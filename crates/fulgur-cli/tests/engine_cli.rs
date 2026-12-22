@@ -83,7 +83,7 @@ fn streaming_requires_raikiri() {
 
 #[test]
 fn streaming_rejects_incompatible_options_before_io() {
-    for extra in ["--stdin", "--tagged", "--pdf-ua"] {
+    for extra in ["--stdin", "--pdf-ua"] {
         let out = run_cli(&[
             "render",
             "missing.html",
