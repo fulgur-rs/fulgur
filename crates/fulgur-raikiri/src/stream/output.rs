@@ -40,7 +40,8 @@ use yuba::geom::Transform as Matrix;
 enum Frame {
     Clip,
     Transform(Matrix, Matrix),
-    Opacity(f32, Matrix),
+    MaskSource(Rect, Matrix),
+    Group(yuba::Transparency, Matrix),
 }
 
 use fulgur_core::units::PX_TO_PT;
@@ -335,7 +336,7 @@ impl<'a> Sink<'a, '_, '_> {
                     stack.push(Frame::Clip);
                     page.content().save_state();
                 }
-                Op::Opacity(alpha) => {
+                Op::Opacity(_) | Op::BeginMask => {
                     // The page box is in points; the Form BBox must include
                     // the same visible region in the current local coordinates.
                     let bbox = ctm
@@ -347,15 +348,31 @@ impl<'a> Sink<'a, '_, '_> {
                         .ok_or_else(|| {
                             Error::PdfGeneration("invalid opacity group transform".into())
                         })?;
-                    page.begin_group(Rect::new(
-                        bbox.left(),
-                        bbox.top(),
-                        bbox.right(),
-                        bbox.bottom(),
-                    ))?;
-                    stack.push(Frame::Opacity(alpha.get(), pattern_ctm));
+                    let rect = Rect::new(bbox.left(), bbox.top(), bbox.right(), bbox.bottom());
+                    page.begin_group(rect)?;
+                    stack.push(if let Op::Opacity(alpha) = op {
+                        Frame::Group(yuba::Transparency::opacity(alpha.get()), pattern_ctm)
+                    } else {
+                        Frame::MaskSource(rect, pattern_ctm)
+                    });
                     pattern_ctm = Matrix::identity();
                     groups += 1;
+                }
+                Op::ApplyMask => {
+                    let Some(Frame::MaskSource(rect, previous_pattern)) = stack.pop() else {
+                        return Err(Error::PdfGeneration("unmatched mask".into()));
+                    };
+                    let mask = page.end_group(yuba::GroupOptions::default())?;
+                    // Keep the content in a separate group. A nested alpha
+                    // mask must intersect the outer clip, never replace it.
+                    page.begin_group(rect)?;
+                    stack.push(Frame::Group(
+                        yuba::Transparency {
+                            mask: Some((mask, yuba::MaskType::Alpha)),
+                            ..Default::default()
+                        },
+                        previous_pattern,
+                    ));
                 }
                 Op::Transform(t) => {
                     stack.push(Frame::Transform(ctm, pattern_ctm));
@@ -444,13 +461,14 @@ impl<'a> Sink<'a, '_, '_> {
                         .pop()
                         .ok_or_else(|| Error::PdfGeneration("unmatched graphics pop".into()))?
                     {
-                        Frame::Opacity(alpha, previous_pattern) => {
+                        Frame::MaskSource(..) => {
+                            return Err(Error::PdfGeneration("unfinished mask".into()));
+                        }
+                        Frame::Group(style, previous_pattern) => {
                             pattern_ctm = previous_pattern;
                             let group = page.end_group(yuba::GroupOptions::default())?;
                             groups -= 1;
-                            page.with_transparency(yuba::Transparency::opacity(alpha), |p| {
-                                p.draw_group(&group)
-                            })?;
+                            page.with_transparency(style, |p| p.draw_group(&group))?;
                         }
                         Frame::Transform(previous, previous_pattern) => {
                             pattern_ctm = previous_pattern;

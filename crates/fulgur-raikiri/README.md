@@ -81,8 +81,9 @@ masked SVG, the writer shares those pixels with its image pipeline.
 Linear and radial SVG fills and strokes share the CSS shading pipeline.
 Repeat and reflect use a PDF calculator function for the visible range,
 including stroke caps and joins. Repeating radial gradients require a
-strictly nested pair of circles. Other repeating radial geometries and
-multi-shape clip masks still use the compatibility path.
+strictly nested pair of circles. Other repeating radial geometries
+still use the compatibility path. The writer combines the shapes of a clip
+with an alpha mask. Nested masks intersect through isolated groups.
 Sharp shadows use filled outlines. Blurred shadows reuse the raster image
 pipeline with interpolation disabled. The writer borrows RGBA samples from the decoded image
 and shares matching image objects across pages. If a later operation

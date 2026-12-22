@@ -1199,7 +1199,7 @@ fn writer_stream_plain_pages_skip_compatibility_document() {
 }
 
 // Force replay after the native operations already recorded on the page.
-const REPLAY_SVG: &str = "<svg width='8' height='8'><defs><clipPath id='late'><circle cx='3' cy='3' r='2'/><circle cx='6' cy='6' r='2'/></clipPath></defs><rect width='8' height='8' clip-path='url(#late)'/></svg>";
+const REPLAY_SVG: &str = "<svg width='8' height='8'><text x='1' y='6' font-size='6'>A</text></svg>";
 
 #[test]
 fn writer_stream_late_graphics_keep_text_prefix() {
@@ -2328,5 +2328,52 @@ fn writer_stream_svg_spread_pixels() {
     }
     let html = format!("{SVG_SPREAD}{REPLAY_SVG}");
     let (old, new, _) = shading_rasters(&html, 260, 200, 1);
+    assert!(old == new);
+}
+
+const SVG_CLIP_UNION: &str = r#"<style>@page{size:240px 180px;margin:0}body{margin:0}</style>
+<svg width="220" height="160" viewBox="0 0 110 80">
+<defs>
+<clipPath id="union" transform="translate(5 0)">
+<rect width="40" height="60"/><rect x="25" width="40" height="60"/>
+</clipPath>
+<clipPath id="bands"><rect width="100" height="15"/><rect y="25" width="100" height="15"/></clipPath>
+</defs>
+<g transform="translate(10 10)" clip-path="url(#union)">
+<g clip-path="url(#bands)" opacity=".5">
+<rect width="100" height="60" fill="red"/><rect x="30" width="70" height="60" fill="blue"/>
+</g>
+</g>
+<rect x="90" y="64" width="10" height="10" fill="black"/></svg>"#;
+
+#[test]
+fn writer_stream_svg_clip_union() {
+    let before = crate::paint::COMPAT_DOCUMENTS.get();
+    let pdf = via_writer(SVG_CLIP_UNION, &Config::default(), Default::default());
+    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+    assert_eq!(String::from_utf8_lossy(&pdf).matches("/SMask").count(), 2);
+}
+#[test]
+#[ignore = "requires pdftoppm and qpdf"]
+fn writer_stream_svg_clip_union_pixels() {
+    let (_, image, _) = shading_rasters(SVG_CLIP_UNION, 240, 180, 0);
+    for (x, y, expected) in [
+        (24, 30, [255, 255, 255]),
+        (40, 30, [255, 127, 127]),
+        (90, 30, [127, 127, 255]),
+        (120, 30, [127, 127, 255]),
+        (90, 60, [255, 255, 255]),
+        (90, 80, [127, 127, 255]),
+        (170, 80, [255, 255, 255]),
+        (190, 140, [0, 0, 0]),
+    ] {
+        let rgb = image.as_chunks::<3>().0[240 * y + x];
+        assert!(
+            rgb.iter().zip(expected).all(|(v, e)| v.abs_diff(e) <= 1),
+            "{x},{y}: {rgb:?}"
+        );
+    }
+    let html = format!("{SVG_CLIP_UNION}{REPLAY_SVG}");
+    let (old, new, _) = shading_rasters(&html, 240, 180, 1);
     assert!(old == new);
 }

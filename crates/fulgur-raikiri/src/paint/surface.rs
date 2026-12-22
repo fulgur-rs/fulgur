@@ -62,15 +62,36 @@ impl<'a> Surface<'a> {
             .take()
             .and_then(Option::take)
             .expect("recording prefix");
-        for op in ops {
+        self.replay(&mut surface, &mut ops.into_iter(), &fonts);
+        self.inner = Some(surface);
+    }
+
+    fn replay(
+        &mut self,
+        surface: &mut krilla::surface::Surface<'_>,
+        ops: &mut std::vec::IntoIter<Op>,
+        fonts: &super::PdfFonts,
+    ) {
+        while let Some(op) = ops.next() {
             match op {
-                Op::Stroke(path, line) => line.replay(&mut surface, path.as_ref()),
-                Op::PathClip(path, rule) => line::replay_clip(&mut surface, path.as_ref(), rule),
-                Op::Gradient(layer) => layer.replay(&mut surface),
+                Op::BeginMask => {
+                    let mut builder = surface.stream_builder();
+                    {
+                        let mut inner = builder.surface();
+                        self.replay(&mut inner, ops, fonts);
+                        inner.finish();
+                    }
+                    let stream = builder.finish();
+                    surface.push_mask(Mask::new(stream, krilla::mask::MaskType::Alpha));
+                }
+                Op::ApplyMask => return,
+                Op::Stroke(path, line) => line.replay(surface, path.as_ref()),
+                Op::PathClip(path, rule) => line::replay_clip(surface, path.as_ref(), rule),
+                Op::Gradient(layer) => layer.replay(surface),
                 Op::Opacity(alpha) => surface.push_opacity(alpha),
                 Op::BoxClip(clip) => surface.push_clip_path(&clip.path(), &FillRule::NonZero),
                 Op::FilledPath(path, rule, color) => {
-                    line::replay_fill(&mut surface, path.as_ref(), rule, color)
+                    line::replay_fill(surface, path.as_ref(), rule, color)
                 }
                 Op::Raster {
                     pixels,
@@ -90,11 +111,10 @@ impl<'a> Surface<'a> {
                 Op::Clip(_, path) => surface.push_clip_path(&path, &FillRule::NonZero),
                 Op::Transform(t) => surface.push_transform(&t),
                 Op::Pop => surface.pop(),
-                Op::Solid(shape) => shape.replay(&mut surface),
-                Op::Text(run) => self.missing_font |= !run.replay(&mut surface, &fonts),
+                Op::Solid(shape) => shape.replay(surface),
+                Op::Text(run) => self.missing_font |= !run.replay(surface, fonts),
             }
         }
-        self.inner = Some(surface);
     }
 
     pub(super) fn solid_box(
@@ -188,6 +208,28 @@ impl<'a> Surface<'a> {
             self.compatibility().push_opacity(opacity);
         }
         self.open += 1;
+    }
+
+    /// Record an opaque clip union in a separate alpha group. Only
+    /// transforms, nested clips and solid fills occur inside the mask.
+    pub(super) fn push_clip_mask(&mut self, draw: impl FnOnce(&mut Surface<'_>)) {
+        if let Some(Some(ops)) = &mut self.capture {
+            ops.push(Op::BeginMask);
+            draw(self);
+            self.capture
+                .as_mut()
+                .and_then(|ops| ops.as_mut())
+                .expect("native clip commands")
+                .push(Op::ApplyMask);
+            self.open += 1;
+        } else {
+            let mut builder = self.stream_builder();
+            let mut inner = Surface::new(builder.surface());
+            draw(&mut inner);
+            inner.finish();
+            let stream = builder.finish();
+            self.push_mask(Mask::new(stream, krilla::mask::MaskType::Alpha));
+        }
     }
 
     pub(crate) fn push_mask(&mut self, mask: Mask) {
@@ -319,6 +361,8 @@ pub(crate) fn raster_positions(
 /// Replayable native commands for a single page. Any unhandled operation
 /// invalidates the whole recording, preserving the full painter output.
 pub(crate) enum Op {
+    BeginMask,
+    ApplyMask,
     Stroke(line::RecordedPath, Line),
     PathClip(line::RecordedPath, yuba::paint::FillRule),
     Gradient(Box<super::gradient::Layer>),

@@ -14,7 +14,6 @@ use fulgur_core::Result;
 use krilla::color::rgb;
 use krilla::geom::{Path, PathBuilder, Point, Size, Transform};
 use krilla::image::Image;
-use krilla::mask::{Mask, MaskType};
 use krilla::num::NormalizedF32;
 use krilla::paint::{
     Fill, FillRule, LineCap, LineJoin, LinearGradient, Paint, RadialGradient, SpreadMethod, Stop,
@@ -560,21 +559,16 @@ fn single_shape(
 }
 
 fn push_mask(surface: &mut Surface<'_>, clip: &scene::ClipPath) {
-    let mut builder = surface.stream_builder();
-    {
-        let mut inner = Surface::new(builder.surface());
+    surface.push_clip_mask(|inner| {
         let moved = clip.transform != PaintTransform::IDENTITY;
         if moved {
             inner.push_transform(&transform(clip.transform));
         }
-        clip_group(&mut inner, &clip.root);
+        clip_group(inner, &clip.root);
         if moved {
             inner.pop();
         }
-        inner.finish();
-    }
-    let stream = builder.finish();
-    surface.push_mask(Mask::new(stream, MaskType::Alpha));
+    });
 }
 
 /// Draws the area of the shapes below `group` in black, opaque and without
@@ -598,16 +592,18 @@ fn clip_group(surface: &mut Surface<'_>, group: &scene::Group) {
 }
 
 fn clip_path(surface: &mut Surface<'_>, shape: &scene::Path) {
-    let Some(outline) = outline(&shape.segments, PaintTransform::IDENTITY) else {
-        return;
-    };
-    surface.set_fill(Some(Fill {
-        paint: rgb::Color::black().into(),
-        opacity: NormalizedF32::ONE,
-        rule: fill_rule(shape.fill.as_ref().map(|fill| fill.rule)),
-    }));
-    surface.draw_path(&outline);
-    surface.set_fill(None);
+    if let Some(path) = native_outline(&shape.segments, PaintTransform::IDENTITY) {
+        surface.fill_path(
+            path,
+            native_rule(shape.fill.as_ref().map(|fill| fill.rule)),
+            crate::paint::CssColor {
+                r: 0,
+                g: 0,
+                b: 0,
+                a: 255,
+            },
+        );
+    }
 }
 
 // Text
