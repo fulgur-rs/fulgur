@@ -801,3 +801,98 @@ fn ascii_output_rejects_only_documents_requiring_binary_rewrites() {
         assert!(result.is_err_and(|e| e.to_string().contains("ascii_compatible")));
     }
 }
+
+#[test]
+fn writer_streams_before_end_of_input() {
+    use std::io::{self, Write};
+    #[derive(Default)]
+    struct Pipe(std::rc::Rc<std::cell::RefCell<Vec<u8>>>);
+    impl Write for Pipe {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.borrow_mut().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut pipe = Pipe::default();
+    let observed = pipe.0.clone();
+    let renderer = Renderer::new(RenderOptions::default()).unwrap();
+    let html = long_input(PAGE_CSS, 8, |i| format!("<p>page {i}</p>"));
+    renderer
+        .render_generated_streaming_to(None, &Config::default(), &mut pipe, |input| {
+            input.write_all(&html.as_bytes()[..65536])?;
+            input.flush()?;
+            let data = observed.borrow();
+            assert!(
+                data.windows(9).any(|s| s == b"endstream"),
+                "no page body before EOF ({} bytes)",
+                data.len()
+            );
+            assert!(!data.windows(5).any(|s| s == b"%%EOF"));
+            drop(data);
+            input.write_all(&html.as_bytes()[65536..])?;
+            Ok(())
+        })
+        .unwrap();
+    let pdf = lopdf::Document::load_mem(&observed.borrow()).unwrap();
+    assert_eq!(pdf.get_pages().len(), 9);
+    assert!(pdf.extract_text(&[1]).unwrap().contains("page 0"));
+}
+
+#[test]
+fn writer_stream_stops_on_disconnect() {
+    use std::io::{self, Write};
+    struct Disconnect;
+    impl Write for Disconnect {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            if buf.starts_with(b"%PDF") {
+                Ok(buf.len())
+            } else {
+                Err(io::ErrorKind::BrokenPipe.into())
+            }
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let html = long_input(PAGE_CSS, 8, |i| format!("<p>page {i}</p>"));
+    let renderer = Renderer::new(RenderOptions::default()).unwrap();
+    let mut reached_end = false;
+    let result = renderer.render_generated_streaming_to(
+        None,
+        &Config::default(),
+        &mut Disconnect,
+        |input| {
+            input.write_all(&html.as_bytes()[..65536])?;
+            input.flush()?;
+            reached_end = true;
+            Ok(())
+        },
+    );
+    assert!(!reached_end);
+    assert!(result.unwrap_err().to_string().contains("broken pipe"));
+}
+
+#[test]
+fn writer_stream_does_not_duplicate_tentative_rows() {
+    let html = format!(
+        "<!doctype html><style>@page{{size:300px 240px;margin:10px}}body{{margin:0}}table{{width:100%}}tr{{break-inside:avoid}}</style><!--{}--><table>{}<tr><td>{}</td></tr></table>",
+        " ".repeat(54 * 1024),
+        "<tr><td>short row</td></tr>".repeat(600),
+        "long row ".repeat(500)
+    );
+    let (_dir, path) = input(&html);
+    let mut bytes = Vec::new();
+    Renderer::new(RenderOptions::default())
+        .unwrap()
+        .render_streaming_to(&path, &Config::default(), &mut bytes)
+        .unwrap();
+    let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+    let text = pdf
+        .extract_text(&pdf.get_pages().keys().copied().collect::<Vec<_>>())
+        .unwrap();
+    assert_eq!(text.matches("short").count(), 600);
+    assert_eq!(text.matches("long").count(), 500);
+}

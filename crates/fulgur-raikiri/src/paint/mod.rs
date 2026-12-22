@@ -198,6 +198,8 @@ pub(crate) struct Painter<'a> {
     raster: raster::RasterCache<'a>,
     tags: Tags,
     rotations: Rotations,
+    pub(crate) capture: Option<Vec<surface::Op>>,
+    pub(crate) collect_links: bool,
 }
 
 impl<'a> Painter<'a> {
@@ -227,6 +229,8 @@ impl<'a> Painter<'a> {
             raster,
             tags,
             rotations: Rotations::default(),
+            capture: None,
+            collect_links: false,
         }
     }
 
@@ -308,6 +312,8 @@ impl<'a> Painter<'a> {
             raster,
             tags,
             rotations,
+            capture,
+            collect_links,
         } = self;
         rotations.add(page);
         let mut pdf_page = start_page(pdf, page.geometry().page_box)?;
@@ -317,7 +323,7 @@ impl<'a> Painter<'a> {
         // but not the margin boxes, which belong to the page.
         let root = page.root_box();
         let space = RootSpace::of(root.as_ref());
-        let running = draw_page(Surface::new(pdf_page.surface()), |surface| {
+        let running = draw_page(Surface::record(pdf_page.surface(), capture), |surface| {
             // The canvas goes under everything else on the page. A root that
             // fades instead takes the canvas into its group with the page body,
             // so the two fade together, and that group follows the margin boxes
@@ -374,6 +380,10 @@ impl<'a> Painter<'a> {
             space,
             targets,
         ) {
+            if *collect_links {
+                pending.push(link);
+                continue;
+            }
             match link.annotation(targets.anchors) {
                 Some(annotation) => tags.annotate(&mut pdf_page, page, link.owner, annotation),
                 None if link.is_pending(targets.anchors) => pending.push(link),
@@ -389,6 +399,10 @@ impl<'a> Painter<'a> {
             };
             let running_page = running.layout.page();
             for link in navigation::links(&running_page, placement, RootSpace::Plain, targets) {
+                if *collect_links {
+                    pending.push(link);
+                    continue;
+                }
                 match link.annotation(targets.anchors) {
                     Some(annotation) => {
                         tags.annotate_artifact(&mut pdf_page, &running_page, link.owner, annotation)
@@ -476,7 +490,7 @@ fn in_page_area(
         return draw(surface);
     }
     if let Some(path) = area.path() {
-        surface.push_clip_path(&path, &FillRule::NonZero);
+        surface.page_clip(&path, area.bounds());
         draw(surface)?;
         surface.pop();
     }
@@ -1746,6 +1760,7 @@ fn draw_glyphs_at(
         }
         return;
     };
+    let surface = surface.capture_text(run, start, text, glyphs);
     surface.set_fill(Some(fill(run.color)));
     surface.draw_glyphs(
         krilla::geom::Point::from_xy(start.0, start.1),

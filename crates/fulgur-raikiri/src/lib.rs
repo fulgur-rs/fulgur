@@ -148,6 +148,45 @@ impl<'a> Renderer<'a> {
         stream::render_prepared(input, config, self)
     }
 
+    /// Stream final pages to a forward-only output. Discard partial output on error.
+    ///
+    /// # Errors
+    /// Propagates input, rendering and output errors.
+    pub fn render_streaming_to(
+        &self,
+        input: &Path,
+        config: &Config,
+        out: &mut dyn std::io::Write,
+    ) -> Result<()> {
+        stream::validate_stream(config)?;
+        let mut file = std::fs::File::open(input)?;
+        stream::output::render(Source::File(input), config, self, out, |dest| {
+            std::io::copy(&mut file, dest)?;
+            Ok(())
+        })
+    }
+
+    /// Supply generated UTF-8 HTML while receiving final pages on a separate writer.
+    ///
+    /// # Errors
+    /// Propagates producer, rendering and output errors. Partial output is invalid.
+    pub fn render_generated_streaming_to(
+        &self,
+        base_dir: Option<&Path>,
+        config: &Config,
+        out: &mut dyn std::io::Write,
+        produce: impl FnOnce(&mut dyn std::io::Write) -> Result<()>,
+    ) -> Result<()> {
+        stream::validate_stream(config)?;
+        stream::output::render(
+            Source::Html { html: "", base_dir },
+            config,
+            self,
+            out,
+            produce,
+        )
+    }
+
     /// Stream generated HTML into layout, resolving assets under `base_dir`.
     /// The producer writes UTF-8 and must propagate write errors.
     ///
