@@ -1199,7 +1199,7 @@ fn writer_stream_plain_pages_skip_compatibility_document() {
 }
 
 // Force replay after the native operations already recorded on the page.
-const REPLAY_SVG: &str = "<svg width='8' height='8'><defs><linearGradient id='late'><stop stop-color='red'/><stop offset='1' stop-color='blue'/></linearGradient></defs><circle cx='4' cy='4' r='4' fill='url(#late)'/></svg>";
+const REPLAY_SVG: &str = "<svg width='8' height='8'><defs><clipPath id='late'><circle cx='3' cy='3' r='2'/><circle cx='6' cy='6' r='2'/></clipPath></defs><rect width='8' height='8' clip-path='url(#late)'/></svg>";
 
 #[test]
 fn writer_stream_late_graphics_keep_text_prefix() {
@@ -2172,4 +2172,60 @@ fn writer_stream_svg_in_gradient_group() {
             );
         }
     }
+}
+
+const SVG_GRADIENTS: &str = r#"<style>@page{size:260px 200px;margin:0}body{margin:0}</style>
+<svg width="240" height="180" viewBox="0 0 120 90">
+<defs>
+<linearGradient id="fade" gradientTransform="translate(.1 0) scale(.8 1)">
+<stop offset=".1" stop-color="red"/><stop offset=".9" stop-color="blue" stop-opacity="0"/>
+</linearGradient>
+<radialGradient id="ring">
+<stop stop-color="red"/><stop offset=".5" stop-color="red"/>
+<stop offset=".5" stop-color="blue"/><stop offset="1" stop-color="blue"/>
+</radialGradient>
+</defs>
+<g transform="translate(10 5)">
+<rect width="100" height="30" fill="url(#fade)" stroke="green" stroke-width="2"/>
+<ellipse cx="50" cy="60" rx="50" ry="20" fill="url(#ring)"/>
+</g></svg>"#;
+
+#[test]
+fn writer_stream_svg_gradient_resources() {
+    let before = crate::paint::COMPAT_DOCUMENTS.get();
+    let bytes = via_writer(SVG_GRADIENTS, &Config::default(), Default::default());
+    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+    let pdf = String::from_utf8_lossy(&bytes);
+    assert_eq!(pdf.matches("/ShadingType 2").count(), 2);
+    assert_eq!(pdf.matches("/ShadingType 3").count(), 1);
+    assert!(pdf.contains("/Luminosity"));
+}
+
+#[test]
+#[ignore = "requires pdftoppm and qpdf"]
+fn writer_stream_svg_gradient_pixels() {
+    let (_, image, _) = shading_rasters(SVG_GRADIENTS, 260, 200, 0);
+    for (x, y, expected) in [
+        (25, 40, [255, 0, 0]),
+        (120, 40, [191, 128, 191]),
+        (210, 40, [255, 255, 255]),
+        (120, 130, [255, 0, 0]),
+        (180, 130, [0, 0, 255]),
+        (120, 155, [0, 0, 255]),
+        (120, 175, [255, 255, 255]),
+    ] {
+        let rgb = image.as_chunks::<3>().0[260 * y + x];
+        assert!(
+            rgb.iter().zip(expected).all(|(v, e)| v.abs_diff(e) <= 4),
+            "{x},{y}: {rgb:?}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires pdftoppm and qpdf"]
+fn writer_stream_svg_gradient_replay() {
+    let html = format!("{SVG_GRADIENTS}{REPLAY_SVG}");
+    let (old, new, _) = shading_rasters(&html, 260, 200, 1);
+    assert!(old == new);
 }

@@ -94,10 +94,12 @@ impl Resolved {
                 .stops
                 .last()
                 .is_some_and(|s| s.offset == NormalizedF32::ONE)
-            && self
-                .stops
-                .windows(2)
-                .all(|w| w[0].offset.get() < w[1].offset.get())
+            && self.stops.windows(2).all(|w| {
+                w[0].offset.get() < w[1].offset.get()
+                    || (w[0].offset == w[1].offset
+                        && w[0].offset != NormalizedF32::ZERO
+                        && w[0].offset != NormalizedF32::ONE)
+            })
     }
 }
 
@@ -107,9 +109,56 @@ pub(crate) struct Layer {
     pub(super) grid: Option<raikiri_html::image_geometry::BackgroundTiles>,
 }
 impl Layer {
+    /// SVG interpolates straight color and opacity separately. Its first
+    /// and last stops can be inside the unit interval.
+    pub(in crate::paint) fn for_path(
+        shape: Gradient,
+        transform: Transform,
+        source: impl ExactSizeIterator<Item = (NormalizedF32, CssColor)>,
+        area: Area,
+    ) -> Option<Self> {
+        let mut stops: Vec<Stop> = Vec::with_capacity(source.len() + 2);
+        for (offset, color) in source {
+            if stops.is_empty() && offset != NormalizedF32::ZERO {
+                stops.push(Stop {
+                    offset: NormalizedF32::ZERO,
+                    color,
+                });
+            }
+            if let Some(last) = stops.last_mut() {
+                if offset == NormalizedF32::ZERO && last.offset == offset {
+                    last.color = color;
+                    continue;
+                }
+                if last.offset == NormalizedF32::ONE {
+                    break;
+                }
+            }
+            stops.push(Stop { offset, color });
+        }
+        let last = stops.last()?;
+        if last.offset != NormalizedF32::ONE {
+            stops.push(Stop {
+                offset: NormalizedF32::ONE,
+                color: last.color,
+            });
+        }
+        let gradient = Resolved {
+            shape,
+            transform,
+            stops,
+            sweep: None,
+        };
+        gradient.supported().then_some(Self {
+            gradient,
+            area,
+            grid: None,
+        })
+    }
+
     pub(super) fn paint(self, surface: &mut Surface<'_>) {
-        if self.gradient.supported() {
-            surface.capture_gradient(self);
+        if surface.recording() && self.gradient.supported() {
+            surface.capture_gradient(Box::new(self));
         } else {
             self.replay(surface.compatibility());
         }

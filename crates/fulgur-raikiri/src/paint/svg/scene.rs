@@ -203,13 +203,53 @@ fn solid(paint: &scene::Paint, opacity: f32) -> Option<crate::paint::CssColor> {
     })
 }
 
+fn gradient_fill(
+    fill: &scene::Fill,
+    path: Arc<yuba::geom::Path>,
+) -> Option<crate::paint::gradient::Layer> {
+    use yuba::Gradient;
+    let (shape, t, stops) = match &fill.paint {
+        scene::Paint::LinearGradient(g) if g.spread == scene::SpreadMethod::Pad => (
+            Gradient::Linear([g.start.0, g.start.1, g.end.0, g.end.1]),
+            g.transform,
+            &g.stops,
+        ),
+        scene::Paint::RadialGradient(g) if g.spread == scene::SpreadMethod::Pad => (
+            Gradient::Radial([
+                g.focal.0,
+                g.focal.1,
+                g.focal_radius,
+                g.center.0,
+                g.center.1,
+                g.radius,
+            ]),
+            g.transform,
+            &g.stops,
+        ),
+        _ => return None,
+    };
+    crate::paint::gradient::Layer::for_path(
+        shape,
+        transform(t),
+        stops.iter().map(|s| {
+            let c = s.color;
+            (
+                unit(s.offset),
+                crate::paint::CssColor {
+                    r: byte(c.red),
+                    g: byte(c.green),
+                    b: byte(c.blue),
+                    a: byte(c.alpha * fill.opacity),
+                },
+            )
+        }),
+        crate::paint::surface::Area::Outline(path, native_rule(Some(fill.rule))),
+    )
+}
+
 fn native_path(surface: &mut Surface<'_>, shape: &scene::Path) -> Option<()> {
     use crate::paint::surface::Line;
     use yuba::paint::{LineCap, LineJoin};
-    let fill = match &shape.fill {
-        Some(f) => Some((native_rule(Some(f.rule)), solid(&f.paint, f.opacity)?)),
-        None => None,
-    };
     let line = match &shape.stroke {
         Some(s) if s.width > 0. => {
             let dash = match &s.dash {
@@ -247,20 +287,43 @@ fn native_path(surface: &mut Surface<'_>, shape: &scene::Path) -> Option<()> {
         _ => None,
     };
     let path = native_outline(&shape.segments, PaintTransform::IDENTITY)?;
-    match (fill, line) {
-        (Some((rule, color)), Some(line)) => {
-            let path = Arc::new(path);
-            if shape.paint_order == scene::PaintOrder::StrokeThenFill {
-                surface.stroke(path.clone(), line);
-                surface.fill_path(path, rule, color);
-            } else {
-                surface.fill_path(path.clone(), rule, color);
-                surface.stroke(path, line);
-            }
+    let Some(fill) = &shape.fill else {
+        if let Some(line) = line {
+            surface.stroke(path, line);
         }
-        (Some((rule, color)), None) => surface.fill_path(path, rule, color),
-        (None, Some(line)) => surface.stroke(path, line),
-        (None, None) => {}
+        return Some(());
+    };
+    let rule = native_rule(Some(fill.rule));
+    let color = solid(&fill.paint, fill.opacity);
+    if let (Some(c), None) = (color, &line) {
+        surface.fill_path(path, rule, c);
+        return Some(());
+    }
+    let path = Arc::new(path);
+    // Resolve both paints before recording either. Otherwise replay
+    // would duplicate the first pass of a partially supported shape.
+    enum PathFill {
+        Solid(crate::paint::CssColor),
+        Gradient(Box<crate::paint::gradient::Layer>),
+    }
+    let paint = match color {
+        Some(c) => PathFill::Solid(c),
+        None => PathFill::Gradient(Box::new(gradient_fill(fill, path.clone())?)),
+    };
+    let draw_fill = |surface: &mut Surface<'_>| match paint {
+        PathFill::Solid(c) => surface.fill_path(path.clone(), rule, c),
+        PathFill::Gradient(layer) => surface.capture_gradient(layer),
+    };
+    if shape.paint_order == scene::PaintOrder::StrokeThenFill {
+        if let Some(line) = line {
+            surface.stroke(path.clone(), line);
+        }
+        draw_fill(surface);
+    } else {
+        draw_fill(surface);
+        if let Some(line) = line {
+            surface.stroke(path, line);
+        }
     }
     Some(())
 }

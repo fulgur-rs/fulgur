@@ -127,9 +127,9 @@ impl<'a> Surface<'a> {
         self.open += 1;
     }
 
-    pub(super) fn capture_gradient(&mut self, layer: super::gradient::Layer) {
+    pub(super) fn capture_gradient(&mut self, layer: Box<super::gradient::Layer>) {
         if let Some(Some(ops)) = &mut self.capture {
-            ops.push(Op::Gradient(Box::new(layer)));
+            ops.push(Op::Gradient(layer));
         } else {
             layer.replay(self.compatibility());
         }
