@@ -39,8 +39,8 @@ use crate::paint::surface::Op;
 use yuba::geom::Transform as Matrix;
 enum Frame {
     Clip,
-    Transform(Matrix),
-    Opacity(f32),
+    Transform(Matrix, Matrix),
+    Opacity(f32, Matrix),
 }
 
 use fulgur_core::units::PX_TO_PT;
@@ -318,12 +318,16 @@ impl<'a> Sink<'a, '_, '_> {
         }
         let mut stack = Vec::new();
         let mut ctm = Matrix::identity();
+        // A pattern matrix is relative to the beginning of its content
+        // stream (page or form), including the page's initial Y flip.
+        let mut pattern_ctm = Matrix::from_row(1., 0., 0., -1., 0., height);
         let mut groups = 0usize;
         for op in ops {
             match op {
                 Op::Gradient(layer) => layer.emit(
                     &mut page,
                     gradients.next().expect("one resource per gradient"),
+                    pattern_ctm,
                 )?,
                 Op::Opacity(alpha) if alpha.get() == 1. => {
                     stack.push(Frame::Clip);
@@ -347,19 +351,15 @@ impl<'a> Sink<'a, '_, '_> {
                         bbox.right(),
                         bbox.bottom(),
                     ))?;
-                    stack.push(Frame::Opacity(alpha.get()));
+                    stack.push(Frame::Opacity(alpha.get(), pattern_ctm));
+                    pattern_ctm = Matrix::identity();
                     groups += 1;
                 }
                 Op::Transform(t) => {
-                    stack.push(Frame::Transform(ctm));
-                    ctm = ctm.pre_concat(Matrix::from_row(
-                        t.sx(),
-                        t.ky(),
-                        t.kx(),
-                        t.sy(),
-                        t.tx(),
-                        t.ty(),
-                    ));
+                    stack.push(Frame::Transform(ctm, pattern_ctm));
+                    let matrix = Matrix::from_row(t.sx(), t.ky(), t.kx(), t.sy(), t.tx(), t.ty());
+                    ctm = ctm.pre_concat(matrix);
+                    pattern_ctm = pattern_ctm.pre_concat(matrix);
                     page.content().save_state().transform([
                         t.sx(),
                         t.ky(),
@@ -415,14 +415,16 @@ impl<'a> Sink<'a, '_, '_> {
                         .pop()
                         .ok_or_else(|| Error::PdfGeneration("unmatched graphics pop".into()))?
                     {
-                        Frame::Opacity(alpha) => {
+                        Frame::Opacity(alpha, previous_pattern) => {
+                            pattern_ctm = previous_pattern;
                             let group = page.end_group(yuba::GroupOptions::default())?;
                             groups -= 1;
                             page.with_transparency(yuba::Transparency::opacity(alpha), |p| {
                                 p.draw_group(&group)
                             })?;
                         }
-                        Frame::Transform(previous) => {
+                        Frame::Transform(previous, previous_pattern) => {
+                            pattern_ctm = previous_pattern;
                             ctm = previous;
                             page.content().restore_state();
                         }

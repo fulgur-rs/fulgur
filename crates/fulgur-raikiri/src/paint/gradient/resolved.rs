@@ -99,15 +99,28 @@ impl Resolved {
 pub(crate) struct Layer {
     pub(super) gradient: Resolved,
     pub(super) area: RoundedRect,
+    pub(super) grid: Option<raikiri_html::image_geometry::BackgroundTiles>,
 }
 impl Layer {
     pub(crate) fn replay(self, surface: &mut krilla::surface::Surface<'_>) {
-        if let Some(path) = self.area.path() {
-            surface.set_fill(Some(Fill {
-                paint: self.gradient.compatibility(),
-                opacity: NormalizedF32::ONE,
-                rule: FillRule::NonZero,
-            }));
+        let Some(path) = self.area.path() else { return };
+        let fill = Fill {
+            paint: self.gradient.compatibility(),
+            opacity: NormalizedF32::ONE,
+            rule: FillRule::NonZero,
+        };
+        if let Some(grid) = self.grid {
+            tiling::draw(
+                surface,
+                (&grid.x, &grid.y),
+                (grid.width, grid.height),
+                &mut |tile| {
+                    tile.set_fill(Some(fill.clone()));
+                    tile.draw_path(&path);
+                },
+            );
+        } else {
+            surface.set_fill(Some(fill));
             surface.draw_path(&path);
         }
     }
@@ -139,6 +152,45 @@ impl Layer {
 
     pub(crate) fn emit<W: Write>(
         self,
+        page: &mut yuba::Page<'_, W>,
+        ids: (GradientId, Option<GradientId>),
+        ctm: yuba::geom::Transform,
+    ) -> Result<()> {
+        let Some(grid) = &self.grid else {
+            return self.draw_cell(page, ids);
+        };
+        match tiling::layout(&grid.x, &grid.y, grid.width, grid.height) {
+            tiling::Layout::Pattern { area, step } => {
+                let mut path = yuba::geom::PathBuilder::new();
+                area.append_to(&mut path);
+                let Some(path) = path.finish() else {
+                    return Ok(());
+                };
+                let bounds = yuba::PageBox::new(0., 0., self.area.width, self.area.height);
+                let pattern =
+                    page.create_pattern(bounds, step, ctm.pre_translate(area.x, area.y), |tile| {
+                        self.draw_cell(tile, ids)
+                    })?;
+                page.fill_pattern(&pattern, &path, yuba::paint::FillRule::NonZero)
+            }
+            tiling::Layout::Individual => {
+                for &y in &grid.y {
+                    for &x in &grid.x {
+                        page.content()
+                            .save_state()
+                            .transform([1., 0., 0., 1., x as f32, y as f32]);
+                        self.draw_cell(page, ids)?;
+                        page.content().restore_state();
+                    }
+                }
+                Ok(())
+            }
+            tiling::Layout::Empty => Ok(()),
+        }
+    }
+
+    fn draw_cell<W: Write>(
+        &self,
         page: &mut yuba::Page<'_, W>,
         (id, alpha): (GradientId, Option<GradientId>),
     ) -> Result<()> {

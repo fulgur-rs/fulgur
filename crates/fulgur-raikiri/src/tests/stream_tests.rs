@@ -1317,18 +1317,26 @@ fn writer_stream_native_gradient_shapes() {
 
 const SHADINGS: &str = r#"<style>@page{size:400px 400px;margin:0}body{margin:0}div{height:60px;border-radius:10px}#a{background:linear-gradient(to right,red,green,blue);opacity:.7}#b{background:radial-gradient(ellipse,red,blue)}#c{background:conic-gradient(from 40deg,red,blue,red)}#d{background:linear-gradient(transparent,green)}</style><div id="a"></div><div id="b"></div><div id="c"></div><div id="d"></div>"#;
 
-#[test]
-#[ignore = "requires pdftoppm and qpdf"]
-fn writer_stream_shading_pixels() {
-    let (dir, path) = input(SHADINGS);
+fn shading_rasters(
+    html: &str,
+    width: usize,
+    height: usize,
+    expected_compat: usize,
+) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    let (dir, path) = input(html);
     let config = Config::default();
     let options = RenderOptions::default();
     let old = render_streaming(&path, &config, &options).unwrap();
+    let before = crate::paint::COMPAT_DOCUMENTS.get();
     let mut new = Vec::new();
     Renderer::new(options)
         .unwrap()
         .render_streaming_to(&path, &config, &mut new)
         .unwrap();
+    assert_eq!(
+        crate::paint::COMPAT_DOCUMENTS.get(),
+        before + expected_compat
+    );
     let mut strict = flpdf::Pdf::open_with_options(
         std::io::Cursor::new(new.clone()),
         flpdf::PdfOpenOptions {
@@ -1339,7 +1347,7 @@ fn writer_stream_shading_pixels() {
     .unwrap();
     assert_eq!(flpdf::pages::page_refs(&mut strict).unwrap().len(), 1);
     assert!(!strict.any_warnings());
-    let render = |bytes: Vec<u8>| {
+    let render = |bytes: &[u8]| {
         std::fs::write(dir.path().join("shading.pdf"), bytes).unwrap();
         let checked = std::process::Command::new("qpdf")
             .current_dir(dir.path())
@@ -1358,12 +1366,17 @@ fn writer_stream_shading_pixels() {
             .unwrap();
         assert!(out.status.success());
         out.stdout
-            .strip_prefix(b"P6\n400 400\n255\n")
+            .strip_prefix(format!("P6\n{width} {height}\n255\n").as_bytes())
             .unwrap()
             .to_vec()
     };
-    let a = render(old);
-    let b = render(new);
+    (render(&old), render(&new), new)
+}
+
+#[test]
+#[ignore = "requires pdftoppm and qpdf"]
+fn writer_stream_shading_pixels() {
+    let (a, b, _) = shading_rasters(SHADINGS, 400, 400, 0);
     // Compare each band separately so a blank region cannot hide a regression.
     // Mesh subdivision and antialiasing differ near the sweep center and rim.
     let row = 400 * 3;
@@ -1399,4 +1412,99 @@ fn writer_stream_shading_pixels() {
     assert!(b[240 * row..].iter().all(|&v| v == 255));
     assert!(a[240 * row..241 * row].iter().all(|&v| v >= 251));
     assert!(a[241 * row..] == b[241 * row..]);
+}
+
+const TILED_GRADIENTS: &str = r#"<style>
+@page{size:240px 200px;margin:0}body{margin:0}
+div{height:40px;width:200px;margin-left:10px;background:linear-gradient(to right,red,blue) 4px 3px/25px 20px repeat}
+#b{background:linear-gradient(to bottom,green,blue) 0 0/30px 15px space}
+#c{transform:translateX(15px);opacity:.65;background:radial-gradient(ellipse,red,blue) 0 0/40px 40px round}
+#d{background:linear-gradient(to right,transparent,green) 0 0/100px 40px repeat}
+</style><div></div><div id="b"></div><div id="c"></div><div id="d"></div>"#;
+
+#[test]
+fn writer_stream_tiled_gradients() {
+    let before = crate::paint::COMPAT_DOCUMENTS.get();
+    let bytes = via_writer(TILED_GRADIENTS, &Config::default(), Default::default());
+    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+    let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+    assert_eq!(pdf.get_pages().len(), 1);
+    let patterns = pdf
+        .objects
+        .values()
+        .filter_map(|o| o.as_stream().ok())
+        .filter(|s| {
+            s.dict
+                .get(b"PatternType")
+                .and_then(lopdf::Object::as_i64)
+                .is_ok_and(|v| v == 1)
+        })
+        .count();
+    assert_eq!(patterns, 3);
+}
+
+#[test]
+#[ignore = "requires pdftoppm, qpdf and Ghostscript"]
+fn writer_stream_tiled_pixels() {
+    let (a, b, native) = shading_rasters(TILED_GRADIENTS, 240, 200, 0);
+    let (dir, _) = input(TILED_GRADIENTS);
+    std::fs::write(dir.path().join("tile.pdf"), native).unwrap();
+    let gs = std::process::Command::new("gs")
+        .current_dir(dir.path())
+        .args([
+            "-q",
+            "-dSAFER",
+            "-dBATCH",
+            "-dNOPAUSE",
+            "-sDEVICE=ppmraw",
+            "-r96",
+            "-sOutputFile=-",
+            "tile.pdf",
+        ])
+        .output()
+        .unwrap();
+    assert!(gs.status.success());
+    let gs = &gs.stdout[gs.stdout.len() - 240 * 200 * 3..];
+    // The two manually positioned tiles should match the original rendering.
+    assert!(a[120 * 240 * 3..] == b[120 * 240 * 3..]);
+    // Compare the pattern cells to CSS coordinates. The older PDF nests
+    // a shading pattern inside a tile, producing different color positions
+    // in Poppler. Renderers sample up to half a device pixel apart.
+    for (name, rgb) in [("Poppler", b.as_slice()), ("Ghostscript", gs)] {
+        let check = |x: usize, y: usize, expected: [u8; 3], tolerance: u8| {
+            let at = (y * 240 + x) * 3;
+            let pixel = &rgb[at..at + 3];
+            assert!(
+                pixel
+                    .iter()
+                    .zip(expected)
+                    .all(|(v, e)| v.abs_diff(e) <= tolerance),
+                "{name} ({x}, {y}) {pixel:?} expected {expected:?}"
+            );
+        };
+        for x in [15, 32, 40, 51, 74, 128] {
+            let blue = (((x - 14) % 25) as f32 * 255. / 25.).round() as u8;
+            check(x, 14, [255 - blue, 0, blue], 7);
+        }
+        check(26, 47, [0, 68, 119], 10);
+        check(26, 73, [0, 60, 136], 10);
+        for (x, y) in [(26, 60), (42, 48), (225, 15), (15, 100)] {
+            check(x, y, [255; 3], 0);
+        }
+        for x in [45, 85, 125] {
+            check(x, 100, [255, 89, 89], 6);
+        }
+        for x in [40, 140] {
+            check(x, 140, [179, 217, 179], 2);
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires pdftoppm and qpdf"]
+fn writer_stream_tiled_replay() {
+    let html =
+        format!("{TILED_GRADIENTS}<aside style='border:2px dotted red;height:10px'></aside>");
+    let (a, b, _) = shading_rasters(&html, 240, 200, 1);
+    assert!(a == b);
 }

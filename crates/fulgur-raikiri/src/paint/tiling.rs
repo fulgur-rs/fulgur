@@ -2,10 +2,10 @@
 //! pattern.
 
 use super::shape::RoundedRect;
-use super::surface::Surface;
 use krilla::geom::Transform;
 use krilla::num::NormalizedF32;
 use krilla::paint::{Fill, FillRule, Pattern};
+use krilla::surface::Surface;
 
 /// Grids with more tiles than this are drawn through one tiling pattern
 /// instead of one placement per tile. A few tiles are drawn one by one,
@@ -25,12 +25,9 @@ pub(super) fn draw(
     (width, height): (f64, f64),
     draw_tile: &mut dyn FnMut(&mut Surface<'_>),
 ) {
-    let count = xs.len().saturating_mul(ys.len());
-    match uniform_step(xs).zip(uniform_step(ys)) {
-        Some(steps) if count >= PATTERN_MIN_TILES => {
-            draw_pattern(surface, (xs, ys), (width, height), steps, draw_tile);
-        }
-        _ if count <= MAX_SINGLE_TILES => {
+    match layout(xs, ys, width, height) {
+        Layout::Pattern { area, step } => draw_pattern(surface, area, step, draw_tile),
+        Layout::Individual => {
             for y in ys {
                 for x in xs {
                     surface.push_transform(&Transform::from_translate(*x as f32, *y as f32));
@@ -39,7 +36,7 @@ pub(super) fn draw(
                 }
             }
         }
-        _ => {}
+        Layout::Empty => {}
     }
 }
 
@@ -57,44 +54,55 @@ fn uniform_step(edges: &[f64]) -> Option<f64> {
         .then_some(step)
 }
 
-/// Fill the grid with one tiling pattern whose cell holds one tile followed
-/// by the gap to the next, as `space` spacing leaves (CSS Backgrounds 3
-/// §2.4, §6.6).
+pub(super) enum Layout {
+    Pattern { area: RoundedRect, step: [f32; 2] },
+    Individual,
+    Empty,
+}
+
+/// A single cell on an axis uses its own size as the repeat interval.
+/// Limit painting to the actual grid so no-repeat and space retain their gaps.
+pub(super) fn layout(xs: &[f64], ys: &[f64], width: f64, height: f64) -> Layout {
+    let count = xs.len().saturating_mul(ys.len());
+    if count >= PATTERN_MIN_TILES
+        && let Some((dx, dy)) = uniform_step(xs).zip(uniform_step(ys))
+    {
+        let area = RoundedRect::rect(
+            xs[0] as f32,
+            ys[0] as f32,
+            (xs[xs.len() - 1] - xs[0] + width) as f32,
+            (ys[ys.len() - 1] - ys[0] + height) as f32,
+        );
+        let step = [
+            if dx > 0. { dx } else { width } as f32,
+            if dy > 0. { dy } else { height } as f32,
+        ];
+        Layout::Pattern { area, step }
+    } else if count <= MAX_SINGLE_TILES {
+        Layout::Individual
+    } else {
+        Layout::Empty
+    }
+}
+
 fn draw_pattern(
     surface: &mut Surface<'_>,
-    (xs, ys): (&[f64], &[f64]),
-    (width, height): (f64, f64),
-    (step_x, step_y): (f64, f64),
+    area: RoundedRect,
+    [width, height]: [f32; 2],
     draw_tile: &mut dyn FnMut(&mut Surface<'_>),
 ) {
-    let (Some(&first_x), Some(&last_x), Some(&first_y), Some(&last_y)) =
-        (xs.first(), xs.last(), ys.first(), ys.last())
-    else {
-        return;
-    };
-    // A single tile along an axis has no next tile; its cell is the tile.
-    let cell_width = if step_x > 0.0 { step_x } else { width };
-    let cell_height = if step_y > 0.0 { step_y } else { height };
-    let Some(tiles) = RoundedRect::rect(
-        first_x as f32,
-        first_y as f32,
-        (last_x - first_x + width) as f32,
-        (last_y - first_y + height) as f32,
-    )
-    .path() else {
-        return;
-    };
+    let Some(tiles) = area.path() else { return };
     let mut builder = surface.stream_builder();
     {
-        let mut cell = Surface::new(builder.surface());
+        let mut cell = builder.surface();
         draw_tile(&mut cell);
         cell.finish();
     }
     let pattern = Pattern {
         stream: builder.finish(),
-        transform: Transform::from_translate(first_x as f32, first_y as f32),
-        width: cell_width as f32,
-        height: cell_height as f32,
+        transform: Transform::from_translate(area.x, area.y),
+        width,
+        height,
     };
     surface.set_fill(Some(Fill {
         paint: pattern.into(),

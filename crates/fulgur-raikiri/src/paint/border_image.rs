@@ -109,7 +109,7 @@ fn draw(surface: &mut Surface<'_>, geometry: &BorderImageGeometry, source: &Sour
         };
         surface.push_clip_path(&area, &FillRule::NonZero);
         tiling::draw(
-            surface,
+            surface.compatibility(),
             (&part.x, &part.y),
             (part.tile_width, part.tile_height),
             &mut |tile| draw_tile(tile, part, source, image_size),
@@ -119,7 +119,12 @@ fn draw(surface: &mut Surface<'_>, geometry: &BorderImageGeometry, source: &Sour
 }
 
 /// Draw one tile of `part` with its top left corner at the origin.
-fn draw_tile(surface: &mut Surface<'_>, part: &BorderImagePart, source: &Source, image_size: Size) {
+fn draw_tile(
+    surface: &mut krilla::surface::Surface<'_>,
+    part: &BorderImagePart,
+    source: &Source,
+    image_size: Size,
+) {
     let (src_x, src_y, src_w, src_h) = part.source;
     let Some(source_rect) =
         RoundedRect::rect(src_x as f32, src_y as f32, src_w as f32, src_h as f32).path()

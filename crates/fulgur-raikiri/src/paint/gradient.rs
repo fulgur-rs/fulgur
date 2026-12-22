@@ -111,6 +111,7 @@ pub(super) fn paint_layer(
                 surface.push_box_clip(&super::clip::Clip { shape: area });
             }
             surface.capture_gradient(Layer {
+                grid: None,
                 gradient: resolved,
                 area: if covers { area } else { tile },
             });
@@ -134,19 +135,24 @@ pub(super) fn paint_layer(
     }
     // `round` rescales the tile, so the gradient is built for the used size.
     let tile = RoundedRect::rect(0.0, 0.0, width, height);
-    let (Some(fill), Some(cell)) = (paint(gradient, &tile, current), tile.path()) else {
+    let Some(resolved) = resolve(gradient, &tile, current) else {
         return;
     };
-    surface.push_clip_path(path, &rule);
-    tiling::draw(
-        surface,
-        (&tiles.x, &tiles.y),
-        (tiles.width, tiles.height),
-        &mut |tile| {
-            tile.set_fill(fill_with(&fill, FillRule::NonZero));
-            tile.draw_path(&cell);
-        },
-    );
+    let layer = Layer {
+        gradient: resolved,
+        area: tile,
+        grid: Some(tiles),
+    };
+    if let Some(area) = shape
+        && surface.recording()
+        && layer.gradient.supported()
+    {
+        surface.push_box_clip(&super::clip::Clip { shape: area });
+        surface.capture_gradient(layer);
+    } else {
+        surface.push_clip_path(path, &rule);
+        layer.replay(surface.compatibility());
+    }
     surface.pop();
 }
 
