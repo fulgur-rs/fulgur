@@ -66,9 +66,14 @@ These methods and the CLI use Yuba with deferred margin forms and annotations.
 Page counters in deferred margin forms share the document font subset
 with body text, including digits first used after the body has been written.
 Yuba writes the information dictionary and XMP directly. It can render
-ordinary horizontal text, text decorations, backgrounds, mixed border
+horizontal and vertical text, text decorations, backgrounds, mixed border
 styles, column rules, box and text shadows, placed raster images, tiled
 raster backgrounds and rounded clips without creating a Krilla document.
+The writer accepts positioned glyphs directly, including sideways runs and
+translucent text. It uses ActualText for each multi-glyph cluster so that
+right-to-left runs retain their visual glyph order. Yuba's optional text
+shaper is disabled for this backend. Color fonts and split lines on the
+non-owning page still use the compatibility path.
 Sharp shadows use filled outlines. Blurred shadows reuse the raster image
 pipeline with interpolation disabled. The writer borrows RGBA samples from the decoded image
 and shares matching image objects across pages. If a later operation

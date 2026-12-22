@@ -143,10 +143,6 @@ impl Text {
             .set_fill_rgb(r, g, b)
             .transform([1., 0., 0., -1., 0., 0.]);
         let mut pen = self.start.0;
-        let reordered = self
-            .glyphs
-            .windows(2)
-            .any(|p| p[0].text_range.end > p[1].text_range.start);
         let glyphs = self.glyphs.iter().map(|g| {
             let glyph = yuba::Glyph {
                 id: g.id as u16,
@@ -155,13 +151,9 @@ impl Text {
                 text: &self.text[g.text_range.clone()],
             };
             pen += g.x_advance * self.size;
-            glyph
+            (g.text_range.start, glyph)
         });
-        if reordered {
-            page.draw_glyphs_with_actual_text(font, self.size, glyphs, &self.text)?;
-        } else {
-            page.draw_glyphs_iter(font, self.size, glyphs)?;
-        }
+        page.draw_clustered_glyphs(font, self.size, glyphs)?;
         page.content().restore_state();
         Ok(())
     }

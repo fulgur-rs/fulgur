@@ -1966,3 +1966,24 @@ fn writer_stream_clusters() {
     assert!(String::from_utf8_lossy(&content).contains("/ActualText"));
     assert_eq!(a.iter().zip(b).filter(|(x, y)| **x != *y).count(), 0);
 }
+
+#[test]
+#[ignore = "requires Noto Naskh Arabic and pdftotext"]
+fn writer_stream_arabic_order() {
+    let html = "<meta charset=utf-8><style>@page{size:320px 300px;margin:0}body{margin:10px;font:24px 'Noto Naskh Arabic'}</style><p dir='rtl'>سلام</p>";
+    let before = crate::paint::COMPAT_DOCUMENTS.get();
+    let pdf = via_writer(html, &Config::default(), Default::default());
+    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+    let (dir, _) = input(html);
+    let path = dir.path().join("ar.pdf");
+    std::fs::write(&path, &pdf).unwrap();
+    let o = std::process::Command::new("pdftotext")
+        .arg("-raw")
+        .arg(&path)
+        .arg("-")
+        .output()
+        .unwrap();
+    assert!(o.status.success());
+    let text = String::from_utf8(o.stdout).unwrap();
+    assert_eq!(text.trim().trim_matches(['\u{202b}', '\u{202c}']), "سلام");
+}

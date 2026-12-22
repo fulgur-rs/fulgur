@@ -15,7 +15,7 @@ categories = ["text-processing"]
 streaming-diagnostics = ["raikiri-html/streaming-diagnostics"]
 
 [dependencies]
-yuba = { path = "../../../yuba" }
+yuba = { path = "../../../yuba", default-features = false }
 pdf-writer = "0.14"
 flate2 = "1"
 rayon = "1"
