@@ -1131,3 +1131,42 @@ fn writer_stream_matches_rendered_pixels() {
         );
     }
 }
+
+#[test]
+fn writer_stream_plain_pages_skip_compatibility_document() {
+    let before = crate::paint::COMPAT_DOCUMENTS.get();
+    let html = long_input(PAGE_CSS, 3, |i| format!("<p>plain {i}</p>"));
+    let bytes = via_writer(&html, &Config::default(), Default::default());
+    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+    let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+    assert_eq!(pdf.get_pages().len(), 4);
+}
+
+#[test]
+fn writer_stream_late_graphics_keep_text_prefix() {
+    let html = "<style>@page{size:400px 300px;margin:20px}div{opacity:.5;background:linear-gradient(red,blue)}</style><p>before</p><div>inside</div><p>after</p>";
+    let before = crate::paint::COMPAT_DOCUMENTS.get();
+    let bytes = via_writer(html, &Config::default(), Default::default());
+    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before + 1);
+    let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+    let text = pdf.extract_text(&[1]).unwrap();
+    for word in ["before", "after"] {
+        assert_eq!(text.matches(word).count(), 1, "{text}");
+    }
+}
+
+#[test]
+fn writer_stream_segments_large_text_pages() {
+    let html = format!(
+        "<style>@page{{size:900px 1400px;margin:10px}}p{{font-size:10px;margin:0}}</style><p>{} tail</p>",
+        "sample ".repeat(400)
+    );
+    let bytes = via_writer(&html, &Config::default(), Default::default());
+    let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+    let pages = pdf.get_pages();
+    assert_eq!(pages.len(), 1);
+    assert!(pdf.get_page_contents(pages[&1]).len() >= 2);
+    let text = pdf.extract_text(&[1]).unwrap();
+    assert_eq!(text.matches("sample").count(), 400);
+    assert!(text.contains("tail"));
+}

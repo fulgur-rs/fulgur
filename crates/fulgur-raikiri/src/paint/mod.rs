@@ -190,9 +190,37 @@ impl Destinations<'_> {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static COMPAT_DOCUMENTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// A native page needs neither a compatibility document nor a font subset.
+/// Create the document only when the painter requests an unsupported operation.
+struct CompatibilityPdf {
+    settings: Option<krilla::SerializeSettings>,
+    document: Option<krilla::Document>,
+}
+impl CompatibilityPdf {
+    fn get(&mut self) -> &mut krilla::Document {
+        self.document.get_or_insert_with(|| {
+            #[cfg(test)]
+            COMPAT_DOCUMENTS.set(COMPAT_DOCUMENTS.get() + 1);
+            krilla::Document::new_with(self.settings.take().expect("first use"))
+        })
+    }
+    fn finish(mut self) -> fulgur_core::Result<Vec<u8>> {
+        self.get();
+        self.document
+            .unwrap()
+            .finish()
+            .map_err(|error| Error::PdfGeneration(format!("{error:?}")))
+    }
+}
+
 /// A PDF being written page by page.
 pub(crate) struct Painter<'a> {
-    pdf: krilla::Document,
+    pdf: CompatibilityPdf,
     fonts: FontCache,
     svg: svg::SvgCache,
     raster: raster::RasterCache<'a>,
@@ -211,7 +239,10 @@ impl<'a> Painter<'a> {
         base: url::Url,
         tags: Tags,
     ) -> Self {
-        let pdf = krilla::Document::new_with(settings);
+        let pdf = CompatibilityPdf {
+            settings: Some(settings),
+            document: None,
+        };
         let fonts = FontCache {
             bundled_only: resources
                 .font_collection_ref()
@@ -241,11 +272,11 @@ impl<'a> Painter<'a> {
     }
 
     pub(crate) fn set_metadata(&mut self, metadata: krilla::metadata::Metadata) {
-        self.pdf.set_metadata(metadata);
+        self.pdf.get().set_metadata(metadata);
     }
 
     pub(crate) fn set_outline(&mut self, outline: krilla::outline::Outline) {
-        self.pdf.set_outline(outline);
+        self.pdf.get().set_outline(outline);
     }
 
     /// The pages drawn so far whose `page-orientation` turns them, to set on
@@ -275,7 +306,7 @@ impl<'a> Painter<'a> {
         runs: &[PositionedGlyphRun<'_>],
     ) -> Result<()> {
         self.rotations.add(page);
-        let mut pdf_page = start_page(&mut self.pdf, page.geometry().page_box)?;
+        let mut pdf_page = start_page(self.pdf.get(), page.geometry().page_box)?;
         draw_page(Surface::new(pdf_page.surface()), |surface| {
             in_page_area(surface, page, |surface| {
                 // The template reuses line IDs across rows. Only adjacent
@@ -322,14 +353,21 @@ impl<'a> Painter<'a> {
             collect_links,
         } = self;
         rotations.add(page);
-        let mut pdf_page = start_page(pdf, page.geometry().page_box)?;
+        let mut pdf_page = None;
+        let surface = page_surface(
+            pdf,
+            &mut pdf_page,
+            page.geometry().page_box,
+            capture,
+            &fonts.instances,
+        )?;
 
         tags.begin_page(page);
         // The root's transform moves the page content and the canvas images
         // but not the margin boxes, which belong to the page.
         let root = page.root_box();
         let space = RootSpace::of(root.as_ref());
-        let running = draw_page(Surface::record(pdf_page.surface(), capture), |surface| {
+        let running = draw_page(surface, |surface| {
             // The canvas goes under everything else on the page. A root that
             // fades instead takes the canvas into its group with the page body,
             // so the two fade together, and that group follows the margin boxes
@@ -391,7 +429,12 @@ impl<'a> Painter<'a> {
                 continue;
             }
             match link.annotation(targets.anchors) {
-                Some(annotation) => tags.annotate(&mut pdf_page, page, link.owner, annotation),
+                Some(annotation) => tags.annotate(
+                    pdf_page.as_mut().expect("non-streamed annotations"),
+                    page,
+                    link.owner,
+                    annotation,
+                ),
                 None if link.is_pending(targets.anchors) => pending.push(link),
                 None => {}
             }
@@ -410,16 +453,21 @@ impl<'a> Painter<'a> {
                     continue;
                 }
                 match link.annotation(targets.anchors) {
-                    Some(annotation) => {
-                        tags.annotate_artifact(&mut pdf_page, &running_page, link.owner, annotation)
-                    }
+                    Some(annotation) => tags.annotate_artifact(
+                        pdf_page.as_mut().expect("non-streamed annotations"),
+                        &running_page,
+                        link.owner,
+                        annotation,
+                    ),
                     None if link.is_pending(targets.anchors) => pending.push(link),
                     None => {}
                 }
             }
         }
         tags.end_page();
-        pdf_page.finish();
+        if let Some(page) = pdf_page {
+            page.finish();
+        }
         Ok(pending)
     }
 
@@ -435,27 +483,36 @@ impl<'a> Painter<'a> {
         links: &[PageLink],
         destinations: Destinations<'_>,
     ) -> Result<()> {
-        let mut pdf_page = start_page(&mut self.pdf, page_box)?;
-        draw_page(
-            Surface::record(pdf_page.surface(), &mut self.capture),
-            |surface| {
-                margin::paint(
-                    surface,
-                    None,
-                    margin_boxes,
-                    &mut self.fonts,
-                    &mut self.svg,
-                    &mut self.raster,
-                    &mut Tags::disabled(),
-                )
-            },
+        let mut pdf_page = None;
+        let surface = page_surface(
+            &mut self.pdf,
+            &mut pdf_page,
+            page_box,
+            &mut self.capture,
+            &self.fonts.instances,
         )?;
+        draw_page(surface, |surface| {
+            margin::paint(
+                surface,
+                None,
+                margin_boxes,
+                &mut self.fonts,
+                &mut self.svg,
+                &mut self.raster,
+                &mut Tags::disabled(),
+            )
+        })?;
         for link in links {
             if let Some(annotation) = link.annotation(Some(destinations)) {
-                pdf_page.add_annotation(Annotation::new_link(annotation, None));
+                pdf_page
+                    .as_mut()
+                    .expect("compatibility annotations")
+                    .add_annotation(Annotation::new_link(annotation, None));
             }
         }
-        pdf_page.finish();
+        if let Some(page) = pdf_page {
+            page.finish();
+        }
         Ok(())
     }
 
@@ -475,11 +532,9 @@ impl<'a> Painter<'a> {
             ));
         }
         if let Some(tree) = self.tags.finish(lang) {
-            self.pdf.set_tag_tree(tree);
+            self.pdf.get().set_tag_tree(tree);
         }
-        self.pdf
-            .finish()
-            .map_err(|error| Error::PdfGeneration(format!("{error:?}")))
+        self.pdf.finish()
     }
 }
 
@@ -506,7 +561,7 @@ fn in_page_area(
         return draw(surface);
     }
     if let Some(path) = area.path() {
-        surface.page_clip(&path, area.bounds());
+        surface.page_clip(path, area.bounds());
         draw(surface)?;
         surface.pop();
     }
@@ -529,8 +584,29 @@ fn draw_page<'s, T>(
     } else {
         surface.pop();
     }
+    let missing_font = surface.missing_font;
     surface.finish();
+    if missing_font && drawn.is_ok() {
+        return Err(Error::Asset("unable to replay captured font".into()));
+    }
     drawn
+}
+
+fn page_surface<'s, 'p: 's>(
+    pdf: &'p mut CompatibilityPdf,
+    slot: &'s mut Option<krilla::page::Page<'p>>,
+    bounds: PaintRect,
+    capture: &'s mut Option<Vec<surface::Op>>,
+    fonts: &PdfFonts,
+) -> Result<Surface<'s>> {
+    let settings = PageSettings::from_wh(bounds.width * PX_TO_PT, bounds.height * PX_TO_PT)
+        .ok_or_else(|| Error::PdfGeneration("Invalid page dimensions".into()))?;
+    let create = move || slot.insert(pdf.get().start_page_with(settings)).surface();
+    if capture.is_some() {
+        Ok(Surface::record(create, capture, fonts.clone()))
+    } else {
+        Ok(Surface::new(create()))
+    }
 }
 
 /// Start a PDF page of `page_box` size, given in CSS px.
@@ -1768,6 +1844,9 @@ fn draw_glyphs_at(
     text: &str,
     glyphs: &[krilla::text::KrillaGlyph],
 ) {
+    if surface.capture_text(run, start, text, glyphs) {
+        return;
+    }
     // A fontless layout can still produce a run of missing glyphs.
     // Report it after closing the PDF surfaces, including streamed pages.
     let Some(font) = fonts.font(run) else {
@@ -1776,7 +1855,7 @@ fn draw_glyphs_at(
         }
         return;
     };
-    let surface = surface.capture_text(run, start, text, glyphs);
+
     surface.set_fill(Some(fill(run.color)));
     surface.draw_glyphs(
         krilla::geom::Point::from_xy(start.0, start.1),

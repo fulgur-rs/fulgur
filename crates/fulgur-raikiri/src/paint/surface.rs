@@ -1,59 +1,99 @@
-//! The Krilla surface of a page, with the pushes it holds open counted.
-//!
-//! Krilla asserts that a surface has no push open when it is dropped. A paint
-//! that fails between a push and its pop, and returns its error with `?`,
-//! would turn the error into a panic. This surface counts what is open, so
-//! that [`Surface::unwind`] can close it for the caller that returns the error.
-//!
-//! Only the pushes wrapped here are counted. One made through the dereferenced
-//! Krilla surface is left open by `unwind`, so a new kind of push goes here.
-
-use std::ops::{Deref, DerefMut};
+//! Record operations supported by Yuba. Materialize a compatibility page
+//! on the first other operation. Track pushes so errors can unwind safely.
 
 use krilla::geom::{Path, Transform};
 use krilla::mask::Mask;
 use krilla::num::NormalizedF32;
 use krilla::paint::FillRule;
 
-/// A Krilla surface that knows how many pushes are open.
+type Create<'a> = Box<dyn FnOnce() -> krilla::surface::Surface<'a> + 'a>;
+
+/// Native commands remain replayable up to the first unsupported operation.
+/// Fallback materializes exactly one page and replays the prefix once.
 pub(crate) struct Surface<'a> {
-    inner: krilla::surface::Surface<'a>,
+    inner: Option<krilla::surface::Surface<'a>>,
     open: usize,
     capture: Option<&'a mut Option<Vec<Op>>>,
+    fallback: Option<(Create<'a>, super::PdfFonts)>,
+    pub(super) missing_font: bool,
 }
 
 impl<'a> Surface<'a> {
     pub(crate) fn new(inner: krilla::surface::Surface<'a>) -> Self {
         Self {
-            inner,
+            inner: Some(inner),
             open: 0,
             capture: None,
+            fallback: None,
+            missing_font: false,
         }
     }
 
     pub(super) fn record(
-        inner: krilla::surface::Surface<'a>,
+        create: impl FnOnce() -> krilla::surface::Surface<'a> + 'a,
         capture: &'a mut Option<Vec<Op>>,
+        fonts: super::PdfFonts,
     ) -> Self {
         Self {
-            inner,
+            inner: None,
             open: 0,
             capture: Some(capture),
+            fallback: Some((Box::new(create), fonts)),
+            missing_font: false,
         }
     }
-    fn push(&mut self, op: Op) {
-        if let Some(Some(ops)) = &mut self.capture {
-            ops.push(op);
-        }
-    }
+
     fn complex(&mut self) {
-        if let Some(ops) = self.capture.as_deref_mut() {
-            *ops = None;
+        let Some((create, fonts)) = self.fallback.take() else {
+            return;
+        };
+        let mut surface = create();
+        let ops = self
+            .capture
+            .take()
+            .and_then(Option::take)
+            .expect("recording prefix");
+        for op in ops {
+            match op {
+                Op::Clip(_, path) => surface.push_clip_path(&path, &FillRule::NonZero),
+                Op::Transform(t) => surface.push_transform(&t),
+                Op::Pop => surface.pop(),
+                Op::Text {
+                    data,
+                    index,
+                    axes,
+                    start,
+                    color,
+                    size,
+                    text,
+                    glyphs,
+                } => {
+                    let Some(font) = fonts.resolve(data, index, axes.into_iter()) else {
+                        self.missing_font = true;
+                        continue;
+                    };
+                    surface.set_fill(Some(super::fill(color)));
+                    surface.draw_glyphs(
+                        krilla::geom::Point::from_xy(start.0, start.1),
+                        &glyphs,
+                        font,
+                        &text,
+                        size,
+                        false,
+                    );
+                }
+            }
         }
+        self.inner = Some(surface);
     }
-    pub(super) fn page_clip(&mut self, path: &Path, bounds: raikiri_html::PaintRect) {
-        self.push(Op::Clip(bounds));
-        self.inner.push_clip_path(path, &FillRule::NonZero);
+
+    pub(super) fn page_clip(&mut self, path: Path, bounds: raikiri_html::PaintRect) {
+        if let Some(Some(ops)) = &mut self.capture {
+            ops.push(Op::Clip(bounds, path));
+        } else {
+            self.compatibility()
+                .push_clip_path(&path, &FillRule::NonZero);
+        }
         self.open += 1;
     }
     pub(super) fn capture_text(
@@ -62,7 +102,7 @@ impl<'a> Surface<'a> {
         start: (f32, f32),
         text: &str,
         glyphs: &[krilla::text::KrillaGlyph],
-    ) -> &mut krilla::surface::Surface<'a> {
+    ) -> bool {
         if let Some(Some(ops)) = &mut self.capture {
             // A CID outline cannot reproduce bitmap, layered or SVG glyphs.
             use skrifa::raw::TableProvider;
@@ -94,50 +134,47 @@ impl<'a> Surface<'a> {
                     index: run.font.index,
                     axes: run.variations.iter().map(|v| (v.tag.0, v.value)).collect(),
                     start,
-                    color: [run.color.r, run.color.g, run.color.b],
+                    color: run.color,
                     size: run.font_size,
                     text: text.into(),
                     glyphs: glyphs.to_vec(),
                 });
+                return true;
             }
         }
-        &mut self.inner
+        false
     }
     pub(crate) fn push_transform(&mut self, transform: &Transform) {
-        self.push(Op::Transform([
-            transform.sx(),
-            transform.ky(),
-            transform.kx(),
-            transform.sy(),
-            transform.tx(),
-            transform.ty(),
-        ]));
-        self.inner.push_transform(transform);
+        if let Some(Some(ops)) = &mut self.capture {
+            ops.push(Op::Transform(*transform));
+        } else {
+            self.compatibility().push_transform(transform);
+        }
         self.open += 1;
     }
 
     pub(crate) fn push_clip_path(&mut self, path: &Path, rule: &FillRule) {
-        self.complex();
-        self.inner.push_clip_path(path, rule);
+        self.compatibility().push_clip_path(path, rule);
         self.open += 1;
     }
 
     pub(crate) fn push_opacity(&mut self, opacity: NormalizedF32) {
-        self.complex();
-        self.inner.push_opacity(opacity);
+        self.compatibility().push_opacity(opacity);
         self.open += 1;
     }
 
     pub(crate) fn push_mask(&mut self, mask: Mask) {
-        self.complex();
-        self.inner.push_mask(mask);
+        self.compatibility().push_mask(mask);
         self.open += 1;
     }
 
     /// Close the last push.
     pub(crate) fn pop(&mut self) {
-        self.push(Op::Pop);
-        self.inner.pop();
+        if let Some(Some(ops)) = &mut self.capture {
+            ops.push(Op::Pop);
+        } else {
+            self.compatibility().pop();
+        }
         self.open -= 1;
     }
 
@@ -150,37 +187,58 @@ impl<'a> Surface<'a> {
     }
 
     pub(crate) fn finish(self) {
-        self.inner.finish();
+        if let Some(inner) = self.inner {
+            inner.finish();
+        }
     }
 }
 
-impl<'a> Deref for Surface<'a> {
-    type Target = krilla::surface::Surface<'a>;
-
-    fn deref(&self) -> &Self::Target {
-        &self.inner
-    }
-}
-
-impl DerefMut for Surface<'_> {
-    fn deref_mut(&mut self) -> &mut Self::Target {
+impl<'a> Surface<'a> {
+    pub(crate) fn compatibility(&mut self) -> &mut krilla::surface::Surface<'a> {
         self.complex();
-        &mut self.inner
+        self.inner.as_mut().expect("materialized surface")
+    }
+    pub(crate) fn set_fill(&mut self, fill: Option<krilla::paint::Fill>) {
+        self.compatibility().set_fill(fill)
+    }
+    pub(crate) fn set_stroke(&mut self, stroke: Option<krilla::paint::Stroke>) {
+        self.compatibility().set_stroke(stroke)
+    }
+    pub(crate) fn draw_path(&mut self, path: &Path) {
+        self.compatibility().draw_path(path)
+    }
+    pub(crate) fn draw_image(&mut self, image: krilla::image::Image, size: krilla::geom::Size) {
+        self.compatibility().draw_image(image, size)
+    }
+    pub(crate) fn stream_builder(&mut self) -> krilla::stream::StreamBuilder<'_> {
+        self.compatibility().stream_builder()
+    }
+    pub(crate) fn draw_glyphs(
+        &mut self,
+        start: krilla::geom::Point,
+        glyphs: &[impl krilla::text::Glyph],
+        font: krilla::text::Font,
+        text: &str,
+        size: f32,
+        outlined: bool,
+    ) {
+        self.compatibility()
+            .draw_glyphs(start, glyphs, font, text, size, outlined)
     }
 }
 
 /// Replayable native commands for a single page. Any unhandled operation
 /// invalidates the whole recording, preserving the full painter output.
 pub(crate) enum Op {
-    Transform([f32; 6]),
-    Clip(raikiri_html::PaintRect),
+    Transform(Transform),
+    Clip(raikiri_html::PaintRect, Path),
     Pop,
     Text {
         data: yuba::FontData,
         index: u32,
         axes: Vec<([u8; 4], f32)>,
         start: (f32, f32),
-        color: [u8; 3],
+        color: super::CssColor,
         size: f32,
         text: String,
         glyphs: Vec<krilla::text::KrillaGlyph>,

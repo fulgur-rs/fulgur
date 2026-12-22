@@ -63,6 +63,12 @@ For forward-only PDF delivery use `Renderer::render_streaming_to` or
 `Renderer::render_generated_streaming_to`, or the facade methods
 `EngineExt::render_streaming_to_with` and `render_template_streaming_to_with`.
 These methods and the CLI use Yuba with deferred margin forms and annotations.
+Yuba writes the information dictionary and XMP directly. Ordinary horizontal
+text pages use no Krilla document. For a later unsupported operation, the
+painter replays the recorded prefix once into a page-local Krilla document.
+Text output is split every 1,024 glyphs without closing the text object.
+Recording still retains the current page's commands until the paint path
+is known. The threshold bounds glyphs per stream, not total working memory.
 The output must be discarded on error. They retain page references, navigation
 and font state. Complex paint can embed a separate subset per page through
 the single-page Krilla adapter. PDF validators require the existing Vec API.

@@ -286,12 +286,22 @@ impl<'a> Sink<'a, '_, '_> {
             page.draw_form("FulgurMarginBoxes", margin)?;
         }
         page.content().transform([1., 0., 0., -1., 0., height]);
+        if form.is_none() {
+            page.stream_text();
+        }
         for op in ops {
             match op {
                 Op::Transform(t) => {
-                    page.content().save_state().transform(t);
+                    page.content().save_state().transform([
+                        t.sx(),
+                        t.ky(),
+                        t.kx(),
+                        t.sy(),
+                        t.tx(),
+                        t.ty(),
+                    ]);
                 }
-                Op::Clip(r) => {
+                Op::Clip(r, _) => {
                     page.content()
                         .save_state()
                         .rect(r.x, r.y, r.width, r.height)
@@ -309,15 +319,17 @@ impl<'a> Sink<'a, '_, '_> {
                     glyphs,
                     ..
                 } => {
-                    let [r, g, b] = color.map(|v| v as f32 / 255.);
+                    let [r, g, b] = [color.r, color.g, color.b].map(|v| v as f32 / 255.);
                     page.content()
                         .save_state()
                         .set_fill_rgb(r, g, b)
                         .transform([1., 0., 0., -1., 0., 0.]);
                     let mut pen = start.0;
-                    let positioned: Vec<_> = glyphs
-                        .iter()
-                        .map(|g| {
+                    let font = fonts.next().expect("one font per text run");
+                    page.draw_glyphs_iter(
+                        font,
+                        size,
+                        glyphs.iter().map(|g| {
                             let glyph = yuba::Glyph {
                                 id: g.glyph_id.to_u32() as u16,
                                 x: pen + g.x_offset * size,
@@ -326,12 +338,7 @@ impl<'a> Sink<'a, '_, '_> {
                             };
                             pen += g.x_advance * size;
                             glyph
-                        })
-                        .collect();
-                    page.draw_glyphs(
-                        fonts.next().expect("one font per text run"),
-                        size,
-                        &positioned,
+                        }),
                     )?;
                     page.content().restore_state();
                 }

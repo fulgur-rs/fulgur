@@ -106,15 +106,19 @@ impl Tags {
         };
         match tagger.resolve(page, target) {
             Mark::Artifact(kind) => {
-                surface.start_tagged(ContentTag::Artifact(kind));
+                surface
+                    .compatibility()
+                    .start_tagged(ContentTag::Artifact(kind));
                 let result = draw(surface);
-                surface.end_tagged();
+                surface.compatibility().end_tagged();
                 result
             }
             Mark::Content(element, key) => {
-                let id = surface.start_tagged(ContentTag::Span(SpanTag::empty()));
+                let id = surface
+                    .compatibility()
+                    .start_tagged(ContentTag::Span(SpanTag::empty()));
                 let result = draw(surface);
-                surface.end_tagged();
+                surface.compatibility().end_tagged();
                 tagger.push_content(element, key, id);
                 result
             }
