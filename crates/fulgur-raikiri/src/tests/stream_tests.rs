@@ -839,6 +839,7 @@ fn ascii_output_rejects_only_documents_requiring_binary_rewrites() {
     let config = Config::default();
     let (_dir, path) = input("<p>Hello</p>");
     assert!(renderer.render(&path, &config).unwrap().is_ascii());
+    let before = crate::paint::COMPAT_DOCUMENTS.get();
     assert!(
         renderer
             .render_streaming(&path, &config)
@@ -852,24 +853,35 @@ fn ascii_output_rejects_only_documents_requiring_binary_rewrites() {
         p { break-after: page }</style>";
     let html = long_input(css, 4, |index| format!("<p>page {index}</p>"));
     let (_dir, deferred) = input(&html);
-    for result in [
-        renderer.render(&rotated, &config),
-        renderer.render_streaming(&rotated, &config),
-        renderer.render_streaming(&deferred, &config),
-    ] {
-        assert!(result.is_err_and(|e| e.to_string().contains("ascii_compatible")));
-    }
+    let bytes = renderer.render_streaming(&rotated, &config).unwrap();
+    assert!(bytes.is_ascii());
+    assert_eq!(rotations(&bytes), [90]);
+    let bytes = renderer.render_streaming(&deferred, &config).unwrap();
+    assert!(bytes.is_ascii());
+    let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+    assert_eq!(margin_text(&pdf, 1).trim(), "5");
+    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+    assert!(
+        renderer
+            .render(&rotated, &config)
+            .is_err_and(|e| e.to_string().contains("ascii_compatible"))
+    );
 }
 
 #[test]
 fn writer_streams_before_end_of_input() {
-    assert_page_before_input_eof(false);
+    assert_page_before_input_eof(false, false);
 }
 #[test]
 fn tagged_writer_streams_before_end_of_input() {
-    assert_page_before_input_eof(true);
+    assert_page_before_input_eof(true, false);
 }
-fn assert_page_before_input_eof(tagged: bool) {
+#[test]
+fn ascii_streams_before_end_of_input() {
+    assert_page_before_input_eof(false, true);
+    assert_page_before_input_eof(true, true);
+}
+fn assert_page_before_input_eof(tagged: bool, ascii: bool) {
     use std::io::Read;
     let (mut reader, mut pipe) = std::io::pipe().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
@@ -892,7 +904,13 @@ fn assert_page_before_input_eof(tagged: bool) {
             }
         }
     });
-    let renderer = Renderer::new(RenderOptions::default()).unwrap();
+    let renderer = Renderer::new(RenderOptions::default())
+        .unwrap()
+        .with_serialize_settings(krilla::SerializeSettings {
+            ascii_compatible: ascii,
+            ..Default::default()
+        });
+    let before = crate::paint::COMPAT_DOCUMENTS.get();
     let css = format!(
         "{PAGE_CSS}<style>@page{{@bottom-center{{content:counter(pages)}}}}p{{background:linear-gradient(red,blue);border:2px dashed blue;box-shadow:1px 2px 3px gray}}</style>"
     );
@@ -916,6 +934,10 @@ fn assert_page_before_input_eof(tagged: bool) {
         .unwrap();
     drop(pipe);
     let data = consumer.join().unwrap();
+    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+    if ascii {
+        assert!(data.is_ascii());
+    }
     let pdf = lopdf::Document::load_mem(&data).unwrap();
     assert_eq!(pdf.get_pages().len(), 9);
     assert_eq!(pdf.catalog().unwrap().has(b"StructTreeRoot"), tagged);
@@ -1286,6 +1308,30 @@ fn writer_stream_plain_pages_skip_compatibility_document() {
 // Force replay after the native operations already recorded on the page.
 // The focal point is outside the repeating radial gradient's outer circle.
 const REPLAY_MARK: &str = "<svg width='4' height='4'><defs><radialGradient id='probe' fx='200%' spreadMethod='repeat'><stop stop-color='red'/><stop offset='1' stop-color='blue'/></radialGradient></defs><rect width='4' height='4' fill='url(#probe)'/></svg>";
+
+#[test]
+fn ascii_replay_preserves_filters_on_deferred_margins() {
+    let html = long_input(
+        "<style>@page{size:300px 200px;margin:40px;@bottom-center{content:counter(pages)}}p{margin:0;break-after:page}</style>",
+        4,
+        |i| format!("<p>page {i}{REPLAY_MARK}</p>"),
+    );
+    let before = crate::paint::COMPAT_DOCUMENTS.get();
+    let bytes = via_writer(
+        &html,
+        &Config::default(),
+        krilla::SerializeSettings {
+            ascii_compatible: true,
+            ..Default::default()
+        },
+    );
+    assert!(crate::paint::COMPAT_DOCUMENTS.get() > before);
+    assert!(bytes.is_ascii());
+    let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+    assert_eq!(pdf.get_pages().len(), 5);
+    assert_eq!(margin_text(&pdf, 1).trim(), "5");
+    assert!(pdf.extract_text(&[1]).unwrap().contains("page 0"));
+}
 
 #[test]
 fn writer_stream_late_graphics_keep_text_prefix() {

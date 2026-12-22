@@ -93,7 +93,6 @@ pub(super) fn render_generated(
     }
     let settings = renderer.pdf_settings(config)?;
     if settings.configuration.validator() == krilla::configure::Validator::None
-        && !settings.ascii_compatible
         && !settings.no_device_cs
     {
         return output::render_vec(source, config, renderer, settings, produce);

@@ -70,8 +70,8 @@ impl<'a> Renderer<'a> {
 
     /// Set the PDF serialization options for each document.
     /// Rendering rejects settings incompatible with tagging or PDF/UA.
-    /// ASCII-compatible output cannot be combined with page rotation or
-    /// streaming that requires merging deferred page content.
+    /// Native streaming supports ASCII output with rotated pages and deferred
+    /// margins. Batch rendering rejects ASCII output requiring a binary rewrite.
     #[must_use]
     pub fn with_serialize_settings(mut self, settings: krilla::SerializeSettings) -> Self {
         self.settings = settings;

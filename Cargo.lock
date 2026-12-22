@@ -1282,7 +1282,6 @@ dependencies = [
 name = "fulgur-raikiri"
 version = "0.45.0"
 dependencies = [
- "flate2",
  "flpdf",
  "fulgur-core",
  "krilla",

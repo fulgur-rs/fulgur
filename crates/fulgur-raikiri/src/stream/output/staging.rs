@@ -232,14 +232,8 @@ impl PageSink for PdfSink<'_, '_> {
     }
 
     fn discard_staged_table_pages(&mut self) {
-        self.doc = yuba::Document::with_header(
-            Vec::new(),
-            self.doc.version(),
-            self.settings.ascii_compatible,
-        )
-        .expect("validated version and infallible Vec writer");
-        self.doc
-            .compress_content(self.settings.compress_content_streams);
+        self.doc = document(Vec::new(), &self.settings)
+            .expect("validated version and infallible Vec writer");
         self.fonts = Default::default();
         self.title = None;
         self.margin_base = None;

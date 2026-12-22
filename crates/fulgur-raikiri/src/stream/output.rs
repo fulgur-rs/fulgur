@@ -99,6 +99,23 @@ pub(super) fn render_vec(
     })
 }
 
+fn document<W: Write>(out: W, settings: &krilla::SerializeSettings) -> Result<Doc<W>> {
+    let version = match settings.configuration.version() {
+        PdfVersion::Pdf14 => (1, 4),
+        PdfVersion::Pdf15 => (1, 5),
+        PdfVersion::Pdf16 => (1, 6),
+        PdfVersion::Pdf17 => (1, 7),
+        PdfVersion::Pdf20 => (2, 0),
+    };
+    let mut doc = if settings.ascii_compatible {
+        yuba::Document::new_ascii(out, version)?
+    } else {
+        yuba::Document::with_header(out, version, false)?
+    };
+    doc.compress_content(settings.compress_content_streams);
+    Ok(doc)
+}
+
 impl<'a, 'u, W: Write> Sink<'a, 'u, W> {
     fn new(
         resources: &'a RenderResources<'a>,
@@ -108,15 +125,7 @@ impl<'a, 'u, W: Write> Sink<'a, 'u, W> {
         out: W,
         failure: Rc<RefCell<Option<Error>>>,
     ) -> Result<Self> {
-        let version = match settings.configuration.version() {
-            PdfVersion::Pdf14 => (1, 4),
-            PdfVersion::Pdf15 => (1, 5),
-            PdfVersion::Pdf16 => (1, 6),
-            PdfVersion::Pdf17 => (1, 7),
-            PdfVersion::Pdf20 => (2, 0),
-        };
-        let mut doc = yuba::Document::with_header(out, version, settings.ascii_compatible)?;
-        doc.compress_content(settings.compress_content_streams);
+        let mut doc = document(out, &settings)?;
         let tags = config
             .effective_tagging()
             .then(|| Native::new(&mut doc).map(Box::new))
@@ -203,11 +212,6 @@ impl<'a, W: Write> Sink<'a, '_, W> {
         let links = painter.page(&page, if deferred { &[] } else { &boxes }, &targets)?;
         self.tags = painter.tags.native.take();
         let rotation = crate::orientation::degrees(page.page_style().page_orientation());
-        if self.settings.ascii_compatible && (rotation.is_some() || deferred) {
-            return Err(Error::PdfGeneration(
-                "ascii_compatible cannot be combined with rotation or deferred margins".into(),
-            ));
-        }
         if let Some(outline) = &mut self.outline {
             outline.add_page(&page);
             let mut collector = BookmarkCollector::default();
@@ -331,7 +335,7 @@ impl<'a, W: Write> Sink<'a, '_, W> {
             base.unwrap_or(self.document_url).clone(),
             Tags::disabled(),
         );
-        if !self.settings.ascii_compatible && !self.settings.no_device_cs {
+        if !self.settings.no_device_cs {
             painter.capture = Some(Vec::new());
         }
         painter.share_fonts(&self.fonts);
@@ -359,7 +363,6 @@ impl<'a, W: Write> Sink<'a, '_, W> {
                 Rect::new(0., 0., bounds.width * PX_TO_PT, bounds.height * PX_TO_PT),
                 attrs,
                 form,
-                self.settings.compress_content_streams,
             );
         };
         drop(painter);

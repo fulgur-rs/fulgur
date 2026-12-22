@@ -17,7 +17,6 @@ streaming-diagnostics = ["raikiri-html/streaming-diagnostics"]
 [dependencies]
 yuba = { path = "../../../yuba", default-features = false }
 pdf-writer = "0.14"
-flate2 = "1"
 rayon = "1"
 raikiri-dom = "0.0.18"
 raikiri-style = "0.0.18"

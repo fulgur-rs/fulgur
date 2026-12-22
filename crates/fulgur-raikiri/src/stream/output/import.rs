@@ -7,7 +7,6 @@ use fulgur_core::{Error, Result};
 use lopdf::{Dictionary, Document, Object, ObjectId};
 use pdf_writer::{Dict, Name, Null, Obj, Rect, Ref, Str};
 use std::collections::BTreeMap;
-use std::io::Write;
 
 fn err(e: impl std::fmt::Display) -> Error {
     Error::PdfGeneration(format!("page resources: {e}"))
@@ -98,7 +97,6 @@ pub(super) fn page(
     bounds: Rect,
     attrs: Attributes,
     as_form: Option<Ref>,
-    compress: bool,
 ) -> Result<(Ref, Option<yuba::DeferredAnnotations>)> {
     let mut source = Document::load_mem(&bytes).map_err(err)?;
     drop(bytes);
@@ -140,22 +138,12 @@ pub(super) fn page(
     refs.emit(doc, &mut source)?;
     let mut streams = vec![];
     if attrs.margin.is_some() {
-        let id = doc.reserve()?;
-        let op = b"q /FulgurMarginBoxes Do Q\n";
-        let mut data = op.to_vec();
-        if compress {
-            let mut encoder =
-                flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
-            encoder.write_all(op)?;
-            data = encoder.finish()?;
-        }
-        doc.object(id, |c| {
-            let mut stream = c.stream(id, &data);
-            if compress {
-                stream.filter(pdf_writer::Filter::FlateDecode);
-            }
-        })?;
-        streams.push(id);
+        let mut content = pdf_writer::Content::new();
+        content
+            .save_state()
+            .x_object(Name(b"FulgurMarginBoxes"))
+            .restore_state();
+        streams.push(doc.write_content_stream(content)?);
     }
     streams.push(refs.ids[&content]);
     let mut resources = resources.as_dict().map_err(err)?.clone();
