@@ -2747,3 +2747,62 @@ fn writer_stream_border_image_orientation() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires Noto Color Emoji, qpdf and Poppler"]
+fn writer_stream_bitmap_emoji() {
+    let html = r#"<!doctype html><meta charset="utf-8"><style>@page{size:320px 160px;margin:0}body{margin:10px;font:48px/1.5 'Noto Color Emoji'}</style>😀🦀😀"#;
+    let (a, b, pdf) = shading_rasters(html, 320, 160, 0);
+    assert!(pdf.windows(6).any(|w| w == b"/Type3"));
+    let colored = |pixels: &[u8]| {
+        pixels
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .filter(|rgb| rgb[0].abs_diff(rgb[2]) > 60)
+            .count()
+    };
+    assert!(colored(&a) > 1500 && colored(&b) > 1500);
+    let diff = a
+        .iter()
+        .zip(&b)
+        .filter(|(x, y)| x.abs_diff(**y) > 40)
+        .count();
+    assert!(diff < 1900, "{diff} different channels");
+}
+
+#[test]
+#[ignore = "requires Noto Color Emoji and pdftotext"]
+fn writer_stream_split_bitmap_emoji() {
+    let html = SPLIT_LINE
+        .replace("sans-serif", "'Noto Color Emoji'")
+        .replace("Split", "😀")
+        .replace("<style>", "<meta charset=utf-8><style>");
+    let before = crate::paint::COMPAT_DOCUMENTS.get();
+    let bytes = via_writer(&html, &Config::default(), Default::default());
+    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+    let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+    let pages = pdf.get_pages();
+    assert!(pages.len() >= 2);
+    assert!(
+        pages
+            .values()
+            .any(|id| String::from_utf8_lossy(&pdf.get_page_content(*id)).contains(" Do"))
+    );
+    let (dir, _) = input(&html);
+    let path = dir.path().join("emoji.pdf");
+    std::fs::write(&path, bytes).unwrap();
+    let result = std::process::Command::new("pdftotext")
+        .arg(path)
+        .arg("-")
+        .output()
+        .unwrap();
+    assert!(result.status.success());
+    assert_eq!(
+        String::from_utf8(result.stdout)
+            .unwrap()
+            .split_whitespace()
+            .collect::<String>(),
+        "😀"
+    );
+}

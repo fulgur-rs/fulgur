@@ -77,7 +77,10 @@ translucent text. It uses ActualText for each multi-glyph cluster so that
 right-to-left runs retain their visual glyph order. Yuba's optional text
 shaper is disabled for this backend. When one line crosses a page
 boundary only its owning page contains extractable text. Other pages draw
-the clipped glyph outlines. Color fonts still use the compatibility path.
+the clipped glyph outlines. Bitmap-only CBDT fonts such as Noto Color Emoji
+use shared PNG glyphs. Clipped copies reuse the image without repeating the
+text. Stroked or gradient bitmap text and other color font formats still
+use the compatibility path.
 Solid and stroked SVG text share positioned glyphs and font subsets with HTML
 text. Stroke-first runs draw outlines under the text to avoid duplicate
 extraction. Gradient text shares the path shading resources. Patterned strokes

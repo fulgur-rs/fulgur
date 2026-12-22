@@ -107,7 +107,13 @@ impl Surface<'_> {
         let color_font = skrifa::FontRef::from_index(run.data.as_ref().as_ref(), run.index)
             .is_ok_and(|face| {
                 face.colr().is_ok()
-                    || face.cbdt().is_ok()
+                    || (face.cbdt().is_ok()
+                        && (face.glyf().is_ok()
+                            || face.cff().is_ok()
+                            || face.cff2().is_ok()
+                            || face.cblc().is_err()
+                            || run.stroke.is_some()
+                            || run.gradient.is_some()))
                     || face.sbix().is_ok()
                     || face.svg().is_ok()
             });
