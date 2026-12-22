@@ -294,11 +294,9 @@ impl<'a, W: Write> Sink<'a, '_, W> {
         if self.pages.is_empty() {
             self.doc.start_page(595., 842.)?.finish()?;
         }
-        let outline = if let Some(outline) = self.outline {
-            navigation::outline(&mut self.doc, &self.pages, outline.into_entries())?
-        } else {
-            None
-        };
+        if let Some(outline) = self.outline {
+            navigation::outline(&mut self.doc, &self.pages, outline.into_entries())?;
+        }
         let config = self.config;
         let instance = self
             .settings
@@ -321,11 +319,7 @@ impl<'a, W: Write> Sink<'a, '_, W> {
             ..Default::default()
         };
         self.doc
-            .finish_with_metadata(&metadata, self.settings.xmp_metadata, |catalog| {
-                if let Some(id) = outline {
-                    catalog.outlines(id);
-                }
-            })
+            .finish_with_metadata(&metadata, self.settings.xmp_metadata, |_| {})
             .map_err(Into::into)
     }
 

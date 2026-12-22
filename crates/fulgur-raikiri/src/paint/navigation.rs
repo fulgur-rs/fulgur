@@ -4,10 +4,11 @@ use krilla::{
     action::{Action, LinkAction},
     annotation::{LinkAnnotation, Target},
     destination::XyzDestination,
-    geom::{Point, Quadrilateral, Rect},
+    geom::Quadrilateral,
 };
 use percent_encoding::percent_decode_str;
 use raikiri_html::{NodeId, Page, PaintRect};
+use yuba::geom::{Point, Rect};
 
 /// Where a link on a page points.
 pub(crate) enum Href {
@@ -23,14 +24,19 @@ pub(crate) enum Area {
     /// An area whose sides follow the page axes.
     Rect(Rect),
     /// An area that a rotation or skew turned off the page axes.
-    Quad(Quadrilateral),
+    Quad([Point; 4]),
 }
 
-impl From<Area> for Quadrilateral {
-    fn from(area: Area) -> Self {
-        match area {
-            Area::Rect(rect) => rect.into(),
-            Area::Quad(quad) => quad,
+impl Area {
+    pub(crate) fn corners(self) -> [Point; 4] {
+        match self {
+            Self::Rect(r) => [
+                Point::from_xy(r.left(), r.bottom()),
+                Point::from_xy(r.right(), r.bottom()),
+                Point::from_xy(r.right(), r.top()),
+                Point::from_xy(r.left(), r.top()),
+            ],
+            Self::Quad(q) => q,
         }
     }
 }
@@ -57,15 +63,28 @@ impl PageLink {
                 let (page, point) = destinations?.point(name)?;
                 let destination = XyzDestination::new(
                     page,
-                    Point::from_xy(point.0 * PX_TO_PT, point.1 * PX_TO_PT),
+                    krilla::geom::Point::from_xy(point.0 * PX_TO_PT, point.1 * PX_TO_PT),
                 );
                 Target::Action(Action::Goto(destination.into()))
             }
         };
         Some(match self.areas.as_slice() {
-            [Area::Rect(rect)] => LinkAnnotation::new(*rect, target),
+            [Area::Rect(rect)] => LinkAnnotation::new(
+                krilla::geom::Rect::from_ltrb(
+                    rect.left(),
+                    rect.top(),
+                    rect.right(),
+                    rect.bottom(),
+                )?,
+                target,
+            ),
             areas => LinkAnnotation::new_with_quad_points(
-                areas.iter().copied().map(Quadrilateral::from).collect(),
+                areas
+                    .iter()
+                    .map(|a| {
+                        Quadrilateral(a.corners().map(|p| krilla::geom::Point::from_xy(p.x, p.y)))
+                    })
+                    .collect(),
                 target,
             ),
         })
@@ -172,7 +191,7 @@ impl Placement {
             }
         }
         // QuadPoints start at the bottom-left of the area and go counter-
-        // clockwise, as krilla's rectangles do; the layout rectangle's
+        // clockwise. The layout rectangle's
         // bottom edge runs from its bottom-left to its bottom-right corner.
         // A reflection reverses the winding, so its visual bottom-left is
         // the layout rectangle's bottom-right corner.
@@ -181,9 +200,9 @@ impl Placement {
         } else {
             [c3, c2, c1, c0]
         };
-        Some(Area::Quad(Quadrilateral(
+        Some(Area::Quad(
             order.map(|(x, y)| Point::from_xy(x * PX_TO_PT, y * PX_TO_PT)),
-        )))
+        ))
     }
 
     /// `quad` cut to the clip, `None` when nothing of it is visible.
@@ -315,8 +334,8 @@ pub(crate) fn links(
 mod tests {
     use super::{Area, Placement};
     use fulgur_core::units::PX_TO_PT;
-    use krilla::geom::{Point, Quadrilateral, Rect};
     use raikiri_html::PaintRect;
+    use yuba::geom::{Point, Rect};
 
     fn rect(x: f32, y: f32, width: f32, height: f32) -> PaintRect {
         PaintRect::new(x, y, width, height)
@@ -380,12 +399,12 @@ mod tests {
         let point = |x: f32, y: f32| Point::from_xy(x * PX_TO_PT, y * PX_TO_PT);
         assert!(
             Placement::PAGE.place(rotated)
-                == Some(Area::Quad(Quadrilateral([
+                == Some(Area::Quad([
                     point(0.0, 10.0),
                     point(10.0, 20.0),
                     point(20.0, 10.0),
                     point(10.0, 0.0),
-                ])))
+                ]))
         );
         let clipped = Placement {
             origin: (0.0, 0.0),
@@ -421,12 +440,12 @@ mod tests {
         let point = |x: f32, y: f32| Point::from_xy(x * PX_TO_PT, y * PX_TO_PT);
         assert!(
             Placement::PAGE.place(reflected)
-                == Some(Area::Quad(Quadrilateral([
+                == Some(Area::Quad([
                     point(10.0, 20.0),
                     point(20.0, 10.0),
                     point(10.0, 0.0),
                     point(0.0, 10.0),
-                ])))
+                ]))
         );
     }
 }

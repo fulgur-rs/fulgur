@@ -2,7 +2,6 @@ use crate::paint::RootSpace;
 use fulgur_core::{Error, Result, units::PX_TO_PT};
 use krilla::{
     destination::XyzDestination,
-    geom::Point,
     outline::{Outline, OutlineNode},
 };
 use raikiri_html::{
@@ -13,6 +12,7 @@ use raikiri_traits::{
     ConsumerPropertyEvent, ConsumerPropertyObserver, ConsumerPropertyValue, NodeKind,
 };
 use std::collections::HashMap;
+use yuba::geom::Point;
 
 mod raw;
 
@@ -236,7 +236,10 @@ impl OutlineBuilder {
                 entry.level,
                 OutlineNode::new(
                     entry.label,
-                    XyzDestination::new(entry.position.0, entry.position.1),
+                    XyzDestination::new(
+                        entry.position.0,
+                        krilla::geom::Point::from_xy(entry.position.1.x, entry.position.1.y),
+                    ),
                 ),
             ));
         }
