@@ -1144,7 +1144,7 @@ fn writer_stream_plain_pages_skip_compatibility_document() {
 
 #[test]
 fn writer_stream_late_graphics_keep_text_prefix() {
-    let html = "<style>@page{size:400px 300px;margin:20px}div{opacity:.5;background:linear-gradient(red,blue)}</style><p>before</p><div>inside</div><p>after</p>";
+    let html = "<style>@page{size:400px 300px;margin:20px}div{opacity:.5;background:linear-gradient(red,blue);border:2px dotted black}</style><p>before</p><div>inside</div><p>after</p>";
     let before = crate::paint::COMPAT_DOCUMENTS.get();
     let bytes = via_writer(html, &Config::default(), Default::default());
     assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before + 1);
@@ -1295,4 +1295,108 @@ fn writer_stream_nested_opacity_uses_groups() {
         .count();
     assert_eq!(groups, 2);
     assert!(pdf.extract_text(&[1]).unwrap().contains("outside"));
+}
+
+#[test]
+fn writer_stream_native_gradient_shapes() {
+    let html = SHADINGS;
+    let before = crate::paint::COMPAT_DOCUMENTS.get();
+    let bytes = via_writer(html, &Config::default(), Default::default());
+    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+    let text = String::from_utf8_lossy(&bytes);
+    for token in [
+        "/ShadingType 2",
+        "/ShadingType 3",
+        "/ShadingType 6",
+        "/S /Luminosity",
+        "/ca 0.7",
+    ] {
+        assert!(text.contains(token), "{token}");
+    }
+}
+
+const SHADINGS: &str = r#"<style>@page{size:400px 400px;margin:0}body{margin:0}div{height:60px;border-radius:10px}#a{background:linear-gradient(to right,red,green,blue);opacity:.7}#b{background:radial-gradient(ellipse,red,blue)}#c{background:conic-gradient(from 40deg,red,blue,red)}#d{background:linear-gradient(transparent,green)}</style><div id="a"></div><div id="b"></div><div id="c"></div><div id="d"></div>"#;
+
+#[test]
+#[ignore = "requires pdftoppm and qpdf"]
+fn writer_stream_shading_pixels() {
+    let (dir, path) = input(SHADINGS);
+    let config = Config::default();
+    let options = RenderOptions::default();
+    let old = render_streaming(&path, &config, &options).unwrap();
+    let mut new = Vec::new();
+    Renderer::new(options)
+        .unwrap()
+        .render_streaming_to(&path, &config, &mut new)
+        .unwrap();
+    let mut strict = flpdf::Pdf::open_with_options(
+        std::io::Cursor::new(new.clone()),
+        flpdf::PdfOpenOptions {
+            repair: false,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(flpdf::pages::page_refs(&mut strict).unwrap().len(), 1);
+    assert!(!strict.any_warnings());
+    let render = |bytes: Vec<u8>| {
+        std::fs::write(dir.path().join("shading.pdf"), bytes).unwrap();
+        let checked = std::process::Command::new("qpdf")
+            .current_dir(dir.path())
+            .args(["--suppress-recovery", "--check", "shading.pdf"])
+            .output()
+            .unwrap();
+        assert!(
+            checked.status.success(),
+            "{}",
+            String::from_utf8_lossy(&checked.stderr)
+        );
+        let out = std::process::Command::new("pdftoppm")
+            .current_dir(dir.path())
+            .args(["-singlefile", "-r", "96", "shading.pdf"])
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        out.stdout
+            .strip_prefix(b"P6\n400 400\n255\n")
+            .unwrap()
+            .to_vec()
+    };
+    let a = render(old);
+    let b = render(new);
+    // Compare each band separately so a blank region cannot hide a regression.
+    // Mesh subdivision and antialiasing differ near the sweep center and rim.
+    let row = 400 * 3;
+    for (name, rows) in [
+        ("linear", 0..60),
+        ("radial", 60..120),
+        ("conic", 120..181),
+        ("alpha", 181..240),
+    ] {
+        let range = rows.start * row..rows.end * row;
+        let n = range.len();
+        let mut max = 0;
+        let mut sum = 0usize;
+        let mut large = 0;
+        for (&old, &new) in a[range.clone()].iter().zip(&b[range]) {
+            let delta = old.abs_diff(new);
+            max = max.max(delta);
+            sum += usize::from(delta);
+            large += usize::from(delta > 8);
+        }
+        if name == "conic" {
+            // Mean channel error <= 1.5/255 and at least 98% within 8/255.
+            assert!(
+                sum * 2 <= 3 * n && large * 50 <= n,
+                "{name}: sum={sum}, large={large}, n={n}"
+            );
+        } else {
+            assert!(max <= 2, "{name}: max={max}");
+        }
+    }
+    // The old renderer leaves a faint green edge at the bottom. The new
+    // soft mask ends on the box boundary, leaving the next row white.
+    assert!(b[240 * row..].iter().all(|&v| v == 255));
+    assert!(a[240 * row..241 * row].iter().all(|&v| v >= 251));
+    assert!(a[241 * row..] == b[241 * row..]);
 }

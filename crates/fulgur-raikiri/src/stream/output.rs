@@ -278,8 +278,12 @@ impl<'a> Sink<'a, '_, '_> {
         };
         drop(painter);
         let mut images = std::collections::HashMap::new();
+        let mut gradients = Vec::new();
         let mut fonts = Vec::new();
         for op in &ops {
+            if let Op::Gradient(layer) = op {
+                gradients.push(layer.register(&mut self.doc)?);
+            }
             if let Op::Raster(pixels, ..) = op {
                 // Every Arc stays live through the registration pass.
                 if let std::collections::hash_map::Entry::Vacant(entry) =
@@ -301,6 +305,7 @@ impl<'a> Sink<'a, '_, '_> {
                 fonts.push(self.doc.register_font(data.clone(), *index, axes)?);
             }
         }
+        let mut gradients = gradients.into_iter();
         let mut fonts = fonts.into_iter();
         let height = bounds.height * PX_TO_PT;
         let mut page = self.doc.start_page(bounds.width * PX_TO_PT, height)?;
@@ -316,6 +321,10 @@ impl<'a> Sink<'a, '_, '_> {
         let mut groups = 0usize;
         for op in ops {
             match op {
+                Op::Gradient(layer) => layer.emit(
+                    &mut page,
+                    gradients.next().expect("one resource per gradient"),
+                )?,
                 Op::Opacity(alpha) if alpha.get() == 1. => {
                     stack.push(Frame::Clip);
                     page.content().save_state();

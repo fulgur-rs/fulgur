@@ -59,6 +59,7 @@ impl<'a> Surface<'a> {
             .expect("recording prefix");
         for op in ops {
             match op {
+                Op::Gradient(layer) => layer.replay(&mut surface),
                 Op::Opacity(alpha) => surface.push_opacity(alpha),
                 Op::BoxClip(clip) => surface.push_clip_path(&clip.path(), &FillRule::NonZero),
                 Op::Raster(pixels, size, grid) => {
@@ -132,6 +133,14 @@ impl<'a> Surface<'a> {
                 .push_clip_path(&clip.path(), &FillRule::NonZero);
         }
         self.open += 1;
+    }
+
+    pub(super) fn capture_gradient(&mut self, layer: super::gradient::Layer) {
+        if let Some(Some(ops)) = &mut self.capture {
+            ops.push(Op::Gradient(Box::new(layer)));
+        } else {
+            layer.replay(self.compatibility());
+        }
     }
 
     pub(super) fn recording(&self) -> bool {
@@ -360,6 +369,7 @@ pub(crate) fn raster_positions(
 /// Replayable native commands for a single page. Any unhandled operation
 /// invalidates the whole recording, preserving the full painter output.
 pub(crate) enum Op {
+    Gradient(Box<super::gradient::Layer>),
     Opacity(NormalizedF32),
     BoxClip(super::clip::Clip),
     Raster(

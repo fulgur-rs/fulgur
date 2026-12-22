@@ -1532,6 +1532,10 @@ fn paint_background(
             ComputedVisualBox::BorderArea | ComputedVisualBox::Text => *border_box,
             visual => visual_box(visual),
         };
+        let box_shape = match layer.clip {
+            ComputedVisualBox::BorderArea | ComputedVisualBox::Text => None,
+            _ => Some(painting),
+        };
         match &layer.image {
             ComputedBackgroundImage::Gradient(gradient) => {
                 with_area(layer.clip, &mut |area, rule| {
@@ -1541,7 +1545,7 @@ fn paint_background(
                         layer,
                         (positioning_area.bounds(), painting.bounds()),
                         style.color,
-                        (area, rule),
+                        (area, rule, box_shape),
                     );
                     Ok(())
                 })?;
@@ -1560,14 +1564,7 @@ fn paint_background(
                         &image,
                         positioning_area.bounds(),
                         painting.bounds(),
-                        (
-                            area,
-                            rule,
-                            match layer.clip {
-                                ComputedVisualBox::BorderArea | ComputedVisualBox::Text => None,
-                                _ => Some(painting),
-                            },
-                        ),
+                        (area, rule, box_shape),
                     )
                 })?;
             }

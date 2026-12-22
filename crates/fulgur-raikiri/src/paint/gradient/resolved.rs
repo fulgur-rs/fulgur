@@ -1,0 +1,208 @@
+//! Keep geometry and CSS stops until the page's output path is known.
+use super::*;
+use std::io::{Result, Write};
+use yuba::{Gradient, GradientId, paint::Color};
+
+pub(super) struct Stop {
+    pub(super) offset: NormalizedF32,
+    pub(super) color: CssColor,
+}
+
+pub(super) struct Resolved {
+    pub(super) shape: Gradient,
+    pub(super) transform: Transform,
+    pub(super) stops: Vec<Stop>,
+    pub(super) sweep: Option<(f32, f32, bool)>,
+}
+
+impl Resolved {
+    pub(super) fn compatibility(self) -> Paint {
+        let transform = self.transform;
+        let stops = self
+            .stops
+            .into_iter()
+            .map(|s| {
+                let c = s.color;
+                krilla::paint::Stop {
+                    offset: s.offset,
+                    color: rgb::Color::new(c.r, c.g, c.b).into(),
+                    opacity: NormalizedF32::new(f32::from(c.a) / 255.)
+                        .unwrap_or(NormalizedF32::ONE),
+                }
+            })
+            .collect();
+        let spread_method = SpreadMethod::Pad;
+        match self.shape {
+            Gradient::Linear([x1, y1, x2, y2]) => KrillaLinear {
+                x1,
+                y1,
+                x2,
+                y2,
+                transform,
+                stops,
+                spread_method,
+                anti_alias: false,
+            }
+            .into(),
+            Gradient::Radial([fx, fy, fr, cx, cy, cr]) => KrillaRadial {
+                fx,
+                fy,
+                fr,
+                cx,
+                cy,
+                cr,
+                transform,
+                stops,
+                spread_method,
+                anti_alias: false,
+            }
+            .into(),
+            Gradient::Sweep([cx, cy, _]) => {
+                let (start_angle, end_angle, repeat) = self.sweep.unwrap_or((0., 360., false));
+                SweepGradient {
+                    cx,
+                    cy,
+                    start_angle,
+                    end_angle,
+                    transform,
+                    stops,
+                    spread_method: if repeat {
+                        SpreadMethod::Repeat
+                    } else {
+                        spread_method
+                    },
+                    anti_alias: false,
+                }
+                .into()
+            }
+        }
+    }
+
+    pub(super) fn supported(&self) -> bool {
+        self.sweep.is_none_or(|range| range == (0., 360., false))
+            && self.transform.invert().is_some()
+            && self
+                .stops
+                .first()
+                .is_some_and(|s| s.offset == NormalizedF32::ZERO)
+            && self
+                .stops
+                .last()
+                .is_some_and(|s| s.offset == NormalizedF32::ONE)
+            && self
+                .stops
+                .windows(2)
+                .all(|w| w[0].offset.get() < w[1].offset.get())
+    }
+}
+
+pub(crate) struct Layer {
+    pub(super) gradient: Resolved,
+    pub(super) area: RoundedRect,
+}
+impl Layer {
+    pub(crate) fn replay(self, surface: &mut krilla::surface::Surface<'_>) {
+        if let Some(path) = self.area.path() {
+            surface.set_fill(Some(Fill {
+                paint: self.gradient.compatibility(),
+                opacity: NormalizedF32::ONE,
+                rule: FillRule::NonZero,
+            }));
+            surface.draw_path(&path);
+        }
+    }
+
+    pub(crate) fn register<W: Write>(
+        &self,
+        doc: &mut yuba::Document<W>,
+    ) -> Result<(GradientId, Option<GradientId>)> {
+        let g = &self.gradient;
+        let mut colors: Vec<_> = g
+            .stops
+            .iter()
+            .map(|s| {
+                let c = s.color;
+                (s.offset.get(), Color::Rgb(c.r, c.g, c.b))
+            })
+            .collect();
+        let id = doc.register_gradient(g.shape, &colors)?;
+        let alpha = if g.stops.iter().any(|s| s.color.a != 255) {
+            for ((_, color), s) in colors.iter_mut().zip(&g.stops) {
+                *color = Color::Gray(s.color.a);
+            }
+            Some(doc.register_gradient(g.shape, &colors)?)
+        } else {
+            None
+        };
+        Ok((id, alpha))
+    }
+
+    pub(crate) fn emit<W: Write>(
+        self,
+        page: &mut yuba::Page<'_, W>,
+        (id, alpha): (GradientId, Option<GradientId>),
+    ) -> Result<()> {
+        let mut builder = yuba::geom::PathBuilder::new();
+        self.area.append_to(&mut builder);
+        let Some(path) = builder.finish() else {
+            return Ok(());
+        };
+        // The sweep mesh already contains its starting angle.
+        let t = if matches!(self.gradient.shape, Gradient::Sweep(_)) {
+            Transform::identity()
+        } else {
+            self.gradient.transform
+        };
+        let matrix = [t.sx(), t.ky(), t.kx(), t.sy(), t.tx(), t.ty()];
+        // The gradient transform affects the shading only. Map the clip
+        // back into shading space so the box stays fixed.
+        let inverse = t
+            .invert()
+            .ok_or_else(|| std::io::Error::other("singular shading transform"))?;
+        let path = path
+            .transform(yuba::geom::Transform::from_row(
+                inverse.sx(),
+                inverse.ky(),
+                inverse.kx(),
+                inverse.sy(),
+                inverse.tx(),
+                inverse.ty(),
+            ))
+            .ok_or_else(|| std::io::Error::other("invalid shading clip"))?;
+        let rule = yuba::paint::FillRule::NonZero;
+        page.content().save_state().transform(matrix);
+        if let Some(alpha) = alpha {
+            let b = path.bounds();
+            page.begin_group(yuba::PageBox::new(b.left(), b.top(), b.right(), b.bottom()))?;
+            // Only the color pass clips the antialiased edge of the shape.
+            let mask_area = yuba::geom::PathBuilder::from_rect(b);
+            page.fill_gradient(alpha, &mask_area, rule)?;
+            let mask = page.end_group(yuba::GroupOptions::default())?;
+            page.with_transparency(
+                yuba::Transparency {
+                    mask: Some((mask, yuba::MaskType::Luminosity)),
+                    ..Default::default()
+                },
+                |p| p.fill_gradient(id, &path, rule),
+            )?;
+        } else if matches!(self.gradient.shape, Gradient::Sweep(_)) {
+            // Limit coverage at the mesh rim. Some viewers extend the mesh
+            // by a full device pixel if only the path clip is present.
+            let b = path.bounds();
+            page.begin_group(yuba::PageBox::new(b.left(), b.top(), b.right(), b.bottom()))?;
+            yuba::paint::fill_path(page.content(), &path, yuba::paint::Color::Gray(255).into());
+            let mask = page.end_group(yuba::GroupOptions::default())?;
+            page.with_transparency(
+                yuba::Transparency {
+                    mask: Some((mask, yuba::MaskType::Alpha)),
+                    ..Default::default()
+                },
+                |p| p.fill_gradient(id, &path, rule),
+            )?;
+        } else {
+            page.fill_gradient(id, &path, rule)?;
+        }
+        page.content().restore_state();
+        Ok(())
+    }
+}

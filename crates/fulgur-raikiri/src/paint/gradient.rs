@@ -1,4 +1,4 @@
-//! Gradient background images (CSS Images 3 §3) as Krilla shadings.
+//! Gradient background images (CSS Images 3 §3) as PDF shadings.
 //!
 //! A gradient has no natural size, so a background layer sizes, places and
 //! repeats it in tiles like any other image (CSS Backgrounds 3 §2); the
@@ -6,6 +6,7 @@
 //! interpolated in sRGB, the PDF shading's color space; the
 //! `<color-interpolation-method>` of CSS Images 4 is not applied.
 
+mod resolved;
 use super::shape::RoundedRect;
 use super::surface::Surface;
 use super::tiling;
@@ -14,7 +15,7 @@ use krilla::geom::{Path, Transform};
 use krilla::num::NormalizedF32;
 use krilla::paint::{
     Fill, FillRule, LinearGradient as KrillaLinear, Paint, RadialGradient as KrillaRadial,
-    SpreadMethod, Stop, SweepGradient,
+    SpreadMethod, SweepGradient,
 };
 use raikiri_html::PaintRect;
 use raikiri_html::computed::{
@@ -25,6 +26,8 @@ use raikiri_html::computed::{
     RadialShape, RadialSize, VerticalSide,
 };
 use raikiri_html::image_geometry::background_tiles;
+pub(crate) use resolved::Layer;
+use resolved::{Resolved, Stop};
 
 /// Draw the gradient `gradient` of the background layer `layer`.
 ///
@@ -39,7 +42,7 @@ pub(super) fn paint_layer(
     layer: &ComputedBackgroundLayer,
     (positioning, painting): (PaintRect, PaintRect),
     current: CssColor,
-    (path, rule): (&Path, FillRule),
+    (path, rule, shape): (&Path, FillRule, Option<RoundedRect>),
 ) {
     let Some(size) = tile_size(&layer.size, positioning) else {
         return;
@@ -93,13 +96,31 @@ pub(super) fn paint_layer(
     // without borders, the area is filled directly.
     if let ([x], [y]) = (tiles.x.as_slice(), tiles.y.as_slice()) {
         let tile = RoundedRect::rect(*x as f32, *y as f32, width, height);
-        let (Some(fill), Some(cell)) = (paint(gradient, &tile, current), tile.path()) else {
+        let Some(resolved) = resolve(gradient, &tile, current) else {
             return;
         };
         let covers = tile.x <= painting.x
             && tile.y <= painting.y
             && tile.x + tile.width >= painting.x + painting.width
             && tile.y + tile.height >= painting.y + painting.height;
+        if let Some(area) = shape
+            && surface.recording()
+            && resolved.supported()
+        {
+            if !covers {
+                surface.push_box_clip(&super::clip::Clip { shape: area });
+            }
+            surface.capture_gradient(Layer {
+                gradient: resolved,
+                area: if covers { area } else { tile },
+            });
+            if !covers {
+                surface.pop();
+            }
+            return;
+        }
+        let fill = resolved.compatibility();
+        let Some(cell) = tile.path() else { return };
         if covers {
             surface.set_fill(fill_with(&fill, rule));
             surface.draw_path(path);
@@ -162,6 +183,10 @@ pub(super) fn paint(
     area: &RoundedRect,
     current: CssColor,
 ) -> Option<Paint> {
+    resolve(gradient, area, current).map(Resolved::compatibility)
+}
+
+fn resolve(gradient: &ComputedGradient, area: &RoundedRect, current: CssColor) -> Option<Resolved> {
     if area.is_empty() {
         return None;
     }
@@ -176,7 +201,11 @@ pub(super) fn paint(
 /// CSS Images 3 §3.1.1: the gradient line passes through the center of the
 /// box at the gradient angle, and its length makes the corners in the
 /// direction of the line (and its opposite) reach the 100% (and 0%) stop.
-fn linear_paint(gradient: &LinearGradient, area: &RoundedRect, current: CssColor) -> Option<Paint> {
+fn linear_paint(
+    gradient: &LinearGradient,
+    area: &RoundedRect,
+    current: CssColor,
+) -> Option<Resolved> {
     let (w, h) = (area.width, area.height);
     // Unit direction of the line in y-down space.
     let (dx, dy) = match gradient.direction {
@@ -228,24 +257,21 @@ fn linear_paint(gradient: &LinearGradient, area: &RoundedRect, current: CssColor
     let at = |t: f32| (start.0 + dx * length * t, start.1 + dy * length * t);
     let (x1, y1) = at(line.start);
     let (x2, y2) = at(line.end);
-    Some(
-        KrillaLinear {
-            x1,
-            y1,
-            x2,
-            y2,
-            transform: Transform::identity(),
-            spread_method: SpreadMethod::Pad,
-            stops: line.stops,
-            anti_alias: false,
-        }
-        .into(),
-    )
+    Some(Resolved {
+        shape: yuba::Gradient::Linear([x1, y1, x2, y2]),
+        transform: Transform::identity(),
+        stops: line.stops,
+        sweep: None,
+    })
 }
 
 /// CSS Images 3 §3.2. PDF radial shadings are circular, so an ellipse is a
 /// circle of the horizontal radius scaled vertically about the center.
-fn radial_paint(gradient: &RadialGradient, area: &RoundedRect, current: CssColor) -> Option<Paint> {
+fn radial_paint(
+    gradient: &RadialGradient,
+    area: &RoundedRect,
+    current: CssColor,
+) -> Option<Resolved> {
     let (w, h) = (area.width, area.height);
     let (px, py) = resolve_position(gradient.position, w, h);
     let (rx, ry) = radial_size(gradient.shape, gradient.size, px, py, w, h);
@@ -257,19 +283,12 @@ fn radial_paint(gradient: &RadialGradient, area: &RoundedRect, current: CssColor
         if last.a == 0 {
             return None;
         }
-        return Some(
-            KrillaLinear {
-                x1: area.x,
-                y1: area.y,
-                x2: area.x + w,
-                y2: area.y,
-                transform: Transform::identity(),
-                spread_method: SpreadMethod::Pad,
-                stops: ColorLine::flat(last).stops,
-                anti_alias: false,
-            }
-            .into(),
-        );
+        return Some(Resolved {
+            shape: yuba::Gradient::Linear([area.x, area.y, area.x + w, area.y]),
+            transform: Transform::identity(),
+            stops: ColorLine::flat(last).stops,
+            sweep: None,
+        });
     }
     let stops = resolve_positions(&gradient.stops, rx, current);
     // Repetitions reach from the center to the farthest corner, in units of
@@ -284,21 +303,12 @@ fn radial_paint(gradient: &RadialGradient, area: &RoundedRect, current: CssColor
     // Scale y by `ry / rx` about the center.
     let scale = ry / rx;
     let transform = Transform::from_row(1.0, 0.0, 0.0, scale, 0.0, cy * (1.0 - scale));
-    Some(
-        KrillaRadial {
-            fx: cx,
-            fy: cy,
-            fr: (line.start * rx).max(0.0),
-            cx,
-            cy,
-            cr: line.end * rx,
-            transform,
-            spread_method: SpreadMethod::Pad,
-            stops: line.stops,
-            anti_alias: false,
-        }
-        .into(),
-    )
+    Some(Resolved {
+        shape: yuba::Gradient::Radial([cx, cy, (line.start * rx).max(0.), cx, cy, line.end * rx]),
+        transform,
+        stops: line.stops,
+        sweep: None,
+    })
 }
 
 /// CSS Images 3 §3.2.2 ending-shape size, as `(rx, ry)`. `(px, py)` is the
@@ -363,7 +373,11 @@ fn radial_size(
 /// clockwise. Krilla's sweep angles start at the positive x axis and grow
 /// towards the positive y axis, which in this y-down space is also
 /// clockwise, so the two differ by a quarter turn.
-fn conic_paint(gradient: &ConicGradient, area: &RoundedRect, current: CssColor) -> Option<Paint> {
+fn conic_paint(
+    gradient: &ConicGradient,
+    area: &RoundedRect,
+    current: CssColor,
+) -> Option<Resolved> {
     let (px, py) = resolve_position(gradient.position, area.width, area.height);
     let stops = resolve_angular_positions(&gradient.stops, current);
     // Krilla draws every sweep with a PostScript function, which repeats
@@ -372,26 +386,12 @@ fn conic_paint(gradient: &ConicGradient, area: &RoundedRect, current: CssColor) 
     let visible = if gradient.repeating { ALL } else { (0.0, 1.0) };
     let line = ColorLine::with_limit(&stops, None, visible, MAX_SWEEP_STOPS)?;
     let (cx, cy) = (area.x + px, area.y + py);
-    Some(
-        SweepGradient {
-            cx,
-            cy,
-            // The sweep's angles run over [0, 360) from the positive x
-            // axis, so the gradient is rotated to start there instead of
-            // having a domain that crosses the wrap.
-            start_angle: line.start * 360.0,
-            end_angle: line.end * 360.0,
-            transform: Transform::from_rotate_at(gradient.angle.0 - 90.0, cx, cy),
-            spread_method: if gradient.repeating {
-                SpreadMethod::Repeat
-            } else {
-                SpreadMethod::Pad
-            },
-            stops: line.stops,
-            anti_alias: false,
-        }
-        .into(),
-    )
+    Some(Resolved {
+        shape: yuba::Gradient::Sweep([cx, cy, gradient.angle.0 - 90.0]),
+        transform: Transform::from_rotate_at(gradient.angle.0 - 90., cx, cy),
+        stops: line.stops,
+        sweep: Some((line.start * 360., line.end * 360., gradient.repeating)),
+    })
 }
 
 fn stop_color(color: GradientStopColor, current: CssColor) -> CssColor {
@@ -804,8 +804,7 @@ fn mix_premultiplied(a: CssColor, b: CssColor, t: f32) -> CssColor {
 fn stop(offset: f32, color: CssColor) -> Stop {
     Stop {
         offset: NormalizedF32::new(offset.clamp(0.0, 1.0)).unwrap_or(NormalizedF32::ZERO),
-        color: rgb::Color::new(color.r, color.g, color.b).into(),
-        opacity: NormalizedF32::new(f32::from(color.a) / 255.0).unwrap_or(NormalizedF32::ONE),
+        color,
     }
 }
 

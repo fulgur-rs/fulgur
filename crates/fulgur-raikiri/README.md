@@ -69,8 +69,12 @@ borders, placed raster images, tiled raster backgrounds and rounded clips withou
 a Krilla document. The writer borrows RGBA samples from the decoded image
 and shares matching image objects across pages. If a later operation
 requires Krilla, the painter replays the recorded prefix once into a
-page-local document. Gradients, opacity groups and backgrounds clipped to
-text or the border ring still use this compatibility path.
+page-local document. CSS opacity groups use nested forms with their own
+resources. Single-tile linear and radial gradients use PDF shadings and a
+luminosity mask for variable alpha. A full-turn conic gradient uses a mesh,
+so rendering can differ near the center and the edge. Repeated gradient
+tiles and backgrounds clipped to text or the border ring still use the
+compatibility path.
 A repeated raster layer keeps the column and row coordinates separately.
 On pages, the writer splits its drawing commands every 1,024 tiles.
 Deferred forms require one continuous stream.
