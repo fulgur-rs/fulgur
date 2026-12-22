@@ -1854,6 +1854,20 @@ fn draw_glyphs_at(
     text: Cow<'_, str>,
     glyphs: Vec<PlacedGlyph>,
 ) {
+    // Layout can return an empty face for a run with no matching font.
+    // Keep valid .notdef outlines, but never try to subset an empty face.
+    if surface.recording()
+        && glyphs.first().is_some_and(|g| g.id == 0)
+        && glyphs.iter().all(|g| g.id == 0)
+    {
+        let data = run.font.data.to_arc();
+        if skrifa::FontRef::from_index(data.as_ref().as_ref(), run.font.index)
+            .is_ok_and(|face| face.table_directory().table_records().is_empty())
+        {
+            fonts.missing_face |= fonts.bundled_only;
+            return;
+        }
+    }
     let Some((text, glyphs)) = surface.capture_text(run, start, text, glyphs) else {
         return;
     };

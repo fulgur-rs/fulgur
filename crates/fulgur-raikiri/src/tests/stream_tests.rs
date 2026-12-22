@@ -3031,3 +3031,21 @@ fn writer_stream_split_bitmap_emoji() {
         "😀"
     );
 }
+
+#[test]
+fn writer_stream_notdef_stays_native() {
+    let before = crate::paint::COMPAT_DOCUMENTS.get();
+    let html = "<meta charset=utf-8><p>first \u{10fffd} last</p>";
+    for tagged in [false, true] {
+        let bytes = via_writer(
+            html,
+            &Config::builder().tagged(tagged).build(),
+            Default::default(),
+        );
+        assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+        let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+        let text = page_text(&pdf, 1);
+        assert!(text.contains("first") && text.contains("last"), "{text}");
+        assert_eq!(pdf.catalog().unwrap().has(b"StructTreeRoot"), tagged);
+    }
+}

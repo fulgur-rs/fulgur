@@ -112,16 +112,18 @@ impl Surface<'_> {
                             || face.cff().is_ok()
                             || face.cff2().is_ok()
                             || face.cblc().is_err()
+                            // Only bitmap banks reserve code zero. Outline
+                            // fonts can paint .notdef and retain the source text.
+                            || run.glyphs.iter().any(|g| g.id == 0)
                             || run.stroke.is_some()
                             || run.gradient.is_some()))
                     || face.sbix().is_ok()
                     || face.svg().is_ok()
             });
         if color_font
-            || run
-                .glyphs
-                .iter()
-                .any(|g| !matches!(g.id, 1..=65535) || run.text.get(g.text_range.clone()).is_none())
+            || run.glyphs.iter().any(|g| {
+                u16::try_from(g.id).is_err() || run.text.get(g.text_range.clone()).is_none()
+            })
         {
             self.complex();
             return Some(run);
