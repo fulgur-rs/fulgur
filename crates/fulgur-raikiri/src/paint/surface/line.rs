@@ -1,0 +1,116 @@
+//! Geometry shared by borders, column rules and text decorations.
+use super::{Op, Surface};
+use crate::paint::{CssColor, fill};
+use yuba::{
+    geom::{Path, PathSegment},
+    paint::{self, FillRule},
+};
+
+pub(crate) struct Line {
+    pub(in crate::paint) color: CssColor,
+    pub(in crate::paint) width: f32,
+    pub(in crate::paint) round: bool,
+    pub(in crate::paint) dash: Option<(Vec<f32>, f32)>,
+}
+
+impl Surface<'_> {
+    pub(in crate::paint) fn clip(&mut self, path: Path, rule: FillRule) {
+        if let Some(Some(ops)) = &mut self.capture {
+            ops.push(Op::PathClip(path, rule));
+        } else {
+            replay_clip(self.compatibility(), &path, rule);
+        }
+        self.open += 1;
+    }
+
+    pub(in crate::paint) fn stroke(&mut self, path: Path, line: Line) {
+        // A collapsed side can have no length left for even one dot.
+        if line
+            .dash
+            .as_ref()
+            .is_some_and(|(array, _)| array.iter().all(|d| *d == 0.))
+        {
+            return;
+        }
+        if let Some(Some(ops)) = &mut self.capture {
+            ops.push(Op::Stroke(path, line));
+        } else {
+            line.replay(self.compatibility(), &path);
+        }
+    }
+}
+
+impl Line {
+    pub(crate) fn emit<W: std::io::Write>(
+        self,
+        page: &mut yuba::Page<'_, W>,
+        path: &Path,
+    ) -> std::io::Result<()> {
+        let c = self.color;
+        let (dash, dash_offset) = self.dash.unwrap_or_default();
+        let stroke = paint::Stroke {
+            color: paint::Color::Rgb(c.r, c.g, c.b),
+            width: self.width,
+            cap: if self.round {
+                paint::LineCap::Round
+            } else {
+                paint::LineCap::Butt
+            },
+            dash,
+            dash_offset,
+            ..Default::default()
+        };
+        if c.a == 255 {
+            paint::stroke_path(page.content(), path, &stroke)
+        } else {
+            page.with_transparency(yuba::Transparency::opacity(f32::from(c.a) / 255.), |page| {
+                paint::stroke_path(page.content(), path, &stroke)
+            })
+        }
+    }
+
+    pub(super) fn replay(self, surface: &mut krilla::surface::Surface<'_>, path: &Path) {
+        use krilla::paint::{LineCap, Stroke, StrokeDash};
+        let color = fill(self.color);
+        surface.set_fill(None);
+        surface.set_stroke(Some(Stroke {
+            paint: color.paint,
+            opacity: color.opacity,
+            width: self.width,
+            line_cap: if self.round {
+                LineCap::Round
+            } else {
+                LineCap::Butt
+            },
+            dash: self
+                .dash
+                .map(|(array, offset)| StrokeDash { array, offset }),
+            ..Default::default()
+        }));
+        surface.draw_path(&compat_path(path));
+        surface.set_stroke(None);
+    }
+}
+
+pub(super) fn replay_clip(surface: &mut krilla::surface::Surface<'_>, path: &Path, rule: FillRule) {
+    let rule = match rule {
+        FillRule::NonZero => krilla::paint::FillRule::NonZero,
+        FillRule::EvenOdd => krilla::paint::FillRule::EvenOdd,
+    };
+    surface.push_clip_path(&compat_path(path), &rule);
+}
+
+// Both builders use tiny-skia-path. Only convert on the compatibility path.
+fn compat_path(path: &Path) -> krilla::geom::Path {
+    let mut b = krilla::geom::PathBuilder::new();
+    for segment in path.segments() {
+        match segment {
+            PathSegment::MoveTo(p) => b.move_to(p.x, p.y),
+            PathSegment::LineTo(p) => b.line_to(p.x, p.y),
+            PathSegment::QuadTo(q, p) => b.quad_to(q.x, q.y, p.x, p.y),
+            PathSegment::CubicTo(a, b2, p) => b.cubic_to(a.x, a.y, b2.x, b2.y, p.x, p.y),
+            PathSegment::Close => b.close(),
+        }
+    }
+    b.finish().expect("copy of a finished path")
+}

@@ -365,6 +365,12 @@ impl RoundedRect {
         Some(paths)
     }
 
+    pub(super) fn native_path(&self) -> Option<yuba::geom::Path> {
+        let mut builder = yuba::geom::PathBuilder::new();
+        self.append_to(&mut builder);
+        builder.finish()
+    }
+
     /// The outline of this shape, or `None` when it is empty.
     pub(super) fn path(&self) -> Option<Path> {
         let mut builder = PathBuilder::new();
@@ -441,9 +447,9 @@ pub(super) fn ring(outer: &RoundedRect, inner: &RoundedRect) -> Option<Path> {
 }
 
 /// A closed polygon through `points`.
-pub(super) fn polygon(points: &[(f32, f32)]) -> Option<Path> {
+pub(super) fn polygon(points: &[(f32, f32)]) -> Option<yuba::geom::Path> {
     let (first, rest) = points.split_first()?;
-    let mut builder = PathBuilder::new();
+    let mut builder = yuba::geom::PathBuilder::new();
     builder.move_to(first.0, first.1);
     for point in rest {
         builder.line_to(point.0, point.1);

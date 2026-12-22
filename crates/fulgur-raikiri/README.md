@@ -64,9 +64,9 @@ For forward-only PDF delivery use `Renderer::render_streaming_to` or
 `EngineExt::render_streaming_to_with` and `render_template_streaming_to_with`.
 These methods and the CLI use Yuba with deferred margin forms and annotations.
 Yuba writes the information dictionary and XMP directly. It can render
-ordinary horizontal text, opaque backgrounds, uniform solid or double
-borders, placed raster images, tiled raster backgrounds and rounded clips without creating
-a Krilla document. The writer borrows RGBA samples from the decoded image
+ordinary horizontal text, text decorations, backgrounds, mixed border
+styles, column rules, placed raster images, tiled raster backgrounds and
+rounded clips without creating a Krilla document. The writer borrows RGBA samples from the decoded image
 and shares matching image objects across pages. If a later operation
 requires Krilla, the painter replays the recorded prefix once into a
 page-local document. CSS opacity groups use nested forms with their own

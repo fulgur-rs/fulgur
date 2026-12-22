@@ -369,6 +369,11 @@ impl<'a> Sink<'a, '_, '_> {
                         t.ty(),
                     ]);
                 }
+                Op::Stroke(path, line) => line.emit(&mut page, &path)?,
+                Op::PathClip(path, rule) => {
+                    stack.push(Frame::Clip);
+                    yuba::paint::clip_path(page.content().save_state(), &path, rule);
+                }
                 Op::Clip(r, _) => {
                     stack.push(Frame::Clip);
                     page.content()

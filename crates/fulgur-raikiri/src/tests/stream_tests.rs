@@ -1144,7 +1144,7 @@ fn writer_stream_plain_pages_skip_compatibility_document() {
 
 #[test]
 fn writer_stream_late_graphics_keep_text_prefix() {
-    let html = "<style>@page{size:400px 300px;margin:20px}div{opacity:.5;background:linear-gradient(red,blue);border:2px dotted black}</style><p>before</p><div>inside</div><p>after</p>";
+    let html = "<style>@page{size:400px 300px;margin:20px}div{opacity:.5;background:linear-gradient(red,blue);border:2px dotted black}</style><p>before</p><div>inside<svg width='8' height='8'><circle cx='4' cy='4' r='4'/></svg></div><p>after</p>";
     let before = crate::paint::COMPAT_DOCUMENTS.get();
     let bytes = via_writer(html, &Config::default(), Default::default());
     assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before + 1);
@@ -1503,8 +1503,9 @@ fn writer_stream_tiled_pixels() {
 #[test]
 #[ignore = "requires pdftoppm and qpdf"]
 fn writer_stream_tiled_replay() {
-    let html =
-        format!("{TILED_GRADIENTS}<aside style='border:2px dotted red;height:10px'></aside>");
+    let html = format!(
+        "{TILED_GRADIENTS}<aside style='border:2px dotted red;height:10px'><svg width='8' height='8'><circle cx='4' cy='4' r='4'/></svg></aside>"
+    );
     let (a, b, _) = shading_rasters(&html, 240, 200, 1);
     assert!(a == b);
 }
@@ -1563,7 +1564,7 @@ fn writer_stream_conic_ranges_pixels() {
 #[ignore = "requires pdftoppm and qpdf"]
 fn writer_stream_conic_ranges_replay() {
     let html = format!(
-        "{CONIC_RANGES}<aside style='position:absolute;left:0;top:0;width:50px;height:20px;border:2px dotted red'></aside>"
+        "{CONIC_RANGES}<aside style='position:absolute;left:0;top:0;width:50px;height:20px;border:2px dotted red'><svg width='8' height='8'><circle cx='4' cy='4' r='4'/></svg></aside>"
     );
     let (old, replay, _) = shading_rasters(&html, 200, 100, 1);
     assert!(old == replay);
@@ -1579,4 +1580,61 @@ fn writer_stream_dense_conic_keeps_the_period() {
         lopdf::Document::load_mem(&bytes).unwrap().get_pages().len(),
         1
     );
+}
+
+const LINE_STYLES: &str = r#"<style>
+@page{size:320px 240px;margin:0}body{margin:10px}
+div{width:260px;height:28px;margin-bottom:4px;border:4px dotted red}
+#b{border:5px dashed rgba(0,0,255,.6);border-radius:12px}
+#c{border:6px groove blue;border-radius:14px;border-left:8px dashed green;border-right:3px dotted red}
+#d{border:0;column-count:2;column-gap:20px;column-rule:3px dotted purple}
+p{margin:0;text-decoration:underline wavy blue}
+span{text-decoration:line-through dashed red}
+</style><div></div><div id=b></div><div id=c></div>
+<div id=d>one<br>two</div><p>under <span>strike</span></p>"#;
+
+#[test]
+fn writer_stream_line_styles() {
+    let before = crate::paint::COMPAT_DOCUMENTS.get();
+    let bytes = via_writer(LINE_STYLES, &Config::default(), Default::default());
+    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+    let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+    let ops = pdf.get_page_content(pdf.get_pages()[&1]);
+    let ops = String::from_utf8_lossy(&ops);
+    for op in ["W*", "1 J", "0 J", " d\n", " c\n", "S\n"] {
+        assert!(ops.contains(op), "{op}");
+    }
+}
+
+#[test]
+#[ignore = "requires pdftoppm and qpdf"]
+fn writer_stream_line_styles_pixels() {
+    let (old, native, _) = shading_rasters(LINE_STYLES, 320, 240, 0);
+    // Compare text separately: fractional glyph placement can differ between
+    // the two PDF text encodings. The decorations must add no new differences.
+    let plain = LINE_STYLES
+        .replace("underline wavy blue", "none")
+        .replace("line-through dashed red", "none");
+    let (old_plain, native_plain, _) = shading_rasters(&plain, 320, 240, 0);
+    let mut decoration_pixels = 0;
+    for (i, (&a, &b)) in old.iter().zip(&native).enumerate() {
+        let (x, y) = (i / 3 % 320, i / 3 / 320);
+        if y < 136 {
+            assert_eq!(a, b, "border ({x},{y})");
+        } else if y < 166 {
+            // Only the antialiased edge of the 3px column rule lies on a half pixel.
+            if a != b {
+                assert!(x == 141 && a.abs_diff(b) <= 16, "rule ({x},{y}) {a} {b}");
+            }
+        } else {
+            assert!(
+                a.abs_diff(b) <= old_plain[i].abs_diff(native_plain[i]),
+                "decoration ({x},{y}) {a} {b}, plain {} {}",
+                old_plain[i],
+                native_plain[i]
+            );
+            decoration_pixels += usize::from(b != native_plain[i]);
+        }
+    }
+    assert!(decoration_pixels > 100);
 }

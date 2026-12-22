@@ -7,6 +7,9 @@ use krilla::num::NormalizedF32;
 use krilla::paint::FillRule;
 use raikiri_html::image_geometry::BackgroundTiles;
 
+mod line;
+pub(super) use line::Line;
+
 type Create<'a> = Box<dyn FnOnce() -> krilla::surface::Surface<'a> + 'a>;
 
 /// Native commands remain replayable up to the first unsupported operation.
@@ -59,6 +62,8 @@ impl<'a> Surface<'a> {
             .expect("recording prefix");
         for op in ops {
             match op {
+                Op::Stroke(path, line) => line.replay(&mut surface, &path),
+                Op::PathClip(path, rule) => line::replay_clip(&mut surface, &path, rule),
                 Op::Gradient(layer) => layer.replay(&mut surface),
                 Op::Opacity(alpha) => surface.push_opacity(alpha),
                 Op::BoxClip(clip) => surface.push_clip_path(&clip.path(), &FillRule::NonZero),
@@ -107,6 +112,21 @@ impl<'a> Surface<'a> {
         self.inner = Some(surface);
     }
 
+    pub(super) fn solid_box(
+        &mut self,
+        outer: super::RoundedRect,
+        inner: Option<super::RoundedRect>,
+        color: super::CssColor,
+    ) {
+        if !self.capture_box(outer, inner, color) {
+            SolidBox {
+                outer,
+                inner,
+                color,
+            }
+            .replay(self.compatibility());
+        }
+    }
     pub(super) fn capture_box(
         &mut self,
         outer: super::RoundedRect,
@@ -369,6 +389,8 @@ pub(crate) fn raster_positions(
 /// Replayable native commands for a single page. Any unhandled operation
 /// invalidates the whole recording, preserving the full painter output.
 pub(crate) enum Op {
+    Stroke(yuba::geom::Path, Line),
+    PathClip(yuba::geom::Path, yuba::paint::FillRule),
     Gradient(Box<super::gradient::Layer>),
     Opacity(NormalizedF32),
     BoxClip(super::clip::Clip),
