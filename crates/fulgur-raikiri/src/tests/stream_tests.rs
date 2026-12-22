@@ -2599,3 +2599,32 @@ fn writer_stream_svg_gradient_japanese() {
         }
     }
 }
+
+const CANVAS_MOVED: &str = r#"<style>@page{size:320px 200px;margin:20px}html{height:160px;transform:translateX(24px);background:linear-gradient(to right,red,blue) no-repeat #008000}body{margin:0}</style><div style="height:10px"></div>"#;
+
+#[test]
+fn writer_stream_transformed_canvas() {
+    let before = crate::paint::COMPAT_DOCUMENTS.get();
+    let bytes = via_writer(CANVAS_MOVED, &Config::default(), Default::default());
+    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+    assert!(String::from_utf8_lossy(&bytes).contains("/ShadingType 2"));
+}
+
+#[test]
+#[ignore = "requires pdftoppm and qpdf"]
+fn writer_stream_transformed_canvas_pixels() {
+    let (_, rgb, _) = shading_rasters(CANVAS_MOVED, 320, 200, 0);
+    let pixels = rgb.as_chunks::<3>().0;
+    for (x, expected) in [
+        (10, [255, 255, 255]),
+        (30, [0, 128, 0]),
+        (184, [128, 0, 128]),
+        (310, [255, 255, 255]),
+    ] {
+        let actual = pixels[100 * 320 + x];
+        assert!(
+            actual.iter().zip(expected).all(|(v, e)| v.abs_diff(e) <= 2),
+            "{x}: {actual:?}"
+        );
+    }
+}
