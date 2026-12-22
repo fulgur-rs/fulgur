@@ -63,11 +63,14 @@ For forward-only PDF delivery use `Renderer::render_streaming_to` or
 `Renderer::render_generated_streaming_to`, or the facade methods
 `EngineExt::render_streaming_to_with` and `render_template_streaming_to_with`.
 These methods and the CLI use Yuba with deferred margin forms and annotations.
-Yuba writes the information dictionary and XMP directly. Yuba can also draw ordinary horizontal
-text, opaque backgrounds and uniform solid or double borders, including
-rounded corners, without creating a Krilla document. For a later unsupported
-operation such as a gradient, the
-painter replays the recorded prefix once into a page-local Krilla document.
+Yuba writes the information dictionary and XMP directly. It can render
+ordinary horizontal text, opaque backgrounds, uniform solid or double
+borders, placed raster images and rounded overflow clips without creating
+a Krilla document. The writer borrows RGBA samples from the decoded image
+and shares matching image objects across pages. If a later operation
+requires Krilla, the painter replays the recorded prefix once into a
+page-local document. Background image tiles, gradients and opacity groups
+still use this compatibility path.
 Text output is split every 1,024 glyphs without closing the text object.
 Recording still retains the current page's commands until the paint path
 is known. The threshold bounds glyphs per stream, not total working memory.

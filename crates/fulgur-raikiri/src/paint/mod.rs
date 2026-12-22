@@ -584,8 +584,14 @@ fn draw_page<'s, T>(
     } else {
         surface.pop();
     }
+    let replay_error = surface.replay_error.take();
     let missing_font = surface.missing_font;
     surface.finish();
+    if let Some(error) = replay_error
+        && drawn.is_ok()
+    {
+        return Err(error);
+    }
     if missing_font && drawn.is_ok() {
         return Err(Error::Asset("unable to replay captured font".into()));
     }
@@ -855,7 +861,7 @@ fn paint_ordered(
     let mut active = ClipStack::default();
     let dom = page.dom();
     let mut batch = Vec::new();
-    let mut event_clips = Vec::new();
+    let mut event_clips = 0usize;
     // The enclosing transforms composed, outermost first; the last one is
     // the space the current events are drawn in.
     let mut spaces = vec![PaintTransform::IDENTITY];
@@ -1003,13 +1009,12 @@ fn paint_ordered(
                 let bounds = transform::inverse(space)
                     .map_or(page_box, |inverse| transform::bounds(inverse, page_box));
                 let path = clip::clip_path(*shape, bounds);
-                if let Some(path) = &path {
-                    active.clear(surface);
-                    surface.push_clip_path(path, &FillRule::NonZero);
-                }
-                event_clips.push(path.is_some());
+                active.clear(surface);
+                surface.push_box_clip(&path);
+                event_clips += 1;
             }
-            PaintEvent::PopClip if event_clips.pop() == Some(true) => {
+            PaintEvent::PopClip if event_clips > 0 => {
+                event_clips -= 1;
                 active.clear(surface);
                 surface.pop();
             }

@@ -14,7 +14,7 @@
 use super::shape::RoundedRect;
 use super::surface::Surface;
 use krilla::geom::Path;
-use krilla::paint::FillRule;
+
 use raikiri_html::{NodeId, Page, PaintClip, PaintRect};
 use std::collections::HashMap;
 
@@ -27,20 +27,19 @@ pub(super) type ClipKey = (NodeId, usize);
 /// Raikiri retains each whole padding-edge shape across page cuts.
 #[derive(Default)]
 pub(super) struct ClipMap {
-    clips: HashMap<NodeId, Vec<(PaintRect, Path)>>,
+    clips: HashMap<NodeId, Vec<(PaintRect, Clip)>>,
 }
 
 impl ClipMap {
     pub(super) fn new(page: &Page<'_>) -> Self {
         let bounds = page.geometry().page_box;
-        let mut clips: HashMap<NodeId, Vec<(PaintRect, Path)>> = HashMap::new();
+        let mut clips: HashMap<NodeId, Vec<(PaintRect, Clip)>> = HashMap::new();
         for clip in page.overflow_clips() {
-            if let Some(path) = clip_path(clip.clip, bounds) {
-                clips
-                    .entry(clip.node)
-                    .or_default()
-                    .push((clip.border_box, path));
-            }
+            let path = clip_path(clip.clip, bounds);
+            clips
+                .entry(clip.node)
+                .or_default()
+                .push((clip.border_box, path));
         }
         Self { clips }
     }
@@ -73,7 +72,7 @@ impl ClipMap {
         chain
     }
 
-    fn path(&self, key: ClipKey) -> Option<&Path> {
+    fn path(&self, key: ClipKey) -> Option<&Clip> {
         self.clips.get(&key.0)?.get(key.1).map(|(_, path)| path)
     }
 }
@@ -100,7 +99,36 @@ fn nearest(rects: &[PaintRect], target: PaintRect) -> usize {
 
 /// Draw Raikiri's resolved padding-edge clip without resolving percentages
 /// on the page slice or normalizing a cropped inner ellipse again.
-pub(super) fn clip_path(clip: PaintClip, bounds: PaintRect) -> Option<Path> {
+pub(super) fn clip_path(clip: PaintClip, bounds: PaintRect) -> Clip {
+    Clip {
+        shape: clip_shape(clip, bounds),
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Clip {
+    shape: RoundedRect,
+}
+impl Clip {
+    pub(super) fn path(self) -> Path {
+        self.shape
+            .path()
+            .or_else(empty_path)
+            .expect("constant empty clip path")
+    }
+    pub(crate) fn emit(self, content: &mut pdf_writer::Content) {
+        content.save_state();
+        let mut builder = yuba::geom::PathBuilder::new();
+        self.shape.append_to(&mut builder);
+        if let Some(path) = builder.finish() {
+            yuba::paint::clip_path(content, &path, yuba::paint::FillRule::NonZero);
+        } else {
+            content.rect(0., 0., 0., 0.).clip_nonzero().end_path();
+        }
+    }
+}
+
+fn clip_shape(clip: PaintClip, bounds: PaintRect) -> RoundedRect {
     let rect = clip.rect;
     if clip.clip_x && clip.clip_y {
         return RoundedRect {
@@ -109,9 +137,7 @@ pub(super) fn clip_path(clip: PaintClip, bounds: PaintRect) -> Option<Path> {
             width: rect.width,
             height: rect.height,
             radii: clip.corner_radii.unwrap_or([[0.0; 2]; 4]),
-        }
-        .path()
-        .or_else(empty_path);
+        };
     }
     // An open axis extends over the page; it has no corner curves.
     let (x, width) = if clip.clip_x {
@@ -131,8 +157,6 @@ pub(super) fn clip_path(clip: PaintClip, bounds: PaintRect) -> Option<Path> {
         )
     };
     RoundedRect::rect(x, y, width, height)
-        .path()
-        .or_else(empty_path)
 }
 
 /// A path that encloses nothing: the clip of a box with an empty padding
@@ -166,7 +190,7 @@ impl ClipStack {
         }
         for key in &chain[common..] {
             if let Some(path) = map.path(*key) {
-                surface.push_clip_path(path, &FillRule::NonZero);
+                surface.push_box_clip(path);
                 self.active.push(*key);
             }
         }

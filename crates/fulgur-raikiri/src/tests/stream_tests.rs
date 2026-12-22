@@ -1092,9 +1092,9 @@ fn writer_stream_matches_rendered_pixels() {
         1,
         |i| {
             if i == 0 {
-                r#"<section style="background:teal;border-radius:9px;border:4px solid navy">Prefix</section><div>Text<img src="dot.png"><svg width="50" height="50"><defs><mask id="mask"><rect width="20" height="20" fill="white"/></mask></defs><circle cx="12" cy="15" r="10" fill="green" mask="url(#mask)"/></svg></div><p>next</p>"#.into()
+                r#"<section style="background:teal;border-radius:9px;border:4px solid navy">Prefix<img src="dot.png" style="width:30px;height:16px;border-radius:5px"></section><div>Text<img src="dot.png"><svg width="50" height="50"><defs><mask id="mask"><rect width="20" height="20" fill="white"/></mask></defs><circle cx="12" cy="15" r="10" fill="green" mask="url(#mask)"/></svg></div><p>next</p>"#.into()
             } else {
-                "<p style='background:#0080ff;border:6px double #bf3010;border-radius:12px;padding:12px'>Second page</p>".into()
+                "<p style='background:#0080ff;border:6px double #bf3010;border-radius:12px;padding:12px'>Second page<img style='width:55px;height:42px;border-radius:15px' src='dot.png'></p>".into()
             }
         },
     );
@@ -1185,4 +1185,49 @@ fn writer_stream_solid_boxes_skip_compatibility_document() {
     assert_eq!(ops.iter().filter(|op| op.operator == "f*").count(), 2);
     assert!(ops.iter().any(|op| op.operator == "c"));
     assert!(pdf.extract_text(&[1]).unwrap().contains("solid"));
+}
+
+#[test]
+fn writer_stream_reuses_clipped_rasters_without_compatibility() {
+    let html = long_input(
+        "<style>@page{size:300px 200px;margin:10px}p{break-after:page}img{width:60px;height:60px;border-radius:12px}</style>",
+        2,
+        |_| "<p><img src='dot.png'></p>".into(),
+    );
+    let (dir, path) = input(&html);
+    std::fs::write(dir.path().join("dot.png"), super::assets_tests::dot_png()).unwrap();
+    let before = crate::paint::COMPAT_DOCUMENTS.get();
+    let mut bytes = Vec::new();
+    Renderer::new(RenderOptions::default())
+        .unwrap()
+        .render_streaming_to(&path, &Config::default(), &mut bytes)
+        .unwrap();
+    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+    let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+    assert_eq!(pdf.get_pages().len(), 3);
+    let images = pdf
+        .objects
+        .values()
+        .filter_map(|obj| obj.as_stream().ok())
+        .filter(|s| {
+            s.dict
+                .get(b"Subtype")
+                .and_then(lopdf::Object::as_name)
+                .is_ok_and(|v| v == b"Image")
+                && s.dict
+                    .get(b"ColorSpace")
+                    .and_then(lopdf::Object::as_name)
+                    .is_ok_and(|v| v == b"DeviceRGB")
+        })
+        .count();
+    assert_eq!(images, 1);
+    for page in pdf.get_pages().into_values() {
+        let content = pdf.get_page_content(page);
+        let ops = lopdf::content::Content::decode(&content)
+            .unwrap()
+            .operations;
+        assert!(ops.iter().any(|op| op.operator == "Do"));
+        assert!(ops.iter().any(|op| op.operator == "W"));
+        assert!(ops.iter().any(|op| op.operator == "c"));
+    }
 }

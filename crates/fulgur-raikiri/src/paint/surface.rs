@@ -16,6 +16,7 @@ pub(crate) struct Surface<'a> {
     capture: Option<&'a mut Option<Vec<Op>>>,
     fallback: Option<(Create<'a>, super::PdfFonts)>,
     pub(super) missing_font: bool,
+    pub(super) replay_error: Option<fulgur_core::Error>,
 }
 
 impl<'a> Surface<'a> {
@@ -26,6 +27,7 @@ impl<'a> Surface<'a> {
             capture: None,
             fallback: None,
             missing_font: false,
+            replay_error: None,
         }
     }
 
@@ -40,6 +42,7 @@ impl<'a> Surface<'a> {
             capture: Some(capture),
             fallback: Some((Box::new(create), fonts)),
             missing_font: false,
+            replay_error: None,
         }
     }
 
@@ -55,6 +58,11 @@ impl<'a> Surface<'a> {
             .expect("recording prefix");
         for op in ops {
             match op {
+                Op::BoxClip(clip) => surface.push_clip_path(&clip.path(), &FillRule::NonZero),
+                Op::Raster(pixels, size) => match super::raster::krilla_image(&pixels, true) {
+                    Ok(image) => surface.draw_image(image, size),
+                    Err(e) => self.replay_error = Some(e),
+                },
                 Op::Clip(_, path) => surface.push_clip_path(&path, &FillRule::NonZero),
                 Op::Transform(t) => surface.push_transform(&t),
                 Op::Pop => surface.pop(),
@@ -109,6 +117,28 @@ impl<'a> Surface<'a> {
         }
         true
     }
+    pub(super) fn push_box_clip(&mut self, clip: &super::clip::Clip) {
+        if let Some(Some(ops)) = &mut self.capture {
+            ops.push(Op::BoxClip(*clip));
+        } else {
+            self.compatibility()
+                .push_clip_path(&clip.path(), &FillRule::NonZero);
+        }
+        self.open += 1;
+    }
+
+    pub(super) fn capture_raster(
+        &mut self,
+        pixels: &std::sync::Arc<raikiri_traits::DecodedImage>,
+        size: krilla::geom::Size,
+    ) -> bool {
+        let Some(Some(ops)) = &mut self.capture else {
+            return false;
+        };
+        ops.push(Op::Raster(pixels.clone(), size));
+        true
+    }
+
     pub(super) fn page_clip(&mut self, path: Path, bounds: raikiri_html::PaintRect) {
         if let Some(Some(ops)) = &mut self.capture {
             ops.push(Op::Clip(bounds, path));
@@ -301,6 +331,11 @@ impl SolidBox {
 /// Replayable native commands for a single page. Any unhandled operation
 /// invalidates the whole recording, preserving the full painter output.
 pub(crate) enum Op {
+    BoxClip(super::clip::Clip),
+    Raster(
+        std::sync::Arc<raikiri_traits::DecodedImage>,
+        krilla::geom::Size,
+    ),
     Solid(SolidBox),
     Transform(Transform),
     Clip(raikiri_html::PaintRect, Path),

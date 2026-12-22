@@ -267,30 +267,33 @@ impl<'a> RasterCache<'a> {
         placement: &PlacedImage,
         host_group: bool,
     ) -> Result<()> {
-        let Some(path) = super::clip::clip_path(placement.clip, page.geometry().page_box) else {
-            return Ok(());
-        };
+        let path = super::clip::clip_path(placement.clip, page.geometry().page_box);
         let Some(size) = Size::from_wh(placement.rect.width, placement.rect.height) else {
             return Ok(());
-        };
-        let tile = match &placement.content {
-            ImageContent::Raster(pixels) => Tile::Image(self.image(&placement.url, pixels)?),
-            ImageContent::Vector(scene) => Tile::Scene(Arc::clone(scene)),
-            _ => return Ok(()),
         };
         let opacity = (!host_group)
             .then(|| page.computed(placement.node))
             .flatten()
-            .and_then(|style| NormalizedF32::new(style.opacity));
+            .and_then(|style| NormalizedF32::new(style.opacity))
+            .filter(|opacity| *opacity != NormalizedF32::ONE);
         if let Some(opacity) = opacity {
             surface.push_opacity(opacity);
         }
-        surface.push_clip_path(&path, &FillRule::NonZero);
+        surface.push_box_clip(&path);
         surface.push_transform(&Transform::from_translate(
             placement.rect.x,
             placement.rect.y,
         ));
-        let result = self.draw_tile(surface, &tile, size);
+        let result = match &placement.content {
+            ImageContent::Raster(pixels) if surface.capture_raster(pixels, size) => Ok(()),
+            ImageContent::Raster(pixels) => self
+                .image(&placement.url, pixels)
+                .map(|image| surface.draw_image(image, size)),
+            ImageContent::Vector(scene) => {
+                self.draw_tile(surface, &Tile::Scene(Arc::clone(scene)), size)
+            }
+            _ => Ok(()),
+        };
         surface.pop();
         surface.pop();
         if opacity.is_some() {

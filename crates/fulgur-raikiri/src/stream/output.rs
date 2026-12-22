@@ -270,8 +270,23 @@ impl<'a> Sink<'a, '_, '_> {
             );
         };
         drop(painter);
+        let mut images = std::collections::HashMap::new();
         let mut fonts = Vec::new();
         for op in &ops {
+            if let Op::Raster(pixels, _) = op {
+                // Every Arc stays live through the registration pass.
+                if let std::collections::hash_map::Entry::Vacant(entry) =
+                    images.entry(std::sync::Arc::as_ptr(pixels))
+                {
+                    entry.insert(self.doc.register_pixels_with_interpolation(
+                        pixels.width,
+                        pixels.height,
+                        yuba::PixelFormat::Rgba,
+                        &pixels.rgba,
+                        true,
+                    )?);
+                }
+            }
             if let Op::Text {
                 data, index, axes, ..
             } = op
@@ -307,6 +322,16 @@ impl<'a> Sink<'a, '_, '_> {
                         .rect(r.x, r.y, r.width, r.height)
                         .clip_nonzero()
                         .end_path();
+                }
+                Op::BoxClip(clip) => clip.emit(page.content()),
+                Op::Raster(pixels, size) => {
+                    let id = images[&std::sync::Arc::as_ptr(&pixels)];
+                    // The page is top-down, while PDF image space is bottom-up.
+                    page.content()
+                        .save_state()
+                        .transform([1., 0., 0., -1., 0., size.height()]);
+                    page.draw_image(id, Rect::new(0., 0., size.width(), size.height()))?;
+                    page.content().restore_state();
                 }
                 Op::Solid(shape) => shape.emit(page.content()),
                 Op::Pop => {
