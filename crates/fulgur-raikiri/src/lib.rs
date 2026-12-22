@@ -520,7 +520,9 @@ fn page_defaults(config: &Config) -> PageDefaults {
 fn print_layout_config(config: &Config, mut layout: LayoutConfig) -> LayoutConfig {
     // The historical A4 and A3 page boxes use point values rounded to
     // hundredths. Recover their nominal dimensions for queries only.
-    let size = config.page_size;
+    let size = configured_page_size(config);
+    let landscape = size.width > size.height;
+    let size = if landscape { size.landscape() } else { size };
     let (width, height) = if size == PageSize::A4 {
         (210.0 * 96.0 / 25.4, 297.0 * 96.0 / 25.4)
     } else if size == PageSize::A3 {
@@ -531,7 +533,7 @@ fn print_layout_config(config: &Config, mut layout: LayoutConfig) -> LayoutConfi
             size.height.as_pt().in_px().to_f32(),
         )
     };
-    let (width, height) = if config.landscape {
+    let (width, height) = if landscape {
         (height, width)
     } else {
         (width, height)

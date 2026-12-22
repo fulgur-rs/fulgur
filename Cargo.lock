@@ -2977,8 +2977,7 @@ checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 [[package]]
 name = "raikiri-dom"
 version = "0.0.17"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7bfecd4345d819da45d247f594747320f73b5e559a68b301802b2a13a7f49972"
+source = "git+https://github.com/fulgur-rs/raikiri?rev=d80994d0d29b2e386d754cb1c1325f76191a8f4e#d80994d0d29b2e386d754cb1c1325f76191a8f4e"
 dependencies = [
  "bitflags 2.13.2",
  "cssparser 0.37.0",
@@ -3001,8 +3000,7 @@ dependencies = [
 [[package]]
 name = "raikiri-html"
 version = "0.0.17"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7fd158f88855184c0bd844f159e52b3f3508809991a98e7d425b383cca61be9a"
+source = "git+https://github.com/fulgur-rs/raikiri?rev=d80994d0d29b2e386d754cb1c1325f76191a8f4e#d80994d0d29b2e386d754cb1c1325f76191a8f4e"
 dependencies = [
  "cssparser 0.37.0",
  "data-url",
@@ -3025,14 +3023,12 @@ dependencies = [
 [[package]]
 name = "raikiri-layout-geometry"
 version = "0.0.17"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fe9aa616c00998280b30f60c5bfbfc4f47deb923f47ad7cfb712ad3e1884d6cf"
+source = "git+https://github.com/fulgur-rs/raikiri?rev=d80994d0d29b2e386d754cb1c1325f76191a8f4e#d80994d0d29b2e386d754cb1c1325f76191a8f4e"
 
 [[package]]
 name = "raikiri-layout-style"
 version = "0.0.17"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7f1d753f43c66469dfc001f6ed5304b6e1ea32069e67bf8e4a8c3c025123e7bb"
+source = "git+https://github.com/fulgur-rs/raikiri?rev=d80994d0d29b2e386d754cb1c1325f76191a8f4e#d80994d0d29b2e386d754cb1c1325f76191a8f4e"
 dependencies = [
  "raikiri-layout-geometry",
  "raikiri-style",
@@ -3042,8 +3038,7 @@ dependencies = [
 [[package]]
 name = "raikiri-net"
 version = "0.0.17"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1f8d752418aa66df95eef510f5f2710dd1f0a070cea238ee9873d69781860a07"
+source = "git+https://github.com/fulgur-rs/raikiri?rev=d80994d0d29b2e386d754cb1c1325f76191a8f4e#d80994d0d29b2e386d754cb1c1325f76191a8f4e"
 dependencies = [
  "bytes",
  "data-url",
@@ -3070,8 +3065,7 @@ dependencies = [
 [[package]]
 name = "raikiri-svg"
 version = "0.0.17"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "988b312ac81ea00c06f731496243bb85b6e43de159d2a1a7661e799faaedf4b4"
+source = "git+https://github.com/fulgur-rs/raikiri?rev=d80994d0d29b2e386d754cb1c1325f76191a8f4e#d80994d0d29b2e386d754cb1c1325f76191a8f4e"
 dependencies = [
  "cssparser 0.37.0",
  "data-url",
@@ -3088,8 +3082,7 @@ dependencies = [
 [[package]]
 name = "raikiri-traits"
 version = "0.0.17"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "699e9190eb0e11bce4854235e9807802a2eb6b3cfa3f2e8ada78d9925b2cd202"
+source = "git+https://github.com/fulgur-rs/raikiri?rev=d80994d0d29b2e386d754cb1c1325f76191a8f4e#d80994d0d29b2e386d754cb1c1325f76191a8f4e"
 dependencies = [
  "bytes",
  "libc",

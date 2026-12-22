@@ -1509,6 +1509,21 @@ fn print_queries_use_the_configured_sheet_in_both_render_modes() {
         ),
         (PageSize::A3, true, "(width: 420mm) and (height: 297mm)"),
         (
+            PageSize::A3.landscape(),
+            false,
+            "(width: 420mm) and (height: 297mm)",
+        ),
+        (
+            PageSize::A4.landscape(),
+            false,
+            "(width: 297mm) and (height: 210mm)",
+        ),
+        (
+            PageSize::A4.landscape(),
+            true,
+            "(width: 210mm) and (height: 297mm)",
+        ),
+        (
             PageSize::LETTER,
             false,
             "(width: 8.5in) and (width: 21.59cm) and (width: 215.9mm)",
