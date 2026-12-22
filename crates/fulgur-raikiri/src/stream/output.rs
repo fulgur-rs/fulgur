@@ -3,7 +3,7 @@
 use super::*;
 mod import;
 mod navigation;
-use pdf_writer::{Name, Rect, Ref, TextStr};
+use pdf_writer::{Name, Rect, Ref};
 type Doc<'w> = yuba::Document<&'w mut dyn Write>;
 
 struct Record {
@@ -204,24 +204,33 @@ impl<'a> Sink<'a, '_, '_> {
         } else {
             None
         };
-        let metadata = metadata::build(self.config, self.title, self.lang.clone())?;
-        let (info, xmp) = import::metadata(
-            &mut self.doc,
-            self.settings,
-            metadata,
-            self.pages.len().max(1),
-        )?;
-        self.doc.finish_with(info, |catalog| {
-            if let Some(id) = outline {
-                catalog.outlines(id);
-            }
-            if let Some(id) = xmp {
-                catalog.metadata(id);
-            }
-            if let Some(lang) = self.lang {
-                catalog.lang(TextStr(&lang));
-            }
-        })?;
+        let config = self.config;
+        let instance = self
+            .settings
+            .xmp_metadata
+            .then(|| uuid::Uuid::new_v4().urn().to_string());
+        let metadata = yuba::Metadata {
+            title: config.title.as_deref().or(self.title.as_deref()),
+            description: config.description.as_deref(),
+            authors: &config.authors,
+            keywords: &config.keywords,
+            creator: config.creator.as_deref(),
+            producer: config.producer.as_deref(),
+            language: self.lang.as_deref(),
+            created: config
+                .creation_date
+                .as_deref()
+                .map(metadata::timestamp)
+                .transpose()?,
+            instance_id: instance.as_deref(),
+            ..Default::default()
+        };
+        self.doc
+            .finish_with_metadata(&metadata, self.settings.xmp_metadata, |catalog| {
+                if let Some(id) = outline {
+                    catalog.outlines(id);
+                }
+            })?;
         Ok(())
     }
 

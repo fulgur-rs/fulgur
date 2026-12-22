@@ -205,7 +205,11 @@ impl<'a> Renderer<'a> {
 
 fn validate_render(config: &Config) -> Result<()> {
     config.validate()?;
-    metadata::build(config, None, None)?;
+    config
+        .creation_date
+        .as_deref()
+        .map(metadata::timestamp)
+        .transpose()?;
     Ok(())
 }
 

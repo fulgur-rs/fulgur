@@ -5323,6 +5323,7 @@ dependencies = [
  "pdf-writer",
  "subsetter",
  "ttf-parser",
+ "xmp-writer",
 ]
 
 [[package]]
