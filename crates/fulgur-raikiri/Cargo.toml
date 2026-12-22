@@ -29,6 +29,7 @@ raikiri-html = "0.0.18"
 raikiri-net = "0.0.18"
 raikiri-traits = "0.0.18"
 url = "2.5"
+uuid = { version = "1", features = ["v4"] }
 percent-encoding = "2"
 flpdf = "0.10"
 tempfile = "3"

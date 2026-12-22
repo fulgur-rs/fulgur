@@ -951,6 +951,9 @@ fn writer_stream_navigation() {
         .as_array()
         .unwrap();
     assert_eq!(dest[0].as_reference().unwrap(), pages[&5]);
+    assert_eq!(dest[1].as_name().unwrap(), b"XYZ");
+    assert_eq!(dest[2].as_float().unwrap(), 30.0);
+    assert_eq!(dest[3].as_float().unwrap(), 120.0);
     assert_eq!(
         margin_text(&pdf, 1).split_whitespace().collect::<String>(),
         "1of5"
@@ -1032,4 +1035,99 @@ fn writer_stream_japanese() {
     let pdf = lopdf::Document::load_mem(&bytes).unwrap();
     assert_eq!(pdf.extract_text(&[2]).unwrap().trim(), "語末");
     assert_eq!(bytes.windows(10).filter(|w| *w == b"/FontFile3").count(), 1);
+}
+
+#[test]
+fn writer_stream_xmp_instance_identifies_output() {
+    fn instance(html: &str) -> String {
+        let bytes = via_writer(html, &Config::default(), Default::default());
+        let xml = String::from_utf8_lossy(&bytes);
+        xml.split_once("<xmpMM:InstanceID>")
+            .unwrap()
+            .1
+            .split_once("</xmpMM:InstanceID>")
+            .unwrap()
+            .0
+            .to_owned()
+    }
+    assert_ne!(instance("<p>alpha</p>"), instance("<p>bravo</p>"));
+}
+
+#[test]
+fn writer_stream_margin_image_uses_document_base() {
+    let html = long_input(
+        "<base href='assets/'><style>@page{size:300px 200px;margin:40px;@bottom-center{content:counter(pages);background-image:url(dot.png);background-repeat:no-repeat}}p{break-after:page}</style>",
+        3,
+        |_| "<p>row</p>".into(),
+    );
+    let (dir, path) = input(&html);
+    std::fs::create_dir(dir.path().join("assets")).unwrap();
+    std::fs::write(
+        dir.path().join("assets/dot.png"),
+        super::assets_tests::dot_png(),
+    )
+    .unwrap();
+    let mut bytes = Vec::new();
+    Renderer::new(RenderOptions::default())
+        .unwrap()
+        .render_streaming_to(&path, &Config::default(), &mut bytes)
+        .unwrap();
+    let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+    assert!(
+        pdf.objects
+            .values()
+            .any(|obj| obj.as_stream().is_ok_and(|s| s
+                .dict
+                .get(b"Subtype")
+                .and_then(lopdf::Object::as_name)
+                .is_ok_and(|v| v == b"Image")))
+    );
+}
+
+#[test]
+#[ignore = "requires pdftoppm"]
+fn writer_stream_matches_rendered_pixels() {
+    let html = long_input(
+        r#"<style>@page{size:400px 230px;margin:24px;@bottom-center{content:counter(pages);background:green}}div{background:linear-gradient(to right,red,blue);opacity:.7;border:2px dotted black}p{break-after:page;margin:0}</style>"#,
+        1,
+        |i| {
+            if i == 0 {
+                r#"<div>Text<img src="dot.png"><svg width="50" height="50"><defs><mask id="mask"><rect width="20" height="20" fill="white"/></mask></defs><circle cx="12" cy="15" r="10" fill="green" mask="url(#mask)"/></svg></div><p>next</p>"#.into()
+            } else {
+                "<p>Second page</p>".into()
+            }
+        },
+    );
+    let (dir, path) = input(&html);
+    std::fs::write(dir.path().join("dot.png"), super::assets_tests::dot_png()).unwrap();
+    let opts = RenderOptions::default();
+    let config = Config::default();
+    let baseline = render_streaming(&path, &config, &opts).unwrap();
+    let mut bytes = Vec::new();
+    Renderer::new(opts)
+        .unwrap()
+        .render_streaming_to(&path, &config, &mut bytes)
+        .unwrap();
+    for (name, data) in [("baseline", baseline), ("writer", bytes)] {
+        std::fs::write(dir.path().join("out.pdf"), data).unwrap();
+        assert!(
+            std::process::Command::new("pdftoppm")
+                .current_dir(dir.path())
+                .args(["-r", "96", "out.pdf", name])
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    for page in 1..=2 {
+        let read = |name| std::fs::read(dir.path().join(format!("{name}-{page}.ppm"))).unwrap();
+        let a = read("baseline");
+        let b = read("writer");
+        assert_eq!(a.len(), b.len());
+        assert_eq!(
+            a.iter().zip(b).filter(|(x, y)| **x != *y).count(),
+            0,
+            "page {page}"
+        );
+    }
 }

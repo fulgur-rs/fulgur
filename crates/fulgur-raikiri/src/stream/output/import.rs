@@ -216,6 +216,19 @@ pub(super) fn metadata(
             .as_stream()
             .map_err(err)?;
         let xml = String::from_utf8(stream.get_plain_content().map_err(err)?).map_err(err)?;
+        // The metadata-only document has no page content. Never reuse its
+        // instance ID, including references in XMP history and the default
+        // document ID. A document ID derived from title and authors survives.
+        let old = xml
+            .split_once("<xmpMM:InstanceID>")
+            .and_then(|(_, value)| value.split_once("</xmpMM:InstanceID>"))
+            .map(|(value, _)| value)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| err("missing metadata instance ID"))?;
+        let new = uuid::Uuid::new_v4().urn().to_string();
+        let xml = xml
+            .replace(&format!(">{old}<"), &format!(">{new}<"))
+            .replace(&format!(">{old}_source<"), &format!(">{new}_source<"));
         let xml = xml.replace(
             "<xmpTPg:NPages>1</xmpTPg:NPages>",
             &format!("<xmpTPg:NPages>{count}</xmpTPg:NPages>"),

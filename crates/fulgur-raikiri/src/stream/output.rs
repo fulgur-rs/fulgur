@@ -70,6 +70,7 @@ pub(crate) fn render(
             doc,
             failure: failure.clone(),
             pages: Vec::new(),
+            margin_base: None,
             fonts: Default::default(),
             config,
             outline: config.effective_bookmarks().then(OutlineBuilder::default),
@@ -86,6 +87,7 @@ struct Sink<'a, 'u, 'w> {
     doc: yuba::Document<&'w mut dyn Write>,
     failure: Rc<RefCell<Option<Error>>>,
     pages: Vec<Record>,
+    margin_base: Option<url::Url>,
     fonts: crate::paint::PdfFonts,
     config: &'u Config,
     outline: Option<OutlineBuilder>,
@@ -119,6 +121,7 @@ impl<'a> Sink<'a, '_, '_> {
         if self.pages.is_empty() {
             self.lang = document_lang(self.config, Some(&page));
             self.title = html_title(&page);
+            self.margin_base = delivered.base_url().cloned();
         }
         let base_url = delivered.base_url();
         let mut painter = self.painter(base_url);
@@ -188,7 +191,7 @@ impl<'a> Sink<'a, '_, '_> {
             if let Some(form) = page.margin {
                 let bounds = page.bounds;
                 let boxes = margins.remove(&(index as u32)).unwrap_or_default();
-                let mut painter = self.painter(None);
+                let mut painter = self.painter(self.margin_base.as_ref());
                 painter.margin_page(bounds, &boxes, &[], destinations)?;
                 self.write_paint(bounds, painter, Attributes::default(), Some(form))?;
             }
