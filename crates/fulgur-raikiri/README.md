@@ -78,9 +78,11 @@ the clipped glyph outlines. Color fonts still use the compatibility path.
 The writer draws solid SVG fills and strokes, transforms and single-shape clips
 directly. SVG scenes can embed raster images. When Raikiri rasterizes a
 masked SVG, the writer shares those pixels with its image pipeline.
-Linear and radial SVG fills and strokes with padded edges share the CSS
-shading pipeline. Repeating SVG gradients and multi-shape clip masks
-still use the compatibility path.
+Linear and radial SVG fills and strokes share the CSS shading pipeline.
+Repeat and reflect use a PDF calculator function for the visible range,
+including stroke caps and joins. Repeating radial gradients require a
+strictly nested pair of circles. Other repeating radial geometries and
+multi-shape clip masks still use the compatibility path.
 Sharp shadows use filled outlines. Blurred shadows reuse the raster image
 pipeline with interpolation disabled. The writer borrows RGBA samples from the decoded image
 and shares matching image objects across pages. If a later operation

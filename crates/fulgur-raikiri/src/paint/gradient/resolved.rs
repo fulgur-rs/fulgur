@@ -1,7 +1,7 @@
 //! Keep geometry and CSS stops until the page's output path is known.
 use super::*;
 use std::io::{Result, Write};
-use yuba::{Gradient, GradientId, paint::Color};
+use yuba::{Gradient, GradientId, GradientSpread, paint::Color};
 
 pub(super) struct Stop {
     pub(super) offset: NormalizedF32,
@@ -10,6 +10,7 @@ pub(super) struct Stop {
 
 pub(super) struct Resolved {
     pub(super) shape: Gradient,
+    pub(super) spread: GradientSpread,
     pub(super) transform: Transform,
     pub(super) stops: Vec<Stop>,
     pub(super) sweep: Option<(Vec<ColorStop>, bool)>,
@@ -40,7 +41,11 @@ impl Resolved {
                 }
             })
             .collect();
-        let spread_method = SpreadMethod::Pad;
+        let spread_method = match self.spread {
+            GradientSpread::Pad => SpreadMethod::Pad,
+            GradientSpread::Repeat => SpreadMethod::Repeat,
+            GradientSpread::Reflect => SpreadMethod::Reflect,
+        };
         match self.shape {
             Gradient::Linear([x1, y1, x2, y2]) => KrillaLinear {
                 x1,
@@ -119,6 +124,7 @@ impl Layer {
     pub(in crate::paint) fn for_path(
         shape: Gradient,
         transform: Transform,
+        spread: GradientSpread,
         source: impl ExactSizeIterator<Item = (NormalizedF32, CssColor)>,
         area: Area,
         stroke: Option<crate::paint::surface::Line>,
@@ -149,8 +155,15 @@ impl Layer {
                 color: last.color,
             });
         }
+        if spread != GradientSpread::Pad
+            && let Gradient::Radial([x, y, r, x1, y1, r1]) = shape
+            && (x1 - x).hypot(y1 - y) >= r1 - r
+        {
+            return None;
+        }
         let gradient = Resolved {
             shape,
+            spread,
             transform,
             stops,
             sweep: None,
@@ -210,12 +223,36 @@ impl Layer {
                 (s.offset.get(), Color::Rgb(c.r, c.g, c.b))
             })
             .collect();
-        let id = doc.register_gradient(g.shape, &colors)?;
+        let bounds = if g.spread == GradientSpread::Pad {
+            None
+        } else {
+            let Area::Outline(path, _) = &self.area else {
+                return Err(std::io::Error::other("missing repeating gradient path"));
+            };
+            let b = match &self.placement {
+                Placement::Stroke(line) => stroke_bounds(path, line.width, line.miter_limit)?,
+                _ => path.bounds(),
+            };
+            let t = g.transform;
+            let local =
+                yuba::geom::Transform::from_row(t.sx(), t.ky(), t.kx(), t.sy(), t.tx(), t.ty());
+            Some(
+                local
+                    .invert()
+                    .and_then(|inv| b.transform(inv))
+                    .ok_or_else(|| std::io::Error::other("invalid repeating gradient bounds"))?,
+            )
+        };
+        let mut register = |colors: &[(f32, Color)]| match bounds {
+            Some(b) => doc.register_gradient_with_spread(g.shape, colors, g.spread, b),
+            None => doc.register_gradient(g.shape, colors),
+        };
+        let id = register(&colors)?;
         let alpha = if g.stops.iter().any(|s| s.color.a != 255) {
             for ((_, color), s) in colors.iter_mut().zip(&g.stops) {
                 *color = Color::Gray(s.color.a);
             }
-            Some(doc.register_gradient(g.shape, &colors)?)
+            Some(register(&colors)?)
         } else {
             None
         };
@@ -243,15 +280,7 @@ impl Layer {
             // A horizontal or vertical line can have a zero-area path box.
             // Cover joins and square caps, and let only the color pass
             // antialias the actual stroke boundary.
-            let b = path.bounds();
-            let pad = stroke.width * stroke.miter_limit.max(2.) * 0.5;
-            let rect = yuba::geom::Rect::from_ltrb(
-                b.left() - pad,
-                b.top() - pad,
-                b.right() + pad,
-                b.bottom() + pad,
-            )
-            .ok_or_else(|| std::io::Error::other("invalid gradient stroke bounds"))?;
+            let rect = stroke_bounds(&path, stroke.width, stroke.miter_limit)?;
             page.begin_group(yuba::PageBox::new(
                 rect.left(),
                 rect.top(),
@@ -394,4 +423,20 @@ impl Layer {
         page.content().restore_state();
         Ok(())
     }
+}
+
+fn stroke_bounds(
+    path: &yuba::geom::Path,
+    width: f32,
+    miter_limit: f32,
+) -> Result<yuba::geom::Rect> {
+    let b = path.bounds();
+    let pad = width * miter_limit.max(2.) * 0.5;
+    yuba::geom::Rect::from_ltrb(
+        b.left() - pad,
+        b.top() - pad,
+        b.right() + pad,
+        b.bottom() + pad,
+    )
+    .ok_or_else(|| std::io::Error::other("invalid gradient stroke bounds"))
 }

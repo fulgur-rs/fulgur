@@ -2275,3 +2275,58 @@ fn writer_stream_svg_gradient_line_replay() {
     let (old, new, _) = shading_rasters(&html, 260, 180, 1);
     assert!(old == new);
 }
+
+const SVG_SPREAD: &str = r#"<style>@page{size:260px 200px;margin:0}body{margin:0}</style>
+<svg width="240" height="180" viewBox="0 0 120 90">
+<defs>
+<linearGradient id="a" x1="25%" x2="50%" spreadMethod="repeat">
+<stop stop-color="red"/><stop offset="1" stop-color="blue"/>
+</linearGradient>
+<linearGradient id="b" gradientUnits="userSpaceOnUse" x1="25" x2="50" spreadMethod="reflect">
+<stop stop-color="blue" stop-opacity="0"/><stop offset="1" stop-color="blue"/>
+</linearGradient>
+<radialGradient id="c" gradientUnits="userSpaceOnUse" cx="50" cy="60" r="15" spreadMethod="repeat">
+<stop stop-color="red"/><stop offset="1" stop-color="blue"/>
+</radialGradient>
+</defs>
+<g transform="translate(10 5)">
+<rect width="100" height="20" fill="url(#a)"/>
+<path d="M0 30H100" fill="none" stroke="url(#b)" stroke-width="12"/>
+<rect y="40" width="100" height="40" fill="url(#c)"/>
+</g></svg>"#;
+
+#[test]
+fn writer_stream_svg_spread_resources() {
+    let before = crate::paint::COMPAT_DOCUMENTS.get();
+    let bytes = via_writer(SVG_SPREAD, &Config::default(), Default::default());
+    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+    let pdf = String::from_utf8_lossy(&bytes);
+    assert_eq!(pdf.matches("/FunctionType 4").count(), 4);
+}
+
+#[test]
+#[ignore = "requires pdftoppm and qpdf"]
+fn writer_stream_svg_spread_pixels() {
+    let (_, image, _) = shading_rasters(SVG_SPREAD, 260, 200, 0);
+    for (x, y, expected) in [
+        (30, 30, [204, 0, 51]),
+        (80, 30, [204, 0, 51]),
+        (210, 30, [51, 0, 204]),
+        (30, 70, [51, 51, 255]),
+        (80, 70, [204, 204, 255]),
+        (130, 70, [51, 51, 255]),
+        (180, 70, [204, 204, 255]),
+        (126, 130, [204, 0, 51]),
+        (156, 130, [204, 0, 51]),
+        (204, 130, [51, 0, 204]),
+    ] {
+        let rgb = image.as_chunks::<3>().0[260 * y + x];
+        assert!(
+            rgb.iter().zip(expected).all(|(v, e)| v.abs_diff(e) <= 6),
+            "{x},{y}: {rgb:?}"
+        );
+    }
+    let html = format!("{SVG_SPREAD}{REPLAY_SVG}");
+    let (old, new, _) = shading_rasters(&html, 260, 200, 1);
+    assert!(old == new);
+}

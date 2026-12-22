@@ -211,13 +211,14 @@ fn gradient_layer(
     path: Arc<yuba::geom::Path>,
 ) -> Option<crate::paint::gradient::Layer> {
     use yuba::Gradient;
-    let (shape, t, stops) = match paint {
-        scene::Paint::LinearGradient(g) if g.spread == scene::SpreadMethod::Pad => (
+    let (shape, t, method, stops) = match paint {
+        scene::Paint::LinearGradient(g) => (
             Gradient::Linear([g.start.0, g.start.1, g.end.0, g.end.1]),
             g.transform,
+            g.spread,
             &g.stops,
         ),
-        scene::Paint::RadialGradient(g) if g.spread == scene::SpreadMethod::Pad => (
+        scene::Paint::RadialGradient(g) => (
             Gradient::Radial([
                 g.focal.0,
                 g.focal.1,
@@ -227,6 +228,7 @@ fn gradient_layer(
                 g.radius,
             ]),
             g.transform,
+            g.spread,
             &g.stops,
         ),
         _ => return None,
@@ -234,6 +236,11 @@ fn gradient_layer(
     crate::paint::gradient::Layer::for_path(
         shape,
         transform(t),
+        match method {
+            scene::SpreadMethod::Reflect => yuba::GradientSpread::Reflect,
+            scene::SpreadMethod::Repeat => yuba::GradientSpread::Repeat,
+            _ => yuba::GradientSpread::Pad,
+        },
         stops.iter().map(|s| {
             let c = s.color;
             (

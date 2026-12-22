@@ -236,6 +236,7 @@ fn linear_paint(
     let (x1, y1) = at(line.start);
     let (x2, y2) = at(line.end);
     Some(Resolved {
+        spread: yuba::GradientSpread::Pad,
         shape: yuba::Gradient::Linear([x1, y1, x2, y2]),
         transform: Transform::identity(),
         stops: line.stops,
@@ -262,6 +263,7 @@ fn radial_paint(
             return None;
         }
         return Some(Resolved {
+            spread: yuba::GradientSpread::Pad,
             shape: yuba::Gradient::Linear([area.x, area.y, area.x + w, area.y]),
             transform: Transform::identity(),
             stops: ColorLine::flat(last).stops,
@@ -282,6 +284,7 @@ fn radial_paint(
     let scale = ry / rx;
     let transform = Transform::from_row(1.0, 0.0, 0.0, scale, 0.0, cy * (1.0 - scale));
     Some(Resolved {
+        spread: yuba::GradientSpread::Pad,
         shape: yuba::Gradient::Radial([cx, cy, (line.start * rx).max(0.), cx, cy, line.end * rx]),
         transform,
         stops: line.stops,
@@ -373,6 +376,7 @@ fn conic_paint(
     );
     let (cx, cy) = (area.x + px, area.y + py);
     Some(Resolved {
+        spread: yuba::GradientSpread::Pad,
         shape: yuba::Gradient::Sweep([cx, cy, gradient.angle.0 - 90.0]),
         transform: Transform::from_rotate_at(gradient.angle.0 - 90., cx, cy),
         // An empty mesh selects replay with the authored angular period.
