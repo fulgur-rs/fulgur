@@ -10,7 +10,7 @@ use raikiri_html::image_geometry::BackgroundTiles;
 mod line;
 mod text;
 pub(super) use line::{Area, Line};
-pub(super) use text::{PlacedGlyph, Text};
+pub(super) use text::{PlacedGlyph, Text, TextStroke};
 
 type Create<'a> = Box<dyn FnOnce() -> krilla::surface::Surface<'a> + 'a>;
 

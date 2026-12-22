@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::{Arc, Weak};
 
-use crate::paint::surface::{PlacedGlyph, Surface, Text};
+use crate::paint::surface::{PlacedGlyph, Surface, Text, TextStroke};
 use fulgur_core::Result;
 use krilla::color::rgb;
 use krilla::geom::{Path, PathBuilder, Point, Size, Transform};
@@ -654,6 +654,35 @@ fn same_linear(left: [f32; 4], right: [f32; 4]) -> bool {
         .all(|(left, right)| (left - right).abs() <= LINEAR_EPSILON * (1.0 + right.abs()))
 }
 
+fn text_style(
+    run: &scene::TextRun,
+    width_scale: f32,
+) -> Option<(crate::paint::CssColor, Option<Box<TextStroke>>)> {
+    let fill = match &run.fill {
+        Some(f) => Some(solid(&f.paint, f.opacity)?),
+        None => None,
+    };
+    let Some(s) = run.stroke.as_ref().filter(|s| s.width > 0.) else {
+        return Some((fill?, None));
+    };
+    let mut line = line_style(s, solid(&s.paint, s.opacity)?)?;
+    line.width *= width_scale;
+    if let Some((array, offset)) = &mut line.dash {
+        for length in array {
+            *length *= width_scale;
+        }
+        *offset *= width_scale;
+    }
+    Some((
+        fill.unwrap_or(line.color),
+        Some(Box::new(TextStroke {
+            line,
+            fill: fill.is_some(),
+            first: fill.is_some() && run.paint_order == scene::PaintOrder::StrokeThenFill,
+        })),
+    ))
+}
+
 /// Draws glyphs of one face that share their linear transform as one text
 /// run in the space of that transform, where they sit on a straight line.
 fn text_batch(
@@ -697,15 +726,15 @@ fn text_batch(
     }
     let face = &glyphs[0].font;
     let moved = linear != PaintTransform::IDENTITY;
+    let width_scale = 1.0 / (a * d - b * c).abs().sqrt();
     if surface.recording()
-        && run.stroke.is_none()
-        && let Some(fill) = &run.fill
-        && let Some(color) = solid(&fill.paint, fill.opacity)
+        && let Some((color, stroke)) = text_style(run, width_scale)
     {
         if moved {
             surface.push_transform(&transform(linear));
         }
         let remaining = surface.capture_placed(Text {
+            stroke,
             data: face.data().clone(),
             index: face.index(),
             axes: instance_coords(face, &run.variations),
@@ -731,7 +760,6 @@ fn text_batch(
     // Paints and widths are in the space of the run, and Krilla draws in the
     // space of the glyphs.
     let fill = run.fill.as_ref().map(|fill| krilla_fill(fill, inverse));
-    let width_scale = 1.0 / (a * d - b * c).abs().sqrt();
     let stroke = run
         .stroke
         .as_ref()

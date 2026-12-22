@@ -75,8 +75,9 @@ right-to-left runs retain their visual glyph order. Yuba's optional text
 shaper is disabled for this backend. When one line crosses a page
 boundary only its owning page contains extractable text. Other pages draw
 the clipped glyph outlines. Color fonts still use the compatibility path.
-Solid SVG text shares positioned glyphs and embedded font subsets with HTML
-text. Gradient and stroked SVG text still use the compatibility path.
+Solid and stroked SVG text share positioned glyphs and font subsets with HTML
+text. Stroke-first runs draw outlines under the text to avoid duplicate
+extraction. Gradient SVG text still uses the compatibility path.
 The writer draws solid SVG fills and strokes, transforms and single-shape clips
 directly. SVG scenes can embed raster images. When Raikiri rasterizes a
 masked SVG, the writer shares those pixels with its image pipeline.

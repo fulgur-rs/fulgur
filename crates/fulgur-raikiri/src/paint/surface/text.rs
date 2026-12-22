@@ -41,7 +41,14 @@ impl krilla::text::Glyph for PlacedGlyph {
     }
 }
 
+pub(in crate::paint) struct TextStroke {
+    pub(in crate::paint) line: super::Line,
+    pub(in crate::paint) fill: bool,
+    pub(in crate::paint) first: bool,
+}
+
 pub(crate) struct Text {
+    pub(in crate::paint) stroke: Option<Box<TextStroke>>,
     pub(in crate::paint) data: yuba::FontData,
     pub(in crate::paint) index: u32,
     pub(in crate::paint) axes: Vec<([u8; 4], f32)>,
@@ -67,6 +74,7 @@ impl Surface<'_> {
             return Some((text, glyphs));
         }
         self.capture_placed(Text {
+            stroke: None,
             data: run.font.data.to_arc(),
             index: run.font.index,
             axes: run.variations.iter().map(|v| (v.tag.0, v.value)).collect(),
@@ -115,15 +123,37 @@ impl Text {
         let Some(font) = fonts.resolve(self.data, self.index, self.axes.into_iter()) else {
             return false;
         };
-        surface.set_fill(Some(crate::paint::fill(self.color)));
+        let origin = krilla::geom::Point::from_xy(self.start.0, self.start.1);
+        let mut fill = Some(crate::paint::fill(self.color));
+        if let Some(stroke) = self.stroke {
+            let c = crate::paint::fill(stroke.line.color);
+            surface.set_stroke(Some(stroke.line.compatibility(c.paint, c.opacity)));
+            if !stroke.fill {
+                fill = None;
+            }
+            if stroke.first {
+                surface.set_fill(None);
+                surface.draw_glyphs(
+                    origin,
+                    &self.glyphs,
+                    font.clone(),
+                    &self.text,
+                    self.size,
+                    true,
+                );
+                surface.set_stroke(None);
+            }
+        }
+        surface.set_fill(fill);
         surface.draw_glyphs(
-            krilla::geom::Point::from_xy(self.start.0, self.start.1),
+            origin,
             &self.glyphs,
             font,
             &self.text,
             self.size,
             self.outlined,
         );
+        surface.set_stroke(None);
         true
     }
 
@@ -136,34 +166,55 @@ impl Text {
         page: &mut yuba::Page<'_, W>,
         font: yuba::FontId,
     ) -> Result<()> {
-        let c = self.color;
-        if c.a == 255 {
+        let alpha = self.color.a;
+        let line_alpha = self
+            .stroke
+            .as_ref()
+            .map_or(255, |stroke| stroke.line.color.a);
+        if alpha == 255 && line_alpha == 255 {
             self.draw(page, font)
         } else {
-            page.with_transparency(yuba::Transparency::opacity(f32::from(c.a) / 255.), |p| {
-                self.draw(p, font)
-            })
+            page.with_transparency(
+                yuba::Transparency {
+                    fill: Some(f32::from(alpha) / 255.),
+                    stroke: Some(f32::from(line_alpha) / 255.),
+                    ..Default::default()
+                },
+                |p| self.draw(p, font),
+            )
         }
     }
 
-    fn draw<W: Write>(&self, page: &mut yuba::Page<'_, W>, font: yuba::FontId) -> Result<()> {
+    fn draw<W: Write>(self, page: &mut yuba::Page<'_, W>, font: yuba::FontId) -> Result<()> {
         let [r, g, b] = [self.color.r, self.color.g, self.color.b].map(|v| f32::from(v) / 255.);
         page.content()
             .save_state()
             .set_fill_rgb(r, g, b)
             .transform([1., 0., 0., -1., 0., 0.]);
-        let mut pen = self.start.0;
-        let glyphs = self.glyphs.iter().map(|g| {
+        let glyphs = self.glyphs.iter().scan(self.start.0, |pen, g| {
             let glyph = yuba::Glyph {
                 id: g.id as u16,
-                x: pen + g.x_offset * self.size,
+                x: *pen + g.x_offset * self.size,
                 y: -self.start.1 + g.y_offset * self.size,
                 text: &self.text[g.text_range.clone()],
             };
-            pen += g.x_advance * self.size;
-            (g.text_range.start, glyph)
+            *pen += g.x_advance * self.size;
+            Some((g.text_range.start, glyph))
         });
-        if self.outlined {
+        if let Some(stroke) = self.stroke {
+            let style = stroke.line.style();
+            if stroke.first {
+                page.stroke_glyph_outlines(
+                    font,
+                    self.size,
+                    glyphs.clone().map(|(_, g)| g),
+                    &style,
+                )?;
+                page.draw_clustered_glyphs(font, self.size, glyphs)?;
+            } else {
+                page.stroke_clustered_glyphs(font, self.size, glyphs, &style, stroke.fill)?;
+            }
+        } else if self.outlined {
             page.draw_glyph_outlines(font, self.size, glyphs.map(|(_, g)| g))?;
         } else {
             page.draw_clustered_glyphs(font, self.size, glyphs)?;

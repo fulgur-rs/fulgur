@@ -170,9 +170,19 @@ impl Line {
         paint: krilla::paint::Paint,
         opacity: krilla::num::NormalizedF32,
     ) {
-        use krilla::paint::{LineCap, Stroke, StrokeDash};
         surface.set_fill(None);
-        surface.set_stroke(Some(Stroke {
+        surface.set_stroke(Some(self.compatibility(paint, opacity)));
+        surface.draw_path(path);
+        surface.set_stroke(None);
+    }
+
+    pub(super) fn compatibility(
+        self,
+        paint: krilla::paint::Paint,
+        opacity: krilla::num::NormalizedF32,
+    ) -> krilla::paint::Stroke {
+        use krilla::paint::{LineCap, Stroke, StrokeDash};
+        Stroke {
             paint,
             opacity,
             width: self.width,
@@ -190,9 +200,7 @@ impl Line {
             dash: self
                 .dash
                 .map(|(array, offset)| StrokeDash { array, offset }),
-        }));
-        surface.draw_path(path);
-        surface.set_stroke(None);
+        }
     }
 }
 

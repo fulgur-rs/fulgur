@@ -1199,8 +1199,7 @@ fn writer_stream_plain_pages_skip_compatibility_document() {
 }
 
 // Force replay after the native operations already recorded on the page.
-const REPLAY_SVG: &str =
-    "<svg width='8' height='8'><text x='1' y='6' font-size='6' stroke='black'>A</text></svg>";
+const REPLAY_SVG: &str = "<svg width='8' height='8'><defs><linearGradient id='late'><stop stop-color='red'/><stop offset='1' stop-color='blue'/></linearGradient></defs><text x='1' y='6' font-size='6' fill='url(#late)'>A</text></svg>";
 
 #[test]
 fn writer_stream_late_graphics_keep_text_prefix() {
@@ -2435,4 +2434,41 @@ fn writer_stream_svg_shares_html_font_across_pages() {
             .count(),
         1
     );
+}
+
+const SVG_TEXT_LINES: &str = r#"<style>@page{size:320px 200px;margin:0}body{margin:0}</style>
+<svg width="310" height="180"><g transform="translate(5 0) scale(1.5)">
+<text x="10" y="30" font-size="22" fill="none" stroke="blue" stroke-width="1">Stroke</text>
+<text x="10" y="65" font-size="22" fill="red" stroke="navy" stroke-width="1">Both</text>
+<text x="10" y="100" font-size="22" fill="black" stroke="red" stroke-width="2" paint-order="stroke">First</text>
+</g></svg>"#;
+
+#[test]
+fn writer_stream_svg_text_lines() {
+    let before = crate::paint::COMPAT_DOCUMENTS.get();
+    let bytes = via_writer(SVG_TEXT_LINES, &Config::default(), Default::default());
+    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+    let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+    let text = pdf.extract_text(&[1]).unwrap();
+    assert_eq!(
+        text.split_whitespace().collect::<String>(),
+        "StrokeBothFirst"
+    );
+    let content = pdf.get_page_content(pdf.get_pages()[&1]);
+    let ops = String::from_utf8_lossy(&content);
+    assert!(ops.contains("1 Tr") && ops.contains("2 Tr"), "{ops}");
+}
+
+#[test]
+#[ignore = "requires pdftoppm and qpdf"]
+fn writer_stream_svg_text_line_pixels() {
+    let (old, new, _) = shading_rasters(SVG_TEXT_LINES, 320, 200, 0);
+    assert!(
+        old == new,
+        "{} differing channels",
+        old.iter().zip(new).filter(|(a, b)| **a != *b).count()
+    );
+    let html = format!("{SVG_TEXT_LINES}{REPLAY_SVG}");
+    let (old, new, _) = shading_rasters(&html, 320, 200, 1);
+    assert!(old == new);
 }
