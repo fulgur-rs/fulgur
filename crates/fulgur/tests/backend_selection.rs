@@ -286,13 +286,35 @@ mod raikiri {
     }
 
     #[test]
-    fn streaming_rejects_tagging_before_opening_the_file() {
-        for builder in [pinned().tagged(true), pinned().pdf_ua(true)] {
-            let err = builder
-                .build()
-                .render_streaming_with(Backend::Raikiri, std::path::Path::new("missing.html"))
-                .unwrap_err();
-            assert!(err.to_string().contains("streaming"), "{err}");
+    fn streaming_rejects_pdf_ua_before_opening_the_file() {
+        let err = pinned()
+            .pdf_ua(true)
+            .build()
+            .render_streaming_with(Backend::Raikiri, std::path::Path::new("missing.html"))
+            .unwrap_err();
+        assert!(err.to_string().contains("streaming"), "{err}");
+    }
+
+    #[test]
+    fn tagged_template_stream_preserves_structure_in_both_apis() {
+        let engine = pinned()
+            .tagged(true)
+            .template("tag.html", "<h1>Title</h1><p>{{ name }}</p>")
+            .data(serde_json::json!({"name":"Hello"}))
+            .build();
+        let mut bytes = Vec::new();
+        engine
+            .render_template_streaming_to_with(Backend::Raikiri, &mut bytes)
+            .unwrap();
+        for data in [
+            bytes,
+            engine
+                .render_template_streaming_with(Backend::Raikiri)
+                .unwrap(),
+        ] {
+            let pdf = lopdf::Document::load_mem(&data).unwrap();
+            assert!(pdf.catalog().unwrap().has(b"StructTreeRoot"));
+            assert!(pdf.extract_text(&[1]).unwrap().contains("Hello"));
         }
     }
 

@@ -51,7 +51,7 @@ pub trait EngineExt: sealed::Sealed {
     ///
     /// # Errors
     /// Only the Raikiri backend supports streaming, with the `raikiri` feature.
-    /// Blitz, tagged PDF and PDF/UA return errors. Input, asset, layout and
+    /// Blitz and PDF/UA return errors. Input, asset, layout and
     /// PDF serialization errors are propagated without a batch retry.
     fn render_streaming_with(&self, backend: Backend, input: &Path) -> Result<Vec<u8>>;
 

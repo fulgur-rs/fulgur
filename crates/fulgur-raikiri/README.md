@@ -48,7 +48,7 @@ let pdf = fulgur_raikiri::render_html(
 ```
 
 `render_streaming` takes the same arguments and paints each page as soon as
-Raikiri finalizes it, while the input file is still being read. Pages that
+Raikiri finalizes it, while the input file is still being read. In untagged Vec output, pages that
 are painted before the end of the input cannot show `counter(pages)` or link
 to anchors that come later, so their margin boxes and internal links are
 drawn on an extra page once the layout ends; the extra page is then merged
@@ -123,8 +123,22 @@ Raikiri-enabled CLI or `EngineExt::render_streaming_with` in the Rust facade.
 Add `--data data.json` or use `EngineExt::render_template_streaming_with`
 to send MiniJinja output directly to layout. Other HTML producers can use
 `Renderer::render_generated_streaming` with a writer callback.
-The CLI requires a file and rejects `--stdin`, `--tagged` and
-`--pdf-ua` in this mode.
+Add `--tagged` to include the structure tree. The CLI requires a file and
+rejects `--stdin` and `--pdf-ua` in this mode.
+
+Both tagged streaming APIs use Yuba. They emit page content and local
+marked-content IDs as layout advances. After the final page, the renderer
+orders content by source node and generated text position, attaches link
+annotations, and writes the structure tree. Metadata for structure elements,
+link names, and unresolved parent references grows with the number of
+elements and marked sequences. Text runs and drawing operations are released
+after each page. Only nodes encountered in the layout windows contribute to
+the structure. An accessible name that references a later window can fall
+back to the text available when the heading or link first appears.
+Tagged streaming requires native drawing support. Settings that require
+the compatibility renderer and unsupported drawing operations produce an
+error. Discard partial output on failure. PDF/UA validation remains available
+in whole-document rendering.
 
 Raikiri comes from its crates.io releases (`raikiri-html`, `raikiri-net`,
 `raikiri-traits`). The `raikiri` feature of `fulgur` and
@@ -147,7 +161,7 @@ their text as title, paragraphs, generic containers as `Div`, lists with
 annotation. Text, images and list markers are marked content of their element,
 in document order; text outside any classified element gets its own `P`.
 Backgrounds, borders, text decorations, column rules and margin boxes
-(`Header`/`Footer` for the top and bottom boxes) are artifacts, as are the
+are artifacts, as are the
 repeated copies of table headers and `position: fixed` boxes after the page
 that first shows them. `Config::pdf_ua` adds Krilla's PDF/UA-1 validation and
 implies tagging and bookmarks. It takes the title and language from `Config`,

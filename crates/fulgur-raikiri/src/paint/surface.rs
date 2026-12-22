@@ -52,6 +52,11 @@ impl<'a> Surface<'a> {
         }
     }
 
+    pub(crate) fn mark_op(&mut self, op: Op) {
+        if let Some(Some(ops)) = &mut self.capture {
+            ops.push(op);
+        }
+    }
     fn complex(&mut self) {
         let Some((create, fonts)) = self.fallback.take() else {
             return;
@@ -74,6 +79,7 @@ impl<'a> Surface<'a> {
     ) {
         while let Some(op) = ops.next() {
             match op {
+                Op::Mark(..) | Op::Artifact(_) | Op::EndMark => {}
                 Op::BeginMask => {
                     let mut builder = surface.stream_builder();
                     {
@@ -369,6 +375,9 @@ pub(crate) fn raster_positions(
 /// Replayable native commands for a single page. Any unhandled operation
 /// invalidates the whole recording, preserving the full painter output.
 pub(crate) enum Op {
+    Mark(usize, crate::tagging::native::Order),
+    Artifact(yuba::ArtifactType),
+    EndMark,
     Border(Box<super::border_image::Border>),
     BeginMask,
     ApplyMask,

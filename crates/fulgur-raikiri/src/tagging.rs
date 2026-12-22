@@ -12,7 +12,8 @@
 //! annotations are added as tagged annotations of their `<a>` element. After
 //! the last page the structure tree is assembled in document order.
 
-use crate::paint::surface::Surface;
+pub(crate) mod native;
+use crate::paint::surface::{Op, Surface};
 use fulgur_core::tagging::{ListNumbering, PdfTag, TableHeaderScope, classify_element};
 use krilla::annotation::{Annotation, LinkAnnotation};
 use krilla::page::Page as PdfPage;
@@ -58,35 +59,48 @@ pub(crate) fn margin_box_artifact(slot: PageMarginBoxSlot) -> ArtifactType {
 
 /// Marked content and structure for one document; `None` inside when the
 /// output is not tagged, which makes every method a plain pass-through.
-pub(crate) struct Tags(Option<Tagger>);
+pub(crate) struct Tags {
+    batch: Option<Box<Tagger>>,
+    pub(crate) native: Option<Box<native::Native>>,
+}
 
 impl Tags {
     pub(crate) fn new(document: &DocumentLayout, enabled: bool) -> Self {
-        Self(enabled.then(|| Tagger::new(document)))
+        Self {
+            batch: enabled.then(|| Box::new(Tagger::new(document))),
+            native: None,
+        }
     }
 
     /// Whether the output is tagged.
     pub(crate) fn enabled(&self) -> bool {
-        self.0.is_some()
+        self.batch.is_some() || self.native.is_some()
     }
 
     /// Untagged output: content drawn inside an artifact, and painting
     /// tests that have no document.
     pub(crate) fn disabled() -> Self {
-        Self(None)
+        Self {
+            batch: None,
+            native: None,
+        }
     }
 
     /// Start a page: record which nodes it repeats.
     pub(crate) fn begin_page(&mut self, page: &Page<'_>) {
-        if let Some(tagger) = &mut self.0 {
+        if let Some(tagger) = &mut self.batch {
             tagger.begin_page(page);
+        } else if let Some(tags) = &mut self.native {
+            tags.begin_page(page);
         }
     }
 
     /// Finish a page: its repeated nodes count as already shown.
     pub(crate) fn end_page(&mut self) {
-        if let Some(tagger) = &mut self.0 {
+        if let Some(tagger) = &mut self.batch {
             tagger.seen_repeats.extend(tagger.page_repeats.drain());
+        } else if let Some(tags) = &mut self.native {
+            tags.end_page();
         }
     }
 
@@ -101,7 +115,13 @@ impl Tags {
         target: Target<'_, '_>,
         draw: impl FnOnce(&mut Surface<'s>) -> R,
     ) -> R {
-        let Some(tagger) = &mut self.0 else {
+        if let Some(tags) = &mut self.native {
+            surface.mark_op(tags.mark(page, target));
+            let result = draw(surface);
+            surface.mark_op(Op::EndMark);
+            return result;
+        }
+        let Some(tagger) = &mut self.batch else {
             return draw(surface);
         };
         match tagger.resolve(page, target) {
@@ -138,7 +158,7 @@ impl Tags {
         owner: NodeId,
         link: LinkAnnotation,
     ) {
-        let Some(tagger) = &mut self.0 else {
+        let Some(tagger) = &mut self.batch else {
             pdf_page.add_annotation(Annotation::new_link(link, None));
             return;
         };
@@ -165,7 +185,7 @@ impl Tags {
         link: LinkAnnotation,
     ) {
         let alt = self
-            .0
+            .batch
             .as_ref()
             .and_then(|tagger| accessible_name(page.dom(), owner, &tagger.structure.ids));
         pdf_page.add_annotation(Annotation::new_link(link, alt));
@@ -173,7 +193,7 @@ impl Tags {
 
     /// The structure tree, or `None` when the output is not tagged.
     pub(crate) fn finish(self, lang: Option<String>) -> Option<TagTree> {
-        self.0.map(|tagger| tagger.finish(lang))
+        self.batch.map(|tagger| tagger.finish(lang))
     }
 }
 

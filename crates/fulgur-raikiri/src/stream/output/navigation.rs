@@ -32,11 +32,15 @@ pub(super) fn links(
         links,
         mut annotations,
     }: super::PendingLinks,
+    tags: &crate::tagging::native::Links,
     dests: Destinations<'_>,
     quads: bool,
 ) -> Result<()> {
     let mut points = Vec::new();
-    for PageLink { href, areas, .. } in &links {
+    for PageLink {
+        href, areas, tag, ..
+    } in &links
+    {
         if areas.is_empty() {
             continue;
         }
@@ -68,7 +72,11 @@ pub(super) fn links(
                 }
             }
         }
-        doc.add_annotation(&mut annotations, None, |link| {
+        let parent = tag.and_then(|i| tags.get(&i));
+        doc.add_annotation(&mut annotations, parent.map(|(id, _)| id), |link| {
+            if let Some((_, Some(text))) = parent {
+                link.contents(TextStr(text));
+            }
             link.subtype(AnnotationType::Link)
                 .rect(Rect::new(l, b, r, t))
                 .border(0., 0., 0., None);

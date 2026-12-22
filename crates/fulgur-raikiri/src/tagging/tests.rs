@@ -823,3 +823,178 @@ fn fixed_generated_content_and_marker_images_are_tagged_once() {
         "Document[Div[Span[# #] L[LI[Lbl[#] LBody[#]]]] P[#] P[#]]"
     );
 }
+
+fn stream_pdf(html: &str) -> Document {
+    let mut bytes = Vec::new();
+    let before = crate::paint::COMPAT_DOCUMENTS.get();
+    crate::Renderer::new(crate::RenderOptions::default())
+        .unwrap()
+        .render_generated_streaming_to(None, &tagged(), &mut bytes, |w| {
+            w.write_all(html.as_bytes())?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+    let mut strict = flpdf::Pdf::open_with_options(
+        std::io::Cursor::new(bytes.clone()),
+        flpdf::PdfOpenOptions {
+            repair: false,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(!flpdf::pages::page_refs(&mut strict).unwrap().is_empty());
+    assert!(!strict.any_warnings());
+    Document::load_mem(&bytes).unwrap()
+}
+
+#[test]
+fn native_stream_structure() {
+    let html = "<html lang=ja><style>p{border:1px solid}</style><section><h1>Title</h1><p>One <span>two</span> <a href='#end'>more</a></p></section><p style='break-before:page' id=end>Four</p>";
+    let pdf = stream_pdf(html);
+    assert_eq!(pdf.get_pages().len(), 2);
+    assert_eq!(outline(&pdf), outline(&tagged_pdf(html, &tagged())));
+    assert_eq!(text(elements(&pdf, b"H1")[0], b"T"), "Title");
+    let link = elements(&pdf, b"Link")[0];
+    let kids = link.get(b"K").unwrap().as_array().unwrap();
+    let annotation = resolve(
+        &pdf,
+        kids.last().unwrap().as_dict().unwrap().get(b"Obj").unwrap(),
+    )
+    .as_dict()
+    .unwrap();
+    assert!(annotation.has(b"StructParent"));
+    assert_eq!(text(annotation, b"Contents"), "more");
+}
+
+#[test]
+fn native_stream_lists_tables_and_generated_content() {
+    for html in [
+        "<ol><li>One</li><li>Two</li></ol>",
+        "<table><thead><tr><th scope=col>Head</th></tr></thead><tbody><tr><td>Body</td></tr></tbody></table>",
+        "<style>p::before{content:'X' / 'first'} p::after{content:'Y' / 'last'}</style><p>Here <b>bold</b></p>",
+        "Before<p>Middle</p>After",
+    ] {
+        assert_eq!(
+            outline(&stream_pdf(html)),
+            outline(&tagged_pdf(html, &tagged())),
+            "{html}"
+        );
+    }
+}
+
+#[test]
+fn native_stream_repeated_headers_and_fixed_text() {
+    let rows: String = (0..40)
+        .map(|i| format!("<tr><td>Row {i}</td></tr>"))
+        .collect();
+    let html = format!(
+        "<style>@page{{size:300px 200px;margin:10px}}body{{margin:0}}</style><div style='position:fixed;top:0;left:200px'><span>Fixed</span></div><table><thead><tr><th>Head</th></tr></thead><tbody>{rows}</tbody></table>"
+    );
+    let pdf = stream_pdf(&html);
+    assert!(pdf.get_pages().len() > 1);
+    assert_eq!(elements(&pdf, b"TD").len(), 40);
+    for role in [&b"TH"[..], b"Span"] {
+        let nodes = elements(&pdf, role);
+        assert_eq!(nodes.len(), 1);
+        let mut marks = String::new();
+        kids(&pdf, nodes[0].get(b"K").unwrap(), &mut marks);
+        assert_eq!(marks, "#");
+    }
+}
+
+#[test]
+fn native_stream_opacity() {
+    let html = "<section style='opacity:0.7'><p>Visible</p><p>Text</p></section>";
+    assert_eq!(
+        outline(&stream_pdf(html)),
+        outline(&tagged_pdf(html, &tagged()))
+    );
+}
+
+#[test]
+fn native_stream_image_order_and_alt() {
+    let image = "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'><rect width='8' height='8'/></svg>";
+    let pdf = stream_pdf(&format!(
+        "<style>p::before{{content:'Start ' url(\"{image}\") ' end '}}</style><p>Body</p>"
+    ));
+    assert_eq!(paragraph_leaves(&pdf), "TITT");
+    let pdf = stream_pdf(&format!(
+        "<p><img src=\"{image}\" alt='Logo'><img src=\"{image}\" alt=''></p>"
+    ));
+    assert_eq!(outline(&pdf), "Document[P[Figure[#]]]");
+    assert_eq!(text(elements(&pdf, b"Figure")[0], b"Alt"), "Logo");
+}
+
+#[test]
+fn native_stream_preserves_cross_page_paragraph() {
+    let html = format!(
+        "<style>@page{{size:300px 160px;margin:10px}}p{{line-height:24px}}</style><p>{}</p>",
+        "Text<br>".repeat(80)
+    );
+    let pdf = stream_pdf(&html);
+    assert!(pdf.get_pages().len() > 2);
+    assert_eq!(elements(&pdf, b"P").len(), 1);
+    let marks = elements(&pdf, b"P")[0]
+        .get(b"K")
+        .unwrap()
+        .as_array()
+        .unwrap();
+    let pages: std::collections::HashSet<_> = marks
+        .iter()
+        .map(|m| {
+            m.as_dict()
+                .unwrap()
+                .get(b"Pg")
+                .unwrap()
+                .as_reference()
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(pages.len(), pdf.get_pages().len());
+}
+
+#[test]
+#[ignore = "requires qpdf and Poppler"]
+fn native_stream_external_structure() {
+    let html = "<html lang='en'><style>@page{size:320px 200px;margin:12px;@bottom-center{content:counter(pages)}}.box{opacity:0.75}</style><h1>Report</h1><p>Start <a href='#x'>details</a></p><div class='box' style='break-before:page'><p id=x>Finish</p></div>";
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("in.html");
+    std::fs::write(&input, html).unwrap();
+    let data =
+        crate::render_streaming(&input, &tagged(), &crate::RenderOptions::default()).unwrap();
+    let path = dir.path().join("tagged.pdf");
+    std::fs::write(&path, data).unwrap();
+    let checked = std::process::Command::new("qpdf")
+        .args(["--suppress-recovery", "--check"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(
+        checked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&checked.stderr)
+    );
+    let out = std::process::Command::new("pdfinfo")
+        .arg("-struct-text")
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success() && out.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let structure = String::from_utf8(out.stdout).unwrap();
+    for key in [
+        "Document", "H1", "Report", "Start", "Link", "details", "Finish",
+    ] {
+        assert!(structure.contains(key), "{structure}");
+    }
+}
+
+#[test]
+fn native_stream_after_inside_unclassified_inline() {
+    let html = r#"<style>b::after{content:url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'><rect width='8' height='8'/></svg>")}</style><p><b>bold</b> next</p>"#;
+    assert_eq!(paragraph_leaves(&stream_pdf(html)), "TIT");
+}

@@ -804,6 +804,13 @@ fn ascii_output_rejects_only_documents_requiring_binary_rewrites() {
 
 #[test]
 fn writer_streams_before_end_of_input() {
+    assert_page_before_input_eof(false);
+}
+#[test]
+fn tagged_writer_streams_before_end_of_input() {
+    assert_page_before_input_eof(true);
+}
+fn assert_page_before_input_eof(tagged: bool) {
     use std::io::Read;
     let (mut reader, mut pipe) = std::io::pipe().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
@@ -833,20 +840,43 @@ fn writer_streams_before_end_of_input() {
     let mut arrived = 0;
     let html = long_input(&css, 8, |i| format!("<p>page {i}</p>"));
     renderer
-        .render_generated_streaming_to(None, &Config::default(), &mut pipe, |input| {
-            input.write_all(&html.as_bytes()[..65536])?;
-            input.flush()?;
-            arrived = rx
-                .recv_timeout(std::time::Duration::from_secs(10))
-                .expect("page body before EOF");
-            input.write_all(&html.as_bytes()[65536..])?;
-            Ok(())
-        })
+        .render_generated_streaming_to(
+            None,
+            &Config::builder().tagged(tagged).build(),
+            &mut pipe,
+            |input| {
+                input.write_all(&html.as_bytes()[..65536])?;
+                input.flush()?;
+                arrived = rx
+                    .recv_timeout(std::time::Duration::from_secs(10))
+                    .expect("page body before EOF");
+                input.write_all(&html.as_bytes()[65536..])?;
+                Ok(())
+            },
+        )
         .unwrap();
     drop(pipe);
     let data = consumer.join().unwrap();
     let pdf = lopdf::Document::load_mem(&data).unwrap();
     assert_eq!(pdf.get_pages().len(), 9);
+    assert_eq!(pdf.catalog().unwrap().has(b"StructTreeRoot"), tagged);
+    if tagged {
+        let roles = pdf
+            .objects
+            .values()
+            .filter_map(|o| o.as_dict().ok())
+            .filter(|d| d.get(b"S").and_then(lopdf::Object::as_name).ok() == Some(b"P"))
+            .count();
+        assert_eq!(roles, 9);
+        for id in pdf.get_pages().values() {
+            let content = pdf.get_page_content(*id);
+            let ops = String::from_utf8_lossy(&content);
+            assert!(
+                ops.contains("/MCID 0") && ops.contains("/Artifact"),
+                "{ops}"
+            );
+        }
+    }
     assert!(pdf.extract_text(&[1]).unwrap().contains("page 0"));
     let ids = pdf.get_page_contents(pdf.get_pages()[&1]);
     assert!(!ids.is_empty());

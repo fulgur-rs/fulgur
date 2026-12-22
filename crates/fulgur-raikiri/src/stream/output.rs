@@ -1,6 +1,7 @@
 //! Append-only delivery. PageSink's default stage methods decline tentative
 //! table output; a pipe cannot retract bytes after a late row changes layout.
 use super::*;
+use crate::tagging::native::Native;
 mod import;
 mod navigation;
 use pdf_writer::{Rect, Ref};
@@ -72,7 +73,12 @@ pub(crate) fn render(
         let failure = Rc::new(RefCell::new(None));
         let mut doc = yuba::Document::with_header(out, version, settings.ascii_compatible)?;
         doc.compress_content(settings.compress_content_streams);
+        let tags = config
+            .effective_tagging()
+            .then(|| Native::new(&mut doc).map(Box::new))
+            .transpose()?;
         let sink = Sink {
+            tags,
             resources,
             document_url,
             settings,
@@ -90,6 +96,7 @@ pub(crate) fn render(
     })
 }
 struct Sink<'a, 'u, 'w> {
+    tags: Option<Box<Native>>,
     resources: &'a RenderResources<'a>,
     document_url: &'u url::Url,
     settings: krilla::SerializeSettings,
@@ -134,6 +141,7 @@ impl<'a> Sink<'a, '_, '_> {
         }
         let base_url = delivered.base_url();
         let mut painter = self.painter(base_url);
+        painter.tags.native = self.tags.take();
         let targets = LinkTargets {
             base_url,
             document_url: self.document_url,
@@ -142,6 +150,7 @@ impl<'a> Sink<'a, '_, '_> {
         let boxes = margin_boxes(&page);
         let deferred = boxes.iter().any(|b| !b.deferred.is_empty());
         let links = painter.page(&page, if deferred { &[] } else { &boxes }, &targets)?;
+        self.tags = painter.tags.native.take();
         let bounds = page.geometry().page_box;
         let rotation = crate::orientation::degrees(page.page_style().page_orientation());
         if self.settings.ascii_compatible && (rotation.is_some() || deferred) {
@@ -179,6 +188,12 @@ impl<'a> Sink<'a, '_, '_> {
     }
 
     fn complete(mut self, summary: StreamSummary) -> Result<()> {
+        let link_tags = self
+            .tags
+            .take()
+            .map(|tags| tags.finish(&mut self.doc))
+            .transpose()?
+            .unwrap_or_default();
         let spaces: Vec<_> = self.pages.iter().map(|r| r.space).collect();
         let destinations = Destinations {
             anchors: &summary.anchors,
@@ -194,6 +209,7 @@ impl<'a> Sink<'a, '_, '_> {
                     &self.pages,
                     page,
                     *links,
+                    &link_tags,
                     destinations,
                     self.settings.configuration.version() >= PdfVersion::Pdf16,
                 )?;
@@ -270,6 +286,11 @@ impl<'a> Sink<'a, '_, '_> {
     ) -> Result<(Ref, Option<yuba::DeferredAnnotations>)> {
         painter.check_fonts()?;
         let Some(ops) = painter.capture.take() else {
+            if self.tags.is_some() {
+                return Err(Error::PdfGeneration(
+                    "tagged output requires native page drawing".into(),
+                ));
+            }
             return import::page(
                 &mut self.doc,
                 painter.finish(None)?,
@@ -322,7 +343,13 @@ impl<'a> Sink<'a, '_, '_> {
         let height = bounds.height * PX_TO_PT;
         let mut page = self.doc.start_page(bounds.width * PX_TO_PT, height)?;
         if let Some(margin) = attrs.margin {
+            if self.tags.is_some() {
+                page.begin_artifact(yuba::ArtifactType::Pagination)?;
+            }
             page.draw_form("FulgurMarginBoxes", margin)?;
+            if self.tags.is_some() {
+                page.end_mark()?;
+            }
         }
         page.content().transform([1., 0., 0., -1., 0., height]);
         if form.is_none() {
@@ -336,6 +363,15 @@ impl<'a> Sink<'a, '_, '_> {
         let mut groups = 0usize;
         for op in ops {
             match op {
+                Op::Mark(index, order) => {
+                    let tags = self
+                        .tags
+                        .as_mut()
+                        .ok_or_else(|| Error::PdfGeneration("missing document structure".into()))?;
+                    tags.record(index, order, page.begin_deferred_tag()?);
+                }
+                Op::Artifact(kind) => page.begin_artifact(kind)?,
+                Op::EndMark => page.end_mark()?,
                 Op::Border(border) => {
                     border.emit(&mut page, pattern_ctm, &mut gradients, |pixels| {
                         images[&(std::sync::Arc::as_ptr(pixels), true)]

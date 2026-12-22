@@ -39,6 +39,7 @@ impl From<Area> for Quadrilateral {
 /// PDF page.
 pub(crate) struct PageLink {
     pub(crate) owner: NodeId,
+    pub(crate) tag: Option<usize>,
     pub(crate) href: Href,
     pub(crate) areas: Vec<Area>,
 }
@@ -301,6 +302,7 @@ pub(crate) fn links(
         if !areas.is_empty() {
             links.push(PageLink {
                 owner: link.owner,
+                tag: None,
                 href,
                 areas,
             });

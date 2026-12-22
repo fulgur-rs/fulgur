@@ -52,8 +52,8 @@ thread_local! {
 ///
 /// # Errors
 /// Returns the errors of [`crate::render_with_options`], and an error when
-/// the config asks for tagged PDF or PDF/UA, which need the whole document
-/// before the first page.
+/// the config asks for PDF/UA, which requires validation
+/// before delivery.
 pub fn render_streaming(
     input: &Path,
     config: &Config,
@@ -65,9 +65,9 @@ pub fn render_streaming(
 
 pub(super) fn validate_stream(config: &Config) -> Result<()> {
     crate::validate_render(config)?;
-    if config.effective_tagging() {
+    if config.pdf_ua {
         return Err(Error::Other(
-            "tagged PDF and PDF/UA are not supported with streaming".into(),
+            "PDF/UA is not supported with streaming".into(),
         ));
     }
     Ok(())
@@ -90,6 +90,11 @@ pub(super) fn render_generated(
     renderer: &crate::Renderer<'_>,
     produce: impl FnOnce(&mut dyn Write) -> Result<()>,
 ) -> Result<Vec<u8>> {
+    if config.effective_tagging() {
+        let mut pdf = Vec::new();
+        output::render(source, config, renderer, &mut pdf, produce)?;
+        return Ok(pdf);
+    }
     let options = &renderer.options;
     with_resources(source, config, renderer, |resources, document_url| {
         let failure = Rc::new(RefCell::new(None));

@@ -227,7 +227,7 @@ pub(crate) struct Painter<'a> {
     fonts: FontCache,
     svg: svg::SvgCache,
     raster: raster::RasterCache<'a>,
-    tags: Tags,
+    pub(crate) tags: Tags,
     rotations: Rotations,
     pub(crate) capture: Option<Vec<surface::Op>>,
     pub(crate) collect_links: bool,
@@ -418,7 +418,7 @@ impl<'a> Painter<'a> {
             Ok(running)
         })?;
         let mut pending = Vec::new();
-        for link in navigation::links(
+        for mut link in navigation::links(
             page,
             navigation::Placement {
                 clip: Some(page_area(page).bounds()),
@@ -428,6 +428,10 @@ impl<'a> Painter<'a> {
             targets,
         ) {
             if *collect_links {
+                link.tag = tags
+                    .native
+                    .as_mut()
+                    .and_then(|tags| tags.link(page, link.owner));
                 pending.push(link);
                 continue;
             }
