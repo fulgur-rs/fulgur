@@ -75,6 +75,8 @@ right-to-left runs retain their visual glyph order. Yuba's optional text
 shaper is disabled for this backend. When one line crosses a page
 boundary only its owning page contains extractable text. Other pages draw
 the clipped glyph outlines. Color fonts still use the compatibility path.
+The writer draws solid SVG fills, nested transforms and single-shape clips
+directly. SVG gradients and masks still require the compatibility path.
 Sharp shadows use filled outlines. Blurred shadows reuse the raster image
 pipeline with interpolation disabled. The writer borrows RGBA samples from the decoded image
 and shares matching image objects across pages. If a later operation

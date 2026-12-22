@@ -1196,11 +1196,14 @@ fn writer_stream_plain_pages_skip_compatibility_document() {
     assert_eq!(pdf.get_pages().len(), 4);
 }
 
+// Force replay after the native operations already recorded on the page.
+const REPLAY_SVG: &str = "<svg width='8' height='8'><defs><linearGradient id='late'><stop stop-color='red'/><stop offset='1' stop-color='blue'/></linearGradient></defs><circle cx='4' cy='4' r='4' fill='url(#late)'/></svg>";
+
 #[test]
 fn writer_stream_late_graphics_keep_text_prefix() {
-    let html = "<style>@page{size:400px 300px;margin:20px}div{opacity:.5;background:linear-gradient(red,blue);border:2px dotted black}</style><p>before</p><div>inside<svg width='8' height='8'><circle cx='4' cy='4' r='4'/></svg></div><p>after</p>";
+    let html = "<style>@page{size:400px 300px;margin:20px}div{opacity:.5;background:linear-gradient(red,blue);border:2px dotted black}</style><p>before</p><div>inside{REPLAY_SVG}</div><p>after</p>".replace("{REPLAY_SVG}", REPLAY_SVG);
     let before = crate::paint::COMPAT_DOCUMENTS.get();
-    let bytes = via_writer(html, &Config::default(), Default::default());
+    let bytes = via_writer(&html, &Config::default(), Default::default());
     assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before + 1);
     let pdf = lopdf::Document::load_mem(&bytes).unwrap();
     let text = pdf.extract_text(&[1]).unwrap();
@@ -1558,7 +1561,7 @@ fn writer_stream_tiled_pixels() {
 #[ignore = "requires pdftoppm and qpdf"]
 fn writer_stream_tiled_replay() {
     let html = format!(
-        "{TILED_GRADIENTS}<aside style='border:2px dotted red;height:10px'><svg width='8' height='8'><circle cx='4' cy='4' r='4'/></svg></aside>"
+        "{TILED_GRADIENTS}<aside style='border:2px dotted red;height:10px'>{REPLAY_SVG}</aside>"
     );
     let (a, b, _) = shading_rasters(&html, 240, 200, 1);
     assert!(a == b);
@@ -1618,7 +1621,7 @@ fn writer_stream_conic_ranges_pixels() {
 #[ignore = "requires pdftoppm and qpdf"]
 fn writer_stream_conic_ranges_replay() {
     let html = format!(
-        "{CONIC_RANGES}<aside style='position:absolute;left:0;top:0;width:50px;height:20px;border:2px dotted red'><svg width='8' height='8'><circle cx='4' cy='4' r='4'/></svg></aside>"
+        "{CONIC_RANGES}<aside style='position:absolute;left:0;top:0;width:50px;height:20px;border:2px dotted red'>{REPLAY_SVG}</aside>"
     );
     let (old, replay, _) = shading_rasters(&html, 200, 100, 1);
     assert!(old == replay);
@@ -1730,7 +1733,7 @@ fn writer_stream_shadows_pixels() {
     let (a, b, _) = shading_rasters(SHADOWS, 300, 180, 0);
     // The overlapping translucent colors can round to adjacent channel values.
     assert!(a.iter().zip(&b).all(|(x, y)| x.abs_diff(*y) <= 1));
-    let html = format!("{SHADOWS}<svg width='8' height='8'><circle cx='4' cy='4' r='4'/></svg>");
+    let html = format!("{SHADOWS}{REPLAY_SVG}");
     let (a, b, _) = shading_rasters(&html, 300, 180, 1);
     assert!(a == b);
 }
@@ -1829,9 +1832,7 @@ fn writer_stream_outline_backgrounds_pixels() {
         "{:?}",
         &pixels[at..at + 3]
     );
-    let replay = format!(
-        "{OUTLINE_BACKGROUNDS}<svg width='8' height='8'><circle cx='4' cy='4' r='4'/></svg>"
-    );
+    let replay = format!("{OUTLINE_BACKGROUNDS}{REPLAY_SVG}");
     let (a, b, _) = shading_rasters(&replay, 320, 200, 1);
     assert!(a == b);
 }
@@ -2075,4 +2076,32 @@ fn writer_stream_split_line_pixels() {
             .sum::<u64>();
         assert_eq!(error, 0, "page {i}");
     }
+}
+
+const SVG_SOLIDS: &str = r#"<style>@page{size:320px 200px;margin:0}body{margin:12px}</style>
+<svg width="160" height="100" viewBox="0 0 80 50">
+<defs><clipPath id="window"><rect x="5" y="5" width="60" height="40"/></clipPath></defs>
+<g clip-path="url(#window)" transform="translate(2 0)">
+<circle cx="20" cy="20" r="25" fill="red"/>
+<path fill-rule="evenodd" fill="blue" d="M20 0H80V50H20Z M30 10H40V30H30Z"/>
+</g></svg>"#;
+
+#[test]
+fn writer_stream_svg_solid_paths() {
+    let before = crate::paint::COMPAT_DOCUMENTS.get();
+    let bytes = via_writer(SVG_SOLIDS, &Config::default(), Default::default());
+    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+    let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+    let content = pdf.get_page_content(pdf.get_pages()[&1]);
+    let ops = String::from_utf8_lossy(&content);
+    assert!(ops.contains("f*") && ops.contains(" c\n"), "{ops}");
+}
+
+#[test]
+#[ignore = "requires pdftoppm and qpdf"]
+fn writer_stream_svg_solid_pixels() {
+    let (old, new, _) = shading_rasters(SVG_SOLIDS, 320, 200, 0);
+    assert!(old == new);
+    assert!(new.as_chunks::<3>().0.contains(&[255, 0, 0]));
+    assert!(new.as_chunks::<3>().0.contains(&[0, 0, 255]));
 }

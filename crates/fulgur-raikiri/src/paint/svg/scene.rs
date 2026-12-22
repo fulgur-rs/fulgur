@@ -1,7 +1,7 @@
-//! Vector scenes of `raikiri-svg` drawn with Krilla.
+//! Vector scenes of `raikiri-svg` for PDF output.
 //!
 //! A scene is plain data in CSS pixels: nested groups of paths, shaped text
-//! and decoded pictures. Each construct maps to the Krilla call that draws it,
+//! and decoded pictures. Shapes can go directly into the page stream,
 //! so the output keeps vector paths, shadings, clip paths, opacity groups and
 //! selectable text instead of pixels.
 
@@ -191,6 +191,24 @@ fn node(surface: &mut Surface<'_>, node: &scene::Node, assets: &mut SceneAssets)
 }
 
 fn path(surface: &mut Surface<'_>, shape: &scene::Path) {
+    if surface.recording()
+        && shape.stroke.is_none()
+        && let Some(fill) = &shape.fill
+        && let scene::Paint::Color(c) = &fill.paint
+        && let Some(path) = native_outline(&shape.segments, PaintTransform::IDENTITY)
+    {
+        surface.fill_path(
+            path,
+            native_rule(Some(fill.rule)),
+            crate::paint::CssColor {
+                r: byte(c.red),
+                g: byte(c.green),
+                b: byte(c.blue),
+                a: byte(c.alpha * fill.opacity),
+            },
+        );
+        return;
+    }
     let Some(outline) = outline(&shape.segments, PaintTransform::IDENTITY) else {
         return;
     };
@@ -241,8 +259,33 @@ fn push_frame(surface: &mut Surface<'_>, group: &scene::Group) -> usize {
 
 /// A Krilla path along `segments` with `to_space` applied to every point.
 fn outline(segments: &[scene::PathSegment], to_space: PaintTransform) -> Option<Path> {
-    let at = |point: (f32, f32)| to_space.apply(point);
     let mut builder = PathBuilder::new();
+    append(&mut builder, segments, to_space)?;
+    builder.finish()
+}
+
+fn native_outline(
+    segments: &[scene::PathSegment],
+    to_space: PaintTransform,
+) -> Option<yuba::geom::Path> {
+    let mut builder = yuba::geom::PathBuilder::new();
+    append(&mut builder, segments, to_space)?;
+    builder.finish()
+}
+
+fn native_rule(rule: Option<scene::FillRule>) -> yuba::paint::FillRule {
+    match rule {
+        Some(scene::FillRule::EvenOdd) => yuba::paint::FillRule::EvenOdd,
+        _ => yuba::paint::FillRule::NonZero,
+    }
+}
+
+fn append(
+    builder: &mut impl crate::paint::text_clip::PathSink,
+    segments: &[scene::PathSegment],
+    to_space: PaintTransform,
+) -> Option<()> {
+    let at = |point: (f32, f32)| to_space.apply(point);
     for segment in segments {
         match *segment {
             scene::PathSegment::MoveTo(point) => {
@@ -269,7 +312,7 @@ fn outline(segments: &[scene::PathSegment], to_space: PaintTransform) -> Option<
             _ => return None,
         }
     }
-    builder.finish()
+    Some(())
 }
 
 // Clips
@@ -289,7 +332,9 @@ fn clip_covers_nothing(clip: &scene::ClipPath) -> bool {
 
 fn has_shape(group: &scene::Group) -> bool {
     group.children.iter().any(|node| match node {
-        scene::Node::Path(shape) => outline(&shape.segments, PaintTransform::IDENTITY).is_some(),
+        scene::Node::Path(shape) => {
+            native_outline(&shape.segments, PaintTransform::IDENTITY).is_some()
+        }
         scene::Node::Group(inner) => has_shape(inner),
         _ => false,
     })
@@ -302,11 +347,13 @@ fn push_clip(surface: &mut Surface<'_>, clip: &scene::ClipPath) -> usize {
     let mut pushed = 0;
     let mut link = Some(clip);
     while let Some(current) = link {
-        let single = single_shape(&current.root, current.transform)
-            .and_then(|(to_space, shape)| Some((outline(&shape.segments, to_space)?, shape)));
+        let single =
+            single_shape(&current.root, current.transform).and_then(|(to_space, shape)| {
+                Some((native_outline(&shape.segments, to_space)?, shape))
+            });
         if let Some((area, shape)) = single {
-            let rule = fill_rule(shape.fill.as_ref().map(|fill| fill.rule));
-            surface.push_clip_path(&area, &rule);
+            let rule = native_rule(shape.fill.as_ref().map(|fill| fill.rule));
+            surface.clip(area, rule);
         } else {
             push_mask(surface, current);
         }

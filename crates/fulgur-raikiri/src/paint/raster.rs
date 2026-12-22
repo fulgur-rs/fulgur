@@ -8,7 +8,7 @@ use fulgur_core::{Error, Result};
 use krilla::geom::{Size, Transform};
 use krilla::image::{BitsPerComponent, CustomImage, Image, ImageColorspace};
 use krilla::num::NormalizedF32;
-use krilla::paint::FillRule;
+
 use raikiri_html::computed::{
     ComputedBackgroundRepeat, ComputedBackgroundSize, ComputedCssPosition,
 };
@@ -22,7 +22,7 @@ use raikiri_traits::{
 };
 use url::Url;
 
-use super::svg::rect_path;
+use super::svg::rect_clip;
 use super::svg::scene::{self, SceneAssets};
 
 #[derive(Clone, Hash)]
@@ -313,8 +313,8 @@ impl<'a> RasterCache<'a> {
             }
             Tile::Scene(scene) => {
                 // The scene is drawn in its box and does not show outside it.
-                let path = rect_path(0.0, 0.0, size.width(), size.height(), "tile")?;
-                surface.push_clip_path(&path, &FillRule::NonZero);
+                let path = rect_clip(0.0, 0.0, size.width(), size.height(), "tile")?;
+                surface.push_box_clip(&path);
                 let result = scene::paint(surface, scene, &mut self.scene_assets);
                 surface.pop();
                 result
