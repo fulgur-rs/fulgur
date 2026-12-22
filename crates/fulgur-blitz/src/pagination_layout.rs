@@ -1363,10 +1363,8 @@ fn would_split_block_subtree(
     let Some(parent) = doc.get_node(parent_id) else {
         return false;
     };
-    // An inline root lays its children out inside line boxes and paints
-    // them with its own paragraph, so they cannot split as blocks: moving
-    // an atomic inline to the next page leaves the line painted below the
-    // current page's edge.
+    // An inline root paints its children with its own lines, so they
+    // cannot move to the next page without it.
     if parent.flags.is_inline_root() {
         return false;
     }
@@ -2028,7 +2026,9 @@ fn fragmented_descendant_page_extent(
             .get(&child_id)
             .into_iter()
             .flat_map(|entry| &entry.fragments)
-            .filter(|fragment| fragment.page_index == page_index)
+            .filter(|fragment| {
+                fragment.page_index == page_index && fragment.height > crate::units::Px::ZERO
+            })
             .map(|fragment| fragment.y.to_f32() + fragment.height.to_f32() - page_start_y)
             .fold(0.0_f32, f32::max);
         extent
@@ -2411,6 +2411,7 @@ fn fragment_block_subtree_inner(
         .is_some_and(|gp| crate::blitz_adapter::is_orthogonal_to_parent(gp, parent));
     let allow_same_row_rebase =
         co_split_rows || crate::blitz_adapter::is_flex_or_grid_container_node(parent);
+    let parent_is_clipped = has_clipping_ancestor(doc, parent_id);
     let suppress_page_check = allow_same_row_rebase
         || crate::blitz_adapter::is_atomic_inline_container_node(parent)
         || parent_is_orthogonal;
@@ -3082,12 +3083,12 @@ fn fragment_block_subtree_inner(
                 child_page_y,
                 page_height_px,
                 depth + 1,
-                if clips_overflow(child) {
+                if clips_overflow(child)
+                    || crate::blitz_adapter::is_flex_or_grid_container_node(child)
+                {
                     false
-                } else if has_clipping_ancestor(doc, parent_id) {
+                } else if parent_is_clipped {
                     initial_page_occupied
-                } else if crate::blitz_adapter::is_flex_or_grid_container_node(child) {
-                    initial_page_occupied && page_index == page_in
                 } else {
                     child_page_y > page_start_y || (initial_page_occupied && page_index == page_in)
                 },
@@ -3164,8 +3165,12 @@ fn fragment_block_subtree_inner(
                     // instead would stop short of the page's
                     // margin-area paint that adjacent passing tests
                     // (mo-006/008) expect.
-                    let prev_height = if occupied_before_recursion || row_started_on_occupied_strip
-                    {
+                    // Table rows keep the extent of their content. A plain
+                    // block fills the page unless its content moved on whole.
+                    let use_content_extent = (occupied_before_recursion
+                        || row_started_on_occupied_strip)
+                        && (row_state.is_some() || occupied_page_extent <= 0.0);
+                    let prev_height = if use_content_extent {
                         occupied_page_extent
                     } else {
                         let logical_height =
@@ -4614,25 +4619,7 @@ fn has_contain_size(node: &blitz_dom::Node) -> bool {
     })
 }
 
-/// Whether `node` establishes a clip context that hides its overflowing
-/// descendants from painting — used as the page-extension boundary
-/// (fulgur-xa9q): a descendant whose paint overflow is clipped here cannot
-/// generate pages even when it lands past the in-flow budget.
-///
-/// Two conditions, both required:
-///   1. `overflow` is not `visible` on some axis (`hidden`/`clip`/`scroll`/
-///      `auto` all clip; mirrors `convert::style::overflow`).
-///   2. the box actually establishes a clip context — a block-level box or an
-///      atomic inline / BFC root. A non-replaced `display: inline` box ignores
-///      `overflow` and the renderer pushes no clip scope for it, so an inline
-///      wrapper like `<span style="overflow:hidden">` must NOT act as a
-///      boundary (Codex review on PR #498).
-///
-/// NOTE: `contain: size` is deliberately NOT treated as a clip — it sizes the
-/// box without its contents but leaves overflow visible, so a
-/// `contain:size; overflow:visible` box must still let descendants extend.
-/// True when `node_id` or one of its ancestors clips overflow. Content
-/// under a clip stays where it is, so it never takes page occupancy.
+/// True when `node_id` or one of its ancestors clips overflow.
 fn has_clipping_ancestor(doc: &BaseDocument, node_id: usize) -> bool {
     let mut current = Some(node_id);
     let mut depth = 0;
@@ -4651,6 +4638,23 @@ fn has_clipping_ancestor(doc: &BaseDocument, node_id: usize) -> bool {
     false
 }
 
+/// Whether `node` establishes a clip context that hides its overflowing
+/// descendants from painting — used as the page-extension boundary
+/// (fulgur-xa9q): a descendant whose paint overflow is clipped here cannot
+/// generate pages even when it lands past the in-flow budget.
+///
+/// Two conditions, both required:
+///   1. `overflow` is not `visible` on some axis (`hidden`/`clip`/`scroll`/
+///      `auto` all clip; mirrors `convert::style::overflow`).
+///   2. the box actually establishes a clip context — a block-level box or an
+///      atomic inline / BFC root. A non-replaced `display: inline` box ignores
+///      `overflow` and the renderer pushes no clip scope for it, so an inline
+///      wrapper like `<span style="overflow:hidden">` must NOT act as a
+///      boundary (Codex review on PR #498).
+///
+/// NOTE: `contain: size` is deliberately NOT treated as a clip — it sizes the
+/// box without its contents but leaves overflow visible, so a
+/// `contain:size; overflow:visible` box must still let descendants extend.
 fn clips_overflow(node: &blitz_dom::Node) -> bool {
     use ::style::values::computed::Overflow as Ov;
     use ::style::values::specified::box_::{DisplayInside, DisplayOutside};
@@ -5245,7 +5249,6 @@ mod tests {
         );
     }
 
-    /// Page index and page-local bottom of `id`'s single fragment.
     fn fragment_of(
         doc: &blitz_dom::BaseDocument,
         table: &PaginationGeometryTable,
@@ -5267,9 +5270,6 @@ mod tests {
 
     #[test]
     fn nested_blocks_past_the_break_move_to_the_next_page() {
-        // The wrappers start at y=90 on a 100px page, so neither 20px
-        // child fits the 10px left. Each child has to move to page 1
-        // instead of staying on page 0 below the page edge.
         let html = r#"
             <html><body style="margin: 0">
               <div style="height: 90px"></div>
@@ -5292,9 +5292,6 @@ mod tests {
 
     #[test]
     fn nested_block_after_a_sibling_moves_to_the_next_page() {
-        // The container starts at y=60: its first child fills it to
-        // y=90, and the 20px block inside its second child no longer
-        // fits the 10px left.
         let html = r#"
             <html><body style="margin: 0">
               <div style="height: 60px"></div>
@@ -5317,8 +5314,6 @@ mod tests {
 
     #[test]
     fn inline_root_with_an_atomic_inline_moves_whole_to_the_next_page() {
-        // The line box is painted with its paragraph, so the paragraph
-        // itself has to move with the inline-block it holds.
         let html = r#"
             <html><body style="margin: 0">
               <div style="height: 90px"></div>
@@ -5338,9 +5333,6 @@ mod tests {
 
     #[test]
     fn clipping_container_that_fits_is_not_split_by_its_overflow() {
-        // The wrapper fits the 50px left on the page, and `overflow: hidden`
-        // clips its 120px child, so neither moves to page 1 and the wrapper
-        // keeps a single fragment for the clip.
         let html = r#"
             <html><body style="margin: 0">
               <div style="height: 50px"></div>
@@ -5362,9 +5354,6 @@ mod tests {
 
     #[test]
     fn flex_after_a_forced_break_does_not_inherit_page_occupancy() {
-        // `break-before: page` already moves the flex container to a fresh
-        // page 1. The spacer above its wrapper on page 0 must not make the
-        // walker cut again and leave page 1 empty.
         let html = r#"
             <html><body style="margin: 0">
               <div style="height: 50px"></div>
@@ -5383,10 +5372,81 @@ mod tests {
     }
 
     #[test]
+    fn block_split_after_other_content_reaches_the_page_bottom() {
+        let lines = r#"<div style="height: 20px"></div>"#.repeat(6);
+        let html = format!(
+            r#"
+            <html><body style="margin: 0">
+              <div style="height: 20px"></div>
+              <div id="box" style="border: 10px solid black"><div>{lines}</div></div>
+            </body></html>
+        "#
+        );
+        let mut doc = parse(&html, 400.0);
+        let table = run_pass(&mut doc, 100.0);
+
+        let fragments = &table[&find_by_id(&doc, "box").unwrap()].fragments;
+        let bottom = fragments[0].y.to_f32() + fragments[0].height.to_f32();
+        assert_eq!(fragments[0].page_index, 0);
+        assert!(
+            bottom >= 100.0,
+            "#box must reach the bottom of page 0, got {fragments:?}"
+        );
+    }
+
+    #[test]
+    fn padded_block_moved_whole_leaves_nothing_behind() {
+        let html = r#"
+            <html><body style="margin: 0">
+              <div style="height: 80px"></div>
+              <div id="box" style="padding-top: 5px"><div><div style="height: 20px"></div></div></div>
+            </body></html>
+        "#;
+        let mut doc = parse(html, 400.0);
+        let table = run_pass(&mut doc, 100.0);
+
+        let fragments = &table[&find_by_id(&doc, "box").unwrap()].fragments;
+        assert!(
+            fragments
+                .iter()
+                .all(|f| f.page_index == 1 || f.height.to_f32() <= 0.0),
+            "#box must not paint on page 0, got {fragments:?}"
+        );
+    }
+
+    #[test]
+    fn nested_row_cells_start_on_the_same_page() {
+        for display in [
+            "display: flex",
+            "display: grid; grid-template-columns: 100px 100px",
+        ] {
+            let html = format!(
+                r#"
+                <html><body style="margin: 0">
+                  <div style="height: 70px"></div>
+                  <div><div style="{display}; width: 200px">
+                    <div id="tall" style="width: 100px"><div style="height: 20px"></div><div style="height: 60px"></div></div>
+                    <div id="short" style="width: 100px"><div style="height: 20px"></div></div>
+                  </div></div>
+                </body></html>
+            "#
+            );
+            let mut doc = parse(&html, 400.0);
+            let table = run_pass(&mut doc, 100.0);
+
+            for id in ["tall", "short"] {
+                let first = &table[&find_by_id(&doc, id).unwrap()].fragments[0];
+                assert_eq!(
+                    (first.page_index, first.y.to_f32()),
+                    (0, 70.0),
+                    "#{id} with `{display}`"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn block_inside_a_clip_keeps_its_place() {
-        // The clip fits the 50px left on page 0. Blocks inside it must not
-        // take page occupancy, or the 120px leaf moves to page 1 and out of
-        // the clip that should show its top 40px.
         let html = r#"
             <html><body style="margin: 0">
               <div style="height: 50px"></div>

@@ -2793,9 +2793,8 @@ fn draw_block_inner_paint(
     frag: &crate::pagination_layout::Fragment,
     is_split: bool,
 ) {
-    // A split block records a zero-height fragment on the page it left
-    // when its first child moved on whole. The height fallback below would
-    // paint that slice at the block's full layout height, as on tables.
+    // The height fallback below would paint an empty slice of a split
+    // block at its full layout height.
     if is_split && frag.height <= crate::units::Px::ZERO {
         return;
     }

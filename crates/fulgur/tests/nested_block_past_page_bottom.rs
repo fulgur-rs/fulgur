@@ -1,18 +1,10 @@
 //! Nested blocks that no longer fit the current page must move to the next
 //! one instead of being painted below the page.
-//!
-//! A block whose content is another block (`<div><p>…</p></div>`) or an
-//! atomic inline (`<div><span style="display: inline-block">…</span></div>`)
-//! used to stay on the current page when it started below the page edge: the
-//! walker recursed into it as if the page were empty, and an inline root's
-//! atomic children were moved without the line that paints them. The render
-//! still succeeded, with the text drawn outside the page.
 
 use fulgur::inspect::inspect;
 use fulgur::{Engine, Margin, PageSize};
 
-/// Page 400px square, 50px margins: in PDF user space (origin bottom-left)
-/// the content box spans y = 37.5pt to y = 262.5pt.
+/// The 50px bottom margin in PDF user space, whose origin is bottom-left.
 const CONTENT_BOTTOM_PT: f32 = 37.5;
 
 const STYLE: &str = r#"<style>
@@ -21,8 +13,6 @@ body { margin: 0; font-size: 16px; line-height: 20px; }
 p { margin: 0; }
 </style>"#;
 
-/// A 290px filler leaves 10px of the 300px content box, so none of the four
-/// 20px blocks fits on page 1 and all of them have to open page 2.
 fn assert_blocks_move_to_page_two(block: &str) {
     let blocks: String = (0..4).map(|_| block).collect();
     let html = format!(
@@ -60,7 +50,6 @@ fn inline_block_line_past_the_page_bottom_moves_to_the_next_page() {
     assert_blocks_move_to_page_two(r#"<div><span style="display: inline-block">WORD</span></div>"#);
 }
 
-/// Red fill/stroke colour operators in the content stream of `page` (1-based).
 fn red_ops_on_page(pdf: &[u8], page: u32) -> usize {
     let document = lopdf::Document::load_mem(pdf).expect("PDF should parse");
     let page_id = document.get_pages()[&page];
@@ -81,8 +70,6 @@ fn red_ops_on_page(pdf: &[u8], page: u32) -> usize {
         .count()
 }
 
-/// The wrapper's only child moves to page 2, leaving the wrapper a
-/// zero-height slice on page 1 that must not paint its background there.
 #[test]
 fn block_moved_whole_paints_its_background_only_on_the_next_page() {
     let html = r#"<!DOCTYPE html><html><body style="margin: 0">
