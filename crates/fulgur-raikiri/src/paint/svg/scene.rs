@@ -179,10 +179,11 @@ fn node(surface: &mut Surface<'_>, node: &scene::Node, assets: &mut SceneAssets)
         scene::Node::Path(shape) => path(surface, shape),
         scene::Node::Text(run) => text(surface, run, assets),
         scene::Node::Image(picture) => {
-            let image = assets.image(picture)?;
             let (width, height) = (picture.image.width as f32, picture.image.height as f32);
-            if let Some(size) = Size::from_wh(width, height) {
-                surface.draw_image(image, size);
+            if let Some(size) = Size::from_wh(width, height)
+                && !surface.capture_raster(&picture.image, size, None, picture.smooth)
+            {
+                surface.draw_image(assets.image(picture)?, size);
             }
         }
         _ => {}

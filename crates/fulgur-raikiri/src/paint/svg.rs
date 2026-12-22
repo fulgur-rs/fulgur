@@ -66,9 +66,13 @@ impl SvgCache {
                 let drawn =
                     Size::from_wh(pixels.width as f32 / scale, pixels.height as f32 / scale)
                         .unwrap_or(size);
-                self.assets.pixels(pixels, true).map(|image| {
-                    surface.draw_image(image, drawn);
-                })
+                if surface.capture_raster(pixels, drawn, None, true) {
+                    Ok(())
+                } else {
+                    self.assets.pixels(pixels, true).map(|image| {
+                        surface.draw_image(image, drawn);
+                    })
+                }
             }
             _ => Err(Error::PdfGeneration("unknown inline SVG content".into())),
         };

@@ -1114,12 +1114,14 @@ fn writer_stream_margin_image_uses_document_base() {
 #[test]
 #[ignore = "requires pdftoppm"]
 fn writer_stream_matches_rendered_pixels() {
+    // Force replay after the masked SVG so that page one still tests
+    // exact rendering of the prefix. Check native group coordinates separately.
     let html = long_input(
         r#"<style>@page{size:400px 230px;margin:24px;@bottom-center{content:counter(pages);background:green}}div{background:linear-gradient(to right,red,blue);opacity:.7;border:2px dotted black}p{break-after:page;margin:0}</style>"#,
         1,
         |i| {
             if i == 0 {
-                r#"<section style="background:teal url(dot.png) repeat 0 0/24px 17px;border-radius:9px;border:4px solid navy">Prefix<img src="dot.png" style="width:30px;height:16px;border-radius:5px"></section><div>Text<img src="dot.png"><svg width="50" height="50"><defs><mask id="mask"><rect width="20" height="20" fill="white"/></mask></defs><circle cx="12" cy="15" r="10" fill="green" mask="url(#mask)"/></svg></div><p>next</p>"#.into()
+                r#"<section style="background:teal url(dot.png) repeat 0 0/24px 17px;border-radius:9px;border:4px solid navy">Prefix<img src="dot.png" style="width:30px;height:16px;border-radius:5px"></section><div>Text<img src="dot.png"><svg width="50" height="50"><defs><mask id="mask"><rect width="20" height="20" fill="white"/></mask></defs><circle cx="12" cy="15" r="10" fill="green" mask="url(#mask)"/></svg></div><p>next</p>"#.replace("</svg>", &format!("</svg>{REPLAY_SVG}"))
             } else {
                 "<p style='background:#0080ff url(dot.png) repeat 3px 1px/20px 20px;border:6px double #bf3010;border-radius:12px;padding:12px'><span style='opacity:.6;background:rgba(255,0,0,.5)'>Second page</span><img style='width:55px;height:42px;border-radius:15px' src='dot.png'></p>".into()
             }
@@ -2134,4 +2136,40 @@ fn writer_stream_svg_stroke_pixels() {
     let replay = format!("{SVG_STROKES}{REPLAY_SVG}");
     let (old, new, _) = shading_rasters(&replay, 320, 200, 1);
     assert!(old == new);
+}
+
+#[test]
+#[ignore = "requires pdftoppm and qpdf"]
+fn writer_stream_svg_raster_pixels() {
+    let html = r#"<style>@page{size:160px 120px;margin:0}body{margin:8px}</style>
+    <svg width="100" height="80">
+    <defs><mask id="mask"><rect width="40" height="40" fill="white"/></mask></defs>
+    <circle cx="40" cy="40" r="30" fill="red" mask="url(#mask)"/></svg>"#;
+    let (old, new, _) = shading_rasters(html, 160, 120, 0);
+    assert!(old == new);
+    let pixels = new.as_chunks::<3>().0;
+    assert_eq!(pixels[36 * 160 + 36], [255, 0, 0]);
+    assert_eq!(pixels[36 * 160 + 60], [255, 255, 255]);
+}
+
+#[test]
+#[ignore = "requires pdftoppm and qpdf"]
+fn writer_stream_svg_in_gradient_group() {
+    let html = r#"<style>@page{size:400px 160px;margin:24px}body{margin:8px}
+    div{background:linear-gradient(to right,red,blue);opacity:.7;border:2px dotted black;height:80px}</style>
+    <div><svg width="50" height="50"><defs><mask id="mask"><rect width="20" height="20" fill="white"/></mask></defs><circle cx="12" cy="15" r="10" fill="green" mask="url(#mask)"/></svg></div>"#;
+    let (_, image, _) = shading_rasters(html, 400, 160, 0);
+    // In CSS pixels the padding box spans x=34..366. At 70% opacity
+    // on white, each channel retains 30% of the white backdrop.
+    for x in 36..365 {
+        let t = (x as f32 - 34.) / 332.;
+        let rgb = &image[(90 * 400 + x) * 3..][..3];
+        for (&actual, component) in rgb.iter().zip([1. - t, 0., t]) {
+            let expected = ((0.3 + 0.7 * component) * 255.).round() as u8;
+            assert!(
+                actual.abs_diff(expected) <= 2,
+                "x={x} {rgb:?}, expected {expected}"
+            );
+        }
+    }
 }
