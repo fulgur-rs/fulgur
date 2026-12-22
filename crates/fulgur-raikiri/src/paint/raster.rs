@@ -285,7 +285,7 @@ impl<'a> RasterCache<'a> {
             placement.rect.y,
         ));
         let result = match &placement.content {
-            ImageContent::Raster(pixels) if surface.capture_raster(pixels, size) => Ok(()),
+            ImageContent::Raster(pixels) if surface.capture_raster(pixels, size, None) => Ok(()),
             ImageContent::Raster(pixels) => self
                 .image(&placement.url, pixels)
                 .map(|image| surface.draw_image(image, size)),
@@ -334,7 +334,7 @@ impl<'a> RasterCache<'a> {
         layer: &BackgroundLayer<'_>,
         positioning: PaintRect,
         painting: PaintRect,
-        area: (&Path, FillRule),
+        area: (&Path, FillRule, Option<super::RoundedRect>),
     ) -> Result<()> {
         let Some(source) = self.source else {
             return Ok(());
@@ -380,10 +380,36 @@ impl<'a> RasterCache<'a> {
         };
         // `round` rescales the tile, so draw it at the size actually drawn.
         let count = tiles.x.len().saturating_mul(tiles.y.len());
-        let Some(tile) = self.tile(source, &url, size, count, layer.svg)? else {
-            return Ok(());
+        let (path, rule, shape) = area;
+        let svg = layer.svg;
+        let tile = if svg.rendering == SvgRendering::Vector
+            && count <= MAX_VECTOR_TILES
+            && let Some(scene) = source.get_vector(
+                &url,
+                &ImageVectorRequest::new(ImageRasterSize {
+                    width: size.width(),
+                    height: size.height(),
+                }),
+            )
+            && scene::paintable(&scene)
+        {
+            Tile::Scene(scene)
+        } else {
+            let Some(pixels) =
+                self.sized_pixels(&url, size.width() * svg.scale, size.height() * svg.scale)
+            else {
+                return Ok(());
+            };
+            if let Some(shape) = shape
+                && surface.recording()
+            {
+                surface.push_box_clip(&super::clip::Clip { shape });
+                surface.capture_raster(&pixels, size, Some(tiles));
+                surface.pop();
+                return Ok(());
+            }
+            Tile::Image(self.image(&url, &pixels)?)
         };
-        let (path, rule) = area;
         surface.push_clip_path(path, &rule);
         let result = self.draw_tiles(surface, (&tiles.x, &tiles.y), &tile, size);
         surface.pop();
@@ -409,35 +435,6 @@ impl<'a> RasterCache<'a> {
         Ok(())
     }
 
-    /// What the `count` tiles of `size` of the image at `url` are drawn with:
-    /// a scene when the image has one, `svg` asks for vector content and the
-    /// tiles are few, otherwise pixels at the raster scale.
-    fn tile(
-        &mut self,
-        source: &dyn ImagePixelSource,
-        url: &Url,
-        size: Size,
-        count: usize,
-        svg: SvgChoice,
-    ) -> Result<Option<Tile>> {
-        if svg.rendering == SvgRendering::Vector
-            && count <= MAX_VECTOR_TILES
-            && let Some(scene) = source.get_vector(
-                url,
-                &ImageVectorRequest::new(ImageRasterSize {
-                    width: size.width(),
-                    height: size.height(),
-                }),
-            )
-            && scene::paintable(&scene)
-        {
-            return Ok(Some(Tile::Scene(scene)));
-        }
-        Ok(self
-            .sized_image(url, size.width() * svg.scale, size.height() * svg.scale)?
-            .map(Tile::Image))
-    }
-
     /// The resolved URL and natural size of a `url()` image, or `None` when
     /// it cannot be fetched or decoded.
     pub(super) fn natural_size(&mut self, raw: &str) -> Option<(Url, ImageIntrinsicSize)> {
@@ -453,20 +450,22 @@ impl<'a> RasterCache<'a> {
         width: f32,
         height: f32,
     ) -> Result<Option<Image>> {
-        let Some(source) = self.source else {
-            return Ok(None);
-        };
-        let Some(pixels) = source.get_decoded_at_size(url, ImageRasterSize { width, height }, None)
-        else {
-            return Ok(None);
-        };
+        self.sized_pixels(url, width, height)
+            .map(|pixels| self.image(url, &pixels))
+            .transpose()
+    }
+
+    fn sized_pixels(&self, url: &Url, width: f32, height: f32) -> Option<Arc<DecodedImage>> {
+        let pixels =
+            self.source?
+                .get_decoded_at_size(url, ImageRasterSize { width, height }, None)?;
         let bytes = (pixels.width as usize)
             .checked_mul(pixels.height as usize)
             .and_then(|count| count.checked_mul(4));
         if pixels.width == 0 || pixels.height == 0 || bytes != Some(pixels.rgba.len()) {
-            return Ok(None);
+            return None;
         }
-        self.image(url, &pixels).map(Some)
+        Some(pixels)
     }
 
     /// [`Self::resolve`], remembered per `url()` value.

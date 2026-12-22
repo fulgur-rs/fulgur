@@ -65,12 +65,15 @@ For forward-only PDF delivery use `Renderer::render_streaming_to` or
 These methods and the CLI use Yuba with deferred margin forms and annotations.
 Yuba writes the information dictionary and XMP directly. It can render
 ordinary horizontal text, opaque backgrounds, uniform solid or double
-borders, placed raster images and rounded overflow clips without creating
+borders, placed raster images, tiled raster backgrounds and rounded clips without creating
 a Krilla document. The writer borrows RGBA samples from the decoded image
 and shares matching image objects across pages. If a later operation
 requires Krilla, the painter replays the recorded prefix once into a
-page-local document. Background image tiles, gradients and opacity groups
-still use this compatibility path.
+page-local document. Gradients, opacity groups and backgrounds clipped to
+text or the border ring still use this compatibility path.
+A repeated raster layer keeps the column and row coordinates separately.
+On pages, the writer splits its drawing commands every 1,024 tiles.
+Deferred forms require one continuous stream.
 Text output is split every 1,024 glyphs without closing the text object.
 Recording still retains the current page's commands until the paint path
 is known. The threshold bounds glyphs per stream, not total working memory.

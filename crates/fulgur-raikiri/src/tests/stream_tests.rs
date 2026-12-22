@@ -1092,9 +1092,9 @@ fn writer_stream_matches_rendered_pixels() {
         1,
         |i| {
             if i == 0 {
-                r#"<section style="background:teal;border-radius:9px;border:4px solid navy">Prefix<img src="dot.png" style="width:30px;height:16px;border-radius:5px"></section><div>Text<img src="dot.png"><svg width="50" height="50"><defs><mask id="mask"><rect width="20" height="20" fill="white"/></mask></defs><circle cx="12" cy="15" r="10" fill="green" mask="url(#mask)"/></svg></div><p>next</p>"#.into()
+                r#"<section style="background:teal url(dot.png) repeat 0 0/24px 17px;border-radius:9px;border:4px solid navy">Prefix<img src="dot.png" style="width:30px;height:16px;border-radius:5px"></section><div>Text<img src="dot.png"><svg width="50" height="50"><defs><mask id="mask"><rect width="20" height="20" fill="white"/></mask></defs><circle cx="12" cy="15" r="10" fill="green" mask="url(#mask)"/></svg></div><p>next</p>"#.into()
             } else {
-                "<p style='background:#0080ff;border:6px double #bf3010;border-radius:12px;padding:12px'>Second page<img style='width:55px;height:42px;border-radius:15px' src='dot.png'></p>".into()
+                "<p style='background:#0080ff url(dot.png) repeat 3px 1px/20px 20px;border:6px double #bf3010;border-radius:12px;padding:12px'>Second page<img style='width:55px;height:42px;border-radius:15px' src='dot.png'></p>".into()
             }
         },
     );
@@ -1230,4 +1230,51 @@ fn writer_stream_reuses_clipped_rasters_without_compatibility() {
         assert!(ops.iter().any(|op| op.operator == "W"));
         assert!(ops.iter().any(|op| op.operator == "c"));
     }
+}
+
+#[test]
+fn writer_stream_raster_grid_skips_compatibility() {
+    let (dir, path) = input(
+        "<style>@page{size:300px 200px;margin:0}body{margin:0}div{width:80px;height:60px;background:url(dot.png) repeat 0 0/20px 20px;border-radius:8px}</style><div></div>",
+    );
+    std::fs::write(dir.path().join("dot.png"), super::assets_tests::dot_png()).unwrap();
+    let before = crate::paint::COMPAT_DOCUMENTS.get();
+    let mut bytes = Vec::new();
+    Renderer::new(RenderOptions::default())
+        .unwrap()
+        .render_streaming_to(&path, &Config::default(), &mut bytes)
+        .unwrap();
+    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+    let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+    let content = pdf.get_page_content(pdf.get_pages()[&1]);
+    let ops = lopdf::content::Content::decode(&content)
+        .unwrap()
+        .operations;
+    assert_eq!(ops.iter().filter(|op| op.operator == "Do").count(), 12);
+    assert!(ops.iter().any(|op| op.operator == "c"));
+}
+
+#[test]
+fn writer_stream_splits_large_raster_grids() {
+    let (dir, path) = input(
+        "<style>@page{size:300px 200px;margin:0}body{margin:0}div{width:160px;height:120px;background:url(dot.png) repeat 0 0/4px 4px}</style><div></div>",
+    );
+    std::fs::write(dir.path().join("dot.png"), super::assets_tests::dot_png()).unwrap();
+    let mut bytes = Vec::new();
+    Renderer::new(RenderOptions::default())
+        .unwrap()
+        .render_streaming_to(&path, &Config::default(), &mut bytes)
+        .unwrap();
+    let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+    let page = pdf.get_pages()[&1];
+    assert!(pdf.get_page_contents(page).len() >= 2);
+    let content = pdf.get_page_content(page);
+    let ops = lopdf::content::Content::decode(&content)
+        .unwrap()
+        .operations;
+    assert_eq!(ops.iter().filter(|op| op.operator == "Do").count(), 1200);
+    assert_eq!(
+        ops.iter().filter(|op| op.operator == "q").count(),
+        ops.iter().filter(|op| op.operator == "Q").count()
+    );
 }

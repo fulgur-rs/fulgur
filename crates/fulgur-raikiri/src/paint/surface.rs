@@ -5,6 +5,7 @@ use krilla::geom::{Path, Transform};
 use krilla::mask::Mask;
 use krilla::num::NormalizedF32;
 use krilla::paint::FillRule;
+use raikiri_html::image_geometry::BackgroundTiles;
 
 type Create<'a> = Box<dyn FnOnce() -> krilla::surface::Surface<'a> + 'a>;
 
@@ -59,10 +60,18 @@ impl<'a> Surface<'a> {
         for op in ops {
             match op {
                 Op::BoxClip(clip) => surface.push_clip_path(&clip.path(), &FillRule::NonZero),
-                Op::Raster(pixels, size) => match super::raster::krilla_image(&pixels, true) {
-                    Ok(image) => surface.draw_image(image, size),
-                    Err(e) => self.replay_error = Some(e),
-                },
+                Op::Raster(pixels, size, grid) => {
+                    match super::raster::krilla_image(&pixels, true) {
+                        Ok(image) => {
+                            for (x, y) in raster_positions(grid.as_deref()) {
+                                surface.push_transform(&Transform::from_translate(x, y));
+                                surface.draw_image(image.clone(), size);
+                                surface.pop();
+                            }
+                        }
+                        Err(e) => self.replay_error = Some(e),
+                    }
+                }
                 Op::Clip(_, path) => surface.push_clip_path(&path, &FillRule::NonZero),
                 Op::Transform(t) => surface.push_transform(&t),
                 Op::Pop => surface.pop(),
@@ -127,15 +136,20 @@ impl<'a> Surface<'a> {
         self.open += 1;
     }
 
+    pub(super) fn recording(&self) -> bool {
+        matches!(self.capture, Some(Some(_)))
+    }
+
     pub(super) fn capture_raster(
         &mut self,
         pixels: &std::sync::Arc<raikiri_traits::DecodedImage>,
         size: krilla::geom::Size,
+        grid: Option<BackgroundTiles>,
     ) -> bool {
         let Some(Some(ops)) = &mut self.capture else {
             return false;
         };
-        ops.push(Op::Raster(pixels.clone(), size));
+        ops.push(Op::Raster(pixels.clone(), size, grid.map(Box::new)));
         true
     }
 
@@ -328,6 +342,16 @@ impl SolidBox {
     }
 }
 
+/// Keep one pair of axis lists until the backend is known. A placed
+/// image already has a translation on the graphics stack.
+pub(crate) fn raster_positions(
+    grid: Option<&BackgroundTiles>,
+) -> impl Iterator<Item = (f32, f32)> + '_ {
+    let (xs, ys) = grid.map_or((&[0.][..], &[0.][..]), |grid| (&grid.x[..], &grid.y[..]));
+    ys.iter()
+        .flat_map(move |&y| xs.iter().map(move |&x| (x as f32, y as f32)))
+}
+
 /// Replayable native commands for a single page. Any unhandled operation
 /// invalidates the whole recording, preserving the full painter output.
 pub(crate) enum Op {
@@ -335,6 +359,7 @@ pub(crate) enum Op {
     Raster(
         std::sync::Arc<raikiri_traits::DecodedImage>,
         krilla::geom::Size,
+        Option<Box<BackgroundTiles>>,
     ),
     Solid(SolidBox),
     Transform(Transform),

@@ -107,7 +107,7 @@ pub(super) fn clip_path(clip: PaintClip, bounds: PaintRect) -> Clip {
 
 #[derive(Clone, Copy)]
 pub(crate) struct Clip {
-    shape: RoundedRect,
+    pub(super) shape: RoundedRect,
 }
 impl Clip {
     pub(super) fn path(self) -> Path {

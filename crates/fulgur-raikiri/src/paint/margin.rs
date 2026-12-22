@@ -121,7 +121,7 @@ fn paint_box(
                 &layer,
                 positioning.bounds(),
                 painting.bounds(),
-                (&area, FillRule::NonZero),
+                (&area, FillRule::NonZero, Some(painting)),
             )?;
         }
     }

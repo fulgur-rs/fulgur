@@ -1560,7 +1560,14 @@ fn paint_background(
                         &image,
                         positioning_area.bounds(),
                         painting.bounds(),
-                        (area, rule),
+                        (
+                            area,
+                            rule,
+                            match layer.clip {
+                                ComputedVisualBox::BorderArea | ComputedVisualBox::Text => None,
+                                _ => Some(painting),
+                            },
+                        ),
                     )
                 })?;
             }

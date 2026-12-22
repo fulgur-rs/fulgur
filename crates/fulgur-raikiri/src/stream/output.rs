@@ -273,7 +273,7 @@ impl<'a> Sink<'a, '_, '_> {
         let mut images = std::collections::HashMap::new();
         let mut fonts = Vec::new();
         for op in &ops {
-            if let Op::Raster(pixels, _) = op {
+            if let Op::Raster(pixels, ..) = op {
                 // Every Arc stays live through the registration pass.
                 if let std::collections::hash_map::Entry::Vacant(entry) =
                     images.entry(std::sync::Arc::as_ptr(pixels))
@@ -324,14 +324,26 @@ impl<'a> Sink<'a, '_, '_> {
                         .end_path();
                 }
                 Op::BoxClip(clip) => clip.emit(page.content()),
-                Op::Raster(pixels, size) => {
+                Op::Raster(pixels, size, grid) => {
                     let id = images[&std::sync::Arc::as_ptr(&pixels)];
-                    // The page is top-down, while PDF image space is bottom-up.
-                    page.content()
-                        .save_state()
-                        .transform([1., 0., 0., -1., 0., size.height()]);
-                    page.draw_image(id, Rect::new(0., 0., size.width(), size.height()))?;
-                    page.content().restore_state();
+                    for (i, (x, y)) in
+                        crate::paint::surface::raster_positions(grid.as_deref()).enumerate()
+                    {
+                        if i > 0 && i % 1024 == 0 && form.is_none() {
+                            page.flush_content()?;
+                        }
+                        // The page is top-down, while PDF image space is bottom-up.
+                        page.content().save_state().transform([
+                            1.,
+                            0.,
+                            0.,
+                            -1.,
+                            x,
+                            y + size.height(),
+                        ]);
+                        page.draw_image(id, Rect::new(0., 0., size.width(), size.height()))?;
+                        page.content().restore_state();
+                    }
                 }
                 Op::Solid(shape) => shape.emit(page.content()),
                 Op::Pop => {
