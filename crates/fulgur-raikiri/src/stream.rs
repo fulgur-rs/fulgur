@@ -92,12 +92,10 @@ pub(super) fn render_generated(
         return Ok(pdf);
     }
     let settings = renderer.pdf_settings(config)?;
-    if settings.configuration.validator() == krilla::configure::Validator::None
-        && !settings.no_device_cs
-    {
+    if settings.configuration.validator() == krilla::configure::Validator::None {
         return output::render_vec(source, config, renderer, settings, produce);
     }
-    // Preserve document-wide validation and restricted serialization settings.
+    // Preserve document-wide validation.
     let options = &renderer.options;
     with_resources(source, config, renderer, |resources, document_url| {
         let failure = Rc::new(RefCell::new(None));

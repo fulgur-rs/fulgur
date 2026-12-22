@@ -881,7 +881,47 @@ fn ascii_streams_before_end_of_input() {
     assert_page_before_input_eof(false, true);
     assert_page_before_input_eof(true, true);
 }
+#[test]
+fn icc_streams_before_end_of_input() {
+    check_early_page(false, false, true);
+    check_early_page(true, true, true);
+}
+
+#[test]
+fn icc_streaming_shares_profiles_across_images_and_pages() {
+    let html = long_input(PAGE_CSS, 4, |index| {
+        format!(
+            "<p style='color:blue;background:linear-gradient(red,blue)'>row {index}<img src='dot.png'></p>"
+        )
+    });
+    let (dir, path) = input(&html);
+    std::fs::write(dir.path().join("dot.png"), super::assets_tests::dot_png()).unwrap();
+    let before = crate::paint::COMPAT_DOCUMENTS.get();
+    let renderer = Renderer::new(RenderOptions::default())
+        .unwrap()
+        .with_serialize_settings(krilla::SerializeSettings {
+            no_device_cs: true,
+            ..Default::default()
+        });
+    let bytes = renderer
+        .render_streaming(&path, &Config::default())
+        .unwrap();
+    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+    let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+    assert_eq!(pdf.get_pages().len(), 5);
+    let raw = String::from_utf8_lossy(&bytes);
+    assert_eq!(raw.matches("/DefaultRGB [/ICCBased ").count(), 5);
+    assert_eq!(raw.matches("/DefaultGray [/ICCBased ").count(), 5);
+    assert_eq!(raw.matches("acsp").count(), 2);
+    assert!(raw.contains("/Subtype /Image"));
+    assert!(raw.contains("/ShadingType 2"));
+    assert!(!raw.contains("/DeviceRGB"));
+}
+
 fn assert_page_before_input_eof(tagged: bool, ascii: bool) {
+    check_early_page(tagged, ascii, false);
+}
+fn check_early_page(tagged: bool, ascii: bool, managed: bool) {
     use std::io::Read;
     let (mut reader, mut pipe) = std::io::pipe().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
@@ -908,6 +948,7 @@ fn assert_page_before_input_eof(tagged: bool, ascii: bool) {
         .unwrap()
         .with_serialize_settings(krilla::SerializeSettings {
             ascii_compatible: ascii,
+            no_device_cs: managed,
             ..Default::default()
         });
     let before = crate::paint::COMPAT_DOCUMENTS.get();
@@ -937,6 +978,11 @@ fn assert_page_before_input_eof(tagged: bool, ascii: bool) {
     assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
     if ascii {
         assert!(data.is_ascii());
+    }
+    if managed {
+        let raw = String::from_utf8_lossy(&data);
+        assert!(raw.contains("/DefaultRGB [/ICCBased "));
+        assert!(raw.contains("/DefaultGray [/ICCBased "));
     }
     let pdf = lopdf::Document::load_mem(&data).unwrap();
     assert_eq!(pdf.get_pages().len(), 9);

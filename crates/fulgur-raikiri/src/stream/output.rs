@@ -112,6 +112,9 @@ fn document<W: Write>(out: W, settings: &krilla::SerializeSettings) -> Result<Do
     } else {
         yuba::Document::with_header(out, version, false)?
     };
+    if settings.no_device_cs {
+        doc.use_srgb()?;
+    }
     doc.compress_content(settings.compress_content_streams);
     Ok(doc)
 }
@@ -335,9 +338,7 @@ impl<'a, W: Write> Sink<'a, '_, W> {
             base.unwrap_or(self.document_url).clone(),
             Tags::disabled(),
         );
-        if !self.settings.no_device_cs {
-            painter.capture = Some(Vec::new());
-        }
+        painter.capture = Some(Vec::new());
         painter.share_fonts(&self.fonts);
         painter.collect_links = true;
         painter
