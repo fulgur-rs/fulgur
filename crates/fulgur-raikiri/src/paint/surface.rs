@@ -59,6 +59,7 @@ impl<'a> Surface<'a> {
             .expect("recording prefix");
         for op in ops {
             match op {
+                Op::Opacity(alpha) => surface.push_opacity(alpha),
                 Op::BoxClip(clip) => surface.push_clip_path(&clip.path(), &FillRule::NonZero),
                 Op::Raster(pixels, size, grid) => {
                     match super::raster::krilla_image(&pixels, true) {
@@ -111,9 +112,6 @@ impl<'a> Surface<'a> {
         inner: Option<super::RoundedRect>,
         color: super::CssColor,
     ) -> bool {
-        if color.a != 255 {
-            return false;
-        }
         let Some(Some(ops)) = &mut self.capture else {
             return false;
         };
@@ -225,7 +223,11 @@ impl<'a> Surface<'a> {
     }
 
     pub(crate) fn push_opacity(&mut self, opacity: NormalizedF32) {
-        self.compatibility().push_opacity(opacity);
+        if let Some(Some(ops)) = &mut self.capture {
+            ops.push(Op::Opacity(opacity));
+        } else {
+            self.compatibility().push_opacity(opacity);
+        }
         self.open += 1;
     }
 
@@ -319,6 +321,9 @@ impl SolidBox {
             surface.draw_path(&path);
         }
     }
+    pub(crate) fn alpha(&self) -> u8 {
+        self.color.a
+    }
     pub(crate) fn emit(self, content: &mut pdf_writer::Content) {
         use yuba::paint::{Color, Fill, FillRule, fill_path};
         let mut builder = yuba::geom::PathBuilder::new();
@@ -355,6 +360,7 @@ pub(crate) fn raster_positions(
 /// Replayable native commands for a single page. Any unhandled operation
 /// invalidates the whole recording, preserving the full painter output.
 pub(crate) enum Op {
+    Opacity(NormalizedF32),
     BoxClip(super::clip::Clip),
     Raster(
         std::sync::Arc<raikiri_traits::DecodedImage>,

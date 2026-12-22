@@ -36,6 +36,13 @@ impl Attributes {
     }
 }
 use crate::paint::surface::Op;
+use yuba::geom::Transform as Matrix;
+enum Frame {
+    Clip,
+    Transform(Matrix),
+    Opacity(f32),
+}
+
 use fulgur_core::units::PX_TO_PT;
 use krilla::configure::{PdfVersion, Validator};
 
@@ -304,9 +311,46 @@ impl<'a> Sink<'a, '_, '_> {
         if form.is_none() {
             page.stream_text();
         }
+        let mut stack = Vec::new();
+        let mut ctm = Matrix::identity();
+        let mut groups = 0usize;
         for op in ops {
             match op {
+                Op::Opacity(alpha) if alpha.get() == 1. => {
+                    stack.push(Frame::Clip);
+                    page.content().save_state();
+                }
+                Op::Opacity(alpha) => {
+                    // The page box is in points; the Form BBox must include
+                    // the same visible region in the current local coordinates.
+                    let bbox = ctm
+                        .invert()
+                        .and_then(|inverse| {
+                            yuba::geom::Rect::from_xywh(0., 0., bounds.width * PX_TO_PT, height)?
+                                .transform(inverse)
+                        })
+                        .ok_or_else(|| {
+                            Error::PdfGeneration("invalid opacity group transform".into())
+                        })?;
+                    page.begin_group(Rect::new(
+                        bbox.left(),
+                        bbox.top(),
+                        bbox.right(),
+                        bbox.bottom(),
+                    ))?;
+                    stack.push(Frame::Opacity(alpha.get()));
+                    groups += 1;
+                }
                 Op::Transform(t) => {
+                    stack.push(Frame::Transform(ctm));
+                    ctm = ctm.pre_concat(Matrix::from_row(
+                        t.sx(),
+                        t.ky(),
+                        t.kx(),
+                        t.sy(),
+                        t.tx(),
+                        t.ty(),
+                    ));
                     page.content().save_state().transform([
                         t.sx(),
                         t.ky(),
@@ -317,19 +361,23 @@ impl<'a> Sink<'a, '_, '_> {
                     ]);
                 }
                 Op::Clip(r, _) => {
+                    stack.push(Frame::Clip);
                     page.content()
                         .save_state()
                         .rect(r.x, r.y, r.width, r.height)
                         .clip_nonzero()
                         .end_path();
                 }
-                Op::BoxClip(clip) => clip.emit(page.content()),
+                Op::BoxClip(clip) => {
+                    stack.push(Frame::Clip);
+                    clip.emit(page.content())
+                }
                 Op::Raster(pixels, size, grid) => {
                     let id = images[&std::sync::Arc::as_ptr(&pixels)];
                     for (i, (x, y)) in
                         crate::paint::surface::raster_positions(grid.as_deref()).enumerate()
                     {
-                        if i > 0 && i % 1024 == 0 && form.is_none() {
+                        if i > 0 && i % 1024 == 0 && form.is_none() && groups == 0 {
                             page.flush_content()?;
                         }
                         // The page is top-down, while PDF image space is bottom-up.
@@ -345,9 +393,34 @@ impl<'a> Sink<'a, '_, '_> {
                         page.content().restore_state();
                     }
                 }
-                Op::Solid(shape) => shape.emit(page.content()),
+                Op::Solid(shape) if shape.alpha() == 255 => shape.emit(page.content()),
+                Op::Solid(shape) => page.with_transparency(
+                    yuba::Transparency::opacity(f32::from(shape.alpha()) / 255.),
+                    |p| {
+                        shape.emit(p.content());
+                        Ok(())
+                    },
+                )?,
                 Op::Pop => {
-                    page.content().restore_state();
+                    match stack
+                        .pop()
+                        .ok_or_else(|| Error::PdfGeneration("unmatched graphics pop".into()))?
+                    {
+                        Frame::Opacity(alpha) => {
+                            let group = page.end_group(yuba::GroupOptions::default())?;
+                            groups -= 1;
+                            page.with_transparency(yuba::Transparency::opacity(alpha), |p| {
+                                p.draw_group(&group)
+                            })?;
+                        }
+                        Frame::Transform(previous) => {
+                            ctm = previous;
+                            page.content().restore_state();
+                        }
+                        Frame::Clip => {
+                            page.content().restore_state();
+                        }
+                    }
                 }
                 Op::Text {
                     start,
@@ -381,6 +454,9 @@ impl<'a> Sink<'a, '_, '_> {
                     page.content().restore_state();
                 }
             }
+        }
+        if !stack.is_empty() {
+            return Err(Error::PdfGeneration("unclosed graphics state".into()));
         }
         if let Some(id) = form {
             page.finish_as_form(id)?;

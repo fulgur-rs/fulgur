@@ -1094,7 +1094,7 @@ fn writer_stream_matches_rendered_pixels() {
             if i == 0 {
                 r#"<section style="background:teal url(dot.png) repeat 0 0/24px 17px;border-radius:9px;border:4px solid navy">Prefix<img src="dot.png" style="width:30px;height:16px;border-radius:5px"></section><div>Text<img src="dot.png"><svg width="50" height="50"><defs><mask id="mask"><rect width="20" height="20" fill="white"/></mask></defs><circle cx="12" cy="15" r="10" fill="green" mask="url(#mask)"/></svg></div><p>next</p>"#.into()
             } else {
-                "<p style='background:#0080ff url(dot.png) repeat 3px 1px/20px 20px;border:6px double #bf3010;border-radius:12px;padding:12px'>Second page<img style='width:55px;height:42px;border-radius:15px' src='dot.png'></p>".into()
+                "<p style='background:#0080ff url(dot.png) repeat 3px 1px/20px 20px;border:6px double #bf3010;border-radius:12px;padding:12px'><span style='opacity:.6;background:rgba(255,0,0,.5)'>Second page</span><img style='width:55px;height:42px;border-radius:15px' src='dot.png'></p>".into()
             }
         },
     );
@@ -1277,4 +1277,22 @@ fn writer_stream_splits_large_raster_grids() {
         ops.iter().filter(|op| op.operator == "q").count(),
         ops.iter().filter(|op| op.operator == "Q").count()
     );
+}
+
+#[test]
+fn writer_stream_nested_opacity_uses_groups() {
+    let html = "<style>@page{size:300px 200px;margin:10px}section{background:red;opacity:.5;transform:translateX(12px)}div{opacity:.6;background:blue;height:30px}</style><section><div>inner</div></section><p>outside</p>";
+    let before = crate::paint::COMPAT_DOCUMENTS.get();
+    let bytes = via_writer(html, &Config::default(), Default::default());
+    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+    let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+    assert_eq!(pdf.get_pages().len(), 1);
+    let groups = pdf
+        .objects
+        .values()
+        .filter_map(|obj| obj.as_stream().ok())
+        .filter(|s| s.dict.has(b"Group"))
+        .count();
+    assert_eq!(groups, 2);
+    assert!(pdf.extract_text(&[1]).unwrap().contains("outside"));
 }
