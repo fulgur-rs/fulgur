@@ -8,8 +8,8 @@ use fulgur_core::units::F32Units;
 use fulgur_core::{AssetBundle, Config, Error, Margin, PageGeometry, PageLayout, PageSize, Result};
 pub use raikiri_html::SvgRendering;
 use raikiri_html::{
-    DocumentLayout, LayoutConfig, LayoutOptions, LayoutStatus, PageDefaults, RenderResources,
-    layout, parse_html_with_resources,
+    DocumentLayout, LayoutConfig, LayoutOptions, LayoutStatus, MediaContext, MediaType,
+    PageDefaults, RenderResources, layout, parse_html_with_resources,
 };
 use raikiri_traits::PageBox;
 use std::borrow::Cow;
@@ -425,13 +425,10 @@ fn with_layout<T>(
         if config.effective_bookmarks() {
             layout_options = layout_options.consumer_properties(&registrations, &mut collector);
         }
-        let status = layout(
-            &document,
-            page_defaults(config),
-            layout_config,
-            layout_options,
-        )
-        .map_err(|error| Error::Layout(error.to_string()))?;
+        let defaults = page_defaults(config);
+        let layout_config = print_layout_config(&defaults, layout_config);
+        let status = layout(&document, defaults, layout_config, layout_options)
+            .map_err(|error| Error::Layout(error.to_string()))?;
         consume(status, resources, collector, document_url)
     })
 }
@@ -516,6 +513,18 @@ fn page_defaults(config: &Config) -> PageDefaults {
         defaults = defaults.orientation_override(raikiri_html::PageOrientation::Landscape);
     }
     defaults.build()
+}
+
+// Print queries use the selected sheet before margins or authored page rules.
+// Raikiri keeps this viewport independent of the layout's page defaults.
+fn print_layout_config(defaults: &PageDefaults, mut layout: LayoutConfig) -> LayoutConfig {
+    let sheet = defaults.page_box;
+    layout.media_context = MediaContext::with_viewport(
+        MediaType::Print,
+        sheet.width.round() as u32,
+        sheet.height.round() as u32,
+    );
+    layout
 }
 
 fn configured_page_size(config: &Config) -> fulgur_core::PageSize {
