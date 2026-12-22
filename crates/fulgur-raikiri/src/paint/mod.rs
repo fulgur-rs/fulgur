@@ -309,8 +309,15 @@ impl<'a> Painter<'a> {
         runs: &[PositionedGlyphRun<'_>],
     ) -> Result<()> {
         self.rotations.add(page);
-        let mut pdf_page = start_page(self.pdf.get(), page.geometry().page_box)?;
-        draw_page(Surface::new(pdf_page.surface()), |surface| {
+        let mut pdf_page = None;
+        let surface = page_surface(
+            &mut self.pdf,
+            &mut pdf_page,
+            page.geometry().page_box,
+            &mut self.capture,
+            &self.fonts.instances,
+        )?;
+        draw_page(surface, |surface| {
             in_page_area(surface, page, |surface| {
                 // The template reuses line IDs across rows. Only adjacent
                 // slices of the same cell baseline can belong together.
@@ -620,13 +627,6 @@ fn page_surface<'s, 'p: 's>(
     } else {
         Ok(Surface::new(create()))
     }
-}
-
-/// Start a PDF page of `page_box` size, given in CSS px.
-fn start_page(pdf: &mut krilla::Document, page_box: PaintRect) -> Result<krilla::page::Page<'_>> {
-    let settings = PageSettings::from_wh(page_box.width * PX_TO_PT, page_box.height * PX_TO_PT)
-        .ok_or_else(|| Error::PdfGeneration("Invalid page dimensions".into()))?;
-    Ok(pdf.start_page_with(settings))
 }
 
 pub(crate) fn plain_table_style(style: &ComputedValues) -> bool {

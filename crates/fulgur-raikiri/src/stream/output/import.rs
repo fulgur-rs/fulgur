@@ -19,7 +19,7 @@ struct References {
     queue: Vec<ObjectId>,
 }
 impl References {
-    fn collect(&mut self, doc: &mut Doc<'_>, obj: &Object) -> Result<()> {
+    fn collect(&mut self, doc: &mut Doc<impl std::io::Write>, obj: &Object) -> Result<()> {
         match obj {
             Object::Reference(old) => {
                 if let std::collections::btree_map::Entry::Vacant(e) = self.ids.entry(*old) {
@@ -68,7 +68,7 @@ impl References {
             Object::Stream(_) => unreachable!("streams are always indirect"),
         }
     }
-    fn emit(&mut self, doc: &mut Doc<'_>, source: &mut Document) -> Result<()> {
+    fn emit(&mut self, doc: &mut Doc<impl std::io::Write>, source: &mut Document) -> Result<()> {
         while let Some(old) = self.queue.pop() {
             let object = source
                 .objects
@@ -93,7 +93,7 @@ impl References {
 }
 
 pub(super) fn page(
-    doc: &mut Doc<'_>,
+    doc: &mut Doc<impl std::io::Write>,
     bytes: Vec<u8>,
     bounds: Rect,
     attrs: Attributes,

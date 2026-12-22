@@ -11,7 +11,13 @@ use pdf_writer::{
     types::{ActionType, AnnotationType},
 };
 
-fn target(doc: &mut Doc<'_>, pages: &[Record], index: usize, x: f32, y: f32) -> Result<Ref> {
+fn target(
+    doc: &mut Doc<impl std::io::Write>,
+    pages: &[Record],
+    index: usize,
+    x: f32,
+    y: f32,
+) -> Result<Ref> {
     let page = pages
         .get(index)
         .ok_or_else(|| Error::PdfGeneration("invalid target page".into()))?;
@@ -25,7 +31,7 @@ fn target(doc: &mut Doc<'_>, pages: &[Record], index: usize, x: f32, y: f32) -> 
 }
 
 pub(super) fn links(
-    doc: &mut Doc<'_>,
+    doc: &mut Doc<impl std::io::Write>,
     pages: &[Record],
     page: &Record,
     super::PendingLinks {
@@ -103,7 +109,7 @@ struct Branch {
 
 /// Compute visible descendant counts bottom up, then emit siblings in order.
 pub(super) fn outline(
-    doc: &mut Doc<'_>,
+    doc: &mut Doc<impl std::io::Write>,
     pages: &[Record],
     entries: Vec<Entry>,
 ) -> Result<Option<Ref>> {

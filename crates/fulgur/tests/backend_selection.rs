@@ -178,7 +178,21 @@ mod raikiri {
         let expected = engine
             .render_streaming_with(Backend::Raikiri, &path)
             .unwrap();
-        assert!(actual == expected);
+        // Each render assigns fresh XMP identifiers. Compare all other bytes.
+        let normalize = |mut bytes: Vec<u8>| {
+            for field in ["InstanceID", "DocumentID"] {
+                let marker = format!("<xmpMM:{field}>urn:uuid:");
+                let start = bytes
+                    .windows(marker.len())
+                    .position(|w| w == marker.as_bytes())
+                    .unwrap()
+                    + marker.len();
+                assert_eq!(bytes[start + 36], b'<');
+                bytes[start..start + 36].fill(b'0');
+            }
+            bytes
+        };
+        assert!(normalize(actual) == normalize(expected));
         assert!(
             engine
                 .render_template_streaming_with(Backend::Blitz)

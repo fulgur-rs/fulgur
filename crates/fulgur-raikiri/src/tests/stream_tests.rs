@@ -22,11 +22,66 @@ const PAGE_CSS: &str = "<style>@page { size: 300px 200px; margin: 40px } \
 fn both(html: &str, config: &Config) -> (Vec<u8>, Vec<u8>) {
     let (_dir, path) = input(html);
     let batch = render(&path, config).expect("batch PDF");
+    let before = crate::paint::COMPAT_DOCUMENTS.get();
     let streamed =
         render_streaming(&path, config, &RenderOptions::default()).expect("streamed PDF");
+    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
     (batch, streamed)
 }
 
+// lopdf adds trailing spaces for some positioning adjustments in TJ.
+// Keep every line break, leading space and internal space in comparisons.
+fn page_text(pdf: &lopdf::Document, number: u32) -> String {
+    pdf.extract_text(&[number])
+        .unwrap()
+        .lines()
+        .map(|line| line.trim_end_matches(' '))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn compare_pages(batch: &[u8], streamed: &[u8]) {
+    let pages = |bytes: &[u8]| {
+        let pdf = lopdf::Document::load_mem(bytes).unwrap();
+        pdf.get_pages()
+            .into_iter()
+            .map(|(number, id)| {
+                let page = pdf.get_dictionary(id).unwrap();
+                let bounds = page
+                    .get(b"MediaBox")
+                    .unwrap()
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|v| v.as_float().unwrap())
+                    .collect::<Vec<_>>();
+                let links = pdf
+                    .get_page_annotations(id)
+                    .unwrap()
+                    .into_iter()
+                    .map(|link| {
+                        link.get(b"A")
+                            .unwrap()
+                            .as_dict()
+                            .unwrap()
+                            .get(b"URI")
+                            .unwrap()
+                            .as_str()
+                            .unwrap()
+                            .to_vec()
+                    })
+                    .collect::<Vec<_>>();
+                (page_text(&pdf, number), bounds, links)
+            })
+            .collect::<Vec<_>>()
+    };
+    let expected = pages(batch);
+    let actual = pages(streamed);
+    assert_eq!(actual.len(), expected.len());
+    for (left, right) in actual.iter().zip(expected) {
+        assert_eq!(*left, right);
+    }
+}
 /// The text of the form XObject that a merged page draws below its body.
 fn margin_text(pdf: &lopdf::Document, page_number: u32) -> String {
     let page_id = pdf.get_pages()[&page_number];
@@ -61,7 +116,7 @@ fn margin_text(pdf: &lopdf::Document, page_number: u32) -> String {
 fn streaming_a_short_document_matches_the_batch_pdf() {
     let html = format!("{PAGE_CSS}<p>one <a href='https://example.com/'>link</a></p><p>two</p>");
     let (batch, streamed) = both(&html, &Config::default());
-    assert_eq!(batch, streamed);
+    compare_pages(&batch, &streamed);
 }
 
 #[test]
@@ -70,7 +125,7 @@ fn pages_delivered_early_match_the_batch_pdf() {
         format!("<p>page {index} <a href='https://example.com/{index}'>link</a></p>")
     });
     let (batch, streamed) = both(&html, &Config::default());
-    assert_eq!(batch, streamed);
+    compare_pages(&batch, &streamed);
 }
 
 #[test]
@@ -82,7 +137,7 @@ fn a_late_split_table_row_discards_tentative_pdf_pages() {
         "long row ".repeat(500)
     );
     let (batch, streamed) = both(&html, &Config::default());
-    assert!(batch == streamed, "replay produced a different PDF");
+    compare_pages(&batch, &streamed);
 }
 
 #[test]
@@ -123,20 +178,15 @@ fn uniform_table_streaming_preserves_every_row_and_replays_wrapped_cells() {
         let (_dir, path) = input(&html);
         let expected = render_with_options(&path, &Default::default(), &options).unwrap();
         let before = crate::stream::COMPLETED_TABLE_SAMPLES.get();
+        let compat = crate::paint::COMPAT_DOCUMENTS.get();
         let actual = render_streaming(&path, &Default::default(), &options).unwrap();
         assert_eq!(
             crate::stream::COMPLETED_TABLE_SAMPLES.get() - before,
             usize::from(!wrap && spacing.is_empty()),
             "wrap={wrap}, spacing={spacing}"
         );
-        let text_by_page = |bytes: &[u8]| {
-            let pdf = lopdf::Document::load_mem(bytes).unwrap();
-            pdf.get_pages()
-                .keys()
-                .map(|page| pdf.extract_text(&[*page]).unwrap())
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(text_by_page(&actual), text_by_page(&expected));
+        assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), compat);
+        compare_pages(&expected, &actual);
     }
 }
 
@@ -182,7 +232,9 @@ fn destinations(pdf: &lopdf::Document, number: u32) -> Vec<lopdf::ObjectId> {
     let Ok(annotations) = page.get(b"Annots") else {
         return Vec::new();
     };
-    annotations
+    pdf.dereference(annotations)
+        .unwrap()
+        .1
         .as_array()
         .unwrap()
         .iter()
@@ -230,7 +282,9 @@ fn destination_points(pdf: &lopdf::Document, number: u32) -> Vec<(f32, f32)> {
     let Ok(annotations) = page.get(b"Annots") else {
         return Vec::new();
     };
-    annotations
+    pdf.dereference(annotations)
+        .unwrap()
+        .1
         .as_array()
         .unwrap()
         .iter()
@@ -514,20 +568,15 @@ fn validated_fixed_ranges_preserve_every_row_and_replay_wrapped_cells() {
         // Joined shaping splits "Item 1 end" before the digit.
         let direct = crate::stream::DIRECT_TABLES.get();
         let before = crate::stream::COMPLETED_TABLE_SAMPLES.get();
+        let compat = crate::paint::COMPAT_DOCUMENTS.get();
         let actual = render_streaming(&path, &Default::default(), &options).unwrap();
         assert_eq!(crate::stream::DIRECT_TABLES.get(), direct);
         if !wrap {
             assert!(crate::stream::COMPLETED_TABLE_SAMPLES.get() > before);
         }
 
-        let text_by_page = |bytes: &[u8]| {
-            let pdf = lopdf::Document::load_mem(bytes).unwrap();
-            pdf.get_pages()
-                .keys()
-                .map(|page| pdf.extract_text(&[*page]).unwrap())
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(text_by_page(&actual), text_by_page(&expected));
+        assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), compat);
+        compare_pages(&expected, &actual);
     }
 }
 
@@ -560,16 +609,11 @@ fn fixed_table_reuses_single_lines_across_script_changes() {
     let (_dir, path) = input(&html);
     let expected = render_with_options(&path, &Default::default(), &options).unwrap();
     let before = crate::stream::COMPLETED_TABLE_SAMPLES.get();
+    let compat = crate::paint::COMPAT_DOCUMENTS.get();
     let actual = render_streaming(&path, &Default::default(), &options).unwrap();
     assert!(crate::stream::COMPLETED_TABLE_SAMPLES.get() > before);
-    let pages = |bytes: &[u8]| {
-        let pdf = lopdf::Document::load_mem(bytes).unwrap();
-        pdf.get_pages()
-            .keys()
-            .map(|page| pdf.extract_text(&[*page]).unwrap())
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(pages(&actual), pages(&expected));
+    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), compat);
+    compare_pages(&expected, &actual);
 }
 
 #[test]
@@ -617,19 +661,14 @@ fn check_fixed_table(html: &str, options: &RenderOptions<'_>, expected_ranges: u
     let (_dir, path) = input(html);
     let expected = render_with_options(&path, &Default::default(), options).unwrap();
     let before = crate::stream::COMPLETED_TABLE_SAMPLES.get();
+    let compat = crate::paint::COMPAT_DOCUMENTS.get();
     let actual = render_streaming(&path, &Default::default(), options).unwrap();
     assert_eq!(
         crate::stream::COMPLETED_TABLE_SAMPLES.get() - before,
         expected_ranges
     );
-    let pages = |bytes: &[u8]| {
-        let pdf = lopdf::Document::load_mem(bytes).unwrap();
-        pdf.get_pages()
-            .keys()
-            .map(|page| pdf.extract_text(&[*page]).unwrap())
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(pages(&actual), pages(&expected));
+    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), compat);
+    compare_pages(&expected, &actual);
 }
 
 #[test]
@@ -758,8 +797,28 @@ fn serialization_survives_rotation_and_streamed_margin_boxes() {
             let pdf = lopdf::Document::load_mem(&bytes).unwrap();
             let page = pdf.get_pages()[&1];
             assert!(pdf.get_dictionary(page).unwrap().has(b"Rotate"));
-            let contents = pdf.get_page_contents(page);
-            assert_eq!(contents.len(), if streaming { 2 } else { 1 });
+            let mut contents = pdf.get_page_contents(page);
+            assert_eq!(contents.len(), 1);
+            if streaming {
+                let resources = pdf.get_dictionary(page).unwrap().get(b"Resources").unwrap();
+                let forms = pdf
+                    .dereference(resources)
+                    .unwrap()
+                    .1
+                    .as_dict()
+                    .unwrap()
+                    .get(b"XObject")
+                    .unwrap()
+                    .as_dict()
+                    .unwrap();
+                contents.push(
+                    forms
+                        .get(b"FulgurMarginBoxes")
+                        .unwrap()
+                        .as_reference()
+                        .unwrap(),
+                );
+            }
             for id in contents {
                 let stream = pdf.get_object(id).unwrap().as_stream().unwrap();
                 assert_eq!(stream.dict.has(b"Filter"), compress_content_streams);
@@ -1157,7 +1216,7 @@ fn writer_stream_matches_rendered_pixels() {
     std::fs::write(dir.path().join("dot.png"), super::assets_tests::dot_png()).unwrap();
     let opts = RenderOptions::default();
     let config = Config::default();
-    let baseline = render_streaming(&path, &config, &opts).unwrap();
+    let baseline = render_with_options(&path, &config, &opts).unwrap();
     let mut bytes = Vec::new();
     let renderer = Renderer::new(opts).unwrap();
     renderer
@@ -1411,7 +1470,7 @@ fn shading_rasters(
     let (dir, path) = input(html);
     let config = Config::default();
     let options = RenderOptions::default();
-    let old = render_streaming(&path, &config, &options).unwrap();
+    let old = render_with_options(&path, &config, &options).unwrap();
     let before = crate::paint::COMPAT_DOCUMENTS.get();
     let mut new = Vec::new();
     Renderer::new(options)
@@ -2059,7 +2118,7 @@ fn writer_stream_split_line_has_one_text_owner() {
 #[ignore = "requires qpdf and pdftoppm"]
 fn writer_stream_split_line_pixels() {
     let (dir, path) = input(SPLIT_LINE);
-    let old = render_streaming(&path, &Config::default(), &RenderOptions::default()).unwrap();
+    let old = render_with_options(&path, &Config::default(), &RenderOptions::default()).unwrap();
     let new = via_writer(SPLIT_LINE, &Config::default(), Default::default());
     let mut parsed = flpdf::Pdf::open_with_options(
         std::io::Cursor::new(new.clone()),

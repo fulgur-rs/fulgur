@@ -1,12 +1,8 @@
 //! Streaming rendering: pages are painted as Raikiri finalizes them, while
 //! the input is still being read.
 //!
-//! A page delivered before the end of the input does not know two things:
-//! the number of pages, which `counter(pages)` shows in its margin boxes,
-//! and the destinations of its links to anchors of the document. Such a page
-//! is painted without its margin boxes and its internal links. When the
-//! layout ends, they are drawn on an extra page of the same size, which
-//! [`crate::merge`] then lays under the original page and removes.
+//! Deferred forms and annotations resolve page counts and destinations at
+//! completion. Only a private buffer may stage speculative table pages.
 
 mod fixed_table;
 pub(super) mod output;
@@ -95,13 +91,21 @@ pub(super) fn render_generated(
         output::render(source, config, renderer, &mut pdf, produce)?;
         return Ok(pdf);
     }
+    let settings = renderer.pdf_settings(config)?;
+    if settings.configuration.validator() == krilla::configure::Validator::None
+        && !settings.ascii_compatible
+        && !settings.no_device_cs
+    {
+        return output::render_vec(source, config, renderer, settings, produce);
+    }
+    // Preserve document-wide validation and restricted serialization settings.
     let options = &renderer.options;
     with_resources(source, config, renderer, |resources, document_url| {
         let failure = Rc::new(RefCell::new(None));
-        let sink = PdfSink {
+        let sink = ValidatedSink {
             resources,
             config,
-            settings: renderer.pdf_settings(config)?,
+            settings,
             painter: None,
             lang: None,
             document_url,
@@ -197,7 +201,7 @@ struct PendingPage {
     space: RootSpace,
 }
 
-struct PdfSink<'a, 'u> {
+struct ValidatedSink<'a, 'u> {
     resources: &'a RenderResources<'a>,
     config: &'u Config,
     settings: krilla::SerializeSettings,
@@ -212,7 +216,7 @@ struct PdfSink<'a, 'u> {
     failure: Rc<RefCell<Option<Error>>>,
 }
 
-impl<'a> PdfSink<'a, '_> {
+impl<'a> ValidatedSink<'a, '_> {
     /// Start the PDF with the metadata of `page`, the first page, and with
     /// images resolving against `base`.
     fn start(&mut self, page: Option<&raikiri_html::Page<'_>>, base: url::Url) -> Result<()> {
@@ -325,7 +329,7 @@ impl<'a> PdfSink<'a, '_> {
     }
 }
 
-impl PageSink for PdfSink<'_, '_> {
+impl PageSink for ValidatedSink<'_, '_> {
     type Output = Result<Vec<u8>>;
 
     fn page(
@@ -340,224 +344,9 @@ impl PageSink for PdfSink<'_, '_> {
         })
     }
 
-    fn accepts_fixed_table_pages(&self) -> bool {
-        true
-    }
-
-    fn validates_wrapped_cells(&self) -> bool {
-        true
-    }
-
-    fn validates_fixed_table_sample_ranges(&self) -> bool {
-        true
-    }
-
-    fn stage_table_page(&mut self, page: StreamPage<'_>) -> std::io::Result<bool> {
-        self.page(page, Vec::new())?;
-        Ok(true)
-    }
-
-    fn wants_table_sample(&self) -> bool {
-        true
-    }
-
-    fn wants_direct_table(&self) -> bool {
-        true
-    }
-
-    fn stage_direct_table(
-        &mut self,
-        sample: &raikiri_html::DocumentLayout,
-        rows: &mut raikiri_html::TableTextRows<'_>,
-        page_limit: u32,
-    ) -> std::io::Result<Option<u32>> {
-        let count = fixed_table::variable::stage(self, sample, rows, page_limit, true)?;
-        #[cfg(test)]
-        if count.is_some() {
-            DIRECT_TABLES.set(DIRECT_TABLES.get() + 1);
-        }
-        Ok(count)
-    }
-
-    fn stage_variable_table(
-        &mut self,
-        sample: &raikiri_html::DocumentLayout,
-        rows: &mut raikiri_html::TableTextRows<'_>,
-        page_limit: u32,
-    ) -> std::io::Result<Option<u32>> {
-        fixed_table::variable::stage(self, sample, rows, page_limit, false)
-    }
-
-    fn stage_table_sample(
-        &mut self,
-        sample: &raikiri_html::DocumentLayout,
-        ending: &raikiri_html::DocumentLayout,
-        rows: &mut raikiri_html::TableTextRows<'_>,
-    ) -> std::io::Result<Option<u32>> {
-        if sample.page(0).is_some_and(|page| {
-            page.fragments().any(|fragment| {
-                let node = fragment.node();
-                page.dom().local_name(node) == Some("table")
-                    && page.computed(node).is_some_and(|style| {
-                        style.table_layout == raikiri_style::property::TableLayoutValue::Fixed
-                    })
-            })
-        }) {
-            return fixed_table::stage(self, sample, ending, rows);
-        }
-        use raikiri_dom::{Document, StandaloneAlign};
-        use raikiri_html::RunSource;
-        use rayon::prelude::*;
-        let initial = raikiri_html::computed::ComputedValues::initial();
-        let fonts = self.resources.inline_engine_fonts();
-        let mut queue = std::collections::VecDeque::new();
-        let mut consumed = 0usize;
-        let mut index = 0u32;
-        let last = ending.page(1).unwrap();
-        let pages = [sample.page(0).unwrap(), sample.page(1).unwrap(), last];
-        // Both table paths must validate the same cell styles before replacing runs.
-        let frames = pages
-            .each_ref()
-            .map(|page| fixed_table::frame(page, &initial));
-        let [Some(first), Some(middle), Some(final_page)] = &frames else {
-            return Ok(None);
-        };
-        while consumed < rows.row_count() {
-            let (page, frame) = if index == 0 {
-                (pages[0], first)
-            } else if rows.row_count() - consumed == final_page.count {
-                (pages[2], final_page)
-            } else {
-                (pages[1], middle)
-            };
-            let count = frame.count;
-            let originals = &frame.originals;
-            let slots = &frame.slots;
-            if count == 0 || count > rows.row_count() - consumed {
-                return Ok(None);
-            }
-            while queue.len() < count {
-                let batch = rows.read_batch()?;
-                if batch.is_empty() {
-                    return Ok(None);
-                }
-                queue.extend(batch);
-            }
-            let columns = queue.front().map(Vec::len).unwrap_or(0);
-            if columns == 0 || queue.iter().take(count).any(|row| row.len() != columns) {
-                return Ok(None);
-            }
-            let cells: Vec<_> = queue.drain(..count).flatten().collect();
-            if cells.iter().any(|cell| {
-                let text = cell.text.as_bytes();
-                text.is_empty()
-                    || text.first() == Some(&b' ')
-                    || text.last() == Some(&b' ')
-                    || !text.iter().all(|byte| (0x20..=0x7e).contains(byte))
-                    || text.windows(2).any(|pair| pair == b"  ")
-            }) {
-                return Ok(None);
-            }
-            if slots.len() != cells.len() {
-                return Ok(None);
-            }
-            let shaped: Option<Vec<_>> = cells
-                .par_iter()
-                .zip(slots)
-                .with_min_len(24)
-                .map_init(
-                    || {
-                        let mut doc = Document::new();
-                        doc.set_font_collection(fonts.clone());
-                        doc
-                    },
-                    |doc, (cell, slot)| {
-                        let shape = doc.shape_standalone_text(
-                            &cell.text,
-                            &slot.style,
-                            Some(slot.width),
-                            StandaloneAlign::Start,
-                        )?;
-                        (shape.lines().len() == 1 && shape.width() <= slot.width).then_some(shape)
-                    },
-                )
-                .collect();
-            let Some(shaped) = shaped else {
-                return Ok(None);
-            };
-            let mut runs = originals.clone();
-            for (slot, shape) in slots.iter().zip(&shaped) {
-                let old = &originals[slot.index];
-                let RunSource::Text(node) = old.source else {
-                    return Ok(None);
-                };
-                let mut replacement = Vec::new();
-                if !shape.append_cell_runs(
-                    (0.0, 0.0),
-                    old.color,
-                    old.line.root,
-                    node,
-                    &mut replacement,
-                ) || replacement.len() != 1
-                {
-                    return Ok(None);
-                }
-                let mut run = replacement.pop().unwrap();
-                if run.font.id != old.font.id
-                    || run.synthesis != old.synthesis
-                    || run.ascent != old.ascent
-                    || run.descent != old.descent
-                    || run.normalized_coords != old.normalized_coords
-                {
-                    return Ok(None);
-                }
-                run.origin = old.origin;
-                run.line = old.line;
-                runs[slot.index] = run;
-            }
-            if self.painter.is_none() {
-                self.start(Some(&page), self.document_url.clone())
-                    .map_err(std::io::Error::other)?;
-            }
-            let targets = LinkTargets {
-                base_url: Some(self.document_url),
-                document_url: self.document_url,
-                anchors: None,
-            };
-            let links = self
-                .painter
-                .as_mut()
-                .unwrap()
-                .page_with_runs(&page, &[], &targets, &runs)
-                .map_err(std::io::Error::other)?;
-            self.pages.push(PendingPage {
-                page_box: page.geometry().page_box,
-                margin_boxes: false,
-                internal_links: links,
-                space: RootSpace::of_page(&page),
-            });
-            consumed += count;
-            index += 1;
-        }
-        #[cfg(test)]
-        COMPLETED_TABLE_SAMPLES.set(COMPLETED_TABLE_SAMPLES.get() + 1);
-        Ok(Some(index))
-    }
-
-    fn discard_staged_table_pages(&mut self) {
-        self.painter = None;
-        self.lang = None;
-        self.pages.clear();
-        self.outline = self
-            .config
-            .effective_bookmarks()
-            .then(OutlineBuilder::default);
-    }
-
     fn finish(self, summary: StreamSummary) -> std::io::Result<Self::Output> {
-        Ok(PdfSink::finish(self, summary))
+        Ok(ValidatedSink::finish(self, summary))
     }
 }
 
-#[cfg(test)]
-mod tests;
+type PdfSink<'a, 'u> = output::Sink<'a, 'u, Vec<u8>>;

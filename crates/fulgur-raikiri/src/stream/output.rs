@@ -5,7 +5,10 @@ use crate::tagging::native::Native;
 mod import;
 mod navigation;
 use pdf_writer::{Rect, Ref};
-type Doc<'w> = yuba::Document<&'w mut dyn Write>;
+type Doc<W> = yuba::Document<W>;
+mod staging;
+#[cfg(test)]
+mod tests;
 
 struct PendingLinks {
     links: Vec<PageLink>,
@@ -62,28 +65,69 @@ pub(crate) fn render(
             "streaming to a writer does not support PDF validators".into(),
         ));
     }
-    let version = match settings.configuration.version() {
-        PdfVersion::Pdf14 => (1, 4),
-        PdfVersion::Pdf15 => (1, 5),
-        PdfVersion::Pdf16 => (1, 6),
-        PdfVersion::Pdf17 => (1, 7),
-        PdfVersion::Pdf20 => (2, 0),
-    };
     with_resources(source, config, renderer, |resources, document_url| {
         let failure = Rc::new(RefCell::new(None));
+        let sink = Sink::new(
+            resources,
+            document_url,
+            config,
+            settings,
+            out,
+            failure.clone(),
+        )?;
+        drive(resources, config, &renderer.options, sink, failure, produce)
+    })
+}
+pub(super) fn render_vec(
+    source: Source<'_>,
+    config: &Config,
+    renderer: &crate::Renderer<'_>,
+    settings: krilla::SerializeSettings,
+    produce: impl FnOnce(&mut dyn Write) -> Result<()>,
+) -> Result<Vec<u8>> {
+    with_resources(source, config, renderer, |resources, document_url| {
+        let failure = Rc::new(RefCell::new(None));
+        let sink = Sink::new(
+            resources,
+            document_url,
+            config,
+            settings,
+            Vec::new(),
+            failure.clone(),
+        )?;
+        drive(resources, config, &renderer.options, sink, failure, produce)
+    })
+}
+
+impl<'a, 'u, W: Write> Sink<'a, 'u, W> {
+    fn new(
+        resources: &'a RenderResources<'a>,
+        document_url: &'u url::Url,
+        config: &'u Config,
+        settings: krilla::SerializeSettings,
+        out: W,
+        failure: Rc<RefCell<Option<Error>>>,
+    ) -> Result<Self> {
+        let version = match settings.configuration.version() {
+            PdfVersion::Pdf14 => (1, 4),
+            PdfVersion::Pdf15 => (1, 5),
+            PdfVersion::Pdf16 => (1, 6),
+            PdfVersion::Pdf17 => (1, 7),
+            PdfVersion::Pdf20 => (2, 0),
+        };
         let mut doc = yuba::Document::with_header(out, version, settings.ascii_compatible)?;
         doc.compress_content(settings.compress_content_streams);
         let tags = config
             .effective_tagging()
             .then(|| Native::new(&mut doc).map(Box::new))
             .transpose()?;
-        let sink = Sink {
+        Ok(Self {
             tags,
             resources,
             document_url,
             settings,
             doc,
-            failure: failure.clone(),
+            failure,
             pages: Vec::new(),
             margin_base: None,
             fonts: Default::default(),
@@ -91,16 +135,15 @@ pub(crate) fn render(
             outline: config.effective_bookmarks().then(OutlineBuilder::default),
             title: None,
             lang: None,
-        };
-        drive(resources, config, &renderer.options, sink, failure, produce)
-    })
+        })
+    }
 }
-struct Sink<'a, 'u, 'w> {
+pub(super) struct Sink<'a, 'u, W: Write> {
     tags: Option<Box<Native>>,
-    resources: &'a RenderResources<'a>,
+    pub(super) resources: &'a RenderResources<'a>,
     document_url: &'u url::Url,
     settings: krilla::SerializeSettings,
-    doc: yuba::Document<&'w mut dyn Write>,
+    doc: Doc<W>,
     failure: Rc<RefCell<Option<Error>>>,
     pages: Vec<Record>,
     margin_base: Option<url::Url>,
@@ -110,9 +153,21 @@ struct Sink<'a, 'u, 'w> {
     title: Option<String>,
     lang: Option<String>,
 }
-impl PageSink for Sink<'_, '_, '_> {
+impl PageSink for Sink<'_, '_, &mut dyn Write> {
     type Output = Result<()>;
     fn page(
+        &mut self,
+        page: StreamPage<'_>,
+        events: Vec<ConsumerPropertyEvent>,
+    ) -> std::io::Result<()> {
+        self.deliver(page, events)
+    }
+    fn finish(self, summary: StreamSummary) -> std::io::Result<Self::Output> {
+        Ok(self.complete(summary).map(|_| ()))
+    }
+}
+impl<'a, W: Write> Sink<'a, '_, W> {
+    fn deliver(
         &mut self,
         page: StreamPage<'_>,
         events: Vec<ConsumerPropertyEvent>,
@@ -123,11 +178,7 @@ impl PageSink for Sink<'_, '_, '_> {
             io
         })
     }
-    fn finish(self, summary: StreamSummary) -> std::io::Result<Self::Output> {
-        Ok(self.complete(summary))
-    }
-}
-impl<'a> Sink<'a, '_, '_> {
+
     fn paint(
         &mut self,
         delivered: StreamPage<'_>,
@@ -151,7 +202,6 @@ impl<'a> Sink<'a, '_, '_> {
         let deferred = boxes.iter().any(|b| !b.deferred.is_empty());
         let links = painter.page(&page, if deferred { &[] } else { &boxes }, &targets)?;
         self.tags = painter.tags.native.take();
-        let bounds = page.geometry().page_box;
         let rotation = crate::orientation::degrees(page.page_style().page_orientation());
         if self.settings.ascii_compatible && (rotation.is_some() || deferred) {
             return Err(Error::PdfGeneration(
@@ -166,8 +216,20 @@ impl<'a> Sink<'a, '_, '_> {
             }
             outline.add_headings(&page, collector);
         }
-        let annotations = !links.is_empty();
         let margin = deferred.then(|| self.doc.reserve()).transpose()?;
+        self.emit_page(&page, painter, links, rotation, margin)
+    }
+
+    fn emit_page(
+        &mut self,
+        page: &raikiri_html::Page<'_>,
+        painter: Painter<'_>,
+        links: Vec<PageLink>,
+        rotation: Option<i64>,
+        margin: Option<Ref>,
+    ) -> Result<()> {
+        let bounds = page.geometry().page_box;
+        let annotations = !links.is_empty();
         let attrs = Attributes {
             rotation,
             annotations,
@@ -182,12 +244,12 @@ impl<'a> Sink<'a, '_, '_> {
             bounds,
             pending: annotations.map(|annotations| Box::new(PendingLinks { links, annotations })),
             margin,
-            space: RootSpace::of_page(&page),
+            space: RootSpace::of_page(page),
         });
         Ok(())
     }
 
-    fn complete(mut self, summary: StreamSummary) -> Result<()> {
+    fn complete(mut self, summary: StreamSummary) -> Result<W> {
         let link_tags = self
             .tags
             .take()
@@ -256,8 +318,8 @@ impl<'a> Sink<'a, '_, '_> {
                 if let Some(id) = outline {
                     catalog.outlines(id);
                 }
-            })?;
-        Ok(())
+            })
+            .map_err(Into::into)
     }
 
     fn painter(&self, base: Option<&url::Url>) -> Painter<'a> {
