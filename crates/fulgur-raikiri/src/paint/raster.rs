@@ -5,7 +5,6 @@ use std::sync::{Arc, Weak};
 
 use super::surface::Surface;
 use fulgur_core::{Error, Result};
-use krilla::geom::Path;
 use krilla::geom::{Size, Transform};
 use krilla::image::{BitsPerComponent, CustomImage, Image, ImageColorspace};
 use krilla::num::NormalizedF32;
@@ -336,7 +335,7 @@ impl<'a> RasterCache<'a> {
         layer: &BackgroundLayer<'_>,
         positioning: PaintRect,
         painting: PaintRect,
-        area: (&Path, FillRule, Option<super::RoundedRect>),
+        area: super::surface::Area,
     ) -> Result<()> {
         let Some(source) = self.source else {
             return Ok(());
@@ -382,7 +381,6 @@ impl<'a> RasterCache<'a> {
         };
         // `round` rescales the tile, so draw it at the size actually drawn.
         let count = tiles.x.len().saturating_mul(tiles.y.len());
-        let (path, rule, shape) = area;
         let svg = layer.svg;
         let tile = if svg.rendering == SvgRendering::Vector
             && count <= MAX_VECTOR_TILES
@@ -402,17 +400,15 @@ impl<'a> RasterCache<'a> {
             else {
                 return Ok(());
             };
-            if let Some(shape) = shape
-                && surface.recording()
-            {
-                surface.push_box_clip(&super::clip::Clip { shape });
+            if surface.recording() {
+                area.clip(surface);
                 surface.capture_raster(&pixels, size, Some(tiles), true);
                 surface.pop();
                 return Ok(());
             }
             Tile::Image(self.image(&url, &pixels)?)
         };
-        surface.push_clip_path(path, &rule);
+        area.clip(surface);
         let result = self.draw_tiles(surface, (&tiles.x, &tiles.y), &tile, size);
         surface.pop();
         result

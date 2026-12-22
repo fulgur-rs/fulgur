@@ -437,8 +437,8 @@ fn clip_convex_polygon(polygon: Vec<[f64; 2]>, a: [f64; 2], b: [f64; 2]) -> Vec<
 
 /// The area between `outer` and `inner`, to fill with the even-odd rule.
 /// `None` when `outer` is empty; the whole of `outer` when `inner` is.
-pub(super) fn ring(outer: &RoundedRect, inner: &RoundedRect) -> Option<Path> {
-    let mut builder = PathBuilder::new();
+pub(super) fn ring(outer: &RoundedRect, inner: &RoundedRect) -> Option<yuba::geom::Path> {
+    let mut builder = yuba::geom::PathBuilder::new();
     outer.append_to(&mut builder);
     if !outer.is_empty() {
         inner.append_to(&mut builder);

@@ -8,7 +8,7 @@ use krilla::paint::FillRule;
 use raikiri_html::image_geometry::BackgroundTiles;
 
 mod line;
-pub(super) use line::Line;
+pub(super) use line::{Area, Line};
 
 type Create<'a> = Box<dyn FnOnce() -> krilla::surface::Surface<'a> + 'a>;
 
@@ -63,12 +63,12 @@ impl<'a> Surface<'a> {
         for op in ops {
             match op {
                 Op::Stroke(path, line) => line.replay(&mut surface, &path),
-                Op::PathClip(path, rule) => line::replay_clip(&mut surface, &path, rule),
+                Op::PathClip(path, rule) => line::replay_clip(&mut surface, path.as_ref(), rule),
                 Op::Gradient(layer) => layer.replay(&mut surface),
                 Op::Opacity(alpha) => surface.push_opacity(alpha),
                 Op::BoxClip(clip) => surface.push_clip_path(&clip.path(), &FillRule::NonZero),
                 Op::FilledPath(path, rule, color) => {
-                    line::replay_fill(&mut surface, &path, rule, color)
+                    line::replay_fill(&mut surface, path.as_ref(), rule, color)
                 }
                 Op::Raster {
                     pixels,
@@ -124,32 +124,19 @@ impl<'a> Surface<'a> {
         inner: Option<super::RoundedRect>,
         color: super::CssColor,
     ) {
-        if !self.capture_box(outer, inner, color) {
-            SolidBox {
-                outer,
-                inner,
-                color,
-            }
-            .replay(self.compatibility());
+        if outer.is_empty() {
+            return;
         }
-    }
-    pub(super) fn capture_box(
-        &mut self,
-        outer: super::RoundedRect,
-        inner: Option<super::RoundedRect>,
-        color: super::CssColor,
-    ) -> bool {
-        let Some(Some(ops)) = &mut self.capture else {
-            return false;
+        let shape = SolidBox {
+            outer,
+            inner,
+            color,
         };
-        if !outer.is_empty() {
-            ops.push(Op::Solid(SolidBox {
-                outer,
-                inner,
-                color,
-            }));
+        if let Some(Some(ops)) = &mut self.capture {
+            ops.push(Op::Solid(shape));
+        } else {
+            shape.replay(self.compatibility());
         }
-        true
     }
     pub(super) fn push_box_clip(&mut self, clip: &super::clip::Clip) {
         if let Some(Some(ops)) = &mut self.capture {
@@ -402,11 +389,11 @@ pub(crate) fn raster_positions(
 /// invalidates the whole recording, preserving the full painter output.
 pub(crate) enum Op {
     Stroke(yuba::geom::Path, Line),
-    PathClip(yuba::geom::Path, yuba::paint::FillRule),
+    PathClip(line::RecordedPath, yuba::paint::FillRule),
     Gradient(Box<super::gradient::Layer>),
     Opacity(NormalizedF32),
     BoxClip(super::clip::Clip),
-    FilledPath(yuba::geom::Path, yuba::paint::FillRule, super::CssColor),
+    FilledPath(line::RecordedPath, yuba::paint::FillRule, super::CssColor),
     Raster {
         pixels: std::sync::Arc<raikiri_traits::DecodedImage>,
         size: krilla::geom::Size,

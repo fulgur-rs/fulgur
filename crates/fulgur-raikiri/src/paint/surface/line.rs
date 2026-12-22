@@ -1,10 +1,60 @@
-//! Geometry shared by borders, column rules and text decorations.
+//! Vector geometry for backgrounds, borders, shadows and text decorations.
 use super::{Op, Surface};
 use crate::paint::{CssColor, fill};
+use std::sync::Arc;
 use yuba::{
     geom::{Path, PathSegment},
     paint::{self, FillRule},
 };
+
+/// Rectangles stay compact. Background layers can share the same glyph
+/// outline or border ring without copying their points.
+pub(crate) enum Area {
+    Box(crate::paint::RoundedRect),
+    Outline(Arc<Path>, FillRule),
+}
+
+impl Area {
+    pub(in crate::paint) fn compatibility(
+        &self,
+    ) -> Option<(krilla::geom::Path, krilla::paint::FillRule)> {
+        Some(match self {
+            Self::Box(shape) => (shape.path()?, krilla::paint::FillRule::NonZero),
+            Self::Outline(path, rule) => (compat_path(path), compat_rule(*rule)),
+        })
+    }
+
+    pub(in crate::paint) fn clip(self, surface: &mut Surface<'_>) {
+        match self {
+            Self::Box(shape) => surface.push_box_clip(&crate::paint::clip::Clip { shape }),
+            Self::Outline(path, rule) => surface.clip(path, rule),
+        }
+    }
+}
+
+/// Keep one-use paths inline and reference shared background geometry.
+pub(crate) enum RecordedPath {
+    Owned(Path),
+    Shared(Arc<Path>),
+}
+impl From<Path> for RecordedPath {
+    fn from(path: Path) -> Self {
+        Self::Owned(path)
+    }
+}
+impl From<Arc<Path>> for RecordedPath {
+    fn from(path: Arc<Path>) -> Self {
+        Self::Shared(path)
+    }
+}
+impl AsRef<Path> for RecordedPath {
+    fn as_ref(&self) -> &Path {
+        match self {
+            Self::Owned(path) => path,
+            Self::Shared(path) => path,
+        }
+    }
+}
 
 pub(crate) struct Line {
     pub(in crate::paint) color: CssColor,
@@ -14,19 +64,26 @@ pub(crate) struct Line {
 }
 
 impl Surface<'_> {
-    pub(in crate::paint) fn fill_path(&mut self, path: Path, rule: FillRule, color: CssColor) {
+    pub(in crate::paint) fn fill_path(
+        &mut self,
+        path: impl Into<RecordedPath>,
+        rule: FillRule,
+        color: CssColor,
+    ) {
+        let path = path.into();
         if let Some(Some(ops)) = &mut self.capture {
             ops.push(Op::FilledPath(path, rule, color));
         } else {
-            replay_fill(self.compatibility(), &path, rule, color);
+            replay_fill(self.compatibility(), path.as_ref(), rule, color);
         }
     }
 
-    pub(in crate::paint) fn clip(&mut self, path: Path, rule: FillRule) {
+    pub(in crate::paint) fn clip(&mut self, path: impl Into<RecordedPath>, rule: FillRule) {
+        let path = path.into();
         if let Some(Some(ops)) = &mut self.capture {
             ops.push(Op::PathClip(path, rule));
         } else {
-            replay_clip(self.compatibility(), &path, rule);
+            replay_clip(self.compatibility(), path.as_ref(), rule);
         }
         self.open += 1;
     }

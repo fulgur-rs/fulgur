@@ -380,12 +380,12 @@ impl<'a> Sink<'a, '_, '_> {
                         color: yuba::paint::Color::Rgb(c.r, c.g, c.b),
                     };
                     if c.a == 255 {
-                        yuba::paint::fill_path(page.content(), &path, fill);
+                        yuba::paint::fill_path(page.content(), path.as_ref(), fill);
                     } else {
                         page.with_transparency(
                             yuba::Transparency::opacity(f32::from(c.a) / 255.),
                             |p| {
-                                yuba::paint::fill_path(p.content(), &path, fill);
+                                yuba::paint::fill_path(p.content(), path.as_ref(), fill);
                                 Ok(())
                             },
                         )?;
@@ -394,7 +394,7 @@ impl<'a> Sink<'a, '_, '_> {
                 Op::Stroke(path, line) => line.emit(&mut page, &path)?,
                 Op::PathClip(path, rule) => {
                     stack.push(Frame::Clip);
-                    yuba::paint::clip_path(page.content().save_state(), &path, rule);
+                    yuba::paint::clip_path(page.content().save_state(), path.as_ref(), rule);
                 }
                 Op::Clip(r, _) => {
                     stack.push(Frame::Clip);

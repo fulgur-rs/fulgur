@@ -10,7 +10,6 @@ use super::{FontCache, RootSpace, paint_body, paint_glyph_run, paints_glyphs, ra
 use crate::tagging::{Tags, Target, margin_box_artifact};
 use fulgur_core::{Error, Result};
 use krilla::geom::Transform;
-use krilla::paint::FillRule;
 use raikiri_html::computed::ComputedVisualBox;
 use raikiri_html::{MarginBox, Page, PaintInsets, PaintRect, PlacedRunningElement};
 
@@ -102,7 +101,7 @@ fn paint_box(
     for image in margin_box.background_layers.iter().rev() {
         if let (Some(positioning), Some(painting)) =
             (visual_box(image.origin), visual_box(image.clip))
-            && let Some(area) = painting.path()
+            && !painting.is_empty()
         {
             let layer = BackgroundLayer {
                 url: &image.url,
@@ -116,7 +115,7 @@ fn paint_box(
                 &layer,
                 positioning.bounds(),
                 painting.bounds(),
-                (&area, FillRule::NonZero, Some(painting)),
+                super::surface::Area::Box(painting),
             )?;
         }
     }

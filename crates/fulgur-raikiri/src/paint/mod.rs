@@ -33,10 +33,10 @@ use fulgur_core::units::PX_TO_PT;
 use fulgur_core::{Error, Result};
 use krilla::annotation::Annotation;
 use krilla::color::rgb;
-use krilla::geom::{Path, Transform};
+use krilla::geom::Transform;
 use krilla::num::NormalizedF32;
 use krilla::page::PageSettings;
-use krilla::paint::{Fill, FillRule};
+use krilla::paint::Fill;
 use krilla::tagging::ArtifactType;
 use navigation::PageLink;
 use raikiri_html::computed::{
@@ -52,6 +52,7 @@ use raikiri_html::{
 use shape::{Edges, RoundedRect, Slice};
 use std::collections::HashMap;
 use surface::Surface;
+use yuba::{geom::Path, paint::FillRule};
 
 /// Draw every page of `document` and return the PDF bytes, with the pages
 /// to rotate for display.
@@ -1482,48 +1483,30 @@ fn paint_background(
             layer.clip == ComputedVisualBox::Text
                 && !matches!(layer.image, ComputedBackgroundImage::None)
         });
-    let outlines = if clipped_to_text { text() } else { None };
-    // Draw with the painting area of `clip`, if it is not empty.
-    let with_area = |clip: ComputedVisualBox,
-                     draw: &mut dyn FnMut(&Path, FillRule) -> Result<()>|
-     -> Result<()> {
-        let owned;
-        let (area, rule) = match clip {
-            ComputedVisualBox::Text => (outlines.as_ref(), FillRule::NonZero),
-            ComputedVisualBox::BorderArea => {
-                owned = shape::ring(border_box, &border_box.inset(borders));
-                (owned.as_ref(), FillRule::EvenOdd)
-            }
-            visual => {
-                owned = visual_box(visual).path();
-                (owned.as_ref(), FillRule::NonZero)
-            }
-        };
-        area.map_or(Ok(()), |area| draw(area, rule))
+    let outlines = if clipped_to_text {
+        text().map(std::sync::Arc::new)
+    } else {
+        None
     };
     if style.background_color.a > 0 {
-        let clip = style.final_background_clip();
-        let captured = match clip {
-            ComputedVisualBox::Text => false,
-            ComputedVisualBox::BorderArea => surface.capture_box(
-                *border_box,
-                Some(border_box.inset(borders)),
-                style.background_color,
-            ),
-            visual => surface.capture_box(visual_box(visual), None, style.background_color),
-        };
-        if !captured {
-            with_area(clip, &mut |area, rule| {
-                surface.set_fill(Some(Fill {
-                    rule,
-                    ..fill(style.background_color)
-                }));
-                surface.draw_path(area);
-                Ok(())
-            })?;
+        let color = style.background_color;
+        match style.final_background_clip() {
+            ComputedVisualBox::Text => {
+                if let Some(path) = &outlines {
+                    surface.fill_path(path.clone(), FillRule::NonZero, color);
+                }
+            }
+            ComputedVisualBox::BorderArea => {
+                surface.solid_box(*border_box, Some(border_box.inset(borders)), color)
+            }
+            visual => surface.solid_box(visual_box(visual), None, color),
         }
     }
+    let ring = std::cell::OnceCell::new();
     for layer in painted.iter().rev() {
+        if matches!(layer.image, ComputedBackgroundImage::None) {
+            continue;
+        }
         let positioning_area =
             positioning.map_or_else(|| visual_box(layer.origin), |position| position(layer));
         // Tiles cover the clip box; `border-area` and `text` clip inside the
@@ -1532,23 +1515,33 @@ fn paint_background(
             ComputedVisualBox::BorderArea | ComputedVisualBox::Text => *border_box,
             visual => visual_box(visual),
         };
-        let box_shape = match layer.clip {
-            ComputedVisualBox::BorderArea | ComputedVisualBox::Text => None,
-            _ => Some(painting),
+        use surface::Area;
+        let area = match layer.clip {
+            ComputedVisualBox::Text => {
+                let Some(path) = &outlines else { continue };
+                Area::Outline(path.clone(), FillRule::NonZero)
+            }
+            ComputedVisualBox::BorderArea => {
+                let Some(path) = ring.get_or_init(|| {
+                    shape::ring(border_box, &border_box.inset(borders)).map(std::sync::Arc::new)
+                }) else {
+                    continue;
+                };
+                Area::Outline(path.clone(), FillRule::EvenOdd)
+            }
+            _ if painting.is_empty() => continue,
+            _ => Area::Box(painting),
         };
         match &layer.image {
             ComputedBackgroundImage::Gradient(gradient) => {
-                with_area(layer.clip, &mut |area, rule| {
-                    gradient::paint_layer(
-                        surface,
-                        gradient,
-                        layer,
-                        (positioning_area.bounds(), painting.bounds()),
-                        style.color,
-                        (area, rule, box_shape),
-                    );
-                    Ok(())
-                })?;
+                gradient::paint_layer(
+                    surface,
+                    gradient,
+                    layer,
+                    (positioning_area.bounds(), painting.bounds()),
+                    style.color,
+                    area,
+                );
             }
             ComputedBackgroundImage::Url(url) => {
                 let image = raster::BackgroundLayer {
@@ -1558,15 +1551,13 @@ fn paint_background(
                     repeat: &layer.repeat,
                     svg,
                 };
-                with_area(layer.clip, &mut |area, rule| {
-                    raster.paint_background(
-                        surface,
-                        &image,
-                        positioning_area.bounds(),
-                        painting.bounds(),
-                        (area, rule, box_shape),
-                    )
-                })?;
+                raster.paint_background(
+                    surface,
+                    &image,
+                    positioning_area.bounds(),
+                    painting.bounds(),
+                    area,
+                )?;
             }
             _ => {}
         }

@@ -8,14 +8,14 @@
 
 mod resolved;
 use super::shape::RoundedRect;
-use super::surface::Surface;
+use super::surface::{Area, Surface};
 use super::tiling;
 use krilla::color::rgb;
-use krilla::geom::{Path, Transform};
+use krilla::geom::Transform;
 use krilla::num::NormalizedF32;
 use krilla::paint::{
-    Fill, FillRule, LinearGradient as KrillaLinear, Paint, RadialGradient as KrillaRadial,
-    SpreadMethod, SweepGradient,
+    Fill, LinearGradient as KrillaLinear, Paint, RadialGradient as KrillaRadial, SpreadMethod,
+    SweepGradient,
 };
 use raikiri_html::PaintRect;
 use raikiri_html::computed::{
@@ -42,7 +42,7 @@ pub(super) fn paint_layer(
     layer: &ComputedBackgroundLayer,
     (positioning, painting): (PaintRect, PaintRect),
     current: CssColor,
-    (path, rule, shape): (&Path, FillRule, Option<RoundedRect>),
+    area: Area,
 ) {
     let Some(size) = tile_size(&layer.size, positioning) else {
         return;
@@ -84,13 +84,6 @@ pub(super) fn paint_layer(
         tiles = wider;
     }
     let (width, height) = (tiles.width as f32, tiles.height as f32);
-    let fill_with = |paint: &Paint, rule: FillRule| {
-        Some(Fill {
-            paint: paint.clone(),
-            opacity: NormalizedF32::ONE,
-            rule,
-        })
-    };
     // A single tile is built where it is drawn. When it covers the painting
     // area, as the default `auto` size and `padding-box` origin do for a box
     // without borders, the area is filled directly.
@@ -103,32 +96,19 @@ pub(super) fn paint_layer(
             && tile.y <= painting.y
             && tile.x + tile.width >= painting.x + painting.width
             && tile.y + tile.height >= painting.y + painting.height;
-        if let Some(area) = shape
-            && surface.recording()
-            && resolved.supported()
-        {
-            if !covers {
-                surface.push_box_clip(&super::clip::Clip { shape: area });
-            }
-            surface.capture_gradient(Layer {
-                grid: None,
-                gradient: resolved,
-                area: if covers { area } else { tile },
-            });
-            if !covers {
-                surface.pop();
-            }
-            return;
-        }
-        let fill = resolved.compatibility();
-        let Some(cell) = tile.path() else { return };
-        if covers {
-            surface.set_fill(fill_with(&fill, rule));
-            surface.draw_path(path);
+        let area = if covers {
+            area
         } else {
-            surface.push_clip_path(path, &rule);
-            surface.set_fill(fill_with(&fill, FillRule::NonZero));
-            surface.draw_path(&cell);
+            area.clip(surface);
+            Area::Box(tile)
+        };
+        let layer = Layer {
+            gradient: resolved,
+            area,
+            grid: None,
+        };
+        layer.paint(surface);
+        if !covers {
             surface.pop();
         }
         return;
@@ -140,19 +120,11 @@ pub(super) fn paint_layer(
     };
     let layer = Layer {
         gradient: resolved,
-        area: tile,
+        area: Area::Box(tile),
         grid: Some(tiles),
     };
-    if let Some(area) = shape
-        && surface.recording()
-        && layer.gradient.supported()
-    {
-        surface.push_box_clip(&super::clip::Clip { shape: area });
-        surface.capture_gradient(layer);
-    } else {
-        surface.push_clip_path(path, &rule);
-        layer.replay(surface.compatibility());
-    }
+    area.clip(surface);
+    layer.paint(surface);
     surface.pop();
 }
 

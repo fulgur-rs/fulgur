@@ -2,11 +2,12 @@
 //! Backgrounds 4 §2.6): the background is painted only inside the glyphs
 //! of the element's text.
 
-use krilla::geom::{Path, PathBuilder};
+use krilla::geom::PathBuilder;
 use raikiri_html::{DomView, GeneratedBox, NodeId, PaintTransform, PositionedGlyphRun, RunSource};
 use skrifa::instance::{LocationRef, NormalizedCoord, Size};
 use skrifa::outline::{DrawSettings, OutlinePen};
 use skrifa::{FontRef, GlyphId, MetadataProvider};
+use yuba::geom::Path;
 
 /// The element a run's text belongs to: the parent of its text node, or
 /// the originating element of generated content.
@@ -28,7 +29,7 @@ pub(super) fn outlines<'r, 'p: 'r>(
     runs: impl IntoIterator<Item = &'r PositionedGlyphRun<'p>>,
     space: PaintTransform,
 ) -> Option<Path> {
-    let mut pen = Pen::new(PathBuilder::new());
+    let mut pen = Pen::new(yuba::geom::PathBuilder::new());
     for run in runs {
         let mut node = run_element(dom, run);
         let inside = loop {
@@ -51,7 +52,7 @@ pub(super) fn generated_outlines(
     piece: &GeneratedBox<'_>,
     runs: &[PositionedGlyphRun<'_>],
 ) -> Option<Path> {
-    let mut pen = Pen::new(PathBuilder::new());
+    let mut pen = Pen::new(yuba::geom::PathBuilder::new());
     for run in runs {
         if run.line == piece.line && run.source == RunSource::Generated(piece.owner, piece.kind) {
             append_run(&mut pen, run, true);

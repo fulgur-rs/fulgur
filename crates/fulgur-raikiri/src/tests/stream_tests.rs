@@ -1750,3 +1750,85 @@ fn writer_stream_native_deferred_margins() {
         .count();
     assert_eq!(fonts, 1);
 }
+
+const OUTLINE_BACKGROUNDS: &str = r#"<style>
+@page{size:320px 200px;margin:0}body{margin:10px}
+p{font:32px sans-serif;line-height:42px;color:transparent;margin:0;background:linear-gradient(to right,red,blue) rgba(0,255,0,.3);background-clip:text}
+div{height:44px;width:180px;border:10px solid transparent;border-radius:16px;background:linear-gradient(to right,red,blue);background-origin:border-box;background-clip:border-area}
+aside{margin-top:10px;height:40px;width:180px;border:6px solid transparent;background:linear-gradient(to right,green,blue) 0 0/40px 20px repeat;background-clip:border-area}
+</style><p>Outline</p><div></div><aside></aside>"#;
+
+#[test]
+fn writer_stream_outline_backgrounds() {
+    let before = crate::paint::COMPAT_DOCUMENTS.get();
+    let bytes = via_writer(OUTLINE_BACKGROUNDS, &Config::default(), Default::default());
+    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+    let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+    let content = pdf.get_page_content(pdf.get_pages()[&1]);
+    let ops = String::from_utf8_lossy(&content);
+    assert!(ops.matches("W*").count() >= 2);
+    assert!(ops.matches(" c\n").count() > 20);
+}
+
+#[test]
+#[ignore = "requires pdftoppm and qpdf"]
+fn writer_stream_outline_backgrounds_pixels() {
+    let (old, new, _) = shading_rasters(OUTLINE_BACKGROUNDS, 320, 200, 0);
+    let row = 320 * 3;
+    for (y, lines) in new.chunks(row).enumerate() {
+        if y < 116 {
+            assert!(
+                lines
+                    .iter()
+                    .zip(&old[y * row..])
+                    .all(|(a, b)| a.abs_diff(*b) <= 2),
+                "row {y}"
+            );
+        }
+    }
+    for (x, y) in [(100, 85), (100, 149), (160, 30), (222, 132)] {
+        let at = row * y + 3 * x;
+        assert_eq!(&new[at..at + 3], &[255; 3]);
+    }
+    for (x, y) in [(13, 30), (80, 55), (30, 128), (70, 128)] {
+        let at = row * y + 3 * x;
+        assert_ne!(&new[at..at + 3], &[255; 3]);
+    }
+    // With the default padding-box origin the border is covered by
+    // neighboring copies. The 180px cell starts at x=20 on the top edge.
+    let tiled = OUTLINE_BACKGROUNDS.replace("background-origin:border-box;", "");
+    let (_, pixels, _) = shading_rasters(&tiled, 320, 200, 0);
+    let at = 55 * row + 80 * 3;
+    assert!(
+        pixels[at].abs_diff(170) <= 2 && pixels[at + 2].abs_diff(85) <= 2,
+        "{:?}",
+        &pixels[at..at + 3]
+    );
+    let replay = format!(
+        "{OUTLINE_BACKGROUNDS}<svg width='8' height='8'><circle cx='4' cy='4' r='4'/></svg>"
+    );
+    let (a, b, _) = shading_rasters(&replay, 320, 200, 1);
+    assert!(a == b);
+}
+
+#[test]
+fn writer_stream_outline_raster_layers() {
+    let html = OUTLINE_BACKGROUNDS.replace(
+        "linear-gradient(to right,red,blue)",
+        "url(dot.png) 0 0/20px 20px repeat",
+    );
+    let (dir, path) = input(&html);
+    std::fs::write(dir.path().join("dot.png"), super::assets_tests::dot_png()).unwrap();
+    let before = crate::paint::COMPAT_DOCUMENTS.get();
+    let mut bytes = Vec::new();
+    Renderer::new(RenderOptions::default())
+        .unwrap()
+        .render_streaming_to(&path, &Config::default(), &mut bytes)
+        .unwrap();
+    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+    let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+    let content = pdf.get_page_content(pdf.get_pages()[&1]);
+    let ops = String::from_utf8_lossy(&content);
+    assert!(ops.matches(" Do").count() > 10);
+    assert!(ops.matches("W*").count() >= 2);
+}

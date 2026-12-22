@@ -103,16 +103,26 @@ impl Resolved {
 
 pub(crate) struct Layer {
     pub(super) gradient: Resolved,
-    pub(super) area: RoundedRect,
+    pub(super) area: Area,
     pub(super) grid: Option<raikiri_html::image_geometry::BackgroundTiles>,
 }
 impl Layer {
+    pub(super) fn paint(self, surface: &mut Surface<'_>) {
+        if self.gradient.supported() {
+            surface.capture_gradient(self);
+        } else {
+            self.replay(surface.compatibility());
+        }
+    }
+
     pub(crate) fn replay(self, surface: &mut krilla::surface::Surface<'_>) {
-        let Some(path) = self.area.path() else { return };
+        let Some((path, rule)) = self.area.compatibility() else {
+            return;
+        };
         let fill = Fill {
             paint: self.gradient.compatibility(),
             opacity: NormalizedF32::ONE,
-            rule: FillRule::NonZero,
+            rule,
         };
         if let Some(grid) = self.grid {
             tiling::draw(
@@ -171,7 +181,7 @@ impl Layer {
                 let Some(path) = path.finish() else {
                     return Ok(());
                 };
-                let bounds = yuba::PageBox::new(0., 0., self.area.width, self.area.height);
+                let bounds = yuba::PageBox::new(0., 0., grid.width as f32, grid.height as f32);
                 let pattern =
                     page.create_pattern(bounds, step, ctm.pre_translate(area.x, area.y), |tile| {
                         self.draw_cell(tile, ids)
@@ -199,10 +209,15 @@ impl Layer {
         page: &mut yuba::Page<'_, W>,
         (id, alpha): (GradientId, Option<GradientId>),
     ) -> Result<()> {
-        let mut builder = yuba::geom::PathBuilder::new();
-        self.area.append_to(&mut builder);
-        let Some(path) = builder.finish() else {
-            return Ok(());
+        use std::borrow::Cow;
+        let (path, rule) = match &self.area {
+            Area::Box(shape) => {
+                let Some(path) = shape.native_path() else {
+                    return Ok(());
+                };
+                (Cow::Owned(path), yuba::paint::FillRule::NonZero)
+            }
+            Area::Outline(path, rule) => (Cow::Borrowed(path.as_ref()), *rule),
         };
         // The sweep mesh already contains its starting angle.
         let t = if matches!(self.gradient.shape, Gradient::Sweep(_)) {
@@ -216,17 +231,25 @@ impl Layer {
         let inverse = t
             .invert()
             .ok_or_else(|| std::io::Error::other("singular shading transform"))?;
-        let path = path
-            .transform(yuba::geom::Transform::from_row(
-                inverse.sx(),
-                inverse.ky(),
-                inverse.kx(),
-                inverse.sy(),
-                inverse.tx(),
-                inverse.ty(),
-            ))
-            .ok_or_else(|| std::io::Error::other("invalid shading clip"))?;
-        let rule = yuba::paint::FillRule::NonZero;
+        let path = if t == Transform::identity() {
+            path
+        } else {
+            Cow::Owned(
+                path.into_owned()
+                    .transform(yuba::geom::Transform::from_row(
+                        inverse.sx(),
+                        inverse.ky(),
+                        inverse.kx(),
+                        inverse.sy(),
+                        inverse.tx(),
+                        inverse.ty(),
+                    ))
+                    .ok_or_else(|| std::io::Error::other("invalid shading clip"))?,
+            )
+        };
+        if path.bounds().width() <= 0. || path.bounds().height() <= 0. {
+            return Ok(());
+        }
         page.content().save_state().transform(matrix);
         if let Some(alpha) = alpha {
             let b = path.bounds();
@@ -247,7 +270,14 @@ impl Layer {
             // by a full device pixel if only the path clip is present.
             let b = path.bounds();
             page.begin_group(yuba::PageBox::new(b.left(), b.top(), b.right(), b.bottom()))?;
-            yuba::paint::fill_path(page.content(), &path, yuba::paint::Color::Gray(255).into());
+            yuba::paint::fill_path(
+                page.content(),
+                &path,
+                yuba::paint::Fill {
+                    color: yuba::paint::Color::Gray(255),
+                    rule,
+                },
+            );
             let mask = page.end_group(yuba::GroupOptions::default())?;
             page.with_transparency(
                 yuba::Transparency {
