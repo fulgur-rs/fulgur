@@ -24,11 +24,7 @@ fn exhausted_template_fuel_prevents_pdf_output() {
     let pdf = dir.path().join("doc.pdf");
     std::fs::write(&html, "{% for i in range(100) %}{{ i }}{% endfor %}").unwrap();
     std::fs::write(&data, "{}").unwrap();
-    for extra in [
-        &[][..],
-        #[cfg(feature = "raikiri")]
-        &["--engine", "raikiri", "--stream"][..],
-    ] {
+    let check = |extra: &[&str]| {
         let mut args = vec![
             "render",
             html.to_str().unwrap(),
@@ -45,7 +41,10 @@ fn exhausted_template_fuel_prevents_pdf_output() {
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(stderr.contains("ran out of fuel"), "{stderr}");
         assert!(!pdf.exists());
-    }
+    };
+    check(&[]);
+    #[cfg(feature = "raikiri")]
+    check(&["--engine", "raikiri", "--stream"]);
 }
 
 #[test]
