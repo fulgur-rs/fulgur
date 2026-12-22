@@ -1490,6 +1490,31 @@ fn assert_margins(actual: [f32; 4], expected: [f32; 4]) {
 const DEFAULT_MARGIN_PX: f32 = 20.0 * 96.0 / 25.4;
 
 #[test]
+fn print_queries_use_the_configured_sheet_in_both_render_modes() {
+    for (size, landscape, width, height) in [
+        (PageSize::A4, false, 794, 1123),
+        (PageSize::custom(80.0, 180.0), false, 302, 680),
+        (PageSize::A3, true, 1587, 1123),
+    ] {
+        let config = Config::builder()
+            .page_size(size)
+            .landscape(landscape)
+            .build();
+        let (_dir, path) = input(&format!(
+            "<style>@media print and (width: {width}px) and (height: {height}px) {{
+                p {{ break-before: page }}
+            }}</style><div>First</div><p>Second</p>"
+        ));
+        let batch = render(&path, &config).unwrap();
+        let streamed = render_streaming(&path, &config, &RenderOptions::default()).unwrap();
+        for (mode, bytes) in [("batch", batch), ("stream", streamed)] {
+            let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+            assert_eq!(pdf.get_pages().len(), 2, "{mode} at {width}x{height}");
+        }
+    }
+}
+
+#[test]
 fn config_supplies_page_size_and_margins_without_page_rules() {
     let (_dir, path) = input("<p>Hello</p>");
     let (width, height, margins) = first_page_geometry(&path, &Config::default());

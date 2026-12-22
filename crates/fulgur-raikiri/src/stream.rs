@@ -108,15 +108,12 @@ pub(super) fn render_generated(
             pages: Vec::new(),
             failure: Rc::clone(&failure),
         };
-        let mut stream = StreamingLayout::new(
-            resources,
-            page_defaults(config),
-            LayoutConfig::default(),
-            sink,
-        )
-        .consumer_properties(&registrations)
-        .svg_rendering(options.svg_rendering)
-        .svg_raster_scale(options.svg_raster_scale);
+        let defaults = page_defaults(config);
+        let layout_config = crate::print_layout_config(&defaults, LayoutConfig::default());
+        let mut stream = StreamingLayout::new(resources, defaults, layout_config, sink)
+            .consumer_properties(&registrations)
+            .svg_rendering(options.svg_rendering)
+            .svg_raster_scale(options.svg_raster_scale);
         let mut feed = Feed {
             stream: &mut stream,
             error: None,
