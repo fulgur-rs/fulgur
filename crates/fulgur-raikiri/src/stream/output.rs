@@ -303,11 +303,8 @@ impl<'a> Sink<'a, '_, '_> {
                     )?);
                 }
             }
-            if let Op::Text {
-                data, index, axes, ..
-            } = op
-            {
-                fonts.push(self.doc.register_font(data.clone(), *index, axes)?);
+            if let Op::Text(run) = op {
+                fonts.push(run.register(&mut self.doc)?);
             }
         }
         let mut gradients = gradients.into_iter();
@@ -465,36 +462,8 @@ impl<'a> Sink<'a, '_, '_> {
                         }
                     }
                 }
-                Op::Text {
-                    start,
-                    color,
-                    size,
-                    text,
-                    glyphs,
-                    ..
-                } => {
-                    let [r, g, b] = [color.r, color.g, color.b].map(|v| v as f32 / 255.);
-                    page.content()
-                        .save_state()
-                        .set_fill_rgb(r, g, b)
-                        .transform([1., 0., 0., -1., 0., 0.]);
-                    let mut pen = start.0;
-                    let font = fonts.next().expect("one font per text run");
-                    page.draw_glyphs_iter(
-                        font,
-                        size,
-                        glyphs.iter().map(|g| {
-                            let glyph = yuba::Glyph {
-                                id: g.glyph_id.to_u32() as u16,
-                                x: pen + g.x_offset * size,
-                                y: -start.1 + g.y_offset * size,
-                                text: &text[g.text_range.clone()],
-                            };
-                            pen += g.x_advance * size;
-                            glyph
-                        }),
-                    )?;
-                    page.content().restore_state();
+                Op::Text(run) => {
+                    run.emit(&mut page, fonts.next().expect("one font per text run"))?
                 }
             }
         }

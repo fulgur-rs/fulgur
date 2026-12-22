@@ -776,7 +776,7 @@ fn vertical_glyphs_land_where_the_run_places_them() {
         let mut pen = run.origin.1;
         for (glyph, drawn) in run.glyphs.iter().zip(&glyphs) {
             assert_eq!(drawn.x_advance, 0.0);
-            assert_eq!(drawn.y_advance, 0.0);
+            assert_eq!(krilla::text::Glyph::y_advance(drawn, run.font_size), 0.0);
             assert_eq!(drawn.text_range, glyph.text_range);
             // Krilla subtracts the y offset in its y-down space.
             let (x, y) = placement.apply((

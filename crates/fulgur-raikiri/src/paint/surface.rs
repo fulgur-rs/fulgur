@@ -8,7 +8,9 @@ use krilla::paint::FillRule;
 use raikiri_html::image_geometry::BackgroundTiles;
 
 mod line;
+mod text;
 pub(super) use line::{Area, Line};
+pub(super) use text::PlacedGlyph;
 
 type Create<'a> = Box<dyn FnOnce() -> krilla::surface::Surface<'a> + 'a>;
 
@@ -89,30 +91,7 @@ impl<'a> Surface<'a> {
                 Op::Transform(t) => surface.push_transform(&t),
                 Op::Pop => surface.pop(),
                 Op::Solid(shape) => shape.replay(&mut surface),
-                Op::Text {
-                    data,
-                    index,
-                    axes,
-                    start,
-                    color,
-                    size,
-                    text,
-                    glyphs,
-                } => {
-                    let Some(font) = fonts.resolve(data, index, axes.into_iter()) else {
-                        self.missing_font = true;
-                        continue;
-                    };
-                    surface.set_fill(Some(super::fill(color)));
-                    surface.draw_glyphs(
-                        krilla::geom::Point::from_xy(start.0, start.1),
-                        &glyphs,
-                        font,
-                        &text,
-                        size,
-                        false,
-                    );
-                }
+                Op::Text(run) => self.missing_font |= !run.replay(&mut surface, &fonts),
             }
         }
         self.inner = Some(surface);
@@ -187,54 +166,6 @@ impl<'a> Surface<'a> {
                 .push_clip_path(&path, &FillRule::NonZero);
         }
         self.open += 1;
-    }
-    pub(super) fn capture_text(
-        &mut self,
-        run: &raikiri_html::PositionedGlyphRun<'_>,
-        start: (f32, f32),
-        text: &str,
-        glyphs: &[krilla::text::KrillaGlyph],
-    ) -> bool {
-        if let Some(Some(ops)) = &mut self.capture {
-            // A CID outline cannot reproduce bitmap, layered or SVG glyphs.
-            use skrifa::raw::TableProvider;
-            let needs_color_painter =
-                skrifa::FontRef::from_index(run.font.data.as_bytes(), run.font.index).is_ok_and(
-                    |face| {
-                        face.colr().is_ok()
-                            || face.cbdt().is_ok()
-                            || face.sbix().is_ok()
-                            || face.svg().is_ok()
-                    },
-                );
-            if needs_color_painter
-                || !run.owns_text
-                || run.color.a != 255
-                || run.vertical
-                || glyphs.iter().any(|g| {
-                    !matches!(g.glyph_id.to_u32(), 1..=65535)
-                        || text.get(g.text_range.clone()).is_none()
-                })
-                || glyphs
-                    .windows(2)
-                    .any(|g| g[0].text_range.end > g[1].text_range.start)
-            {
-                self.complex();
-            } else {
-                ops.push(Op::Text {
-                    data: run.font.data.to_arc(),
-                    index: run.font.index,
-                    axes: run.variations.iter().map(|v| (v.tag.0, v.value)).collect(),
-                    start,
-                    color: run.color,
-                    size: run.font_size,
-                    text: text.into(),
-                    glyphs: glyphs.to_vec(),
-                });
-                return true;
-            }
-        }
-        false
     }
     pub(crate) fn push_transform(&mut self, transform: &Transform) {
         if let Some(Some(ops)) = &mut self.capture {
@@ -404,16 +335,7 @@ pub(crate) enum Op {
     Transform(Transform),
     Clip(raikiri_html::PaintRect, Path),
     Pop,
-    Text {
-        data: yuba::FontData,
-        index: u32,
-        axes: Vec<([u8; 4], f32)>,
-        start: (f32, f32),
-        color: super::CssColor,
-        size: f32,
-        text: String,
-        glyphs: Vec<krilla::text::KrillaGlyph>,
-    },
+    Text(text::Text),
 }
 
 #[cfg(test)]

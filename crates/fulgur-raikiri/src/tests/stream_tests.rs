@@ -1857,3 +1857,112 @@ fn writer_stream_outline_raster_layers() {
     assert!(ops.matches(" Do").count() > 10);
     assert!(ops.matches("W*").count() >= 2);
 }
+
+const VERTICAL_TEXT: &str = r#"<meta charset=utf-8><style>
+@page{size:320px 300px;margin:0}body{margin:12px;font:24px/36px 'Noto Sans CJK JP',sans-serif}
+div{writing-mode:vertical-rl;height:270px;color:rgba(16,80,180,.65)}
+</style><div>吾輩は猫 ABC</div>"#;
+
+#[test]
+fn writer_stream_vertical_and_alpha_text() {
+    let mut assets = fulgur_core::AssetBundle::new();
+    assets
+        .add_font_file(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../examples/.fonts/NotoSansJP-Regular.otf"),
+        )
+        .unwrap();
+    let options = RenderOptions {
+        assets: Some(&assets),
+        system_fonts: false,
+        ..Default::default()
+    };
+    let (_dir, path) = input(VERTICAL_TEXT);
+    let before = crate::paint::COMPAT_DOCUMENTS.get();
+    let mut bytes = Vec::new();
+    Renderer::new(options)
+        .unwrap()
+        .render_streaming_to(&path, &Config::default(), &mut bytes)
+        .unwrap();
+    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+    let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+    let contents = pdf.get_page_content(pdf.get_pages()[&1]);
+    let ops = String::from_utf8_lossy(&contents);
+    assert!(ops.contains(" gs"));
+    assert!(ops.contains("0 1 -1 0 "));
+    assert_eq!(
+        pdf.extract_text(&[1])
+            .unwrap()
+            .split_whitespace()
+            .collect::<String>(),
+        "吾輩は猫ABC"
+    );
+}
+
+#[test]
+#[ignore = "requires Noto Sans CJK JP, pdftoppm, pdftotext and qpdf"]
+fn writer_stream_vertical_pixels() {
+    let (old, new, pdf) = shading_rasters(VERTICAL_TEXT, 320, 300, 0);
+    let (dir, _) = input(VERTICAL_TEXT);
+    let path = dir.path().join("v.pdf");
+    std::fs::write(&path, pdf).unwrap();
+    let o = std::process::Command::new("pdftotext")
+        .arg("-raw")
+        .arg(path)
+        .arg("-")
+        .output()
+        .unwrap();
+    assert!(o.status.success());
+    assert_eq!(
+        String::from_utf8(o.stdout)
+            .unwrap()
+            .split_whitespace()
+            .collect::<String>(),
+        "吾輩は猫ABC"
+    );
+    assert_eq!(old.iter().zip(new).filter(|(x, y)| **x != *y).count(), 0);
+}
+
+#[test]
+fn writer_stream_translucent_text_keeps_segmentation() {
+    let html = format!(
+        "<style>@page{{size:900px 1400px;margin:10px}}p{{font-size:10px;margin:0;color:rgba(0,0,255,.4)}}</style><p>{} tail</p>",
+        "sample ".repeat(400)
+    );
+    let before = crate::paint::COMPAT_DOCUMENTS.get();
+    let bytes = via_writer(&html, &Config::default(), Default::default());
+    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+    let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+    assert!(pdf.get_page_contents(pdf.get_pages()[&1]).len() >= 2);
+    let text = pdf.extract_text(&[1]).unwrap();
+    assert_eq!(text.matches("sample").count(), 400);
+    assert!(text.contains("tail"));
+}
+
+#[test]
+#[ignore = "requires Noto Sans Devanagari, pdftoppm, pdftotext and qpdf"]
+fn writer_stream_clusters() {
+    let html = "<meta charset=utf-8><style>@page{size:320px 300px;margin:0}body{margin:10px;font:24px 'Noto Sans Devanagari'}</style>कि हिन्दी";
+    let (a, b, pdf) = shading_rasters(html, 320, 300, 0);
+    let (dir, _) = input(html);
+    let path = dir.path().join("cluster.pdf");
+    std::fs::write(&path, &pdf).unwrap();
+    let o = std::process::Command::new("pdftotext")
+        .arg("-raw")
+        .arg(&path)
+        .arg("-")
+        .output()
+        .unwrap();
+    assert!(o.status.success());
+    assert_eq!(
+        String::from_utf8(o.stdout)
+            .unwrap()
+            .split_whitespace()
+            .collect::<String>(),
+        "किहिन्दी"
+    );
+    let pdf = lopdf::Document::load_mem(&pdf).unwrap();
+    let content = pdf.get_page_content(pdf.get_pages()[&1]);
+    assert!(String::from_utf8_lossy(&content).contains("/ActualText"));
+    assert_eq!(a.iter().zip(b).filter(|(x, y)| **x != *y).count(), 0);
+}
