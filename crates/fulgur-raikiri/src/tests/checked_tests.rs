@@ -151,6 +151,7 @@ fn checked_stream_verapdf() {
             .unwrap();
         if archive == Some(A4f) && !attach {
             assert!(errors.iter().any(|e| e.rule == "6.9-5"));
+            assert_eq!(errors.last().unwrap().rule, "yuba.embedded-files");
             assert!(!contains(&out, b"pdfaid:part"));
             continue;
         }
@@ -250,6 +251,16 @@ fn check_early_delivery_mode(renderer: &Renderer<'_>, archive: Option<PdfA>, mod
         input.write_all(b"<p>End</p></body></html>")?;
         Ok(())
     };
+    let check_diagnostics = |errors: &[Diagnostic]| {
+        assert_eq!(errors[0].rule, "example");
+        if archive == Some(PdfA::A4f) {
+            assert_eq!(errors.len(), 2);
+            assert_eq!(errors[1].profile, Profile::Archive(PdfA::A4f));
+            assert_eq!(errors[1].rule, "yuba.embedded-files");
+        } else {
+            assert_eq!(errors.len(), 1);
+        }
+    };
     if mode == Mode::Strict {
         let before = crate::paint::COMPAT_DOCUMENTS.get();
         let error = renderer
@@ -257,7 +268,15 @@ fn check_early_delivery_mode(renderer: &Renderer<'_>, archive: Option<PdfA>, mod
             .unwrap_err();
         drop(writer);
         let prefix = consumer.join().unwrap();
-        assert!(matches!(error, Error::Io(e) if e.get_ref().unwrap().is::<validation::Rejected>()));
+        let Error::Io(error) = error else {
+            panic!("expected rejection: {error}")
+        };
+        let rejection = error
+            .get_ref()
+            .unwrap()
+            .downcast_ref::<validation::Rejected>()
+            .unwrap();
+        check_diagnostics(&rejection.0);
         assert!(!contains(&prefix, b"startxref"));
         assert!(!contains(&prefix, b"pdfaid:part"));
         assert!(!contains(&prefix, b"pdfuaid:part"));
@@ -268,7 +287,7 @@ fn check_early_delivery_mode(renderer: &Renderer<'_>, archive: Option<PdfA>, mod
         .render_generated_checked_streaming_to(None, &config, &mut writer, check, produce)
         .unwrap();
     drop(writer);
-    assert_eq!(errors.len(), 1);
+    check_diagnostics(&errors);
     let output = consumer.join().unwrap();
     assert!(!contains(&output, b"pdfaid:part"));
     assert!(!contains(&output, b"pdfuaid:part"));
