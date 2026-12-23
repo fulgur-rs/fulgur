@@ -243,3 +243,151 @@ fn checked_stream_missing_verifier_is_fatal_in_report_mode() {
     assert!(!contains(&out, b"pdfuaid:part"));
     assert!(!contains(&out, b"startxref"));
 }
+
+#[test]
+fn checked_layout_retains_late_styles_and_navigation_without_a_retry() {
+    let html = r##"<html lang="en"><title>Report</title><body>
+        <h1>Start</h1><a href="#target">Jump</a>
+        <h2 id="target">Destination</h2><style>
+        @page{size:300px 240px;margin:24px;@bottom-center{content:counter(page) '/' counter(pages)}}
+        h2 {break-before:page}
+        </style></body></html>"##;
+    let (_dir, path) = input(html);
+    let renderer = Renderer::new(RenderOptions::default()).unwrap();
+    let config = Config::builder().pdf_ua(true).build();
+    let check = || Validation {
+        attachments: vec![],
+        archive: None,
+        mode: Mode::Report,
+        verifier: Reject::default(),
+    };
+    let before = crate::paint::COMPAT_DOCUMENTS.get();
+    for (bytes, diagnostics) in [
+        renderer
+            .render_html_checked(html, None, &config, check())
+            .unwrap(),
+        renderer.render_checked(&path, &config, check()).unwrap(),
+    ] {
+        assert_eq!(diagnostics[0].rule, "example");
+        assert!(!contains(&bytes, b"pdfuaid:part"));
+        let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+        assert_eq!(pdf.get_pages().len(), 2);
+        let root = pdf.catalog().unwrap();
+        assert!(root.has(b"StructTreeRoot") && root.has(b"Outlines"));
+        assert!(
+            pdf.get_dictionary(pdf.get_pages()[&1])
+                .unwrap()
+                .has(b"Annots")
+        );
+        for page in [1, 2] {
+            let text = pdf
+                .extract_text(&[page])
+                .unwrap()
+                .split_whitespace()
+                .collect::<String>();
+            assert!(text.contains(&format!("{page}/2")), "{text}");
+        }
+    }
+    let mut out = Vec::new();
+    let mut strict = check();
+    strict.mode = Mode::Strict;
+    let err = renderer
+        .render_html_checked_to(html, None, &config, &mut out, strict)
+        .unwrap_err();
+    assert!(matches!(err, Error::Io(e) if e.get_ref().unwrap().is::<validation::Rejected>()));
+    assert!(contains(&out, b"/Type /Page"));
+    assert!(!contains(&out, b"startxref"));
+    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+}
+
+#[test]
+fn checked_layout_errors_do_not_publish_or_retry() {
+    struct Broken;
+    impl Write for Broken {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(io::ErrorKind::BrokenPipe.into())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let renderer = Renderer::new(RenderOptions::default()).unwrap();
+    let config = Config::builder().pdf_ua(true).build();
+    let check = || Validation {
+        attachments: vec![],
+        archive: None,
+        mode: Mode::Strict,
+        verifier: Reject::default(),
+    };
+    let mut out = Vec::new();
+    let mut invalid = check();
+    invalid.archive = Some(PdfA::A4);
+    let result = renderer.render_html_checked_to(HTML, None, &config, &mut out, invalid);
+    assert!(result.is_err());
+    assert!(out.is_empty());
+    let (_dir, path) = input(HTML);
+    let result = renderer.render_checked_to(&path, &config, &mut Broken, check());
+    assert!(matches!(result, Err(Error::Io(e)) if e.kind() == io::ErrorKind::BrokenPipe));
+    let html = HTML.replace("End", "End<svg width='4' height='4' data-test-replay='true'><rect width='4' height='4' fill='red'/></svg>");
+    let err = renderer
+        .render_html_checked_to(&html, None, &config, &mut out, check())
+        .unwrap_err();
+    assert!(err.to_string().contains("native page drawing"), "{err}");
+    assert!(!contains(&out, b"startxref"));
+    assert!(!contains(&out, b"pdfuaid:part"));
+}
+
+#[cfg(feature = "verapdf")]
+#[test]
+#[ignore = "requires veraPDF"]
+fn checked_layout_pdfa_with_ua_and_attachments() {
+    let renderer = Renderer::new(RenderOptions::default()).unwrap();
+    let html = HTML
+        .replace(
+            "Body",
+            "<a href='#end'>Jump</a> <a href='https://example.org'>External</a>",
+        )
+        .replace("<p style=", "<p id=end style=");
+    let (_dir, path) = input(&html);
+    let before = crate::paint::COMPAT_DOCUMENTS.get();
+    for archive in [PdfA::A1a, PdfA::A2u, PdfA::A3a, PdfA::A4f] {
+        let ua = matches!(archive, PdfA::A2u | PdfA::A3a);
+        let config = Config::builder().tagged(true).pdf_ua(ua).build();
+        let mut payload = b"evidence".as_slice();
+        let mut file = Attachment::new("data.txt");
+        file.mime_type = Some("text/plain");
+        file.description = Some("Data");
+        file.modified = Some("2026-01-01".parse().unwrap());
+        file.relationship = Some(AssociationKind::Data);
+        let attached = matches!(archive, PdfA::A3a | PdfA::A4f);
+        let check = Validation {
+            archive: Some(archive),
+            mode: Mode::Strict,
+            verifier: validation::VeraPdf::new(
+                std::env::var_os("VERAPDF").unwrap_or_else(|| "verapdf".into()),
+            )
+            .unwrap(),
+            attachments: if attached {
+                vec![(file, &mut payload)]
+            } else {
+                vec![]
+            },
+        };
+        let (bytes, diagnostics) = renderer.render_checked(&path, &config, check).unwrap();
+        assert!(diagnostics.is_empty());
+        assert!(contains(&bytes, b"pdfaid:part"));
+        assert_eq!(contains(&bytes, b"pdfuaid:part"), ua);
+        assert_eq!(contains(&bytes, b"evidence"), attached);
+        let mut strict = flpdf::Pdf::open_with_options(
+            io::Cursor::new(bytes),
+            flpdf::PdfOpenOptions {
+                repair: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(flpdf::pages::page_refs(&mut strict).unwrap().len(), 2);
+        assert!(!strict.any_warnings());
+    }
+    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+}

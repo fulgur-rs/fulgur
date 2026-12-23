@@ -8,7 +8,7 @@ use crate::paint::{
 use fulgur_core::{Error, Result, units::PX_TO_PT};
 use pdf_writer::{
     Name, Rect, Str, TextStr,
-    types::{ActionType, AnnotationType},
+    types::{ActionType, AnnotationFlags, AnnotationType},
 };
 
 pub(super) fn links(
@@ -75,6 +75,7 @@ pub(super) fn links(
                 link.contents(TextStr(text));
             }
             link.subtype(AnnotationType::Link)
+                .flags(AnnotationFlags::PRINT)
                 .rect(Rect::new(l, b, r, t))
                 .border(0., 0., 0., None);
             if write_quads {

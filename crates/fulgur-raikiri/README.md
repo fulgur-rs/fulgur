@@ -121,13 +121,41 @@ and font state. Complex paint can embed a separate subset per page through
 the single-page Krilla adapter. For checked output, use
 `Renderer::render_checked_streaming_to` for files or
 `Renderer::render_generated_checked_streaming_to` for generated HTML.
-Both take a `Validation` with a trusted verifier, a mode, an optional
+For full layout, use `Renderer::render_checked_to` for a file or
+`Renderer::render_html_checked_to` for an HTML string. These methods hold the
+layout in memory so that late styles can affect earlier pages. They write
+the PDF to a forward-only writer. `Renderer::render_checked` and
+`Renderer::render_html_checked` return the PDF bytes and diagnostics as a
+pair. Strict rejection returns an error without the PDF bytes.
+
+All checked methods take a `Validation` with a trusted verifier, a mode, an optional
 PDF/A profile and attachment readers. Set `Config::pdf_ua` for PDF/UA-1.
 The profiles select the PDF version. Checked output requires binary PDF
 and XMP. Attachments are streamed after page delivery. PDF/A-4f needs an
 embedded file. The optional `verapdf` feature provides
 `validation::VeraPdf`, which spools the candidate to a temporary file
 and invokes the supplied veraPDF executable for each profile.
+
+With the `verapdf` feature, the following example returns a validated
+PDF/A-2u document from a completed layout.
+
+```rust
+use fulgur_core::Config;
+use fulgur_raikiri::{RenderOptions, Renderer, Validation};
+use fulgur_raikiri::validation::{Mode, PdfA, VeraPdf};
+
+fn report(html: &str, program: &std::path::Path) -> fulgur_core::Result<Vec<u8>> {
+    let renderer = Renderer::new(RenderOptions::default())?;
+    let check = Validation {
+        archive: Some(PdfA::A2u),
+        mode: Mode::Strict,
+        verifier: VeraPdf::new(program)?,
+        attachments: vec![],
+    };
+    let (pdf, _) = renderer.render_html_checked(html, None, &Config::default(), check)?;
+    Ok(pdf)
+}
+```
 
 Only the final metadata and index wait for verification. In strict mode,
 rejection leaves an incomplete PDF. Report mode finishes the PDF without
@@ -146,6 +174,7 @@ Add `--tagged` to include the structure tree. The CLI requires a file and
 rejects `--stdin` in this mode. To validate the stream against PDF/UA-1,
 add `--pdf-ua --verapdf /path/to/verapdf`. To validate against PDF/A,
 use `--pdf-a 2u --verapdf /path/to/verapdf` or another supported profile.
+Omit `--stream` to validate after full layout, including late styles.
 PDF/A-2 and PDF/A-3 allow both flags. Use `--attach FILE` to associate
 data files with PDF/A-3 or PDF/A-4f. Validation is strict. A failed
 check reports the rule on stderr and preserves the previous output file.
@@ -190,10 +219,11 @@ in document order; text outside any classified element gets its own `P`.
 Backgrounds, borders, text decorations, column rules and margin boxes
 are artifacts, as are the
 repeated copies of table headers and `position: fixed` boxes after the page
-that first shows them. In completed layouts, `Config::pdf_ua` adds Krilla's PDF/UA-1 validation and
-implies tagging and bookmarks. It takes the title and language from `Config`,
-falling back to `<title>` and `<html lang>`; rendering fails when no language
-is available.
+that first shows them. The standard `render` and `render_html` methods still use Krilla for
+`Config::pdf_ua`. The checked methods use Yuba and the supplied verifier.
+In both cases PDF/UA implies tagging and bookmarks. The title and language
+come from `Config`, falling back to `<title>` and `<html lang>`. Strict
+validation fails when the document has no language.
 
 Raikiri PDF links use all quads supplied by the page API. Fragment links use
 rendered anchors (including percent-encoded names and the first duplicate

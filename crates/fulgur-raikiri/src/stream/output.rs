@@ -121,26 +121,19 @@ pub(crate) fn render_layout(
         Vec::new(),
         Default::default(),
     )?;
-    for page in layout.pages() {
-        if let PageOutput::RequiresTaggedReplay = sink.paint_page(&page, layout.base_url(), None)? {
-            // Only completed layouts can restart before publishing any bytes.
-            // Release the partial Vec and document resources before repainting.
-            let settings = sink.settings.clone();
-            drop(sink);
-            return crate::draw_compatibility(
-                layout,
-                resources,
-                config,
-                collector,
-                document_url,
-                settings,
-            );
-        }
-    }
-    if let Some(outline) = &mut sink.outline
-        && let Some(first) = layout.page(0)
-    {
-        outline.add_headings(&first, collector);
+    let mut collector = collector;
+    if let PageOutput::RequiresTaggedReplay = sink.paint_layout(layout, &mut collector)? {
+        // Only completed layouts can restart before publishing any bytes.
+        let settings = sink.settings.clone();
+        drop(sink);
+        return crate::draw_compatibility(
+            layout,
+            resources,
+            config,
+            collector,
+            document_url,
+            settings,
+        );
     }
     sink.finish_document(layout.anchors(), BTreeMap::new())
 }
@@ -262,6 +255,26 @@ impl PageSink for Sink<'_, '_, &mut dyn Write> {
     }
 }
 impl<'a, W: Write> Sink<'a, '_, W> {
+    fn paint_layout(
+        &mut self,
+        layout: &raikiri_html::DocumentLayout,
+        collector: &mut BookmarkCollector,
+    ) -> Result<PageOutput> {
+        for page in layout.pages() {
+            if let PageOutput::RequiresTaggedReplay =
+                self.paint_page(&page, layout.base_url(), None)?
+            {
+                return Ok(PageOutput::RequiresTaggedReplay);
+            }
+        }
+        if let Some(outline) = &mut self.outline
+            && let Some(first) = layout.page(0)
+        {
+            outline.add_headings(&first, std::mem::take(collector));
+        }
+        Ok(PageOutput::Written)
+    }
+
     fn deliver(
         &mut self,
         page: StreamPage<'_>,
