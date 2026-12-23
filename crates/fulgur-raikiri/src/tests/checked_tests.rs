@@ -893,10 +893,15 @@ fn checked_stream_css_opacity_verapdf() {
 fn checked_opaque_sweep_verapdf() {
     let renderer = Renderer::new(RenderOptions::default()).unwrap();
     let config = Config::builder().tagged(true).build();
+    // A long opaque ramp exceeds the sector budget and uses a mesh,
+    // even when the archive profile disallows a transparency mask.
+    const LONG: &str = "red,blue,red,blue,red,blue,red,blue,red";
     for (archive, color) in [
         (PdfA::A1b, "red"),
         (PdfA::A1a, "red"),
         (PdfA::A2b, "red"),
+        (PdfA::A1b, LONG),
+        (PdfA::A2b, LONG),
         (PdfA::A1b, "transparent"),
     ] {
         let (_dir, path) = input(&format!(
@@ -920,13 +925,40 @@ fn checked_opaque_sweep_verapdf() {
                 },
             )
             .unwrap();
-        for kind in [1, 2, 3, 6] {
+        for kind in [1, 2, 3] {
             assert!(
                 contains(&out, format!("/ShadingType {kind}").as_bytes()),
                 "missing shading {kind}"
             );
         }
         assert!(contains(&out, b"/FunctionType 4"));
+        let mut pdf = flpdf::Pdf::open_with_options(
+            io::Cursor::new(out.clone()),
+            flpdf::PdfOpenOptions {
+                repair: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let first = flpdf::pages::page_refs(&mut pdf).unwrap()[0];
+        let mesh = color != "red";
+        assert_eq!(
+            contains(&out, b"/ShadingType 6"),
+            mesh,
+            "{archive:?} {color}"
+        );
+        if !mesh {
+            let mut fills = 0;
+            for stream in pdf.get_object_handle(first).get_page_contents().unwrap() {
+                let content = stream
+                    .get_stream_data(flpdf::DecodeLevel::Generalized)
+                    .unwrap();
+                fills += content.windows(3).filter(|s| *s == b" rg").count();
+            }
+            // A full red-to-blue ramp paints a base and 127 colored sectors.
+            assert!(fills >= 128);
+        }
+        assert!(!pdf.any_warnings());
         if color == "transparent" {
             assert!(
                 errors.iter().any(|e| e.rule == "yuba.graphics-soft-mask"),
