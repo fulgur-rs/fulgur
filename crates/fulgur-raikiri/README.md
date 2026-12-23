@@ -54,6 +54,10 @@ let pdf = fulgur_raikiri::render_html(
 
 `render_streaming` takes the same arguments and paints each page as soon as
 Raikiri finalizes it, while the input file is still being read.
+Short input writes are combined into 64 KiB chunks. A full chunk reaches
+layout immediately, even if the producer pauses without flushing. A producer
+can flush a shorter remainder to layout. Page delivery still depends on
+Raikiri having enough input to finalize a page.
 Without validation, both Vec and writer output defer final page counts and
 link destinations through forward references. Delivered pages never change, so
 `<style>` elements inside `<body>` are ignored, as is a `position: fixed`

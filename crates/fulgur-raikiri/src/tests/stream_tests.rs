@@ -5321,8 +5321,11 @@ fn check_early_annotations(tagged: bool) {
             &Config::builder().tagged(tagged).build(),
             &mut Capture(&bytes),
             |input| {
-                input.write_all(&html.as_bytes()[..65536])?;
-                input.flush()?;
+                // A pipe reader can hand us several short reads and block
+                // exactly at the layout checkpoint. No flush or EOF yet.
+                for chunk in html.as_bytes()[..65536].chunks(8192) {
+                    input.write_all(chunk)?;
+                }
                 let out = bytes.borrow();
                 let early = String::from_utf8_lossy(&out);
                 assert!(early.contains("/Type /Page"));

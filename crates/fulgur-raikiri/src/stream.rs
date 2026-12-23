@@ -23,7 +23,7 @@ use raikiri_html::{
 use raikiri_traits::{ConsumerPropertyEvent, ConsumerPropertyObserver};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::io::{BufWriter, Write};
+use std::io::Write;
 use std::path::Path;
 use std::rc::Rc;
 
@@ -142,11 +142,10 @@ fn drive<T>(
     let mut feed = Feed {
         stream: &mut stream,
         error: None,
+        pending: Vec::new(),
     };
-    let mut out = BufWriter::with_capacity(READ_CHUNK, &mut feed);
-    let result = produce(&mut out).and_then(|()| out.flush().map_err(Error::from));
-    // Discard pending bytes on failure without retrying writes on drop.
-    let (feed, _) = out.into_parts();
+    // On failure discard any partial chunk without a second write on drop.
+    let result = produce(&mut feed).and_then(|()| feed.flush().map_err(Error::from));
     if let Some(error) = feed.error.take() {
         return Err(failure.take().unwrap_or_else(|| layout_error(error)));
     }
@@ -160,9 +159,12 @@ fn drive<T>(
     }
 }
 
-/// A writer that hands every write to the streaming layout.
+/// Coalesce short producer writes, but deliver a complete layout chunk
+/// immediately. Waiting for the next write can deadlock a pipe producer
+/// that needs the first page before supplying more input.
 struct Feed<'s, 'r, 'a, S: PageSink> {
     stream: &'s mut StreamingLayout<'r, 'a, S>,
+    pending: Vec<u8>,
     /// The layout error that failed a write, which the writer can only
     /// report as an IO error.
     error: Option<raikiri_traits::RenderError>,
@@ -173,19 +175,51 @@ impl<S: PageSink> Write for Feed<'_, '_, '_, S> {
         if let Some(error) = &self.error {
             return Err(std::io::Error::other(error.to_string()));
         }
-        let len = buf.len().min(READ_CHUNK);
-        match self.stream.feed(&buf[..len]) {
-            Ok(()) => Ok(len),
-            Err(error) => {
-                let io = std::io::Error::other(error.to_string());
-                self.error = Some(error);
-                Err(io)
+        let len = buf.len().min(READ_CHUNK - self.pending.len());
+        let bytes = if self.pending.is_empty() && len == READ_CHUNK {
+            &buf[..len]
+        } else {
+            if len == 0 {
+                return Ok(0);
             }
-        }
+            if self.pending.capacity() == 0 {
+                self.pending.reserve_exact(READ_CHUNK);
+            }
+            self.pending.extend_from_slice(&buf[..len]);
+            if self.pending.len() < READ_CHUNK {
+                return Ok(len);
+            }
+            &self.pending
+        };
+        let result = self.stream.feed(bytes);
+        self.pending.clear();
+        self.record(result)?;
+        Ok(len)
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
+        if let Some(error) = &self.error {
+            return Err(std::io::Error::other(error.to_string()));
+        }
+        if self.pending.is_empty() {
+            return Ok(());
+        }
+        let result = self.stream.feed(&self.pending);
+        self.pending.clear();
+        self.record(result)
+    }
+}
+
+impl<S: PageSink> Feed<'_, '_, '_, S> {
+    fn record(
+        &mut self,
+        result: std::result::Result<(), raikiri_traits::RenderError>,
+    ) -> std::io::Result<()> {
+        result.map_err(|error| {
+            let io = std::io::Error::other(error.to_string());
+            self.error = Some(error);
+            io
+        })
     }
 }
 

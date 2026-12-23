@@ -86,7 +86,8 @@ fn live_page(tagged: bool, checked: bool, archive: Option<&str>) {
         } else {
             head
         };
-        file.write_all(head.as_bytes()).unwrap();
+        // Stop exactly at the first layout checkpoint, with no next read.
+        file.write_all(&head.as_bytes()[..64 * 1024]).unwrap();
         wait.recv_timeout(Duration::from_secs(30)).unwrap();
         file.write_all(b"--><p>tail</p></body>").unwrap();
     });
