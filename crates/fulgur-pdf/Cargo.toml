@@ -6,11 +6,10 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
-publish = false
 description = "PDF output shared by fulgur layout backends"
 
 [dependencies]
-fulgur-core = { path = "../fulgur-core" }
+fulgur-core = { version = "0.45.0", path = "../fulgur-core" }
 yuba = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

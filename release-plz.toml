@@ -77,6 +77,11 @@ version_group = "core"
 publish = true
 
 [[package]]
+name = "fulgur-pdf"
+version_group = "core"
+publish = true
+
+[[package]]
 name = "fulgur-blitz"
 version_group = "core"
 publish = true

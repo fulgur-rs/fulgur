@@ -18,7 +18,7 @@ parallel = ["dep:rayon"]
 
 [dependencies]
 yuba = { workspace = true, features = ["svg"] }
-fulgur-pdf = { path = "../fulgur-pdf" }
+fulgur-pdf = { version = "0.45.0", path = "../fulgur-pdf" }
 fulgur-core = { version = "0.45.0", path = "../fulgur-core" }
 rayon = { version = "1", optional = true }
 cssparser = "0.37"
