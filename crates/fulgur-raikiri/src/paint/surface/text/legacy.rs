@@ -1,7 +1,8 @@
 //! Compatibility font state is allocated only for documents using the
 //! legacy renderer. Native HTML and SVG runs register directly with Yuba.
-use super::{PlacedGlyph, Text};
+use super::{CheckedText, PlacedGlyph};
 use crate::paint::{InstanceKey, PdfFonts};
+use bytemuck::TransparentWrapper;
 use std::{collections::HashMap, ops::Range};
 use yuba::FontData;
 
@@ -11,21 +12,26 @@ pub(in crate::paint) struct LegacyFonts {
     faces: HashMap<InstanceKey, (FontData, Option<krilla::text::Font>)>,
 }
 
-impl krilla::text::Glyph for PlacedGlyph {
+// Only the legacy API needs its own trait. Borrow the existing slice.
+#[repr(transparent)]
+#[derive(TransparentWrapper)]
+struct LegacyGlyph(PlacedGlyph);
+
+impl krilla::text::Glyph for LegacyGlyph {
     fn glyph_id(&self) -> krilla::text::GlyphId {
-        krilla::text::GlyphId::new(self.id)
+        krilla::text::GlyphId::new(self.0.id)
     }
     fn text_range(&self) -> Range<usize> {
-        self.text_range.clone()
+        self.0.text_range.clone()
     }
     fn x_advance(&self, size: f32) -> f32 {
-        self.x_advance * size
+        self.0.x_advance * size
     }
     fn x_offset(&self, size: f32) -> f32 {
-        self.x_offset * size
+        self.0.x_offset * size
     }
     fn y_offset(&self, size: f32) -> f32 {
-        self.y_offset * size
+        self.0.y_offset * size
     }
     fn y_advance(&self, _: f32) -> f32 {
         0.
@@ -155,7 +161,7 @@ impl PdfFonts {
     }
 }
 
-impl Text<'_> {
+impl CheckedText<'_> {
     pub(super) fn replay(
         self,
         surface: &mut krilla::surface::Surface<'_>,
@@ -164,7 +170,9 @@ impl Text<'_> {
         let Some(font) = fonts.resolve(self.data, self.index, self.axes.into_iter()) else {
             return false;
         };
-        let origin = krilla::geom::Point::from_xy(self.start.0, self.start.1);
+        let (x, y) = self.run.start();
+        let origin = krilla::geom::Point::from_xy(x, -y);
+        let glyphs = LegacyGlyph::wrap_slice(self.run.source());
         let mut color = crate::paint::fill(self.color);
         if let Some(gradient) = self.gradient {
             color.paint = gradient.paint.compatibility();
@@ -183,10 +191,10 @@ impl Text<'_> {
                 surface.set_fill(None);
                 surface.draw_glyphs(
                     origin,
-                    &self.glyphs,
+                    glyphs,
                     font.clone(),
-                    &self.text,
-                    self.size,
+                    self.run.text(),
+                    self.run.size(),
                     true,
                 );
                 surface.set_stroke(None);
@@ -195,14 +203,31 @@ impl Text<'_> {
         surface.set_fill(fill);
         surface.draw_glyphs(
             origin,
-            &self.glyphs,
+            glyphs,
             font,
-            &self.text,
-            self.size,
+            self.run.text(),
+            self.run.size(),
             self.outlined,
         );
         surface.set_stroke(None);
         surface.set_fill(None);
         true
     }
+}
+
+#[test]
+fn legacy_glyphs_borrow_the_checked_storage_and_do_not_advance_vertically() {
+    use krilla::text::Glyph;
+    let source = [PlacedGlyph {
+        id: 2,
+        text_range: 0..3,
+        x_advance: 0.,
+        x_offset: 0.5,
+        y_offset: -0.25,
+    }];
+    let glyph = &LegacyGlyph::wrap_slice(&source)[0];
+    assert!(std::ptr::eq(&glyph.0, &source[0]));
+    assert_eq!(glyph.y_advance(16.), 0.);
+    assert_eq!(glyph.x_offset(16.), 8.);
+    assert_eq!(glyph.y_offset(16.), -4.);
 }

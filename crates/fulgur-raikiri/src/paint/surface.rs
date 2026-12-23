@@ -306,7 +306,7 @@ pub(crate) enum Op {
     Solid(SolidBox),
     Transform(Transform),
     Pop,
-    Text(text::Text<'static>),
+    Text(text::CheckedText<'static>),
 }
 
 #[cfg(test)]

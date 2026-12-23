@@ -799,15 +799,21 @@ fn vertical_glyphs_land_where_the_run_places_them() {
             (turn.a, turn.b, turn.c, turn.d)
         );
         let mut pen = run.origin.1;
-        for (glyph, drawn) in run.glyphs.iter().zip(&glyphs) {
+        let checked = fulgur_pdf::GlyphRun::new(
+            run.text,
+            &glyphs[..],
+            (0., 0.),
+            run.font_size,
+            u16::MAX.into(),
+        )
+        .unwrap();
+        for ((glyph, drawn), (_, positioned)) in
+            run.glyphs.iter().zip(&glyphs).zip(checked.glyphs())
+        {
             assert_eq!(drawn.x_advance, 0.0);
-            assert_eq!(krilla::text::Glyph::y_advance(drawn, run.font_size), 0.0);
             assert_eq!(drawn.text_range, glyph.text_range);
-            // Krilla subtracts the y offset in its y-down space.
-            let (x, y) = placement.apply((
-                drawn.x_offset * run.font_size,
-                -drawn.y_offset * run.font_size,
-            ));
+            assert_eq!(positioned.text, &run.text[glyph.text_range.clone()]);
+            let (x, y) = placement.apply((positioned.x, -positioned.y));
             assert!((x - (run.origin.0 + glyph.x_offset)).abs() < 1e-3, "{x}");
             assert!((y - (pen + glyph.y_offset)).abs() < 1e-3, "{y}");
             pen += glyph.advance;

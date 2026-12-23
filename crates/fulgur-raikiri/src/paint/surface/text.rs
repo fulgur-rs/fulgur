@@ -5,16 +5,10 @@ use crate::paint::{CssColor, gradient::Resolved};
 use std::{
     borrow::Cow,
     io::{Result, Write},
-    ops::Range,
 };
 
-pub(in crate::paint) struct PlacedGlyph {
-    pub(in crate::paint) id: u32,
-    pub(in crate::paint) text_range: Range<usize>,
-    pub(in crate::paint) x_advance: f32,
-    pub(in crate::paint) x_offset: f32,
-    pub(in crate::paint) y_offset: f32,
-}
+use fulgur_pdf::GlyphRun;
+pub(in crate::paint) use fulgur_pdf::ShapedGlyph as PlacedGlyph;
 
 pub(in crate::paint) mod legacy;
 
@@ -43,6 +37,17 @@ pub(crate) struct Text<'a> {
     pub(in crate::paint) text: Cow<'a, str>,
     pub(in crate::paint) outlined: bool,
     pub(in crate::paint) glyphs: Vec<PlacedGlyph>,
+}
+
+pub(crate) struct CheckedText<'a> {
+    gradient: Option<Box<TextGradient>>,
+    stroke: Option<Box<TextStroke>>,
+    data: yuba::FontData,
+    index: u32,
+    axes: Vec<([u8; 4], f32)>,
+    color: CssColor,
+    outlined: bool,
+    run: GlyphRun<'a>,
 }
 
 // Keep just the most recent immutable font source on this surface.
@@ -89,21 +94,7 @@ impl FaceInfo {
 }
 
 impl Surface<'_> {
-    // Validate before either recording or drawing.
-    fn check_placement(
-        &mut self,
-        data: &yuba::FontData,
-        index: u32,
-        start: (f32, f32),
-        size: f32,
-        text: &str,
-        glyphs: &[PlacedGlyph],
-    ) -> Option<&FaceInfo> {
-        let mut reject = |message: &str| {
-            self.paint_error
-                .get_or_insert_with(|| fulgur_core::Error::PdfGeneration(message.into()));
-            None
-        };
+    fn inspect_face(&mut self, data: &yuba::FontData, index: u32) -> Option<&FaceInfo> {
         if self
             .last_face
             .as_ref()
@@ -111,28 +102,14 @@ impl Surface<'_> {
         {
             match FaceInfo::inspect(data, index) {
                 Ok(info) => self.last_face = Some(info),
-                Err(message) => return reject(message),
+                Err(message) => {
+                    self.paint_error
+                        .get_or_insert_with(|| fulgur_core::Error::PdfGeneration(message.into()));
+                    return None;
+                }
             }
         }
-        let info = self.last_face.as_ref()?;
-        let count = info.count;
-        let mut pen = start.0;
-        if !size.is_finite()
-            || size <= 0.
-            || glyphs.iter().any(|g| {
-                let x = pen + g.x_offset * size;
-                let y = -start.1 + g.y_offset * size;
-                pen += g.x_advance * size;
-                g.id >= count
-                    || text.get(g.text_range.clone()).is_none()
-                    || !x.is_finite()
-                    || !y.is_finite()
-                    || !pen.is_finite()
-            })
-        {
-            return reject("invalid positioned glyph or text range");
-        }
-        Some(info)
+        self.last_face.as_ref()
     }
 
     pub(in crate::paint) fn placed_text(&mut self, run: Text<'_>, fonts: &crate::paint::PdfFonts) {
@@ -156,32 +133,51 @@ impl Surface<'_> {
 
     pub(super) fn capture_placed<'t>(
         &mut self,
-        mut run: Text<'t>,
+        input: Text<'t>,
         fonts: &crate::paint::PdfFonts,
-    ) -> Option<Text<'t>> {
-        let info = self.check_placement(
-            &run.data,
-            run.index,
-            run.start,
-            run.size,
-            &run.text,
-            &run.glyphs,
-        )?;
-        let bitmap_only = info.bitmap_only;
-        if info.colr == Some(1) {
+    ) -> Option<CheckedText<'t>> {
+        let info = self.inspect_face(&input.data, input.index)?;
+        let (bitmap_only, colr, count) = (info.bitmap_only, info.colr, info.count);
+        let glyphs = match GlyphRun::new(
+            input.text,
+            input.glyphs,
+            (input.start.0, -input.start.1),
+            input.size,
+            count,
+        ) {
+            Ok(run) => run,
+            Err(error) => {
+                self.paint_error
+                    .get_or_insert_with(|| fulgur_core::Error::PdfGeneration(error.to_string()));
+                return None;
+            }
+        };
+        let mut checked = CheckedText {
+            data: input.data,
+            index: input.index,
+            axes: input.axes,
+            color: input.color,
+            gradient: input.gradient,
+            stroke: input.stroke,
+            outlined: input.outlined,
+            run: glyphs,
+        };
+        if colr == Some(1) {
             let check = fonts.check_colr(
-                &run.data,
-                run.index,
-                &run.axes,
-                &run.glyphs,
-                run.foreground(),
+                &checked.data,
+                checked.index,
+                &checked.axes,
+                checked.run.source(),
+                checked.foreground(),
             );
             let check = if self.recording() {
                 check
             } else {
                 match check {
                     Err(error) if error.kind() != std::io::ErrorKind::Unsupported => Err(error),
-                    _ => fonts.check_replay_clips(&run.data, run.index, &run.glyphs),
+                    _ => {
+                        fonts.check_replay_clips(&checked.data, checked.index, checked.run.source())
+                    }
                 }
             };
             if let Err(error) = check {
@@ -193,36 +189,33 @@ impl Surface<'_> {
         // A bitmap has no contour to stroke. Render its intrinsic colors
         // once, using the visible paint's opacity or mask.
         if bitmap_only {
-            let stroke = run.stroke.take();
+            let stroke = checked.stroke.take();
             if let Some(stroke) = stroke.filter(|s| !s.fill) {
-                run.color = stroke.line.color;
-                run.gradient = stroke.gradient;
+                checked.color = stroke.line.color;
+                checked.gradient = stroke.gradient;
             }
         }
         let Some(ops) = &mut self.capture else {
-            return Some(run);
+            return Some(checked);
         };
-        ops.push(Op::Text(run.into_owned()));
+        ops.push(Op::Text(checked.into_owned()));
         None
     }
 }
 
-impl Text<'_> {
+impl CheckedText<'_> {
     // SVG and joined HTML runs already own their text. Borrowed layout
     // slices are copied only when recorded for delivery after layout.
-    fn into_owned(self) -> Text<'static> {
-        Text {
+    fn into_owned(self) -> CheckedText<'static> {
+        CheckedText {
             data: self.data,
             index: self.index,
             axes: self.axes,
-            start: self.start,
-            size: self.size,
+            run: self.run.into_owned(),
             color: self.color,
             stroke: self.stroke,
             gradient: self.gradient,
-            text: Cow::Owned(self.text.into_owned()),
             outlined: self.outlined,
-            glyphs: self.glyphs,
         }
     }
 
@@ -242,6 +235,14 @@ impl Text<'_> {
     ) -> Result<()> {
         let font = page.register_font(self.data.clone(), self.index, &self.axes)?;
         let fg = self.foreground();
+        if self.stroke.is_none() && self.gradient.is_none() && !self.outlined {
+            return self.run.draw(
+                page,
+                font,
+                [fg.r, fg.g, fg.b, fg.a],
+                Some([1., 0., 0., -1., 0., 0.]),
+            );
+        }
         page.set_glyph_foreground([fg.r, fg.g, fg.b]);
         if self.gradient.is_some()
             || self
@@ -270,19 +271,6 @@ impl Text<'_> {
         }
     }
 
-    fn glyphs(&self) -> impl Iterator<Item = (usize, yuba::Glyph<'_>)> + Clone {
-        self.glyphs.iter().scan(self.start.0, |pen, g| {
-            let glyph = yuba::Glyph {
-                id: g.id as u16,
-                x: *pen + g.x_offset * self.size,
-                y: -self.start.1 + g.y_offset * self.size,
-                text: &self.text[g.text_range.clone()],
-            };
-            *pen += g.x_advance * self.size;
-            Some((g.text_range.start, glyph))
-        })
-    }
-
     fn draw_separate_passes<W: Write>(
         mut self,
         page: &mut yuba::Page<'_, W>,
@@ -307,7 +295,7 @@ impl Text<'_> {
                     page.content().set_fill_rgb(r, g, b);
                 }
                 page.content().transform([1., 0., 0., -1., 0., 0.]);
-                page.draw_clustered_glyphs(font, self.size, self.glyphs())?;
+                page.draw_clustered_glyphs(font, self.run.size(), self.run.glyphs())?;
                 page.content().restore_state();
                 Ok(())
             };
@@ -352,16 +340,27 @@ impl Text<'_> {
                     }
                 }
                 page.content().transform([1., 0., 0., -1., 0., 0.]);
-                let glyphs = self.glyphs().map(|(_, g)| g);
+                let glyphs = self.run.glyphs().map(|(_, g)| g);
                 if let Some(style) = &expanded {
                     page.fill_expanded_glyph_strokes(
-                        font, self.size, glyphs, style, ctm, !has_fill,
+                        font,
+                        self.run.size(),
+                        glyphs,
+                        style,
+                        ctm,
+                        !has_fill,
                     )?;
                 } else {
-                    page.stroke_mixed_glyph_outlines(font, self.size, glyphs, ink, !has_fill)?;
+                    page.stroke_mixed_glyph_outlines(
+                        font,
+                        self.run.size(),
+                        glyphs,
+                        ink,
+                        !has_fill,
+                    )?;
                 }
                 if !has_fill {
-                    page.draw_invisible_clustered_glyphs(font, self.size, self.glyphs())?;
+                    page.draw_invisible_clustered_glyphs(font, self.run.size(), self.run.glyphs())?;
                 }
                 page.content().restore_state();
                 Ok(())
@@ -397,25 +396,25 @@ impl Text<'_> {
             .set_fill_rgb(r, g, b)
             .transform([1., 0., 0., -1., 0., 0.]);
         let stroke = self.stroke.take();
-        let glyphs = self.glyphs();
+        let glyphs = self.run.glyphs();
         if let Some(stroke) = stroke {
             let style = stroke.line.style();
             if stroke.first {
                 page.stroke_mixed_glyph_outlines(
                     font,
-                    self.size,
+                    self.run.size(),
                     glyphs.clone().map(|(_, g)| g),
                     &style,
                     false,
                 )?;
-                page.draw_clustered_glyphs(font, self.size, glyphs)?;
+                page.draw_clustered_glyphs(font, self.run.size(), glyphs)?;
             } else {
-                page.stroke_clustered_glyphs(font, self.size, glyphs, &style, stroke.fill)?;
+                page.stroke_clustered_glyphs(font, self.run.size(), glyphs, &style, stroke.fill)?;
             }
         } else if self.outlined {
-            page.draw_glyph_outlines(font, self.size, glyphs.map(|(_, g)| g))?;
+            page.draw_glyph_outlines(font, self.run.size(), glyphs.map(|(_, g)| g))?;
         } else {
-            page.draw_clustered_glyphs(font, self.size, glyphs)?;
+            page.draw_clustered_glyphs(font, self.run.size(), glyphs)?;
         }
         page.content().restore_state();
         Ok(())
