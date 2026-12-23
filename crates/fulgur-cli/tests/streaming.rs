@@ -476,3 +476,110 @@ fn archive_rejection_names_profile_and_preserves_destination() {
     );
     assert_eq!(fs::read(output).unwrap(), b"keep");
 }
+
+#[test]
+#[ignore = "requires veraPDF"]
+fn checked_full_layout_keeps_late_styles_for_html_and_templates() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("report.html");
+    let data = dir.path().join("data.json");
+    fs::write(&data, r#"{"value":"Template"}"#).unwrap();
+    for template in [true, false] {
+        let content = if template { "{{ value }}" } else { "Document" };
+        fs::write(&input, format!("<html lang=en><title>Report</title><body><p>Start</p><p class=end>{content}</p><style>.end{{break-before:page}}</style></body></html>")).unwrap();
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_fulgur"));
+        cmd.arg("render")
+            .arg(&input)
+            .args([
+                "--engine",
+                "raikiri",
+                "--pdf-a",
+                "3a",
+                "--pdf-ua",
+                "--verapdf",
+            ])
+            .arg(std::env::var_os("VERAPDF").unwrap_or_else(|| "verapdf".into()))
+            .arg("--attach")
+            .arg(&data)
+            .args(["-o", "-"]);
+        if template {
+            cmd.arg("--data").arg(&data);
+        }
+        let result = cmd.output().unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let pdf = lopdf::Document::load_mem(&result.stdout).unwrap();
+        assert_eq!(pdf.get_pages().len(), 2);
+        let text = pdf.extract_text(&[2]).unwrap();
+        assert!(
+            text.contains(if template { "Template" } else { "Document" }),
+            "{text}"
+        );
+        assert!(pdf.catalog().unwrap().has(b"AF"));
+        assert!(result.stdout.windows(12).any(|w| w == b"pdfuaid:part"));
+        assert!(result.stdout.windows(11).any(|w| w == b"pdfaid:part"));
+    }
+}
+
+#[test]
+fn checked_full_layout_rejects_blitz_before_reading_input() {
+    let out = Command::new(env!("CARGO_BIN_EXE_fulgur"))
+        .args([
+            "render",
+            "missing.html",
+            "--pdf-ua",
+            "--verapdf",
+            "missing",
+            "-o",
+            "-",
+        ])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--engine raikiri"));
+}
+
+#[test]
+#[ignore = "requires veraPDF"]
+fn checked_file_layout_resolves_its_own_name_as_an_internal_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("report.html");
+    fs::write(&input, "<html lang=en><title>Report</title><a href='report.html#end'>Next</a><p id=end style='break-before:page'>End</p></html>").unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_fulgur"))
+        .arg("render")
+        .arg(&input)
+        .args(["--engine", "raikiri", "--pdf-a", "2b", "--verapdf"])
+        .arg(std::env::var_os("VERAPDF").unwrap_or_else(|| "verapdf".into()))
+        .args(["-o", "-"])
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let pdf = lopdf::Document::load_mem(&result.stdout).unwrap();
+    let pages = pdf.get_pages();
+    let first = pdf.get_dictionary(pages[&1]).unwrap();
+    let annotation = first
+        .get_deref(b"Annots", &pdf)
+        .unwrap()
+        .as_array()
+        .unwrap()[0]
+        .as_reference()
+        .unwrap();
+    let action = pdf
+        .get_dictionary(annotation)
+        .unwrap()
+        .get_deref(b"A", &pdf)
+        .unwrap()
+        .as_dict()
+        .unwrap();
+    assert_eq!(action.get(b"S").unwrap().as_name().unwrap(), b"GoTo");
+    let dest = action.get_deref(b"D", &pdf).unwrap().as_array().unwrap();
+    assert_eq!(dest[0].as_reference().unwrap(), pages[&2]);
+}

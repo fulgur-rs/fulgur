@@ -23,9 +23,10 @@ enum EngineChoice {
 }
 
 #[cfg(feature = "raikiri")]
-fn checked_stream(
+fn checked_render(
     engine: &Engine,
     source: &RenderInput<'_>,
+    stream: bool,
     program: &Path,
     archive: Option<PdfA>,
     paths: &[PathBuf],
@@ -58,17 +59,31 @@ fn checked_stream(
             .collect(),
     };
     match source {
-        RenderInput::Stream(path) => {
+        RenderInput::File(path) if stream => {
             renderer.render_checked_streaming_to(path, engine.config(), out, check)?
         }
-        RenderInput::Template => renderer.render_generated_checked_streaming_to(
+        RenderInput::File(path) => renderer.render_checked_to(path, engine.config(), out, check)?,
+        RenderInput::Template if stream => renderer.render_generated_checked_streaming_to(
             engine.base_path(),
             engine.config(),
             out,
             check,
             |input| engine.expand_template_to(input),
         )?,
-        RenderInput::Html(_) => unreachable!("stream input is a file or template"),
+        RenderInput::Template => renderer.render_html_checked_to(
+            &engine.expand_template()?,
+            engine.base_path(),
+            engine.config(),
+            out,
+            check,
+        )?,
+        RenderInput::Html(html) => renderer.render_html_checked_to(
+            html,
+            engine.base_path(),
+            engine.config(),
+            out,
+            check,
+        )?,
     };
     Ok(())
 }
@@ -76,7 +91,7 @@ fn checked_stream(
 enum RenderInput<'a> {
     Html(String),
     Template,
-    Stream(&'a Path),
+    File(&'a Path),
 }
 
 /// Forwards `log::warn!` / `log::error!` from `fulgur` (e.g. the unknown
@@ -248,13 +263,13 @@ enum Commands {
         #[arg(long, requires = "input", conflicts_with = "stdin")]
         stream: bool,
 
-        /// Trusted veraPDF executable for strict streaming PDF/A and PDF/UA-1 validation.
-        #[arg(long, requires = "stream")]
+        /// Trusted veraPDF executable for strict PDF/A and PDF/UA-1 validation (Raikiri only).
+        #[arg(long)]
         verapdf: Option<PathBuf>,
 
         /// PDF/A profile (1a, 1b, 2a, 2b, 2u, 3a, 3b, 3u, 4, 4e, 4f). Level A implies tagging.
         #[cfg(feature = "raikiri")]
-        #[arg(long, requires_all = ["stream", "verapdf"])]
+        #[arg(long, requires = "verapdf")]
         pdf_a: Option<PdfA>,
 
         /// Embed a data file in PDF/A-3 or PDF/A-4f. Repeat for multiple files.
@@ -571,6 +586,11 @@ fn main() {
                 std::process::exit(1);
             }
 
+            if verapdf.is_some() && engine_choice != EngineChoice::Raikiri {
+                eprintln!("Error: --verapdf requires --engine raikiri");
+                std::process::exit(1);
+            }
+
             #[cfg(feature = "raikiri")]
             let tagged = {
                 if verapdf.is_some() {
@@ -606,9 +626,9 @@ fn main() {
                 std::process::exit(1);
             }
 
-            // Only plain HTML streams resolve resources directly from the file path.
-            let stream_file = stream && data.is_none();
-            let base_path = if stream_file {
+            // Keep the document URL for same-file links and relative assets.
+            let direct_file = (stream || verapdf.is_some()) && !stdin && data.is_none();
+            let base_path = if direct_file {
                 None
             } else if stdin {
                 std::env::current_dir().ok()
@@ -626,8 +646,8 @@ fn main() {
                 })
             };
 
-            let source = match (stream_file, stdin, input.as_deref()) {
-                (true, _, Some(path)) => RenderInput::Stream(path),
+            let source = match (direct_file, stdin, input.as_deref()) {
+                (true, _, Some(path)) => RenderInput::File(path),
                 (false, true, _) => {
                     let mut buf = String::new();
                     std::io::Read::read_to_string(&mut std::io::stdin(), &mut buf)
@@ -789,14 +809,16 @@ fn main() {
                 iso
             };
 
-            if stream {
+            if stream || verapdf.is_some() {
                 let render = |out: &mut dyn std::io::Write| {
                     #[cfg(feature = "raikiri")]
                     if let Some(program) = verapdf.as_ref() {
-                        return checked_stream(&engine, &source, program, pdf_a, &attach, out);
+                        return checked_render(
+                            &engine, &source, stream, program, pdf_a, &attach, out,
+                        );
                     }
                     match source {
-                        RenderInput::Stream(path) => {
+                        RenderInput::File(path) => {
                             engine.render_streaming_to_with(backend, path, out)
                         }
                         RenderInput::Template => {
@@ -837,7 +859,7 @@ fn main() {
                 return;
             }
             let pdf = match source {
-                RenderInput::Stream(_) => unreachable!("streaming handled above"),
+                RenderInput::File(_) => unreachable!("streaming handled above"),
                 RenderInput::Template => engine.render_template_with(backend),
                 RenderInput::Html(html) => engine.render_html_with(backend, &html),
             }

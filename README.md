@@ -99,6 +99,9 @@ by renaming a temporary file on success. The streaming build expects a Yuba
 checkout at `../yuba` relative to the workspace root.
 Add `--tagged` for a logical structure tree with reading order and link
 annotations. Streaming requires a file and rejects `--stdin`.
+Raikiri supports strict validation with either layout mode. Omit `--stream`
+to apply late styles to the whole document, including earlier pages. This
+mode holds the input and layout in memory and writes PDF pages after layout.
 For strict PDF/UA-1 validation, add `--pdf-ua --verapdf /path/to/verapdf`.
 For PDF/A, use `--pdf-a` with `1a`, `1b`, `2a`, `2b`, `2u`, `3a`, `3b`, `3u`,
 `4`, `4e`, or `4f`. Level A enables tagging. PDF/A-2 and PDF/A-3 can also
@@ -232,9 +235,9 @@ fulgur render --pdf-ua --language en -o report.pdf report.html
 | `--pdf-ua` | Enable PDF/UA-1 conformance (implies `--tagged` and `--bookmarks`) | false |
 | `--stdin` | Read HTML from stdin | false |
 | `--engine <ENGINE>` | Layout engine (`blitz` or experimental `raikiri`) | blitz |
-| `--pdf-a <PROFILE>` | Strict PDF/A validation with Raikiri streaming | unset |
+| `--pdf-a <PROFILE>` | Strict PDF/A validation with Raikiri | unset |
 | `--attach <FILE>` | Embed a data file with PDF/A-3 or PDF/A-4f (repeatable) | unset |
-| `--verapdf` | Trusted veraPDF executable required for streaming PDF/A or PDF/UA | unset |
+| `--verapdf` | Trusted veraPDF executable required for PDF/A and streaming PDF/UA | unset |
 | `--stream` | Incrementally lay out HTML or MiniJinja output (Raikiri only) | false |
 
 ## Library Usage
