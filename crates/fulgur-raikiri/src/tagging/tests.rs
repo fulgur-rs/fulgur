@@ -1095,3 +1095,125 @@ fn checked_ua_image_label_in_streamed_link() {
     let pdf = Document::load_mem(&bytes).unwrap();
     assert_eq!(text(elements(&pdf, b"Figure")[0], b"Alt"), "Chart");
 }
+
+#[test]
+fn native_table_headers_resolve_across_pages_in_token_order() {
+    let rows = "<tr><td>Filler</td><td>Filler</td></tr>".repeat(45);
+    let html = format!("<style>@page {{ size: 250px 200px; margin: 10px }}</style>
+        <table><tr><th id='year' scope='colgroup' colspan='2'>Year</th></tr>
+        <tr><td headers='month year month missing foreign' colspan='2'>Total</td></tr>
+        {rows}<tr><th id='month' scope='rowgroup' headers='month year'>Month</th><td>End</td></tr></table>
+        <table><tr><th id='foreign'>Other</th><td headers='year'>Unrelated</td></tr></table>");
+    for pdf in [stream_pdf(&html), tagged_pdf(&html, &tagged())] {
+        assert!(pdf.get_pages().len() > 1);
+        let attributes = |cell: &Dictionary| {
+            cell.get(b"A").ok()?.as_array().ok()?[0]
+                .as_dict()
+                .ok()
+                .cloned()
+        };
+        let heads = elements(&pdf, b"TH");
+        let id_for = |scope: &[u8]| {
+            heads
+                .iter()
+                .find(|h| {
+                    attributes(h)
+                        .unwrap()
+                        .get(b"Scope")
+                        .unwrap()
+                        .as_name()
+                        .unwrap()
+                        == scope
+                })
+                .unwrap()
+                .get(b"ID")
+                .unwrap()
+                .clone()
+        };
+        let year = id_for(b"Column");
+        let month = id_for(b"Row");
+        assert_ne!(year, month);
+        let headers = |role: &[u8]| {
+            elements(&pdf, role)
+                .iter()
+                .filter_map(|c| {
+                    attributes(c)?
+                        .get(b"Headers")
+                        .ok()?
+                        .as_array()
+                        .ok()
+                        .cloned()
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(headers(b"TD"), [vec![month, year.clone()]]);
+        assert_eq!(headers(b"TH"), [vec![year]]);
+        let root = pdf
+            .catalog()
+            .unwrap()
+            .get_deref(b"StructTreeRoot", &pdf)
+            .unwrap()
+            .as_dict()
+            .unwrap();
+        let ids = root.get_deref(b"IDTree", &pdf).unwrap().as_dict().unwrap();
+        assert_eq!(ids.get(b"Names").unwrap().as_array().unwrap().len(), 4);
+    }
+}
+
+#[test]
+fn native_table_headers_obey_document_version() {
+    let html = "<table><tr><th id='group' scope='colgroup' colspan='2'>Total</th></tr><tr><td headers='group'>A</td><td headers='group'>B</td></tr></table>";
+    for version in [
+        crate::PdfVersion::V1_4,
+        crate::PdfVersion::V1_5,
+        crate::PdfVersion::V1_6,
+        crate::PdfVersion::V2_0,
+    ] {
+        let renderer = crate::Renderer::new(Default::default())
+            .unwrap()
+            .with_pdf_settings(crate::PdfSettings {
+                version,
+                ..Default::default()
+            });
+        let bytes = renderer
+            .render_generated_streaming(None, &tagged(), |w| {
+                w.write_all(html.as_bytes())?;
+                Ok(())
+            })
+            .unwrap();
+        let raw = String::from_utf8_lossy(&bytes);
+        assert!(raw.contains("/Scope /Column"));
+        for key in ["/Headers [", "/IDTree "] {
+            assert_eq!(raw.contains(key), version >= crate::PdfVersion::V1_6);
+        }
+    }
+}
+
+#[cfg(feature = "verapdf")]
+#[test]
+#[ignore = "requires veraPDF"]
+fn checked_ua_table_headers() {
+    let html = "<html lang='en'><title>Report</title><table>
+        <thead><tr><th id='group' colspan='2' scope='colgroup'>Total</th></tr>
+        <tr><th headers='group' id='first' scope='col'>First</th><th headers='group' id='last' scope='col'>Last</th></tr></thead>
+        <tbody><tr><td headers='group first'>A</td><td headers='group last'>B</td></tr></tbody></table></html>";
+    let program = std::env::var_os("VERAPDF").unwrap_or_else(|| "verapdf".into());
+    let renderer = crate::Renderer::new(Default::default())
+        .unwrap()
+        .with_verapdf(program, None);
+    let config = Config::builder().pdf_ua(true).build();
+    let before = crate::paint::COMPAT_DOCUMENTS.get();
+    let bytes = renderer
+        .render_generated_streaming(None, &config, |w| {
+            w.write_all(html.as_bytes())?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+    assert_eq!(
+        String::from_utf8_lossy(&bytes)
+            .matches("/Headers [")
+            .count(),
+        4
+    );
+}

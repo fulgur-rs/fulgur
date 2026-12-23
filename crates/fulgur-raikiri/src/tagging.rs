@@ -529,8 +529,8 @@ fn classify(
                 .map(str::to_ascii_lowercase)
                 .as_deref()
             {
-                Some("row") => TableHeaderScope::Row,
-                Some("col" | "column") => TableHeaderScope::Column,
+                Some("row" | "rowgroup") => TableHeaderScope::Row,
+                Some("col" | "column" | "colgroup") => TableHeaderScope::Column,
                 _ => TableHeaderScope::Both,
             },
         }),

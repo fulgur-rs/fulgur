@@ -203,6 +203,10 @@ the structure. Images use the first available name from `aria-labelledby`,
 ARIA name marks a decorative image. An accessible name that references a
 later window can fall back to the text available when the heading, link
 or image first appears.
+For PDF 1.6 and later, HTML `headers` tokens reference tagged `th` cells
+in the same table, including later pages. Repeated tokens, self references
+and missing targets are skipped. The PDF uses generated identifiers.
+Earlier versions retain cell scope and spans without explicit header links.
 Tagged streaming requires native drawing support. Settings that require
 the compatibility renderer and unsupported drawing operations produce an
 error. Discard partial output on failure. PDF/UA streaming requires a verifier.
