@@ -1673,7 +1673,85 @@ impl FontCache {
         {
             return Err(error);
         }
+        if *colr_v1 {
+            self.instances
+                .check_replay_clips(&run.font.data.to_arc(), run.font.index, glyphs)?;
+        }
         Ok(font.clone())
+    }
+}
+
+impl PdfFonts {
+    // The replay surface requires a concrete clip path for every fill.
+    // A composite can instead bound a brush by its other operand. Keep such
+    // glyphs on the native path and fail before opening any replay layers.
+    fn check_replay_clips(
+        &self,
+        data: &FontStorage,
+        index: u32,
+        glyphs: &[PlacedGlyph],
+    ) -> std::io::Result<()> {
+        use skrifa::{
+            GlyphId, MetadataProvider,
+            color::{Brush, ColorPainter, CompositeMode, Transform},
+            raw::{TableProvider, types::BoundingBox},
+        };
+        #[derive(Default)]
+        struct Clips {
+            depth: usize,
+            missing: bool,
+        }
+        impl ColorPainter for Clips {
+            fn push_transform(&mut self, _: Transform) {}
+            fn pop_transform(&mut self) {}
+            fn push_clip_glyph(&mut self, _: GlyphId) {
+                self.depth += 1;
+            }
+            fn push_clip_box(&mut self, _: BoundingBox<f32>) {
+                self.depth += 1;
+            }
+            fn pop_clip(&mut self) {
+                self.depth = self.depth.saturating_sub(1);
+            }
+            fn fill(&mut self, _: Brush<'_>) {
+                self.missing |= self.depth == 0;
+            }
+            fn push_layer(&mut self, _: CompositeMode) {}
+        }
+        let face = skrifa::FontRef::from_index(data.as_ref().as_ref(), index)
+            .map_err(std::io::Error::other)?;
+        if !face.colr().is_ok_and(|colr| colr.version() == 1) {
+            return Ok(());
+        }
+        let colors = face.color_glyphs();
+        let key = (std::sync::Arc::as_ptr(data).cast::<()>() as usize, index);
+        let mut instances = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (_, checked) = instances
+            .replay_clips
+            .entry(key)
+            .or_insert_with(|| (data.clone(), Default::default()));
+        for glyph in glyphs {
+            if checked.contains(&glyph.id) {
+                continue;
+            }
+            if let Some(color) = colors.get(GlyphId::new(glyph.id)) {
+                let mut clips = Clips::default();
+                // Variation coordinates change geometry, not the clip stack.
+                color
+                    .paint(skrifa::instance::LocationRef::default(), &mut clips)
+                    .map_err(|_| std::io::Error::other("invalid COLR replay paint"))?;
+                if clips.missing {
+                    return Err(std::io::Error::other(
+                        "page replay requires an explicit COLR clip",
+                    ));
+                }
+            }
+            checked.insert(glyph.id);
+        }
+        Ok(())
     }
 }
 
@@ -1699,6 +1777,7 @@ impl CheckedGlyphs {
 }
 #[derive(Default)]
 struct Instances {
+    replay_clips: HashMap<(usize, u32), (FontStorage, std::collections::HashSet<u32>)>,
     faces: HashMap<InstanceKey, (FontStorage, Option<krilla::text::Font>)>,
     checked: HashMap<InstanceKey, (FontStorage, CheckedGlyphs)>,
 }

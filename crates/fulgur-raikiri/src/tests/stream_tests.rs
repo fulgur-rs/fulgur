@@ -1620,30 +1620,32 @@ fn shading_rasters_with_options(
     .unwrap();
     assert_eq!(flpdf::pages::page_refs(&mut strict).unwrap().len(), 1);
     assert!(!strict.any_warnings());
-    let render = |bytes: &[u8]| {
-        std::fs::write(dir.path().join("shading.pdf"), bytes).unwrap();
-        let checked = std::process::Command::new("qpdf")
-            .current_dir(dir.path())
-            .args(["--suppress-recovery", "--check", "shading.pdf"])
-            .output()
-            .unwrap();
-        assert!(
-            checked.status.success(),
-            "{}",
-            String::from_utf8_lossy(&checked.stderr)
-        );
-        let out = std::process::Command::new("pdftoppm")
-            .current_dir(dir.path())
-            .args(["-singlefile", "-r", "96", "shading.pdf"])
-            .output()
-            .unwrap();
-        assert!(out.status.success());
-        out.stdout
-            .strip_prefix(format!("P6\n{width} {height}\n255\n").as_bytes())
-            .unwrap()
-            .to_vec()
-    };
+    let render = |bytes: &[u8]| raster_pdf(dir.path(), bytes, width, height);
     (render(&old), render(&new), new)
+}
+
+fn raster_pdf(dir: &Path, bytes: &[u8], width: usize, height: usize) -> Vec<u8> {
+    std::fs::write(dir.join("shading.pdf"), bytes).unwrap();
+    let checked = std::process::Command::new("qpdf")
+        .current_dir(dir)
+        .args(["--suppress-recovery", "--check", "shading.pdf"])
+        .output()
+        .unwrap();
+    assert!(
+        checked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&checked.stderr)
+    );
+    let out = std::process::Command::new("pdftoppm")
+        .current_dir(dir)
+        .args(["-singlefile", "-r", "96", "shading.pdf"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    out.stdout
+        .strip_prefix(format!("P6\n{width} {height}\n255\n").as_bytes())
+        .unwrap()
+        .to_vec()
 }
 
 #[test]
@@ -3756,11 +3758,61 @@ fn writer_stream_colr_v1_composite() {
     let mut data = colr_fixture(true);
     let offset = u32::from_be_bytes(data[20..24].try_into().unwrap()) as usize;
     let paint = data[offset + 44..offset + 55].to_vec();
-    // Both branches reference the red A. Multiply keeps it red.
-    data[offset + 44..offset + 52].copy_from_slice(&[32, 0, 0, 8, 23, 0, 0, 8]);
+    let (dir, path) = input(
+        "<style>@page{size:240px 120px;margin:0}body{margin:0;font:72px/1.5 'Noto Sans';color:blue}</style>ABA",
+    );
+    let render = |font| {
+        let mut assets = fulgur_core::AssetBundle::new();
+        assets.add_font_bytes(font).unwrap();
+        let renderer = Renderer::new(RenderOptions {
+            assets: Some(&assets),
+            system_fonts: false,
+            ..Default::default()
+        })
+        .unwrap();
+        let before = crate::paint::COMPAT_DOCUMENTS.get();
+        let mut pdf = Vec::new();
+        renderer
+            .render_streaming_to(&path, &Config::default(), &mut pdf)
+            .unwrap();
+        assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+        let doc = lopdf::Document::load_mem(&pdf).unwrap();
+        assert_eq!(
+            page_text(&doc, 1).split_whitespace().collect::<String>(),
+            "ABA"
+        );
+        raster_pdf(dir.path(), &pdf, 240, 120)
+    };
+    let reference = render(data.clone());
+    assert!(
+        reference
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .filter(|p| **p == [255, 0, 0])
+            .count()
+            > 250
+    );
+    // Offset 8 paints a red A, offset 14 its unbounded red brush.
+    // Every combination should keep the A without a compatibility replay.
     data[offset + 52..offset + 63].copy_from_slice(&paint);
     data[24..28].copy_from_slice(&63u32.to_be_bytes());
-    check_stream_color_font(data);
+    for (mode, source, backdrop) in [(23, 8, 8), (9, 8, 8), (10, 8, 8), (5, 14, 8), (6, 8, 14)] {
+        data[offset + 44..offset + 52].copy_from_slice(&[32, 0, 0, source, mode, 0, 0, backdrop]);
+        if mode == 23 {
+            check_stream_color_font(data.clone());
+            continue;
+        }
+        let pixels = render(data.clone());
+        let changed = pixels
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .zip(reference.as_chunks::<3>().0)
+            .filter(|(a, b)| a != b)
+            .count();
+        assert!(changed < 300, "mode {mode} changed {changed} pixels");
+    }
 }
 
 #[test]
@@ -4324,4 +4376,64 @@ fn native_svg_glyph_checked_output() {
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     let raw = String::from_utf8_lossy(&bytes);
     assert!(raw.contains("pdfuaid:part") && raw.contains("pdfaid:part"));
+}
+
+#[test]
+fn replay_rejects_colr_fill_without_an_explicit_clip() {
+    let mut data = colr_fixture(true);
+    let offset = u32::from_be_bytes(data[20..24].try_into().unwrap()) as usize;
+    data.copy_within(offset + 44..offset + 55, offset + 52);
+    data[offset + 44..offset + 52].copy_from_slice(&[32, 0, 0, 14, 5, 0, 0, 8]);
+    data[24..28].copy_from_slice(&63u32.to_be_bytes());
+    let mut assets = fulgur_core::AssetBundle::new();
+    assets.add_font_bytes(data).unwrap();
+    let renderer = Renderer::new(RenderOptions {
+        assets: Some(&assets),
+        system_fonts: false,
+        ..Default::default()
+    })
+    .unwrap();
+    for text in [
+        "<span style=\"font-family:'Noto Sans'\">A</span>",
+        r#"<svg width="160" height="80"><text x="10" y="60" font-family="Noto Sans" font-size="48">A</text></svg>"#,
+    ] {
+        for (prefix, suffix) in [(REPLAY_MARK, ""), ("", REPLAY_MARK)] {
+            let html = format!("{prefix}{text}{suffix}");
+            let (_dir, path) = input(&html);
+            let err = renderer
+                .render_streaming_to(&path, &Config::default(), &mut Vec::new())
+                .unwrap_err();
+            assert!(
+                err.to_string().contains("explicit COLR clip"),
+                "{html} {err}"
+            );
+        }
+    }
+}
+
+#[test]
+fn unknown_colr_version_is_rejected_before_replay() {
+    let mut data = colr_fixture(true);
+    let offset = u32::from_be_bytes(data[20..24].try_into().unwrap()) as usize;
+    data[offset..offset + 2].copy_from_slice(&2u16.to_be_bytes());
+    let mut assets = fulgur_core::AssetBundle::new();
+    assets.add_font_bytes(data).unwrap();
+    let renderer = Renderer::new(RenderOptions {
+        assets: Some(&assets),
+        system_fonts: false,
+        ..Default::default()
+    })
+    .unwrap();
+    for prefix in ["", REPLAY_MARK] {
+        let (_dir, path) = input(&format!(
+            "{prefix}<span style=\"font-family:'Noto Sans'\">A</span>"
+        ));
+        let err = renderer
+            .render_streaming_to(&path, &Config::default(), &mut Vec::new())
+            .expect_err("unknown COLR");
+        assert!(
+            err.to_string().contains("unsupported COLR version"),
+            "{err}"
+        );
+    }
 }

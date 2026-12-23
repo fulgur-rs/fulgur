@@ -118,6 +118,7 @@ impl Surface<'_> {
         }
         let colr = match face.colr() {
             Ok(_) if face.cpal().is_err() => return reject("missing or invalid CPAL table"),
+            Ok(table) if table.version() > 1 => return reject("unsupported COLR version"),
             Ok(table) => Some(table.version()),
             Err(ReadError::TableIsMissing(_)) => None,
             Err(_) => return reject("invalid COLR table"),
@@ -200,10 +201,7 @@ impl Surface<'_> {
                     return Some(run);
                 }
             }
-            Some(_) => {
-                self.complex();
-                return Some(run);
-            }
+            Some(_) => unreachable!("COLR version checked before recording"),
         }
         // A bitmap has no contour to stroke. Render its intrinsic colors
         // once, using the visible paint's opacity or mask.

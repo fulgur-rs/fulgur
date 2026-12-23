@@ -133,7 +133,15 @@ impl<'a> Surface<'a> {
                 Op::Transform(t) => surface.push_transform(&compat_transform(t)),
                 Op::Pop => surface.pop(),
                 Op::Solid(shape) => shape.replay(surface),
-                Op::Text(run) => self.missing_font |= !run.replay(surface, fonts),
+                Op::Text(run) => {
+                    if let Err(err) = fonts.check_replay_clips(&run.data, run.index, &run.glyphs) {
+                        self.replay_error.get_or_insert_with(|| {
+                            fulgur_core::Error::PdfGeneration(err.to_string())
+                        });
+                    } else {
+                        self.missing_font |= !run.replay(surface, fonts);
+                    }
+                }
             }
         }
     }

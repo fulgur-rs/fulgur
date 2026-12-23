@@ -883,6 +883,15 @@ fn text_batch(
             }
         }
     }
+    if let Err(err) = assets
+        .fonts
+        .check_replay_clips(face.data(), face.index(), &positioned)
+    {
+        surface
+            .replay_error
+            .get_or_insert_with(|| fulgur_core::Error::PdfGeneration(err.to_string()));
+        return;
+    }
     let Some(font) = assets.font(face, &axes) else {
         return;
     };
