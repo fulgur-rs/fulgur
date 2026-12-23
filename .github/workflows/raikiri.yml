@@ -22,6 +22,7 @@ on:
       - "Cargo.lock"
       - "codecov.yml"
       - "crates/fulgur-core/**"
+      - "crates/fulgur-pdf/**"
       - "crates/fulgur-raikiri/**"
       - "crates/fulgur-dev/**"
       - "crates/fulgur-wpt/**"
@@ -29,6 +30,7 @@ on:
       - "crates/fulgur/Cargo.toml"
       - "crates/fulgur/src/**"
       - "crates/fulgur/tests/backend_selection.rs"
+      - "crates/fulgur/tests/verification.rs"
       - "crates/fulgur/tests/raikiri_corpus_page_layout.rs"
       - "crates/fulgur-cli/**"
       - "crates/fulgur-blitz/src/engine.rs"
@@ -53,6 +55,7 @@ on:
       - "Cargo.lock"
       - "codecov.yml"
       - "crates/fulgur-core/**"
+      - "crates/fulgur-pdf/**"
       - "crates/fulgur-raikiri/**"
       - "crates/fulgur-dev/**"
       - "crates/fulgur-wpt/**"
@@ -60,6 +63,7 @@ on:
       - "crates/fulgur/Cargo.toml"
       - "crates/fulgur/src/**"
       - "crates/fulgur/tests/backend_selection.rs"
+      - "crates/fulgur/tests/verification.rs"
       - "crates/fulgur/tests/raikiri_corpus_page_layout.rs"
       - "crates/fulgur-cli/**"
       - "crates/fulgur-blitz/src/engine.rs"
@@ -157,10 +161,9 @@ jobs:
           # fulgur-vrt unit tests only: vrt_test needs the pinned font set,
           # and ci.yml does not collect coverage for fulgur-vrt.
           cargo llvm-cov nextest -p fulgur-vrt --features fulgur-vrt/raikiri --lib --profile ci --no-report
-          # Engine selection tests, one invocation per package because each
-          # package owns only one of the two test targets.
-          cargo llvm-cov nextest -p fulgur --features fulgur/raikiri,fulgur/parallel --test backend_selection --test raikiri_corpus_page_layout --profile ci --no-report
-          cargo llvm-cov nextest -p fulgur-cli --features fulgur-cli/raikiri --test engine_cli --profile ci --no-report
+          # Exercise both backends, including forward-only output before input EOF.
+          cargo llvm-cov nextest -p fulgur --features fulgur/raikiri,fulgur/parallel --test backend_selection --test raikiri_corpus_page_layout --test verification --profile ci --no-report
+          cargo llvm-cov nextest -p fulgur-cli --features fulgur-cli/raikiri --test engine_cli --test streaming --profile ci --no-report
           cargo llvm-cov report --lcov --output-path lcov.info
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@v7.1.1
