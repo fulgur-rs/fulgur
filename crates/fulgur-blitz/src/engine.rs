@@ -168,6 +168,11 @@ impl Engine {
         self.template.is_some()
     }
 
+    /// The name supplied to [EngineBuilder::template], if any.
+    pub fn template_name(&self) -> Option<&str> {
+        self.template.as_ref().map(|(name, _)| name.as_str())
+    }
+
     /// The selected PDF settings, or `None` when a legacy serializer was supplied.
     pub fn pdf_settings(&self) -> Option<PdfSettings> {
         match &self.output {

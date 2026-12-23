@@ -597,20 +597,43 @@ fn checked_stream_rejects_blitz_before_reading_input() {
 #[test]
 #[ignore = "requires veraPDF"]
 fn checked_file_layout_resolves_its_own_name_as_an_internal_link() {
-    same_file_link(true);
+    same_file_link(true, false, false);
 }
 
 #[test]
 fn file_layout_resolves_its_own_name_as_an_internal_link() {
-    same_file_link(false);
+    same_file_link(false, false, false);
 }
 
-fn same_file_link(checked: bool) {
+#[test]
+fn template_layout_resolves_its_own_name() {
+    for stream in [false, true] {
+        same_file_link(false, true, stream);
+    }
+}
+
+#[test]
+#[ignore = "requires veraPDF"]
+fn checked_template_layout_resolves_its_own_name() {
+    for stream in [false, true] {
+        same_file_link(true, true, stream);
+    }
+}
+
+fn same_file_link(checked: bool, template: bool, stream: bool) {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("report.html");
     fs::write(&input, "<html lang=en><title>Report</title><a href='report.html#end'>Next</a><p id=end style='break-before:page'>End</p></html>").unwrap();
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_fulgur"));
     cmd.arg("render").arg(&input).args(["--engine", "raikiri"]);
+    if template {
+        let data = dir.path().join("data.json");
+        fs::write(&data, "{}").unwrap();
+        cmd.arg("--data").arg(data);
+    }
+    if stream {
+        cmd.arg("--stream");
+    }
     if checked {
         cmd.args(["--pdf-a", "2b", "--verapdf"])
             .arg(std::env::var_os("VERAPDF").unwrap_or_else(|| "verapdf".into()));

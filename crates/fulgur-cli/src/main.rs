@@ -121,7 +121,10 @@ fn checked_render(
         }
         #[cfg(feature = "raikiri")]
         EngineChoice::Raikiri => {
-            let renderer = fulgur::raikiri_renderer(engine)?;
+            let renderer = match source {
+                RenderInput::Template => fulgur::raikiri_template_renderer(engine)?,
+                _ => fulgur::raikiri_renderer(engine)?,
+            };
             match source {
                 RenderInput::File(path) if stream => {
                     renderer.render_checked_streaming_to(path, engine.config(), out, check)?

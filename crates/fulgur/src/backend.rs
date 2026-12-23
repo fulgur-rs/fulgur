@@ -31,6 +31,11 @@ mod sealed {
 /// [crate::EngineBuilder::verifier] applies strict validation to all PDF
 /// outputs, including templates, batches and Raikiri input streaming.
 /// A rejected document can leave a partial stream. Discard it on error.
+///
+/// For Raikiri templates with a base path, a single-component template
+/// name identifies the document for links such as `report.html#details`.
+/// Directory components in a template name do not change the asset root
+/// or provide a document name. Plain HTML input ignores registered templates.
 pub trait EngineExt: sealed::Sealed {
     /// Renders `html` to PDF bytes with the chosen backend.
     ///
@@ -187,6 +192,21 @@ pub fn raikiri_renderer(engine: &Engine) -> Result<fulgur_raikiri::Renderer<'_>>
     }
 }
 
+#[cfg(feature = "raikiri")]
+/// Prepare a renderer for expanded template HTML. With a base directory,
+/// a simple template filename identifies same-document links. Names with
+/// directory components never change the asset root.
+///
+/// # Errors
+/// Returns the asset errors of [raikiri_renderer].
+pub fn raikiri_template_renderer(engine: &Engine) -> Result<fulgur_raikiri::Renderer<'_>> {
+    let renderer = raikiri_renderer(engine)?;
+    Ok(match engine.template_name() {
+        Some(name) => renderer.with_document_name(Path::new(name)),
+        None => renderer,
+    })
+}
+
 impl EngineExt for Engine {
     fn render_html_with(&self, backend: Backend, html: &str) -> Result<Vec<u8>> {
         match backend {
@@ -218,7 +238,17 @@ impl EngineExt for Engine {
         backend: Backend,
         out: &mut dyn std::io::Write,
     ) -> Result<()> {
-        self.render_html_to_with(backend, &self.expand_template()?, out)
+        let html = self.expand_template()?;
+        match backend {
+            Backend::Blitz => self.render_to(&html, out),
+            #[cfg(feature = "raikiri")]
+            Backend::Raikiri => raikiri_template_renderer(self)?.render_html_to(
+                &html,
+                self.base_path(),
+                self.config(),
+                out,
+            ),
+        }
     }
 
     fn render_streaming_with(&self, backend: Backend, input: &Path) -> Result<Vec<u8>> {
@@ -239,7 +269,7 @@ impl EngineExt for Engine {
                 "streaming requires the Raikiri backend".into(),
             )),
             #[cfg(feature = "raikiri")]
-            Backend::Raikiri => raikiri_renderer(self)?.render_generated_streaming(
+            Backend::Raikiri => raikiri_template_renderer(self)?.render_generated_streaming(
                 self.base_path(),
                 self.config(),
                 |out| self.expand_template_to(out),
@@ -274,12 +304,10 @@ impl EngineExt for Engine {
                 "streaming requires the Raikiri backend".into(),
             )),
             #[cfg(feature = "raikiri")]
-            (Backend::Raikiri, out) => raikiri_renderer(self)?.render_generated_streaming_to(
-                self.base_path(),
-                self.config(),
-                out,
-                |input| self.expand_template_to(input),
-            ),
+            (Backend::Raikiri, out) => raikiri_template_renderer(self)?
+                .render_generated_streaming_to(self.base_path(), self.config(), out, |input| {
+                    self.expand_template_to(input)
+                }),
         }
     }
 
@@ -287,7 +315,10 @@ impl EngineExt for Engine {
         match backend {
             Backend::Blitz => self.render_template(),
             #[cfg(feature = "raikiri")]
-            Backend::Raikiri => self.render_html_with(backend, &self.expand_template()?),
+            Backend::Raikiri => {
+                let html = self.expand_template()?;
+                raikiri_template_renderer(self)?.render_html(&html, self.base_path(), self.config())
+            }
         }
     }
 

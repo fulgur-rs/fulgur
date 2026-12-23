@@ -161,6 +161,80 @@ mod raikiri {
     }
 
     #[test]
+    fn template_self_links_use_the_document_name_only_for_template_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = pinned().base_path(dir.path())
+            .template("report.html", "<a href='report.html#{{ name }}'>Next</a><p id=end style='break-before:page'>End</p>")
+            .data(serde_json::json!({"name":"end"})).build();
+        let backend = Backend::Raikiri;
+        let mut full = Vec::new();
+        engine.render_template_to_with(backend, &mut full).unwrap();
+        let mut stream = Vec::new();
+        engine
+            .render_template_streaming_to_with(backend, &mut stream)
+            .unwrap();
+        for bytes in [
+            full,
+            stream,
+            engine.render_template_with(backend).unwrap(),
+            engine.render_template_streaming_with(backend).unwrap(),
+        ] {
+            let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+            let pages = pdf.get_pages();
+            let annots = pdf
+                .get_dictionary(pages[&1])
+                .unwrap()
+                .get_deref(b"Annots", &pdf)
+                .unwrap()
+                .as_array()
+                .unwrap();
+            let action = pdf
+                .get_dictionary(annots[0].as_reference().unwrap())
+                .unwrap()
+                .get_deref(b"A", &pdf)
+                .unwrap()
+                .as_dict()
+                .unwrap();
+            assert_eq!(action.get(b"S").unwrap().as_name().unwrap(), b"GoTo");
+            assert_eq!(
+                action.get_deref(b"D", &pdf).unwrap().as_array().unwrap()[0]
+                    .as_reference()
+                    .unwrap(),
+                pages[&2]
+            );
+        }
+        let other = engine
+            .render_html_with(backend, &engine.expand_template().unwrap())
+            .unwrap();
+        assert!(String::from_utf8_lossy(&other).contains("/S /URI"));
+    }
+
+    #[test]
+    fn template_names_with_directories_do_not_rebase_links_or_images() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("dot.png"),
+            include_bytes!("../../../examples/list-style-image/bullet.png"),
+        )
+        .unwrap();
+        for name in ["sub/report.html", "../report.html"] {
+            let engine = pinned()
+                .base_path(dir.path())
+                .template(
+                    name,
+                    "<img src='dot.png'><a href='report.html#end'>Next</a><p id=end>End</p>",
+                )
+                .build();
+            let pdf = engine
+                .render_template_streaming_with(Backend::Raikiri)
+                .unwrap();
+            let raw = String::from_utf8_lossy(&pdf);
+            assert!(raw.contains("/S /URI"), "{name}");
+            assert!(raw.contains("/Subtype /Image"), "{name}");
+        }
+    }
+
+    #[test]
     fn streaming_template_matches_expanded_file() {
         let engine = pinned()
             .template(

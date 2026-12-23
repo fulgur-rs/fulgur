@@ -15,6 +15,6 @@ pub use backend::{Backend, EngineExt};
 pub use fulgur_blitz::*;
 
 #[cfg(feature = "raikiri")]
-pub use backend::raikiri_renderer;
+pub use backend::{raikiri_renderer, raikiri_template_renderer};
 #[cfg(feature = "raikiri")]
 pub use fulgur_raikiri as raikiri;

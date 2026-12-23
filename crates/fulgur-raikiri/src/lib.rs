@@ -65,6 +65,7 @@ pub struct Renderer<'a> {
     settings: Settings,
     glyph_renderer: Option<SvgGlyphRenderer>,
     verification: Option<stream::output::Verification<'a>>,
+    document_name: Option<&'a Path>,
 }
 
 impl<'a> Renderer<'a> {
@@ -78,8 +79,18 @@ impl<'a> Renderer<'a> {
             settings: Default::default(),
             glyph_renderer: None,
             verification: None,
+            document_name: None,
             options,
         })
+    }
+
+    /// Give generated HTML a file name for same-document links. Only a
+    /// single file name with a base directory is used. The file need not
+    /// exist. File inputs always retain their own URL.
+    #[must_use]
+    pub fn with_document_name(mut self, name: &'a Path) -> Self {
+        self.document_name = (name.file_name() == Some(name.as_os_str())).then_some(name);
+        self
     }
 
     /// Override OpenType SVG glyphs in native batch and streaming output.
@@ -492,7 +503,10 @@ impl<'a> Source<'a> {
     }
 
     /// The file provider and the document URL.
-    fn files(self) -> Result<(files::BaseDirectoryProvider, url::Url)> {
+    fn files(
+        self,
+        document_name: Option<&Path>,
+    ) -> Result<(files::BaseDirectoryProvider, url::Url)> {
         match self {
             Self::File(input) => {
                 let files = files::BaseDirectoryProvider::for_input(input)?;
@@ -504,7 +518,10 @@ impl<'a> Source<'a> {
                     Some(dir) => files::BaseDirectoryProvider::for_directory(dir)?,
                     None => files::BaseDirectoryProvider::none(),
                 };
-                let document_url = files.directory_url()?;
+                let document_url = match (base_dir, document_name) {
+                    (Some(_), Some(name)) => files.document_url(name)?,
+                    _ => files.directory_url()?,
+                };
                 Ok((files, document_url))
             }
         }
@@ -633,7 +650,7 @@ fn with_resources<T>(
 ) -> Result<T> {
     let options = &renderer.options;
     let fonts = renderer.fonts.clone();
-    let (files, document_url) = source.files()?;
+    let (files, document_url) = source.files(renderer.document_name)?;
     let network = bundle::Sandbox::new(options.assets, files);
     let mut resources = RenderResources::new()
         .stylesheet(DEFAULT_FONT_STYLESHEET)
