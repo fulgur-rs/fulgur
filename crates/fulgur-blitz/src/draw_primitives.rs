@@ -439,19 +439,21 @@ pub struct LinkOccurrence {
 /// instead of O(P×L). Within a bucket, ordering is insertion order (the
 /// draw order for that page), which is deterministic — what matters for
 /// reproducible PDFs. The internal `HashMap` dedup index (keyed by
-/// `(page_idx, Arc pointer)`) is never iterated for output, so it does
+/// the Arc pointer within each page) is never iterated for output, so it does
 /// not violate CLAUDE.md's BTreeMap-for-output rule.
 #[derive(Debug, Default)]
 pub struct LinkCollector {
     current_page_idx: usize,
-    /// Dedup index: `(page_idx, Arc pointer)` → index into the per-page
-    /// Vec in `pages`. Stale entries for already-taken pages are harmless.
-    index: std::collections::HashMap<(usize, usize), usize>,
-    /// Occurrences grouped by `page_idx`. `BTreeMap` for deterministic
-    /// iteration (CLAUDE.md rule) and cheap page-keyed removal.
-    pages: BTreeMap<usize, Vec<LinkOccurrence>>,
+    pages: BTreeMap<usize, PageLinks>,
     /// Stack of transforms applied to rects before storing as quads.
     transform_stack: Vec<Affine2D>,
+}
+
+#[derive(Debug, Default)]
+struct PageLinks {
+    // Hold the span while its address is a key, including temporary margin content.
+    index: std::collections::HashMap<usize, (usize, std::sync::Arc<crate::paragraph::LinkSpan>)>,
+    items: Vec<LinkOccurrence>,
 }
 
 impl LinkCollector {
@@ -507,24 +509,23 @@ impl LinkCollector {
             return;
         }
         let page_idx = self.current_page_idx;
-        let key = (page_idx, std::sync::Arc::as_ptr(link) as usize);
+        let span_ptr = std::sync::Arc::as_ptr(link) as usize;
         let bucket = self.pages.entry(page_idx).or_default();
-        if let Some(&i) = self.index.get(&key) {
-            // Defensive check: if the index is stale (e.g. the page was
-            // already drained via `take_page`), `i` may be out of range.
-            if let Some(occ) = bucket.get_mut(i) {
-                occ.quads.push(quad);
+        match bucket.index.entry(span_ptr) {
+            std::collections::hash_map::Entry::Occupied(entry) => {
+                bucket.items[entry.get().0].quads.push(quad);
                 return;
             }
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                entry.insert((bucket.items.len(), link.clone()));
+            }
         }
-        let i = bucket.len();
-        self.index.insert(key, i);
-        bucket.push(LinkOccurrence {
+        bucket.items.push(LinkOccurrence {
             page_idx,
             target: link.target.clone(),
             alt_text: link.alt_text.clone(),
             quads: vec![quad],
-            span_ptr: std::sync::Arc::as_ptr(link) as usize,
+            span_ptr,
         });
     }
 
@@ -534,20 +535,27 @@ impl LinkCollector {
     /// `take_page(n)` no further `push_rect` calls should target page `n`.
     /// Returns an empty `Vec` if the page had no link occurrences.
     pub fn take_page(&mut self, page_idx: usize) -> Vec<LinkOccurrence> {
-        self.pages.remove(&page_idx).unwrap_or_default()
+        self.pages
+            .remove(&page_idx)
+            .map(|p| p.items)
+            .unwrap_or_default()
     }
 
     /// Consume the collector and return every occurrence across all pages,
     /// flattened in page-index order. Retained for testing.
     pub fn into_occurrences(self) -> Vec<LinkOccurrence> {
-        self.pages.into_values().flatten().collect()
+        self.pages.into_values().flat_map(|p| p.items).collect()
     }
 
     /// Return every occurrence across all pages as an owned Vec, in
     /// page-index order. Retained for testing — production callers should
     /// prefer `take_page` for O(L) per-page emission.
     pub fn occurrences(&self) -> Vec<LinkOccurrence> {
-        self.pages.values().flatten().cloned().collect()
+        self.pages
+            .values()
+            .flat_map(|p| &p.items)
+            .cloned()
+            .collect()
     }
 }
 
@@ -2758,54 +2766,48 @@ mod dp_unit_tests {
         );
     }
 
-    // ── LinkCollector: stale index after take_page ──────────
-
     #[test]
-    fn link_collector_stale_index_recovers_after_take_page() {
+    fn drained_link_index_cannot_merge_a_new_occurrence_with_the_previous_slot() {
         let mut collector = LinkCollector::new();
         let link = make_test_link();
+        let other = make_test_link();
+        let rect = Rect {
+            x: 0.0.as_pt(),
+            y: 0.0.as_pt(),
+            width: 10.0.as_pt(),
+            height: 10.0.as_pt(),
+        };
+        collector.push_rect(&link, rect);
+        assert_eq!(collector.take_page(0).len(), 1);
+        collector.push_rect(&other, rect);
+        collector.push_rect(&link, rect);
+        let all = collector.take_page(0);
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].span_ptr, Arc::as_ptr(&other) as usize);
+        assert_eq!(all[1].span_ptr, Arc::as_ptr(&link) as usize);
+        assert!(all.iter().all(|occ| occ.quads.len() == 1));
+    }
 
-        // First push: creates an occurrence at bucket-index 0 and records it in the index.
-        collector.set_current_page(0);
-        collector.push_rect(
-            &link,
-            Rect {
-                x: 0.0.as_pt(),
-                y: 0.0.as_pt(),
-                width: 10.0.as_pt(),
-                height: 10.0.as_pt(),
-            },
-        );
-
-        // Drain page 0: the bucket Vec is removed, but the dedup index still
-        // holds `(page=0, ptr) → 0`. This is the stale-index scenario.
-        let taken = collector.take_page(0);
-        assert_eq!(taken.len(), 1);
-
-        // Second push to the same (page, link): the stale bucket.get_mut(0) returns
-        // None (bucket was removed then re-created as empty), so the defensive
-        // branch fires and a new occurrence is created instead of appending.
-        collector.push_rect(
-            &link,
-            Rect {
-                x: 20.0.as_pt(),
-                y: 0.0.as_pt(),
-                width: 10.0.as_pt(),
-                height: 10.0.as_pt(),
-            },
-        );
-
-        let all = collector.into_occurrences();
-        assert_eq!(
-            all.len(),
-            1,
-            "one new occurrence after stale index recovery"
-        );
-        assert_eq!(
-            all[0].quads.len(),
-            1,
-            "only the rect pushed after take_page"
-        );
+    #[test]
+    fn link_identity_lives_only_until_its_page_is_drained() {
+        let mut collector = LinkCollector::new();
+        let rect = Rect {
+            x: 0.0.as_pt(),
+            y: 0.0.as_pt(),
+            width: 10.0.as_pt(),
+            height: 10.0.as_pt(),
+        };
+        for page in 0..10_000 {
+            collector.set_current_page(page);
+            let link = make_test_link();
+            let original = Arc::downgrade(&link);
+            collector.push_rect(&link, rect);
+            drop(link);
+            assert!(original.upgrade().is_some());
+            assert_eq!(collector.take_page(page).len(), 1);
+            assert!(original.upgrade().is_none());
+            assert!(collector.pages.is_empty());
+        }
     }
 
     // ── draw_block_border canvas smoke tests ─────────────────
@@ -3019,7 +3021,7 @@ mod dp_unit_tests {
         );
     }
 
-    // ── LinkCollector::push_rect dedup (non-stale index) ──────────────────
+    // ── LinkCollector::push_rect dedup ──────────────────
 
     #[test]
     fn link_collector_dedup_same_page_same_link_merges_quads() {
