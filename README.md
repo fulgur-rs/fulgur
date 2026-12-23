@@ -247,6 +247,7 @@ fulgur render --pdf-ua --language en -o report.pdf report.html
 | `-d, --data` | JSON data file for template mode (use `-` for stdin) | — |
 | `--bookmarks` | Generate PDF bookmarks (outline) from `h1`-`h6` headings | false |
 | `--tagged` | Enable Tagged PDF output (structure tree for accessibility) | false |
+| `--pdf-version` | Select 1.4, 1.5, 1.6, 1.7 or 2.0. Checked output requires the version selected by the profiles. | 1.7 or profile default |
 | `--pdf-ua` | Enable PDF/UA-1 conformance (implies `--tagged` and `--bookmarks`) | false |
 | `--stdin` | Read HTML from stdin | false |
 | `--engine <ENGINE>` | Layout engine (`blitz` or experimental `raikiri`) | blitz |

@@ -263,6 +263,11 @@ enum Commands {
         #[arg(long, requires = "input", conflicts_with = "stdin")]
         stream: bool,
 
+        /// PDF header version (1.4, 1.5, 1.6, 1.7 or 2.0). Defaults to 1.7
+        /// for ordinary output. Must match the selected validation profiles.
+        #[arg(long)]
+        pdf_version: Option<fulgur::PdfVersion>,
+
         /// Trusted veraPDF executable for strict PDF/A and PDF/UA-1 validation (Raikiri only).
         #[arg(long)]
         verapdf: Option<PathBuf>,
@@ -553,6 +558,7 @@ fn main() {
             data,
             engine: engine_choice,
             stream,
+            pdf_version,
             verapdf,
             #[cfg(feature = "raikiri")]
             pdf_a,
@@ -602,8 +608,12 @@ fn main() {
                         eprintln!("Error: --verapdf requires --pdf-a or --pdf-ua");
                         std::process::exit(1);
                     }
-                    if let Err(error) = targets.version() {
+                    let required = targets.pdf_version().unwrap_or_else(|error| {
                         eprintln!("Error: {error}");
+                        std::process::exit(1);
+                    });
+                    if pdf_version.is_some_and(|version| version != required) {
+                        eprintln!("Error: the selected validation profile requires PDF {required}");
                         std::process::exit(1);
                     }
                     if pdf_a == Some(PdfA::A4f) && attach.is_empty() {
@@ -701,6 +711,12 @@ fn main() {
             };
 
             let mut builder = Engine::builder();
+            if let Some(version) = pdf_version {
+                builder = builder.pdf_settings(fulgur::PdfSettings {
+                    version,
+                    ..Default::default()
+                });
+            }
             if let Some(ref s) = size {
                 builder = builder.page_size(parse_page_size(s));
             }

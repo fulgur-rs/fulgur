@@ -11,16 +11,23 @@ use std::{
 /// Keep a named pipe open until an entire page has passed through stdout.
 #[test]
 fn page_before_input_eof() {
-    live_page(false, false, None);
+    live_page(false, false, None, None);
 }
 #[test]
 fn tagged_page_before_input_eof() {
-    live_page(true, false, None);
+    live_page(true, false, None, None);
+}
+
+#[test]
+fn pdf_versions_before_input_eof() {
+    for version in ["1.4", "1.5", "1.6", "1.7", "2.0"] {
+        live_page(true, false, None, Some(version));
+    }
 }
 #[test]
 #[ignore = "requires veraPDF"]
 fn checked_page_before_input_eof() {
-    live_page(true, true, None);
+    live_page(true, true, None, Some("1.7"));
 }
 #[test]
 #[ignore = "requires veraPDF"]
@@ -28,13 +35,18 @@ fn archive_page_before_input_eof() {
     for profile in [
         "1a", "1b", "2a", "2b", "2u", "3a", "3b", "3u", "4", "4e", "4f",
     ] {
-        live_page(profile.ends_with('a'), false, Some(profile));
+        let version = match profile {
+            "1a" | "1b" => "1.4",
+            "4" | "4e" | "4f" => "2.0",
+            _ => "1.7",
+        };
+        live_page(profile.ends_with('a'), false, Some(profile), Some(version));
         if profile.starts_with(['2', '3']) {
-            live_page(true, true, Some(profile));
+            live_page(true, true, Some(profile), None);
         }
     }
 }
-fn live_page(tagged: bool, checked: bool, archive: Option<&str>) {
+fn live_page(tagged: bool, checked: bool, archive: Option<&str>, version: Option<&str>) {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("live.html");
     assert!(
@@ -46,6 +58,9 @@ fn live_page(tagged: bool, checked: bool, archive: Option<&str>) {
     );
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_fulgur"));
     cmd.arg("render").arg(&input);
+    if let Some(v) = version {
+        cmd.args(["--pdf-version", v]);
+    }
     if checked {
         cmd.arg("--pdf-ua");
     }
@@ -119,7 +134,7 @@ fn live_page(tagged: bool, checked: bool, archive: Option<&str>) {
     }
     let status = child.wait().unwrap();
     let early = early.expect("no complete page reached the pipe while input was open");
-    assert!(early.starts_with(b"%PDF-"));
+    assert!(early.starts_with(format!("%PDF-{}", version.unwrap_or("1.7")).as_bytes()));
     assert!(early.windows(11).any(|w| w == b"/Type /Page"));
     assert!(!early.windows(5).any(|w| w == b"%%EOF"));
     producer.join().unwrap();

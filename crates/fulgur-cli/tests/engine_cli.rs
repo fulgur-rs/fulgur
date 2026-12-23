@@ -368,3 +368,82 @@ mod raikiri {
         );
     }
 }
+
+#[test]
+fn pdf_version_controls_the_output_header() {
+    let dir = TempDir::new().unwrap();
+    let input = dir.path().join("doc.html");
+    std::fs::write(&input, HTML).unwrap();
+    for version in ["1.4", "1.5", "1.6", "1.7", "2.0"] {
+        for extra in [
+            &["--engine", "blitz"][..],
+            #[cfg(feature = "raikiri")]
+            &["--engine", "raikiri"],
+            #[cfg(feature = "raikiri")]
+            &["--engine", "raikiri", "--stream"],
+        ] {
+            let mut args = vec![
+                "render",
+                input.to_str().unwrap(),
+                "--pdf-version",
+                version,
+                "-o",
+                "-",
+            ];
+            args.extend_from_slice(extra);
+            let out = run_cli(&args);
+            assert!(
+                out.status.success(),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert!(
+                out.stdout.starts_with(format!("%PDF-{version}").as_bytes()),
+                "{args:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn pdf_version_rejects_invalid_values_before_input() {
+    for version in ["1.3", "2.1", "1.70"] {
+        let out = run_cli(&[
+            "render",
+            "missing.html",
+            "--pdf-version",
+            version,
+            "-o",
+            "-",
+        ]);
+        assert!(!out.status.success());
+        assert!(out.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("invalid value"));
+    }
+}
+
+#[cfg(feature = "raikiri")]
+#[test]
+fn pdf_version_rejects_conflicting_profiles_before_input() {
+    for profile in [&["--pdf-ua"][..], &["--pdf-a", "1b"]] {
+        let mut args = vec![
+            "render",
+            "missing.html",
+            "--engine",
+            "raikiri",
+            "--stream",
+            "--verapdf",
+            "missing-verifier",
+            "--pdf-version",
+            "1.6",
+            "-o",
+            "-",
+        ];
+        args.extend_from_slice(profile);
+        let out = run_cli(&args);
+        assert!(!out.status.success());
+        assert!(out.stdout.is_empty());
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(error.contains("requires PDF"), "{error}");
+    }
+}
