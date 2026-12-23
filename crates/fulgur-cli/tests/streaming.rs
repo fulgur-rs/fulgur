@@ -583,3 +583,38 @@ fn checked_file_layout_resolves_its_own_name_as_an_internal_link() {
     let dest = action.get_deref(b"D", &pdf).unwrap().as_array().unwrap();
     assert_eq!(dest[0].as_reference().unwrap(), pages[&2]);
 }
+
+#[test]
+fn css_image_limit_preserves_destination() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("input.html");
+    let dest = dir.path().join("result.pdf");
+    fs::write(&dest, b"previous").unwrap();
+    fs::write(
+        dir.path().join("dot.png"),
+        include_bytes!("../../../examples/list-style-image/bullet.png"),
+    )
+    .unwrap();
+    let mut html = String::from("<style>div{width:8px;height:8px}</style>");
+    for i in 0..257 {
+        html.push_str(&format!(
+            "<div style='background:url(dot.png?{i}) no-repeat'></div>"
+        ));
+    }
+    fs::write(&input, html).unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_fulgur"))
+        .arg("render")
+        .arg(input)
+        .args(["--engine", "raikiri", "--stream", "-o"])
+        .arg(&dest)
+        .output()
+        .unwrap();
+    let message = String::from_utf8_lossy(&result.stderr);
+    assert!(!result.status.success());
+    assert!(
+        message.contains("image resource limit exceeded"),
+        "{message}"
+    );
+    assert_eq!(fs::read(dest).unwrap(), b"previous");
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 3);
+}

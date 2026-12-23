@@ -379,6 +379,7 @@ fn completed(status: LayoutStatus) -> Result<DocumentLayout> {
             "Raikiri layout was aborted or did not complete".into(),
         ));
     };
+    images::check_limits(document.warnings())?;
     Ok(document)
 }
 
@@ -536,8 +537,8 @@ fn with_layout<T>(
     let options = &renderer.options;
     with_resources(source, config, renderer, |resources, document_url| {
         let html = source.html()?;
-        let document = parse_html_with_resources(html.as_ref(), resources)
-            .map_err(|error| Error::Layout(error.to_string()))?;
+        let document =
+            parse_html_with_resources(html.as_ref(), resources).map_err(images::layout_error)?;
         let registrations = if config.effective_bookmarks() {
             bookmarks::registrations()
         } else {
@@ -554,7 +555,7 @@ fn with_layout<T>(
         let defaults = page_defaults(config);
         let layout_config = print_layout_config(config, layout_config);
         let status = layout(&document, defaults, layout_config, layout_options)
-            .map_err(|error| Error::Layout(error.to_string()))?;
+            .map_err(images::layout_error)?;
         consume(status, resources, collector, document_url)
     })
 }

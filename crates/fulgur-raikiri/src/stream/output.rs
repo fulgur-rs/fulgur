@@ -349,6 +349,7 @@ impl<'a, W: Write> Sink<'a, '_, W> {
     }
 
     fn complete(self, summary: StreamSummary) -> Result<W> {
+        crate::images::check_limits(&summary.warnings)?;
         self.finish_document(
             &summary.anchors,
             summary.page_count_margin_boxes.into_iter().collect(),

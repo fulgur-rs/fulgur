@@ -337,6 +337,9 @@ impl<V: Verifier> PageSink for Checked<'_, '_, '_, '_, V> {
         self.sink.deliver(page, events)
     }
     fn finish(self, summary: StreamSummary) -> std::io::Result<Self::Output> {
+        if let Err(error) = crate::images::check_limits(&summary.warnings) {
+            return Ok(Err(error));
+        }
         Ok(self.complete(
             &summary.anchors,
             summary.page_count_margin_boxes.into_iter().collect(),

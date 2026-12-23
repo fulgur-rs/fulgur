@@ -5191,3 +5191,91 @@ fn vector_tile_keeps_gradient_and_nested_opacity_in_cell_space() {
         );
     }
 }
+
+#[test]
+fn image_cache_exhaustion_aborts_instead_of_omitting_content() {
+    struct UnreachableVerifier;
+    impl std::io::Write for UnreachableVerifier {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    impl validation::Verifier for UnreachableVerifier {
+        fn verify(self, _: validation::Targets) -> std::io::Result<Vec<validation::Diagnostic>> {
+            panic!("an incomplete document must not be validated")
+        }
+    }
+    let dot = super::assets_tests::dot_png();
+    let mut assets = fulgur_core::AssetBundle::new();
+    for i in 0..=256 {
+        assets.add_image(format!("{i}.png"), dot.clone());
+    }
+    let renderer = Renderer::new(RenderOptions {
+        assets: Some(&assets),
+        system_fonts: false,
+        ..Default::default()
+    })
+    .unwrap();
+    let config = Config::default();
+    for background in [true, false] {
+        let body = |i| {
+            if background {
+                format!("<p style='height:8px;background:url({i}.png) no-repeat'></p>")
+            } else {
+                format!("<p><img src='{i}.png'></p>")
+            }
+        };
+        let (_dir, path) = input(&long_input(PAGE_CSS, 255, body));
+        let mut out = Vec::new();
+        renderer
+            .render_streaming_to(&path, &config, &mut out)
+            .unwrap();
+        let pdf = lopdf::Document::load_mem(&out).unwrap();
+        let pages = pdf.get_pages();
+        assert_eq!(pages.len(), 256);
+        for id in pages.into_values() {
+            let content = pdf.get_page_content(id);
+            let operations = lopdf::content::Content::decode(&content)
+                .unwrap()
+                .operations;
+            assert!(operations.iter().any(|op| op.operator == "Do"));
+        }
+
+        std::fs::write(&path, long_input(PAGE_CSS, 256, body)).unwrap();
+        out.clear();
+        let streamed = renderer.render_streaming_to(&path, &config, &mut out);
+        assert!(!out.ends_with(b"%%EOF\n"));
+        assert!(out.windows(6).any(|w| w == b"stream"));
+        out.clear();
+        let checked = renderer.render_checked_streaming_to(
+            &path,
+            &config,
+            &mut out,
+            Validation {
+                attachments: vec![],
+                archive: Some(validation::PdfA::A2b),
+                mode: validation::Mode::Report,
+                verifier: UnreachableVerifier,
+            },
+        );
+        assert!(!out.ends_with(b"%%EOF\n"));
+        let batch = renderer.render(&path, &config);
+        for error in [
+            streamed.unwrap_err(),
+            batch.unwrap_err(),
+            checked.unwrap_err(),
+        ] {
+            assert!(
+                error.to_string().contains(if background {
+                    "image resource limit"
+                } else {
+                    "image cache resource limit"
+                }),
+                "{error}"
+            );
+        }
+    }
+}

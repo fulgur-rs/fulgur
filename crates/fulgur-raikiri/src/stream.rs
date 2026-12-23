@@ -8,6 +8,7 @@ mod fixed_table;
 pub(super) mod output;
 
 use crate::bookmarks::{BookmarkCollector, OutlineBuilder};
+use crate::images::layout_error;
 use crate::paint::navigation::PageLink;
 use crate::paint::{
     Destinations, LinkTargets, Painter, RootSpace, document_lang, html_title, margin_boxes,
@@ -188,10 +189,6 @@ impl<S: PageSink> Write for Feed<'_, '_, '_, S> {
     }
 }
 
-fn layout_error(error: raikiri_traits::RenderError) -> Error {
-    Error::Layout(error.to_string())
-}
-
 /// What a delivered page still needs once the layout ends.
 struct PendingPage {
     page_box: PaintRect,
@@ -277,6 +274,7 @@ impl<'a> ValidatedSink<'a, '_> {
     }
 
     fn finish(mut self, summary: StreamSummary) -> Result<Vec<u8>> {
+        crate::images::check_limits(&summary.warnings)?;
         #[cfg(feature = "streaming-diagnostics")]
         eprintln!("{:?}", summary.diagnostics);
         if self.painter.is_none() {
