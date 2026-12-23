@@ -229,7 +229,11 @@ fn check_early_delivery_mode(renderer: &Renderer<'_>, archive: Option<PdfA>, mod
                 return pdf;
             }
             pdf.extend_from_slice(&buf[..n]);
-            if contains(&pdf, b" Tj") && contains(&pdf, b"/Type /Page") {
+            // Fractional advances and kerning use an adjusted glyph array.
+            if (contains(&pdf, b" Tj\n") || contains(&pdf, b" TJ\n"))
+                && contains(&pdf, b"endstream")
+                && contains(&pdf, b"/Type /Page")
+            {
                 assert!(!contains(&pdf, b"startxref"));
                 tx.send(()).unwrap();
                 reader.read_to_end(&mut pdf).unwrap();
