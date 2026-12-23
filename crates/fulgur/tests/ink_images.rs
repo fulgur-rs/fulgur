@@ -262,9 +262,32 @@ fn rgb_profiles_survive_raikiri_layout_and_streaming() {
     };
     let icc = std::fs::read("/usr/share/ghostscript/iccprofiles/a98.icc").unwrap();
     let samples = [128, 64, 192].repeat(8 * 4);
-    for (webp, exif) in [(false, false), (true, false), (true, true), (false, true)] {
+    for (format, exif) in [
+        ("png", false),
+        ("webp", false),
+        ("webp", true),
+        ("png", true),
+        ("gif", false),
+    ] {
+        let webp = format == "webp";
         let mut bytes = Vec::new();
-        if webp {
+        if format == "gif" {
+            image::codecs::gif::GifEncoder::new(&mut bytes)
+                .encode(&samples, 8, 4, ExtendedColorType::Rgb8)
+                .unwrap();
+            let palette = if bytes[10] & 128 == 0 {
+                0
+            } else {
+                6 << (bytes[10] & 7)
+            };
+            let mut ext = b"!\xff\x0bICCRGBG1012".to_vec();
+            for part in icc.chunks(255) {
+                ext.push(part.len() as u8);
+                ext.extend_from_slice(part);
+            }
+            ext.push(0);
+            bytes.splice(13 + palette..13 + palette, ext);
+        } else if webp {
             let mut enc = WebPEncoder::new_lossless(&mut bytes);
             enc.set_icc_profile(icc.clone()).unwrap();
             enc.write_image(&samples, 8, 4, ExtendedColorType::Rgb8)
@@ -296,11 +319,7 @@ fn rgb_profiles_survive_raikiri_layout_and_streaming() {
             }
         }
         use std::fmt::Write;
-        let mut inline = if webp {
-            String::from("data:image/webp,")
-        } else {
-            String::from("data:image/png,")
-        };
+        let mut inline = format!("data:image/{format},");
         for b in &bytes {
             write!(&mut inline, "%{b:02x}").unwrap();
         }
@@ -367,7 +386,7 @@ fn rgb_profiles_survive_raikiri_layout_and_streaming() {
             assert!(profile.get_plain_content().unwrap() == icc);
             assert!(
                 images[0].get_plain_content().unwrap() == samples,
-                "source pixels, webp={webp}"
+                "source pixels, format={format}"
             );
         }
     }

@@ -78,14 +78,21 @@ impl NetworkProvider for Capture<'_> {
 
 fn original_candidate(data: &[u8]) -> bool {
     data.starts_with(&[0xff, 0xd8])
+        || data.starts_with(b"GIF89a")
+        || data.starts_with(b"GIF87a")
         || data.starts_with(b"\x89PNG\r\n\x1a\n")
         || (data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WEBP"))
 }
 
-// Only reuse still images whose orientation we can reproduce in PDF.
+// GIF uses the first frame in both layout and output. Other formats must be still.
 // Check actual chunks, since their compressed bodies can contain marker
 // strings. Leave ordinary untagged PNG/WebP pixels in the layout cache.
 fn original_orientation(data: &[u8], oversized: bool) -> Option<ImageOrientation> {
+    if data.starts_with(b"GIF") {
+        // Pass malformed extensions to Yuba so registration reports the error.
+        return (!matches!(yuba::gif_icc_bytes(data), Ok(0)))
+            .then_some(ImageOrientation::NoTransforms);
+    }
     if data.starts_with(&[0xff, 0xd8]) {
         let meta = yuba::jpeg_metadata(data).ok()?;
         if !data.ends_with(&[0xff, 0xd9])
@@ -231,7 +238,7 @@ impl Originals {
             }
             (fetched.bytes, fetched.shared)
         } else if url.scheme() == "data"
-            && ["image/jpeg", "image/png", "image/webp"]
+            && ["image/jpeg", "image/png", "image/webp", "image/gif"]
                 .iter()
                 .any(|mime| {
                     url.path()
