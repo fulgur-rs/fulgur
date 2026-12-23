@@ -32,5 +32,6 @@ which = "8"
 libc = "0.2"
 
 [dev-dependencies]
+flpdf = "0.10"
 tempfile = "3"
 lopdf = { version = "0.45", default-features = false }

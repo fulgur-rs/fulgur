@@ -126,34 +126,62 @@ pub fn live_page_with_profile(
         archive.is_some()
     );
     assert!(pdf.ends_with(b"%%EOF\n"));
-    let document = lopdf::Document::load_mem(&pdf).unwrap();
-    assert_eq!(document.get_pages().len(), 9);
-    assert_eq!(document.catalog().unwrap().has(b"StructTreeRoot"), tagged);
-    if tagged {
-        let content = document.get_page_content(document.get_pages()[&1]);
-        assert!(String::from_utf8_lossy(&content).contains("/MCID 0"));
-    }
-    assert!(document.extract_text(&[1]).unwrap().contains("live"));
-    // Image and shading streams can precede the first page. Only the
-    // contents referenced by the finished page prove its body arrived.
-    let ids = document.get_page_contents(document.get_pages()[&1]);
-    assert!(!ids.is_empty());
-    for id in ids {
-        let Some(lopdf::xref::XrefEntry::Normal { offset, .. }) =
-            document.reference_table.get(id.0)
-        else {
+    // Keep the independent text extraction check. Use the original xref
+    // without recovery to locate the exact encoded streams in the prefix.
+    assert!(
+        lopdf::Document::load_mem(&pdf)
+            .unwrap()
+            .extract_text(&[1])
+            .unwrap()
+            .contains("live")
+    );
+    let mut document = flpdf::Pdf::open_with_options(
+        std::io::Cursor::new(pdf),
+        flpdf::PdfOpenOptions {
+            repair: false,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let pages = flpdf::pages::page_refs(&mut document).unwrap();
+    assert_eq!(pages.len(), 9);
+    assert_eq!(
+        document
+            .root_handle()
+            .unwrap()
+            .try_has_key(b"/StructTreeRoot")
+            .unwrap(),
+        tagged
+    );
+    document.get_all_objects().unwrap();
+    let xref = document.get_xref_table();
+    let streams = flpdf::PageObjectHelper::new(pages[0], &mut document)
+        .get_page_contents()
+        .unwrap();
+    assert!(!streams.is_empty());
+    let mut marked = false;
+    for stream in streams {
+        let id = stream.object_ref().unwrap();
+        let flpdf::XrefEntry::Uncompressed { offset } = xref[&id] else {
             panic!("missing stream offset")
         };
-        let stream = document.get_object(id).unwrap().as_stream().unwrap();
-        assert!(!stream.content.is_empty());
-        let prefix = early
-            .get(*offset as usize..)
-            .expect("content starts before EOF");
-        assert!(
-            prefix
-                .windows(stream.content.len())
-                .any(|bytes| bytes == stream.content),
+        let raw = stream.get_raw_stream_data().unwrap();
+        assert!(!raw.is_empty());
+        let prefix = &early[usize::try_from(offset).unwrap()..];
+        assert!(prefix.starts_with(format!("{} {} obj", id.number, id.generation).as_bytes()));
+        let start = prefix.windows(7).position(|w| w == b"stream\n").unwrap() + 7;
+        assert_eq!(
+            prefix.get(start..start + raw.len()),
+            Some(raw.as_slice()),
             "incomplete first page content"
         );
+        if tagged {
+            let content = stream
+                .get_stream_data(flpdf::DecodeLevel::Generalized)
+                .unwrap();
+            marked |= String::from_utf8_lossy(&content).contains("/MCID 0");
+        }
     }
+    assert!(!tagged || marked);
+    assert!(!document.any_warnings());
 }
