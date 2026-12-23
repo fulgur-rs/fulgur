@@ -987,7 +987,7 @@ fn page_size(page: &Page<'_>) -> (f32, f32) {
     (b.width * PX_TO_PT, b.height * PX_TO_PT)
 }
 
-fn matrix_before(
+pub(super) fn matrix_before(
     operations: &[lopdf::content::Operation],
     operator: &str,
 ) -> yuba::geom::Transform {

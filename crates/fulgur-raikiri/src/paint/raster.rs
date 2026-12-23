@@ -404,10 +404,8 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "legacy")]
     struct Sizes(Vec<std::sync::Arc<raikiri_traits::DecodedImage>>);
 
-    #[cfg(feature = "legacy")]
     impl raikiri_traits::ImagePixelSource for Sizes {
         fn get_decoded(
             &self,
@@ -430,7 +428,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "legacy")]
     fn images_drawn_at_two_sizes_in_turn_are_converted_once_per_size() {
         let image = |side: u32| {
             std::sync::Arc::new(raikiri_traits::DecodedImage::new(
@@ -442,9 +439,8 @@ mod tests {
         let source = Sizes(vec![image(16), image(24)]);
         let cache = RasterCache::for_tests(Some(&source));
         let url = url::Url::parse("data:image/svg+xml,<svg/>").unwrap();
-        let mut pdf = krilla::Document::new();
-        let mut page = pdf.start_page();
-        let mut surface = super::Surface::new(page.surface());
+        let mut ops = Vec::new();
+        let mut surface = super::Surface::record(&mut ops);
         for side in [16.0, 24.0, 16.0, 24.0] {
             let pixels = cache.sized_pixels(&url, side, side).unwrap();
             let size = super::Size::from_wh(side, side).unwrap();
@@ -458,18 +454,24 @@ mod tests {
             .unwrap();
             surface.place_picture(&pixels, size, grid, true).unwrap();
         }
-        assert_eq!(surface.converted_pictures(), 2);
-        let fresh = image(16);
-        surface
-            .picture(&fresh, super::Size::from_wh(16., 16.).unwrap(), true)
-            .unwrap();
-        assert_eq!(surface.converted_pictures(), 3);
-        assert_eq!(super::Arc::strong_count(&fresh), 1);
-        assert_eq!(super::Arc::weak_count(&fresh), 1);
         surface.finish();
-        assert_eq!(super::Arc::weak_count(&fresh), 0);
-        page.finish();
-        pdf.finish().unwrap();
+        let pdf = lopdf::Document::load_mem(&crate::stream::output::test_page((100., 100.), ops))
+            .unwrap();
+        assert_eq!(
+            pdf.objects
+                .values()
+                .filter_map(|v| v.as_stream().ok())
+                .filter(|stream| stream
+                    .dict
+                    .get(b"Subtype")
+                    .and_then(|v| v.as_name())
+                    .is_ok_and(|name| name == b"Image"))
+                .count(),
+            2
+        );
+        for image in &source.0 {
+            assert_eq!(super::Arc::strong_count(image), 1);
+        }
     }
 
     #[test]

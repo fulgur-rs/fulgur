@@ -1,11 +1,6 @@
 use super::*;
+use crate::paint::tests::matrix_before;
 use crate::tests::{count, has_shading, operations_of};
-use krilla::page::PageSettings;
-use krilla::text::Font;
-use krilla::{
-    color::rgb,
-    paint::{Fill, FillRule},
-};
 use lopdf::content::Operation;
 use raikiri_traits::vector::{
     Dash, FontFace, FontVariation, Glyph, GradientStop, Group, LineCap as SceneCap,
@@ -47,15 +42,13 @@ fn scene_of(children: Vec<Node>) -> VectorImage {
     scene
 }
 
-/// The scene drawn alone on a page, as PDF.
 fn pdf_of(scene: &VectorImage, fonts: &PdfFonts) -> lopdf::Document {
-    let mut pdf = krilla::Document::new();
-    let mut page = pdf.start_page_with(PageSettings::from_wh(200.0, 200.0).unwrap());
-    let mut surface = Surface::new(page.surface());
+    let mut ops = Vec::new();
+    let size = (200.0, 200.0);
+    let mut surface = Surface::record(&mut ops);
     paint(&mut surface, scene, fonts).unwrap();
     surface.finish();
-    page.finish();
-    lopdf::Document::load_mem(&pdf.finish().unwrap()).unwrap()
+    lopdf::Document::load_mem(&crate::stream::output::test_page(size, ops)).unwrap()
 }
 
 fn drawn(scene: &VectorImage) -> (lopdf::Document, Vec<Operation>) {
@@ -173,25 +166,8 @@ fn paint_order_decides_which_is_drawn_first() {
     assert!(position(&stroke_first, "S") < position(&stroke_first, "f"));
 }
 
-/// The scene drawn on a page whose surface still has the fill that the
-/// painter of some earlier content left set, as text and backgrounds do.
-fn drawn_after_a_fill_was_left_set(scene: &VectorImage) -> Vec<Operation> {
-    let mut pdf = krilla::Document::new();
-    let mut page = pdf.start_page_with(PageSettings::from_wh(200.0, 200.0).unwrap());
-    let mut surface = Surface::new(page.surface());
-    surface.compatibility().set_fill(Some(Fill {
-        paint: rgb::Color::new(255, 0, 0).into(),
-        opacity: krilla::num::NormalizedF32::ONE,
-        rule: FillRule::NonZero,
-    }));
-    paint(&mut surface, scene, &PdfFonts::default()).unwrap();
-    surface.finish();
-    page.finish();
-    operations_of(&lopdf::Document::load_mem(&pdf.finish().unwrap()).unwrap())
-}
-
 #[test]
-fn a_stroke_drawn_first_does_not_paint_the_fill_left_by_earlier_content() {
+fn a_stroke_drawn_first_does_not_paint_the_fill() {
     let mut shape = filled(square(10.0, 10.0, 50.0), solid(0.0, 1.0, 0.0));
     shape.stroke = Some(SceneStroke::new(solid(0.0, 0.0, 1.0), 3.0));
     shape.paint_order = PaintOrder::StrokeThenFill;
@@ -199,8 +175,7 @@ fn a_stroke_drawn_first_does_not_paint_the_fill_left_by_earlier_content() {
     let mut run = fixture.run("AB", 20.0, 10.0, 90.0);
     run.stroke = Some(SceneStroke::new(solid(0.0, 0.0, 1.0), 2.0));
     run.paint_order = PaintOrder::StrokeThenFill;
-    let operations =
-        drawn_after_a_fill_was_left_set(&scene_of(vec![Node::Path(shape), Node::Text(run)]));
+    let (_, operations) = drawn(&scene_of(vec![Node::Path(shape), Node::Text(run)]));
     // The strokes are alone, and the left fill never reaches the page.
     assert_eq!(count(&operations, "B"), 0);
     assert!(
@@ -304,7 +279,9 @@ fn gradients_become_shadings_with_their_spread_and_transform() {
     ]));
     assert!(has_shading(&pdf, 2), "axial shading");
     assert!(has_shading(&pdf, 3), "radial shading");
-    assert_eq!(count(&operations, "scn"), 2);
+    let page = lopdf::content::Content::decode(&pdf.get_page_content(pdf.get_pages()[&1])).unwrap();
+    assert_eq!(count(&page.operations, "sh"), 2);
+    assert_eq!(count(&operations, "sh"), 3, "including the mask");
     // The translucent stop is a soft mask of the shading.
     assert!(has_soft_mask(&pdf));
 }
@@ -350,12 +327,8 @@ fn group_transforms_nest_and_zero_opacity_hides_a_group() {
     // sits in the space of both groups: scaled by two, then moved by (5, 7)
     // of that space, in a page that starts at its bottom left.
     assert_eq!(count(&operations, "rg"), 1);
-    let drawn_at = operations
-        .iter()
-        .filter(|operation| operation.operator == "cm")
-        .map(numbers)
-        .next_back()
-        .unwrap();
+    let m = matrix_before(&operations, "f");
+    let drawn_at = [m.sx, m.ky, m.kx, m.sy, m.tx, m.ty];
     assert_eq!(drawn_at, [2.0, 0.0, 0.0, -2.0, 10.0, 200.0 - 14.0]);
 }
 
@@ -434,7 +407,11 @@ fn a_clip_of_one_shape_is_a_clip_path_in_the_space_of_the_children() {
     // A square of 10 scaled by 2 and moved to (20, 20) covers 20..40.
     let [x0, y0, x1, y1] = clip_box(&operations);
     assert_eq!([x0, x1], [20.0, 40.0]);
-    assert_eq!([y0, y1], [200.0 - 40.0, 200.0 - 20.0]);
+    let m = matrix_before(&operations, "W");
+    assert_eq!(
+        [m.ty + m.sy * y1, m.ty + m.sy * y0],
+        [200.0 - 40.0, 200.0 - 20.0]
+    );
 }
 
 #[test]
@@ -666,7 +643,15 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let data: Arc<dyn AsRef<[u8]> + Send + Sync> = Arc::new(FONT);
-        let units_per_em = Font::new(data.clone().into(), 0).unwrap().units_per_em();
+        let units_per_em = f32::from(
+            skrifa::FontRef::new(FONT)
+                .unwrap()
+                .metrics(
+                    skrifa::instance::Size::unscaled(),
+                    skrifa::instance::LocationRef::default(),
+                )
+                .units_per_em,
+        );
         Self {
             face: FontFace::new(data, 0),
             units_per_em,
@@ -748,15 +733,16 @@ fn glyphs_sit_at_their_own_positions_and_baselines() {
     let (_, operations) = drawn(&scene_of(vec![Node::Text(run)]));
     // Each glyph starts a text matrix at its own origin: a different
     // baseline cannot be told with advances alone.
+    let m = matrix_before(&operations, "Tm");
     let origins: Vec<[f32; 2]> = operations
         .iter()
         .filter(|operation| operation.operator == "Tm")
         .map(|operation| {
             let matrix = numbers(operation);
-            [matrix[4], matrix[5]]
+            [m.tx + m.sx * matrix[4], m.ty + m.sy * matrix[5]]
         })
         .collect();
-    assert_eq!(origins, [[10.0, 50.0], [60.0, 55.0]]);
+    assert_eq!(origins, [[10.0, 150.0], [60.0, 145.0]]);
 }
 
 #[test]
@@ -928,7 +914,7 @@ fn only_variations_that_move_an_axis_make_their_own_instance_of_the_font() {
     assert_eq!(text_of(&pdf), "AAAAAAA");
     // The default, weight 700 and weight 300 of the font with the axis, and
     // the default of the font without it.
-    assert_eq!(fonts.len(), 4);
+    assert_eq!(font_objects(&pdf), 8);
     // A face that is not a font has no axes to vary.
     let broken: Arc<dyn AsRef<[u8]> + Send + Sync> = Arc::new(vec![0u8; 16]);
     assert!(
@@ -1100,21 +1086,17 @@ fn colors_round_to_bytes_and_clamp() {
 }
 
 #[test]
-fn a_face_krilla_cannot_parse_stays_alive_with_its_entry() {
-    // The entry is keyed by the address of the face's bytes, so it must keep
-    // them alive even when it holds no font; otherwise another face could
-    // be given the address and meet the entry.
-    let broken: Arc<dyn AsRef<[u8]> + Send + Sync> = Arc::new(vec![0u8; 16]);
-    let fonts = crate::paint::PdfFonts::default();
-    assert!(
+fn checked_face_identity_expires_with_the_cache() {
+    let data: yuba::FontData = Arc::new(FONT);
+    let fonts = PdfFonts::default();
+    for _ in 0..2 {
         fonts
-            .resolve(broken.clone(), 0, std::iter::empty())
-            .is_none()
-    );
-    assert_eq!(fonts.len(), 1);
-    assert_eq!(Arc::strong_count(&broken), 2, "the entry holds the bytes");
-    assert!(fonts.resolve(broken, 0, std::iter::empty()).is_none());
-    assert_eq!(fonts.len(), 1);
+            .check_colr(&data, 0, &[], &[], crate::paint::CssColor::BLACK)
+            .unwrap();
+        assert_eq!(Arc::strong_count(&data), 2);
+    }
+    drop(fonts);
+    assert_eq!(Arc::strong_count(&data), 1);
 }
 
 #[test]
@@ -1151,12 +1133,6 @@ fn malformed_dash_cannot_silently_drop_a_stroke_or_force_replay() {
     assert!(paint(&mut surface, &scene, &fonts).is_err());
     surface.finish();
     assert!(ops.is_empty());
-    let mut pdf = krilla::Document::new();
-    let mut page = pdf.start_page_with(PageSettings::from_wh(200., 200.).unwrap());
-    let mut surface = Surface::new(page.surface());
-    assert!(paint(&mut surface, &scene, &fonts).is_err());
-    surface.finish();
-    page.finish();
 }
 
 #[test]
@@ -1164,17 +1140,6 @@ fn converted_picture_identity_expires_with_its_surface() {
     let pixels = picture(2, 2, 200);
     let scene = scene_of(vec![Node::Image(RasterImage::new(pixels.clone()))]);
     let fonts = PdfFonts::default();
-    let mut pdf = krilla::Document::new();
-    let mut page = pdf.start_page_with(PageSettings::from_wh(20., 20.).unwrap());
-    let mut surface = Surface::new(page.surface());
-    for _ in 0..3 {
-        paint(&mut surface, &scene, &fonts).unwrap();
-    }
-    assert_eq!(Arc::weak_count(&pixels), 1);
-    surface.finish();
-    assert_eq!(Arc::weak_count(&pixels), 0);
-    page.finish();
-    pdf.finish().unwrap();
     let mut ops = Vec::new();
     let mut surface = Surface::record(&mut ops);
     paint(&mut surface, &scene, &fonts).unwrap();

@@ -862,5 +862,5 @@ fn byte(value: f32) -> u8 {
     (value.clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
-#[cfg(all(test, feature = "legacy"))]
+#[cfg(test)]
 mod tests;
