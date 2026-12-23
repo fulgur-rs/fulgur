@@ -329,6 +329,10 @@ enum Commands {
         #[arg(long = "data", short = 'd')]
         data: Option<PathBuf>,
 
+        /// MiniJinja fuel budget per template expansion (default: unlimited)
+        #[arg(long, requires = "data")]
+        template_fuel: Option<u64>,
+
         /// Layout engine (raikiri requires a build with the raikiri feature)
         #[arg(long, value_enum, default_value = "blitz")]
         engine: EngineChoice,
@@ -607,6 +611,7 @@ fn main() {
             css_files,
             images,
             data,
+            template_fuel,
             engine: engine_choice,
             stream,
             pdf_version,
@@ -816,6 +821,9 @@ fn main() {
             builder = builder.bookmarks(bookmarks);
             builder = builder.tagged(tagged);
             builder = builder.pdf_ua(pdf_ua);
+            if let Some(fuel) = template_fuel {
+                builder = builder.template_fuel(fuel);
+            }
             if let Some(ref base_path) = base_path {
                 builder = builder.base_path(base_path);
             }

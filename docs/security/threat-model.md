@@ -6,7 +6,7 @@ use case is: **end-users design HTML templates via a WYSIWYG editor, supply
 JSON data per document, and the server renders PDFs in batch.**
 
 This analysis drives the design of the HTML sanitiser (fulgur-me2) and
-the MiniJinja sandbox (fulgur-q1z).
+the MiniJinja sandbox (fulgur-m5ia).
 
 Japanese version: [threat-model.ja.md](threat-model.ja.md)
 
@@ -141,12 +141,14 @@ consumption:
 - Very large JSON values (multi-MB strings) expanded in loops
 - Recursive `{% include %}` / `{% import %}` (if enabled)
 
-**Current state:** MiniJinja `Environment::new()` has no resource limits
-by default (`crates/fulgur-blitz/src/template.rs:89`).
+**Current state:** MiniJinja fuel is unlimited by default. Set
+`EngineBuilder::template_fuel` or `--template-fuel` to limit each expansion,
+including streaming. Fuel accounts for instructions and data processing.
+Enforce separate time and memory limits for the entire render.
 
 **Mitigations:**
 
-- **[Planned: fulgur-q1z]** MiniJinja sandbox mode with:
+- **[Planned: fulgur-m5ia]** MiniJinja sandbox mode with:
   - Loop iteration limit (e.g. 10,000 iterations)
   - Rendering timeout (wall-clock)
   - Template source size limit
@@ -229,7 +231,7 @@ of the SaaS operator:
 | V1 | Script injection | High | Partially mitigated (auto-escape); sanitiser planned | fulgur-me2 |
 | V2 | SSRF | High | **Mitigated** (offline-only NetProvider) | — |
 | V3 | Path traversal | High | **Mitigated** (canonicalise + base_path check) | — |
-| V4 | Template DoS | Medium | Unmitigated; sandbox planned | fulgur-q1z |
+| V4 | Template DoS | Medium | Optional fuel limit; sandbox planned | fulgur-m5ia |
 | V5 | Cross-tenant leakage | High | **Mitigated by design** (no shared state) | — |
 | V6 | PDF viewer exploits | Low | Operator controls for URI targets and attachments | — |
 | V7 | Rendering resource exhaustion | Medium | Operator responsibility (limits) | — |

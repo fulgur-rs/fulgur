@@ -37,7 +37,7 @@ parley = "0.6"
 skrifa.workspace = true
 stylo = "0.8.0"
 thiserror = "2"
-minijinja = { version = "=2.24.0", features = ["unstable_machinery"] }
+minijinja = { version = "=3.1.0", features = ["unstable_machinery", "fuel", "serde"] }
 serde_json = "1"
 log = "0.4"
 lopdf = "0.45"

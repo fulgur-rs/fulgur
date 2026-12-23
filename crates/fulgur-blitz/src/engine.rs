@@ -18,6 +18,7 @@ pub struct Engine {
     assets: Option<AssetBundle>,
     base_path: Option<PathBuf>,
     template: Option<(String, String)>,
+    template_fuel: Option<u64>,
     data: Option<serde_json::Value>,
     output: Output,
     glyph_renderer: Option<crate::SvgGlyphRenderer>,
@@ -85,6 +86,7 @@ impl Engine {
             assets: None,
             base_path: None,
             template: None,
+            template_fuel: None,
             data: None,
             output: Output {
                 pdf: Default::default(),
@@ -1095,10 +1097,11 @@ impl Engine {
     /// renders. Returns an error if no template was set via the builder.
     pub fn expand_template(&self) -> Result<String> {
         let (name, content) = self.template_source()?;
-        crate::template::render_template(
+        crate::template::render_with_fuel(
             name,
             content,
             self.data.as_ref().unwrap_or(&serde_json::json!({})),
+            self.template_fuel,
         )
     }
 
@@ -1109,9 +1112,9 @@ impl Engine {
     /// Returns an I/O error if the final flush fails.
     pub fn expand_template_to(&self, mut output: impl std::io::Write) -> Result<()> {
         let (name, content) = self.template_source()?;
-        let env = crate::template::environment(name, content)?;
+        let env = crate::template::environment(name, content, self.template_fuel)?;
         env.get_template(name)?.render_captured_to(
-            self.data.as_ref().unwrap_or(&serde_json::json!({})),
+            minijinja::value::Serde(self.data.as_ref().unwrap_or(&serde_json::json!({}))),
             &mut output,
         )?;
         output.flush()?;
@@ -1566,6 +1569,7 @@ pub struct EngineBuilder {
     assets: Option<AssetBundle>,
     base_path: Option<PathBuf>,
     template: Option<(String, String)>,
+    template_fuel: Option<u64>,
     data: Option<serde_json::Value>,
     output: Output,
     glyph_renderer: Option<crate::SvgGlyphRenderer>,
@@ -1669,6 +1673,14 @@ impl EngineBuilder {
         self
     }
 
+    /// Limit MiniJinja work per template expansion, including streaming.
+    /// Defaults to unlimited. Exhaustion returns a template error and may
+    /// leave partial output in a writer. This does not limit PDF layout.
+    pub fn template_fuel(mut self, fuel: u64) -> Self {
+        self.template_fuel = Some(fuel);
+        self
+    }
+
     pub fn data(mut self, data: serde_json::Value) -> Self {
         self.data = Some(data);
         self
@@ -1746,6 +1758,7 @@ impl EngineBuilder {
             assets: self.assets,
             base_path: self.base_path,
             template: self.template,
+            template_fuel: self.template_fuel,
             data: self.data,
             output: self.output,
             system_fonts: self.system_fonts,
@@ -1799,6 +1812,38 @@ mod tests {
     fn test_engine_builder_no_base_path() {
         let engine = Engine::builder().build();
         assert_eq!(engine.base_path(), None);
+    }
+
+    #[test]
+    fn template_fuel_applies_to_both_expansion_paths() {
+        let engine = Engine::builder()
+            .template("loop.html", "{% for i in range(100) %}{{ i }}{% endfor %}")
+            .template_fuel(20)
+            .build();
+        for err in [
+            engine.expand_template().unwrap_err(),
+            engine.expand_template_to(std::io::sink()).unwrap_err(),
+        ] {
+            assert!(
+                matches!(err, crate::error::Error::Template(ref msg) if msg.contains("ran out of fuel")),
+                "{err}"
+            );
+        }
+    }
+
+    #[test]
+    fn template_fuel_resets_for_each_expansion() {
+        let engine = Engine::builder()
+            .template("test.html", "{{ title }}")
+            .data(serde_json::json!({"title": "<b>"}))
+            .template_fuel(20)
+            .build();
+        for _ in 0..20 {
+            assert_eq!(engine.expand_template().unwrap(), "&lt;b&gt;");
+            let mut out = Vec::new();
+            engine.expand_template_to(&mut out).unwrap();
+            assert_eq!(out, b"&lt;b&gt;");
+        }
     }
 
     #[test]

@@ -16,7 +16,7 @@ categories = ["text-processing"]
 [dependencies]
 wuff = { version = "0.2.9", default-features = false, features = ["brotli"] }
 thiserror = "2"
-minijinja = { version = "=2.24.0", features = ["unstable_machinery"] }
+minijinja = "=3.1.0"
 log = "0.4"
 lopdf = "0.45"
 image = { version = "0.25", default-features = false, features = ["png"] }

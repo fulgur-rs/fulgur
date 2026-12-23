@@ -278,6 +278,7 @@ fulgur render --pdf-ua --verapdf /path/to/verapdf --language en -o report.pdf re
 | `--css` | CSS files to include (repeatable) | — |
 | `-i, --image` | Image files to bundle as name=path (repeatable) | — |
 | `-d, --data` | JSON data file for template mode (use `-` for stdin) | — |
+| `--template-fuel <N>` | MiniJinja work budget per expansion (requires `--data`) | unlimited |
 | `--bookmarks` | Generate PDF bookmarks (outline) from `h1`-`h6` headings | false |
 | `--tagged` | Enable Tagged PDF output (structure tree for accessibility) | false |
 | `--cmyk-profile` | CMYK ICC profile for retained ink samples | unset |
@@ -539,6 +540,14 @@ tracked as a follow-up — once landed, library callers will be able to
 supply their own font database directly.
 
 ## Security
+
+To limit template expansion, use `Engine::builder().template_fuel(1_000_000)`
+or `fulgur render report.html --data rows.json --template-fuel 1000000 -o report.pdf`.
+The example budget resets on each expansion, including Raikiri streaming.
+MiniJinja 3.1 charges for instructions, output bytes and work in built-in
+filters. Exhaustion returns a template error. Writers may receive partial HTML.
+The default is unlimited. Choose a budget using representative templates
+and enforce memory and time limits separately for the entire PDF job.
 
 If you plan to accept untrusted HTML templates or JSON data (e.g. in a
 multi-tenant SaaS), see the
