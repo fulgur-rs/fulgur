@@ -119,6 +119,13 @@ pub(crate) fn render_document(
         None
     };
 
+    let root = match &mut document {
+        Document::Native(doc, _) if config.effective_tagging() => {
+            Some(doc.tag(None, yuba::Tag::new(yuba::Role::Document))?)
+        }
+        _ => None,
+    };
+
     let page_count = crate::pagination_layout::implied_page_count(geometry).max(1) as usize;
 
     // Pre-pass: register `id` anchors for `href="#..."` resolution.
@@ -442,6 +449,7 @@ pub(crate) fn render_document(
                     settings.version,
                     body.into_iter().chain(margin),
                     &dest_registry,
+                    tag_collector.as_mut().map(|tc| &mut tc.native),
                 )?;
                 let id = page.finish_with(|_| {})?;
                 if let Some(c) = bookmark_collector.as_mut() {
@@ -484,7 +492,10 @@ pub(crate) fn render_document(
                 .finish()
                 .map_err(|e| Error::PdfGeneration(format!("{e:?}")))?;
         }
-        Document::Native(doc, settings) => {
+        Document::Native(mut doc, settings) => {
+            if let (Some(tc), Some(root)) = (tag_collector, root) {
+                tc.native.finish(&mut doc, root, drawables)?;
+            }
             let metadata = yuba::Metadata {
                 title: config.title.as_deref().or(html_title.as_deref()),
                 authors: &config.authors,
@@ -1118,7 +1129,7 @@ fn extract_heading_title(para: &crate::drawables::ParagraphEntry) -> String {
 /// (heading whose content is per-run tagged because of an inner link) — so
 /// the same `visible` gate applies to every path that can produce a
 /// heading `/T` attribute.
-fn heading_title_of(para: &crate::drawables::ParagraphEntry) -> Option<String> {
+pub(crate) fn heading_title_of(para: &crate::drawables::ParagraphEntry) -> Option<String> {
     if !para.visible {
         return None;
     }
@@ -1148,7 +1159,7 @@ fn try_start_tagged(
 ) -> Option<(
     usize, // record_id (TagCollector.record() に渡す NodeId)
     crate::tagging::PdfTag,
-    krilla::tagging::Identifier,
+    crate::surface::Mark,
     Option<String>,
 )> {
     canvas.tag_collector.as_ref()?;
@@ -1157,13 +1168,10 @@ fn try_start_tagged(
     }
     let semantic = drawables.semantics.get(&node_id)?;
     let result = match &semantic.tag {
-        crate::tagging::PdfTag::P | crate::tagging::PdfTag::Span => {
-            use krilla::tagging::{ContentTag, SpanTag};
-            let id = canvas
-                .surface
-                .legacy()
-                .expect("legacy tag collector")
-                .start_tagged(ContentTag::Span(SpanTag::empty()));
+        crate::tagging::PdfTag::P
+        | crate::tagging::PdfTag::Span
+        | crate::tagging::PdfTag::Figure => {
+            let id = canvas.surface.begin_span()?;
             Some((node_id, semantic.tag.clone(), id, None))
         }
         crate::tagging::PdfTag::H { .. } => {
@@ -1171,23 +1179,13 @@ fn try_start_tagged(
                 .paragraphs
                 .get(&node_id)
                 .and_then(heading_title_of);
-            use krilla::tagging::{ContentTag, SpanTag};
-            let id = canvas
-                .surface
-                .legacy()
-                .expect("legacy tag collector")
-                .start_tagged(ContentTag::Span(SpanTag::empty()));
+            let id = canvas.surface.begin_span()?;
             Some((node_id, semantic.tag.clone(), id, heading_title))
         }
         crate::tagging::PdfTag::Li => {
             // inline-root li: コンテンツを lbody_id で記録（LBody 配下に収める）
             let &lbody_id = drawables.li_lbody_ids.get(&node_id)?;
-            use krilla::tagging::{ContentTag, SpanTag};
-            let id = canvas
-                .surface
-                .legacy()
-                .expect("legacy tag collector")
-                .start_tagged(ContentTag::Span(SpanTag::empty()));
+            let id = canvas.surface.begin_span()?;
             Some((lbody_id, crate::tagging::PdfTag::LBody, id, None))
         }
         _ => None,
@@ -1213,22 +1211,18 @@ fn finish_tagged(
     tag_info: Option<(
         usize, // record_id
         crate::tagging::PdfTag,
-        krilla::tagging::Identifier,
+        crate::surface::Mark,
         Option<String>,
     )>,
 ) {
     if let Some((record_id, tag, id, heading_title)) = tag_info {
-        canvas
-            .surface
-            .legacy()
-            .expect("legacy tag collector")
-            .end_tagged();
+        canvas.surface.end_span();
         canvas.in_marked_content = false;
         canvas
             .tag_collector
             .as_mut()
             .expect("tag_collector is Some when tag_info is Some")
-            .record(record_id, tag, id, heading_title);
+            .record_mark(record_id, tag, id, heading_title);
     }
 }
 
@@ -1317,7 +1311,10 @@ pub(crate) fn dispatch_fragment(
             let tag_info = if use_run_tagging {
                 canvas.link_run_node_id = run_tag_node_id;
                 None
-            } else if para_for_block.is_some() {
+            } else if para_for_block.is_some()
+                || img_for_block.is_some_and(|i| i.visible)
+                || svg_for_block.is_some_and(|s| s.visible)
+            {
                 try_start_tagged(canvas, node_id, drawables)
             } else {
                 None
@@ -1359,11 +1356,15 @@ pub(crate) fn dispatch_fragment(
         draw_block_v2(canvas, block, x_pt, y_pt, frag, is_split);
     }
     if let Some(img) = drawables.images.get(&node_id) {
-        draw_image_v2(canvas, img, x_pt, y_pt);
+        paint_figure(canvas, node_id, drawables, img.visible, |canvas| {
+            draw_image_v2(canvas, img, x_pt, y_pt)
+        });
         return;
     }
     if let Some(svg) = drawables.svgs.get(&node_id) {
-        draw_svg_v2(canvas, svg, x_pt, y_pt);
+        paint_figure(canvas, node_id, drawables, svg.visible, |canvas| {
+            draw_svg_v2(canvas, svg, x_pt, y_pt)
+        });
         return;
     }
     if has_paragraph_slices {
@@ -2113,10 +2114,14 @@ fn draw_under_clip(
             }
         }
         if let Some(i) = img_for_block {
-            draw_image_inner_paint(canvas, i, inner_x, inner_y);
+            paint_figure(canvas, node_id, drawables, i.visible, |canvas| {
+                draw_image_inner_paint(canvas, i, inner_x, inner_y)
+            });
         }
         if let Some(s) = svg_for_block {
-            draw_svg_inner_paint(canvas, s, inner_x, inner_y);
+            paint_figure(canvas, node_id, drawables, s.visible, |canvas| {
+                draw_svg_inner_paint(canvas, s, inner_x, inner_y)
+            });
         }
 
         // Strict descendants — each at its own fragment's coords.
@@ -2487,10 +2492,14 @@ fn draw_under_opacity(
                 }
             }
             if let Some(i) = img_for_block {
-                draw_image_inner_paint(canvas, i, inner_x, inner_y);
+                paint_figure(canvas, node_id, drawables, i.visible, |canvas| {
+                    draw_image_inner_paint(canvas, i, inner_x, inner_y)
+                });
             }
             if let Some(s) = svg_for_block {
-                draw_svg_inner_paint(canvas, s, inner_x, inner_y);
+                paint_figure(canvas, node_id, drawables, s.visible, |canvas| {
+                    draw_svg_inner_paint(canvas, s, inner_x, inner_y)
+                });
             }
         }
 
@@ -2751,6 +2760,22 @@ fn build_multicol_stroke(
         ColumnRuleStyle::Dashed => line.dashed(3. * w, 2. * w),
         ColumnRuleStyle::Dotted => line.dotted(),
     })
+}
+
+/// Keep the figure's marked sequence inside any surrounding clip or opacity
+/// group. Hidden figures must not create empty marked content.
+fn paint_figure(
+    canvas: &mut crate::draw_primitives::Canvas<'_, '_>,
+    node_id: usize,
+    drawables: &Drawables,
+    visible: bool,
+    draw: impl FnOnce(&mut crate::draw_primitives::Canvas<'_, '_>),
+) {
+    if visible {
+        let tag = try_start_tagged(canvas, node_id, drawables);
+        draw(canvas);
+        finish_tagged(canvas, tag);
+    }
 }
 
 /// v2 image draw. Mirrors `image::ImageRender::draw` but operates on
@@ -3468,32 +3493,25 @@ fn draw_list_item_marker_tagged(
         .as_ref()
         .and_then(|_| drawables.li_lbl_ids.get(&node_id).copied());
     let can_open_marker_tag = lbl_id.is_some() && !canvas.in_marked_content;
-    let marker_tag_id = can_open_marker_tag.then(|| {
-        let id = canvas
-            .surface
-            .legacy()
-            .expect("legacy tag collector")
-            .start_tagged(krilla::tagging::ContentTag::Span(
-                krilla::tagging::SpanTag::empty(),
-            ));
+    let marker_tag_id = if can_open_marker_tag {
+        canvas.surface.begin_span()
+    } else {
+        None
+    };
+    if marker_tag_id.is_some() {
         canvas.in_marked_content = true;
-        id
-    });
+    }
 
     draw_list_item_marker(canvas, li, x, y);
 
     if let (Some(lid), Some(id)) = (lbl_id, marker_tag_id) {
-        canvas
-            .surface
-            .legacy()
-            .expect("legacy tag collector")
-            .end_tagged();
+        canvas.surface.end_span();
         canvas.in_marked_content = false;
         canvas
             .tag_collector
             .as_mut()
             .expect("tag_collector is Some because marker_tag_id was issued from it")
-            .record(lid, crate::tagging::PdfTag::Lbl, id, None);
+            .record_mark(lid, crate::tagging::PdfTag::Lbl, id, None);
     }
 }
 

@@ -14,7 +14,15 @@ use yuba::{
 
 type Tile = (f32, f32, f32, f32);
 
+pub enum Mark {
+    Legacy(krilla::tagging::Identifier),
+    Native(yuba::ContentId),
+}
+
 pub trait Surface<'doc> {
+    fn begin_span(&mut self) -> Option<Mark>;
+    fn end_span(&mut self);
+
     fn legacy(&mut self) -> Option<&mut krilla::surface::Surface<'doc>>;
     fn gradient(
         &mut self,
@@ -53,6 +61,15 @@ pub trait Surface<'doc> {
 }
 
 impl<'doc> Surface<'doc> for krilla::surface::Surface<'doc> {
+    fn begin_span(&mut self) -> Option<Mark> {
+        use krilla::tagging::{ContentTag, SpanTag};
+        Some(Mark::Legacy(
+            self.start_tagged(ContentTag::Span(SpanTag::empty())),
+        ))
+    }
+    fn end_span(&mut self) {
+        self.end_tagged();
+    }
     fn legacy(&mut self) -> Option<&mut Self> {
         Some(self)
     }
@@ -251,6 +268,17 @@ impl<'a, 'doc, W: Write> Native<'a, 'doc, W> {
 }
 
 impl<'doc, W: Write> Surface<'doc> for Native<'_, '_, W> {
+    fn begin_span(&mut self) -> Option<Mark> {
+        let mut mark = None;
+        self.apply(|s| {
+            mark = Some(Mark::Native(s.page.begin_deferred_tag()?));
+            Ok(())
+        });
+        mark
+    }
+    fn end_span(&mut self) {
+        self.apply(|s| s.page.end_mark());
+    }
     fn legacy(&mut self) -> Option<&mut krilla::surface::Surface<'doc>> {
         None
     }

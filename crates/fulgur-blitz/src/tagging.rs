@@ -1,8 +1,8 @@
-//! Tagged PDF for the Blitz backend: the shared HTML classification from
-//! [`fulgur_core::tagging`], plus its conversion to this crate's Krilla
-//! version.
+//! HTML semantics shared with Raikiri and structure assembly for Blitz.
 
 pub use fulgur_core::tagging::*;
+mod native;
+pub(crate) use native::NativeTags;
 
 /// Map a fulgur-internal [`PdfTag`] to the Krilla [`krilla::tagging::TagKind`] used when
 /// building the PDF StructTree.

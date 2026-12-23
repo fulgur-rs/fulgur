@@ -200,3 +200,91 @@ fn native_pixels_cover_groups_tiles_rasters_and_svg() {
         }
     }
 }
+
+#[test]
+fn tagged_writer_joins_marks_and_annotations_in_reading_order() {
+    let engine = Engine::builder().tagged(true).lang("en").build();
+    let html = r##"<!doctype html><h1>Title</h1><p>before <a href="#next">next</a> after</p><ol><li>one</li></ol><p id="next" style="break-before:page">second</p>"##;
+    let mut sink = Pipe {
+        bytes: vec![],
+        flushes: vec![],
+        fail_after_page: false,
+    };
+    engine.render_to(html, &mut sink).unwrap();
+    let prefix = String::from_utf8_lossy(&sink.bytes[..sink.flushes[0]]);
+    assert!(prefix.contains("/StructParents") && !prefix.contains("%%EOF"));
+    let pdf = String::from_utf8_lossy(&sink.bytes);
+    for token in [
+        "/StructTreeRoot",
+        "/ParentTree",
+        "/S /H1",
+        "/S /Link",
+        "/S /LBody",
+        "/S /Lbl",
+        "/Type /OBJR",
+        "/StructParent ",
+    ] {
+        assert!(pdf.contains(token), "{token}");
+    }
+    assert_eq!(pdf.matches("/Type /Page\n").count(), 2);
+    assert!(engine.render(html).unwrap() == sink.bytes);
+}
+
+#[test]
+fn tagged_figure_owns_its_painted_image() {
+    let mut assets = AssetBundle::new();
+    let mut png = io::Cursor::new(Vec::new());
+    image::RgbImage::new(2, 2)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    assets.add_image("figure.png", png.into_inner());
+    let engine = Engine::builder().tagged(true).assets(assets).build();
+    let pdf = engine.render(r#"<!doctype html><img style="display:block;width:40px;height:40px" src="figure.png" alt="sample">"#).unwrap();
+    let text = String::from_utf8_lossy(&pdf);
+    assert!(text.contains("/S /Figure"));
+    assert!(text.contains("/Alt (sample)"));
+    assert!(text.contains("/MCID"));
+}
+
+#[test]
+fn multi_page_link_owns_the_annotation_on_each_page() {
+    use lopdf::Object;
+    let engine = Engine::builder().tagged(true).lang("en").build();
+    let html = format!(
+        "<!doctype html><style>@page{{size:240px 160px;margin:12px}}body,p{{margin:0;font:16px/20px sans-serif}}</style><p><a href='https://example.org/'>{}</a></p>",
+        "link text ".repeat(100)
+    );
+    let bytes = engine.render(&html).unwrap();
+    let doc = lopdf::Document::load_mem(&bytes).unwrap();
+    let pages = doc.get_pages();
+    assert!(pages.len() >= 2);
+    let links = doc
+        .objects
+        .values()
+        .filter_map(|o| o.as_dict().ok())
+        .filter(|d| d.get(b"S").and_then(Object::as_name).ok() == Some(b"Link"))
+        .collect::<Vec<_>>();
+    assert_eq!(links.len(), 1);
+    let children = links[0].get(b"K").unwrap().as_array().unwrap();
+    for page_id in pages.values() {
+        let page = doc.get_dictionary(*page_id).unwrap();
+        let annotations = page.get(b"Annots").unwrap().as_array().unwrap();
+        assert_eq!(annotations.len(), 1);
+        let annotation = annotations[0].as_reference().unwrap();
+        doc.get_dictionary(annotation)
+            .unwrap()
+            .get(b"StructParent")
+            .unwrap()
+            .as_i64()
+            .unwrap();
+        assert!(
+            children
+                .iter()
+                .filter_map(|item| item.as_dict().ok())
+                .any(|entry| {
+                    entry.get(b"Obj").and_then(Object::as_reference).ok() == Some(annotation)
+                        && entry.get(b"Pg").and_then(Object::as_reference).ok() == Some(*page_id)
+                })
+        );
+    }
+}

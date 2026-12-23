@@ -126,6 +126,7 @@ pub(crate) fn emit_native<W: std::io::Write>(
     version: crate::PdfVersion,
     links: impl Iterator<Item = LinkOccurrence>,
     registry: &DestinationRegistry,
+    mut tags: Option<&mut crate::tagging::NativeTags>,
 ) -> std::io::Result<()> {
     let mut points = Vec::new();
     for occurrence in links {
@@ -137,6 +138,14 @@ pub(crate) fn emit_native<W: std::io::Write>(
             LinkTarget::Internal(_) => continue,
         };
         let description = occurrence.alt_text.as_deref();
+        if occurrence.quads.is_empty() {
+            continue;
+        }
+        let mut owner = match tags.as_deref_mut() {
+            Some(tags) => tags.annotation(page, occurrence.span_ptr)?,
+            None => None,
+        };
+
         points.clear();
         for q in occurrence.quads {
             let [a, b, c, d] = q.points.map(|[x, y]| [x, height - y]);
@@ -156,11 +165,27 @@ pub(crate) fn emit_native<W: std::io::Write>(
                     rect.x2 = rect.x2.max(x);
                     rect.y2 = rect.y2.max(y);
                 }
-                page.link(rect, target, description, None)?;
+                page.link(
+                    rect,
+                    target,
+                    description,
+                    owner.as_deref_mut().map_or(
+                        yuba::AnnotationParent::Untagged,
+                        yuba::AnnotationParent::Reserved,
+                    ),
+                )?;
             }
         }
         if !points.is_empty() {
-            page.link_quads(&points, target, description, None)?;
+            page.link_quads(
+                &points,
+                target,
+                description,
+                owner.map_or(
+                    yuba::AnnotationParent::Untagged,
+                    yuba::AnnotationParent::Reserved,
+                ),
+            )?;
         }
     }
     Ok(())

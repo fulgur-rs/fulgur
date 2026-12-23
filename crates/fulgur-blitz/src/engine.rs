@@ -182,7 +182,7 @@ impl Engine {
     /// fixed-width placeholders.
     pub fn render(&self, html: &str) -> Result<Vec<u8>> {
         let mut bytes = Vec::new();
-        if !self.config.effective_tagging() && self.pdf_settings().is_some() {
+        if !self.config.pdf_ua && self.pdf_settings().is_some() {
             self.render_to(html, &mut bytes)?;
         } else {
             self.render_into(
@@ -195,14 +195,14 @@ impl Engine {
 
     /// Lay out the complete HTML input and write each finished page to a
     /// forward-only sink. The sink may contain a partial PDF on error.
-    /// Tagged output and custom legacy serializer settings are unsupported.
+    /// PDF/UA and custom legacy serializer settings are unsupported.
     pub fn render_to(&self, html: &str, output: &mut dyn std::io::Write) -> Result<()> {
         let pdf = self.pdf_settings().ok_or_else(|| {
             crate::Error::Other("custom legacy settings cannot be streamed".into())
         })?;
-        if self.config.effective_tagging() {
+        if self.config.pdf_ua {
             return Err(crate::Error::Other(
-                "Blitz writer does not yet support tagged output".into(),
+                "Blitz writer does not yet support PDF/UA".into(),
             ));
         }
         self.render_into(html, crate::render::Output::Native(pdf, output))

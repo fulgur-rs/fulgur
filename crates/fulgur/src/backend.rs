@@ -45,7 +45,7 @@ pub trait EngineExt: sealed::Sealed {
     /// the complete PDF. This applies styles from the entire document.
     ///
     /// # Errors
-    /// Discard partial output on failure. Blitz rejects tagged output and
+    /// Discard partial output on failure. Blitz rejects PDF/UA and
     /// custom serializer settings. Validation requires a checked renderer.
     fn render_html_to_with(
         &self,

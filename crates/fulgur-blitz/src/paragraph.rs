@@ -512,7 +512,7 @@ struct RunRegionTracker {
     /// `None` means no region is currently open.
     open_span_ptr: Option<Option<usize>>,
     /// Identifier returned by the matching `start_tagged` call.
-    open_identifier: Option<krilla::tagging::Identifier>,
+    open_identifier: Option<crate::surface::Mark>,
 }
 
 impl RunRegionTracker {
@@ -544,12 +544,9 @@ impl RunRegionTracker {
         if canvas.in_marked_content {
             return;
         }
-        use krilla::tagging::{ContentTag, SpanTag};
-        let id = canvas
-            .surface
-            .legacy()
-            .expect("legacy tag collector")
-            .start_tagged(ContentTag::Span(SpanTag::empty()));
+        let Some(id) = canvas.surface.begin_span() else {
+            return;
+        };
         canvas.in_marked_content = true;
         self.open_span_ptr = Some(new_span_ptr);
         self.open_identifier = Some(id);
@@ -561,16 +558,21 @@ impl RunRegionTracker {
         let Some(span_ptr) = self.open_span_ptr.take() else {
             return;
         };
-        canvas
-            .surface
-            .legacy()
-            .expect("legacy tag collector")
-            .end_tagged();
+        canvas.surface.end_span();
         canvas.in_marked_content = false;
         let id = self
             .open_identifier
             .take()
             .expect("open_identifier set whenever open_span_ptr is");
+        let id = match id {
+            crate::surface::Mark::Native(id) => {
+                if let Some(tc) = canvas.tag_collector.as_mut() {
+                    tc.native.record(self.node_id, None, span_ptr, id);
+                }
+                return;
+            }
+            crate::surface::Mark::Legacy(id) => id,
+        };
         let item = match span_ptr {
             Some(ptr) => crate::draw_primitives::ParagraphRunItem::LinkContent {
                 span_ptr: ptr,

@@ -603,13 +603,27 @@ pub type TagEntry = (
 /// all pages are rendered, `render_v2` consumes both via [`Self::into_parts`]
 /// and builds a `krilla::tagging::TagTree`.
 pub struct TagCollector {
+    pub(crate) native: crate::tagging::NativeTags,
     entries: Vec<TagEntry>,
     run_entries: BTreeMap<crate::drawables::NodeId, Vec<ParagraphRunItem>>,
 }
 
 impl TagCollector {
+    pub(crate) fn record_mark(
+        &mut self,
+        node: usize,
+        tag: crate::tagging::PdfTag,
+        mark: crate::surface::Mark,
+        title: Option<String>,
+    ) {
+        match mark {
+            crate::surface::Mark::Legacy(id) => self.record(node, tag, id, title),
+            crate::surface::Mark::Native(id) => self.native.record(node, title, None, id),
+        }
+    }
     pub fn new() -> Self {
         Self {
+            native: Default::default(),
             entries: Vec::new(),
             run_entries: BTreeMap::new(),
         }
