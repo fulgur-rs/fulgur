@@ -10,6 +10,6 @@ repository = "https://github.com/fulgur-rs/fulgur"
 homepage = "https://github.com/fulgur-rs/fulgur"
 
 [workspace.dependencies]
-yuba = { version = "0.1.0", git = "https://github.com/fulgur-rs/yuba.git", rev = "6007de0e0b05f7042eb591a75776240d000b2a62", default-features = false }
+yuba = { version = "0.1.0", git = "https://github.com/fulgur-rs/yuba.git", rev = "7da8bb2338d3759dfd5e95ca8701032844c4c60c", default-features = false }
 # Keep both backends and the development CLI on the same skrifa as Raikiri and Shodo.
 skrifa = "0.50"

@@ -33,6 +33,7 @@ pub struct GlyphRun<'a> {
     glyphs: Cow<'a, [ShapedGlyph]>,
     start: (f32, f32),
     size: f32,
+    vertical: bool,
 }
 
 impl<'a> GlyphRun<'a> {
@@ -73,6 +74,7 @@ impl<'a> GlyphRun<'a> {
             glyphs,
             start,
             size,
+            vertical: false,
         })
     }
 
@@ -82,6 +84,27 @@ impl<'a> GlyphRun<'a> {
             glyphs: Cow::Owned(self.glyphs.into_owned()),
             start: self.start,
             size: self.size,
+            vertical: self.vertical,
+        }
+    }
+
+    /// Use vertical PDF writing mode for upright glyphs. This leaves
+    /// the positions provided by layout unchanged.
+    pub fn with_vertical(mut self, vertical: bool) -> Self {
+        self.vertical = vertical;
+        self
+    }
+
+    /// Fill using the current graphics state and the run's writing mode.
+    pub fn fill<W: io::Write>(
+        &self,
+        page: &mut yuba::Page<'_, W>,
+        font: yuba::FontId,
+    ) -> io::Result<()> {
+        if self.vertical {
+            page.draw_vertical_clustered_glyphs(font, self.size, self.glyphs())
+        } else {
+            page.draw_clustered_glyphs(font, self.size, self.glyphs())
         }
     }
 
@@ -118,7 +141,7 @@ impl<'a> GlyphRun<'a> {
             if let Some(matrix) = transform {
                 page.content().transform(matrix);
             }
-            let result = page.draw_clustered_glyphs(font, self.size, self.glyphs());
+            let result = self.fill(page, font);
             page.content().restore_state();
             result
         };

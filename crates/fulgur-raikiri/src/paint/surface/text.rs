@@ -34,6 +34,7 @@ pub(crate) struct Text<'a> {
     pub(in crate::paint) color: CssColor,
     pub(in crate::paint) text: Cow<'a, str>,
     pub(in crate::paint) outlined: bool,
+    pub(in crate::paint) vertical: bool,
     pub(in crate::paint) glyphs: Vec<PlacedGlyph>,
 }
 
@@ -144,7 +145,7 @@ impl Surface<'_> {
             gradient: input.gradient,
             stroke: input.stroke,
             outlined: input.outlined,
-            run: glyphs,
+            run: glyphs.with_vertical(input.vertical),
         };
         if colr == Some(1) {
             let check = fonts.check_colr(
@@ -265,7 +266,7 @@ impl CheckedText<'_> {
                     page.content().set_fill_rgb(r, g, b);
                 }
                 page.content().transform([1., 0., 0., -1., 0., 0.]);
-                page.draw_clustered_glyphs(font, self.run.size(), self.run.glyphs())?;
+                self.run.fill(page, font)?;
                 page.content().restore_state();
                 Ok(())
             };
@@ -377,14 +378,14 @@ impl CheckedText<'_> {
                     &style,
                     false,
                 )?;
-                page.draw_clustered_glyphs(font, self.run.size(), glyphs)?;
+                self.run.fill(page, font)?;
             } else {
                 page.stroke_clustered_glyphs(font, self.run.size(), glyphs, &style, stroke.fill)?;
             }
         } else if self.outlined {
             page.draw_glyph_outlines(font, self.run.size(), glyphs.map(|(_, g)| g))?;
         } else {
-            page.draw_clustered_glyphs(font, self.run.size(), glyphs)?;
+            self.run.fill(page, font)?;
         }
         page.content().restore_state();
         Ok(())

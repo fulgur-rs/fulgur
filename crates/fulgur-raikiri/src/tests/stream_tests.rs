@@ -2320,6 +2320,9 @@ fn writer_stream_vertical_and_alpha_text() {
         .unwrap()
         .render_streaming_to(&path, &Config::default(), &mut bytes)
         .unwrap();
+    let raw = String::from_utf8_lossy(&bytes);
+    assert!(raw.contains("/Identity-H"));
+    assert!(raw.contains("/Identity-V"));
     let pdf = lopdf::Document::load_mem(&bytes).unwrap();
     let contents = pdf.get_page_content(pdf.get_pages()[&1]);
     let ops = String::from_utf8_lossy(&contents);
@@ -2356,6 +2359,32 @@ fn writer_stream_vertical_pixels() {
         "吾輩は猫ABC"
     );
     assert_eq!(old.iter().zip(new).filter(|(x, y)| **x != *y).count(), 0);
+}
+
+#[test]
+#[ignore = "requires Noto Sans CJK JP and pdftotext"]
+fn writer_stream_vertical_columns_follow_source_order() {
+    let text = "ある朝に花が咲く。小鳥が庭で歌い、乾いた風が古い町を抜けていく。";
+    let html = VERTICAL_TEXT.replace("吾輩は猫 ABC", text);
+    let bytes = via_writer(&html, &Config::default(), Default::default());
+    let (dir, _) = input(&html);
+    let path = dir.path().join("columns.pdf");
+    std::fs::write(&path, bytes).unwrap();
+    for flags in [&[][..], &["-layout"], &["-raw"]] {
+        let output = std::process::Command::new("pdftotext")
+            .args(flags)
+            .arg(&path)
+            .arg("-")
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let extracted = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(
+            extracted.split_whitespace().collect::<String>(),
+            text,
+            "{flags:?}"
+        );
+    }
 }
 
 #[test]

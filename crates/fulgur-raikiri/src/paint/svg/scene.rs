@@ -824,6 +824,7 @@ fn text_batch(
             color,
             text: text.into(),
             outlined: false,
+            vertical: false,
             glyphs: positioned,
         },
         fonts,

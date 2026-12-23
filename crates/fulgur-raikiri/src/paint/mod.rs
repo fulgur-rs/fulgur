@@ -1692,6 +1692,8 @@ fn draw_glyphs_at(
         text,
         // Only the owning page emits extractable glyphs of a split line.
         outlined: !run.owns_text,
+        // Sideways Latin is already rotated by the placement transform.
+        vertical: run.vertical && run.glyph_transform.is_none(),
         glyphs,
     };
     surface.placed_text(placed, &fonts.instances);
