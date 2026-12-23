@@ -893,3 +893,50 @@ fn checked_stream_css_opacity_verapdf() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires veraPDF"]
+fn checked_opaque_sweep_verapdf() {
+    let renderer = Renderer::new(RenderOptions::default()).unwrap();
+    let config = Config::builder().tagged(true).build();
+    for (archive, color) in [
+        (PdfA::A1b, "red"),
+        (PdfA::A1a, "red"),
+        (PdfA::A2b, "red"),
+        (PdfA::A1b, "transparent"),
+    ] {
+        let (_dir, path) = input(&format!(
+            "<html lang='en'><title>Wheel</title><div style='height:100px;background:conic-gradient(from 45deg,{color},blue)'>Body</div></html>"
+        ));
+        let verifier = validation::VeraPdf::new(
+            std::env::var_os("VERAPDF").unwrap_or_else(|| "verapdf".into()),
+        )
+        .unwrap();
+        let mut out = Vec::new();
+        let errors = renderer
+            .render_checked_streaming_to(
+                &path,
+                &config,
+                &mut out,
+                Validation {
+                    archive: Some(archive),
+                    mode: Mode::Report,
+                    verifier,
+                    attachments: vec![],
+                },
+            )
+            .unwrap();
+        assert!(contains(&out, b"/ShadingType 6"));
+        if color == "transparent" {
+            assert!(
+                errors.iter().any(|e| e.rule == "yuba.graphics-soft-mask"),
+                "{errors:?}"
+            );
+            assert!(!contains(&out, b"pdfaid:part"));
+        } else {
+            assert!(errors.is_empty(), "{errors:?}");
+            assert!(contains(&out, b"pdfaid:part"));
+            assert_eq!(contains(&out, b"/SMask"), archive == PdfA::A2b);
+        }
+    }
+}

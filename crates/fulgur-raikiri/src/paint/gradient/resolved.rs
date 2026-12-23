@@ -340,7 +340,8 @@ impl Layer {
                 },
                 |p| p.fill_gradient(id, &path, rule),
             )?;
-        } else if matches!(self.gradient.shape, Gradient::Sweep(_)) {
+        } else if page.allows_transparency() && matches!(self.gradient.shape, Gradient::Sweep(_)) {
+            // PDF/A-1 relies on the path clip alone for opaque sweeps.
             // Limit coverage at the mesh rim. Some viewers extend the mesh
             // by a full device pixel if only the path clip is present.
             let b = path.bounds();

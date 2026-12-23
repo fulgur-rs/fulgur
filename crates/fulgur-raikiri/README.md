@@ -139,6 +139,9 @@ and XMP. Attachments are streamed after page delivery. PDF/A-4f needs an
 embedded file. The optional `verapdf` feature provides
 `validation::VeraPdf`, which spools the candidate to a temporary file
 and invokes the supplied veraPDF executable for each profile.
+For PDF/A-1, opaque conic gradients use the path clip alone. Other
+profiles also mask the rim for antialiasing. Translucent stops retain
+their alpha and fail PDF/A-1 validation.
 
 To keep existing Vec and writer calls, configure the renderer once with
 `renderer.with_verifier(Some(PdfA::A2u), create)`. The factory returns
