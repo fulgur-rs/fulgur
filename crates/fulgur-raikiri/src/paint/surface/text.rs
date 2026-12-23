@@ -34,7 +34,7 @@ pub(crate) struct Text<'a> {
     pub(in crate::paint) color: CssColor,
     pub(in crate::paint) text: Cow<'a, str>,
     pub(in crate::paint) outlined: bool,
-    pub(in crate::paint) vertical: bool,
+    pub(in crate::paint) writing: yuba::WritingMode,
     pub(in crate::paint) glyphs: Vec<PlacedGlyph>,
 }
 
@@ -145,7 +145,7 @@ impl Surface<'_> {
             gradient: input.gradient,
             stroke: input.stroke,
             outlined: input.outlined,
-            run: glyphs.with_vertical(input.vertical),
+            run: glyphs.with_writing_mode(input.writing),
         };
         if colr == Some(1) {
             let check = fonts.check_colr(
@@ -266,7 +266,7 @@ impl CheckedText<'_> {
                     page.content().set_fill_rgb(r, g, b);
                 }
                 page.content().transform([1., 0., 0., -1., 0., 0.]);
-                self.run.fill(page, font)?;
+                self.run.paint(page, font, yuba::GlyphPaint::Fill)?;
                 page.content().restore_state();
                 Ok(())
             };
@@ -331,7 +331,7 @@ impl CheckedText<'_> {
                     )?;
                 }
                 if !has_fill {
-                    page.draw_invisible_clustered_glyphs(font, self.run.size(), self.run.glyphs())?;
+                    self.run.paint(page, font, yuba::GlyphPaint::Invisible)?;
                 }
                 page.content().restore_state();
                 Ok(())
@@ -374,18 +374,23 @@ impl CheckedText<'_> {
                 page.stroke_mixed_glyph_outlines(
                     font,
                     self.run.size(),
-                    glyphs.clone().map(|(_, g)| g),
+                    glyphs.map(|(_, g)| g),
                     &style,
                     false,
                 )?;
-                self.run.fill(page, font)?;
+                self.run.paint(page, font, yuba::GlyphPaint::Fill)?;
             } else {
-                page.stroke_clustered_glyphs(font, self.run.size(), glyphs, &style, stroke.fill)?;
+                let paint = if stroke.fill {
+                    yuba::GlyphPaint::FillStroke(&style)
+                } else {
+                    yuba::GlyphPaint::Stroke(&style)
+                };
+                self.run.paint(page, font, paint)?;
             }
         } else if self.outlined {
             page.draw_glyph_outlines(font, self.run.size(), glyphs.map(|(_, g)| g))?;
         } else {
-            self.run.fill(page, font)?;
+            self.run.paint(page, font, yuba::GlyphPaint::Fill)?;
         }
         page.content().restore_state();
         Ok(())

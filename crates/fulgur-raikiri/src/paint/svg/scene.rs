@@ -824,7 +824,7 @@ fn text_batch(
             color,
             text: text.into(),
             outlined: false,
-            vertical: false,
+            writing: yuba::WritingMode::Horizontal,
             glyphs: positioned,
         },
         fonts,

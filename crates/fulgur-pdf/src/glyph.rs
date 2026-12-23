@@ -33,7 +33,7 @@ pub struct GlyphRun<'a> {
     glyphs: Cow<'a, [ShapedGlyph]>,
     start: (f32, f32),
     size: f32,
-    vertical: bool,
+    writing: yuba::WritingMode,
 }
 
 impl<'a> GlyphRun<'a> {
@@ -74,7 +74,7 @@ impl<'a> GlyphRun<'a> {
             glyphs,
             start,
             size,
-            vertical: false,
+            writing: yuba::WritingMode::Horizontal,
         })
     }
 
@@ -84,28 +84,24 @@ impl<'a> GlyphRun<'a> {
             glyphs: Cow::Owned(self.glyphs.into_owned()),
             start: self.start,
             size: self.size,
-            vertical: self.vertical,
+            writing: self.writing,
         }
     }
 
-    /// Use vertical PDF writing mode for upright glyphs. This leaves
-    /// the positions provided by layout unchanged.
-    pub fn with_vertical(mut self, vertical: bool) -> Self {
-        self.vertical = vertical;
+    /// Choose the PDF writing mode without changing the positions set by layout.
+    pub fn with_writing_mode(mut self, writing: yuba::WritingMode) -> Self {
+        self.writing = writing;
         self
     }
 
-    /// Fill using the current graphics state and the run's writing mode.
-    pub fn fill<W: io::Write>(
+    /// Paint selectable text using the same writing mode in each pass.
+    pub fn paint<W: io::Write>(
         &self,
         page: &mut yuba::Page<'_, W>,
         font: yuba::FontId,
+        paint: yuba::GlyphPaint<'_>,
     ) -> io::Result<()> {
-        if self.vertical {
-            page.draw_vertical_clustered_glyphs(font, self.size, self.glyphs())
-        } else {
-            page.draw_clustered_glyphs(font, self.size, self.glyphs())
-        }
+        page.draw_clustered_glyphs_with(font, self.size, self.glyphs(), self.writing, paint)
     }
 
     pub fn size(&self) -> f32 {
@@ -141,7 +137,7 @@ impl<'a> GlyphRun<'a> {
             if let Some(matrix) = transform {
                 page.content().transform(matrix);
             }
-            let result = self.fill(page, font);
+            let result = self.paint(page, font, yuba::GlyphPaint::Fill);
             page.content().restore_state();
             result
         };

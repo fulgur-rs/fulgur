@@ -109,7 +109,7 @@ fn rejected_glyphs_leave_the_page_buffer_empty() {
             },
             text: "水".into(),
             outlined: false,
-            vertical: false,
+            writing: yuba::WritingMode::Horizontal,
             glyphs: vec![PlacedGlyph {
                 id,
                 text_range: range,
@@ -153,7 +153,7 @@ fn consecutive_runs_share_face_inspection_but_validate_each_placement() {
         color: crate::paint::CssColor::BLACK,
         text: "A".into(),
         outlined: false,
-        vertical: false,
+        writing: yuba::WritingMode::Horizontal,
         glyphs: vec![PlacedGlyph {
             id,
             text_range: 0..1,
