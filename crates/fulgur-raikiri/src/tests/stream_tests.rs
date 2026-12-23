@@ -4907,3 +4907,27 @@ fn deferred_margin_artifact_follows_slot_and_pdf_version() {
         }
     }
 }
+
+#[test]
+fn writer_stream_solid_rectangles_use_compound_paths() {
+    let html = "<style>@page{size:400px 300px;margin:20px}div{background:#0080ff;border:6px double #bf3010;padding:12px}</style><div>solid</div>";
+    let before = crate::paint::COMPAT_DOCUMENTS.get();
+    let bytes = via_writer(html, &Config::default(), Default::default());
+    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+    let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+    let content = pdf.get_page_content(pdf.get_pages()[&1]);
+    let ops = lopdf::content::Content::decode(&content)
+        .unwrap()
+        .operations;
+    let operators: Vec<_> = ops.iter().map(|op| op.operator.as_str()).collect();
+    assert_eq!(
+        operators
+            .windows(3)
+            .filter(|w| *w == ["re", "re", "f*"])
+            .count(),
+        2,
+        "{operators:?}"
+    );
+    assert!(operators.windows(2).any(|w| w == ["re", "f"]));
+    assert!(pdf.extract_text(&[1]).unwrap().contains("solid"));
+}

@@ -350,24 +350,39 @@ impl SolidBox {
         self.color.a
     }
     pub(crate) fn emit(self, content: &mut pdf_writer::Content) {
-        use yuba::paint::{Color, Fill, FillRule, fill_path};
-        let mut builder = yuba::geom::PathBuilder::new();
-        self.append(&mut builder);
-        if let Some(path) = builder.finish() {
-            let c = self.color;
-            let rule = if self.inner.is_some() {
+        use yuba::paint::{Color, Fill, FillRule, fill_path, fill_rects};
+        let c = self.color;
+        let fill = Fill {
+            color: Color::Rgb(c.r, c.g, c.b),
+            rule: if self.inner.is_some() {
                 FillRule::EvenOdd
             } else {
                 FillRule::NonZero
-            };
-            fill_path(
-                content,
-                &path,
-                Fill {
-                    color: Color::Rgb(c.r, c.g, c.b),
-                    rule,
-                },
-            );
+            },
+        };
+        // A square-cornered border is two rectangles in one even-odd fill.
+        // No control points or heap-backed paths are needed.
+        let rect = |r: super::RoundedRect| {
+            if r.radii != [[0.; 2]; 4] {
+                return None;
+            }
+            yuba::geom::Rect::from_xywh(r.x, r.y, r.width, r.height)
+        };
+        if let Some(outer) = rect(self.outer) {
+            match self.inner {
+                None => return fill_rects(content, &[outer], fill),
+                Some(inner) if inner.is_empty() => return fill_rects(content, &[outer], fill),
+                Some(inner) => {
+                    if let Some(hole) = rect(inner) {
+                        return fill_rects(content, &[outer, hole], fill);
+                    }
+                }
+            }
+        }
+        let mut builder = yuba::geom::PathBuilder::new();
+        self.append(&mut builder);
+        if let Some(path) = builder.finish() {
+            fill_path(content, &path, fill);
         }
     }
 }

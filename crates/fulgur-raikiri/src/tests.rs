@@ -536,7 +536,7 @@ fn path_bounds(ops: &[lopdf::content::Operation], clip: &str) -> Vec<[f32; 4]> {
                     point(x.as_float().unwrap(), y.as_float().unwrap());
                 }
             }
-            name if name == clip => bounds.push(bbox),
+            name if name == clip => bounds.push(std::mem::replace(&mut bbox, empty)),
             "n" | "f" | "f*" | "S" | "s" | "B" | "B*" | "b" | "b*" => bbox = empty,
             _ => {}
         }
@@ -689,16 +689,15 @@ fn collapsed_cells_paint_the_winning_line_between_the_side_borders() {
         .unwrap();
     // The 240px table starts at x=20. Its 20px and 40px side borders
     // leave x=40..220 for the 8px rule below the first 40px row.
-    let mut points = ops[start..]
-        .iter()
-        .filter(|op| matches!(op.operator.as_str(), "m" | "l"));
-    for expected in [[40.0, 60.0], [220.0, 60.0], [220.0, 68.0]] {
-        let line = points.next().unwrap();
-        assert_eq!(
-            floats(&lopdf::Object::Array(line.operands.clone())),
-            expected
-        );
-    }
+    let end = start
+        + ops[start..]
+            .iter()
+            .position(|op| matches!(op.operator.as_str(), "f" | "f*"))
+            .unwrap();
+    assert_eq!(
+        path_bounds(&ops[..=end], &ops[end].operator).last(),
+        Some(&[40., 60., 220., 68.])
+    );
     assert!(!fill_colors(&table("hidden")).contains(&[255, 0, 0]));
 }
 
@@ -1233,12 +1232,9 @@ fn background_clip_selects_the_painting_area() {
              background-color: rgb(0, 128, 0); background-clip: {clip}\"></p>"
         ));
         // The background is the only fill: its path is the clip box.
-        let fill = operations.iter().position(|op| op.operator == "f").unwrap();
-        let start = operations[..fill]
-            .iter()
-            .rposition(|op| op.operator == "m")
-            .unwrap();
-        floats(&lopdf::Object::Array(operations[start].operands.clone()))
+        let bounds = path_bounds(&operations, "f");
+        assert_eq!(bounds.len(), 1);
+        [bounds[0][0], bounds[0][1]]
     };
     // The border box starts at (20, 20).
     assert_eq!(fills("border-box"), [20.0, 20.0]);
@@ -1250,11 +1246,7 @@ fn background_clip_selects_the_painting_area() {
         "{CSS}<p style=\"border: 5px solid transparent; padding: 5px 10%; \
          background-color: rgb(0, 128, 0); background-clip: content-box\"></p>"
     ));
-    let first_move = operations.iter().find(|op| op.operator == "m").unwrap();
-    assert_eq!(
-        floats(&lopdf::Object::Array(first_move.operands.clone())),
-        [51.0, 30.0]
-    );
+    assert_eq!(path_bounds(&operations, "f"), [[51., 30., 249., 60.]]);
 }
 
 /// Dash arrays of every `d` operator.
