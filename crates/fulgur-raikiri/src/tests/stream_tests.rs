@@ -1350,9 +1350,10 @@ fn writer_stream_plain_pages_skip_compatibility_document() {
     assert_eq!(pdf.get_pages().len(), 4);
 }
 
-// Force replay after the native operations already recorded on the page.
 // The two circles have equal radii but distinct centers.
-const REPLAY_MARK: &str = "<svg width='4' height='4'><defs><radialGradient id='probe' fx='100%' fr='50%' spreadMethod='repeat'><stop stop-color='red'/><stop offset='1' stop-color='blue'/></radialGradient></defs><rect width='4' height='4' fill='url(#probe)'/></svg>";
+const EQUAL_RADIUS: &str = "<svg width='4' height='4'><defs><radialGradient id='probe' fx='100%' fr='50%' spreadMethod='repeat'><stop stop-color='red'/><stop offset='1' stop-color='blue'/></radialGradient></defs><rect width='4' height='4' fill='url(#probe)'/></svg>";
+// A decreasing radius still exercises replay after earlier native operations.
+const REPLAY_MARK: &str = "<svg width='4' height='4'><defs><radialGradient id='probe' fx='100%' fr='75%' spreadMethod='repeat'><stop stop-color='red'/><stop offset='1' stop-color='blue'/></radialGradient></defs><rect width='4' height='4' fill='url(#probe)'/></svg>";
 
 #[test]
 fn ascii_replay_preserves_filters_on_deferred_margins() {
@@ -3085,7 +3086,7 @@ fn writer_stream_notdef_stays_native() {
 
 #[test]
 fn tangent_focus_is_native_in_tagged_output() {
-    let svg = REPLAY_MARK.replace(" fr='50%'", "");
+    let svg = EQUAL_RADIUS.replace(" fr='50%'", "");
     let html = format!("<p>Before{svg}</p>");
     let config = Config::builder().tagged(true).build();
     let before = crate::paint::COMPAT_DOCUMENTS.get();
@@ -3103,7 +3104,7 @@ fn tangent_focus_is_native_in_tagged_output() {
 
 #[test]
 fn exterior_radial_focus_stays_native() {
-    let svg = REPLAY_MARK.replace("fx='100%' fr='50%'", "fx='200%'");
+    let svg = EQUAL_RADIUS.replace("fx='100%' fr='50%'", "fx='200%'");
     let before = crate::paint::COMPAT_DOCUMENTS.get();
     let bytes = via_writer(&svg, &Config::default(), Default::default());
     assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
@@ -3539,4 +3540,25 @@ fn tangent_focus_pixels_use_the_svg_object_bounds() {
             "({x},{y}) {r} {g} {b}"
         );
     }
+}
+
+#[test]
+fn equal_radius_spread_is_native_in_tagged_output() {
+    let before = crate::paint::COMPAT_DOCUMENTS.get();
+    let config = Config::builder().tagged(true).build();
+    for spread in ["repeat", "reflect"] {
+        let svg = EQUAL_RADIUS.replace("repeat", spread);
+        let html = format!("<p>Before{svg}After</p>");
+        for bytes in [
+            via_writer(&html, &config, Default::default()),
+            render_html(&html, None, &config).unwrap(),
+        ] {
+            let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+            assert!(has_shading(&pdf, 3));
+            assert!(pdf.catalog().unwrap().has(b"StructTreeRoot"));
+            let text = page_text(&pdf, 1);
+            assert!(text.contains("Before") && text.contains("After"));
+        }
+    }
+    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
 }
