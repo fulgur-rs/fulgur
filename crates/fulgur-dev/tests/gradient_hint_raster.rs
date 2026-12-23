@@ -67,3 +67,45 @@ fn transition_hints_move_the_halfway_color() {
     check(250, 220, 128);
     check(300, 260, 128);
 }
+
+#[test]
+fn opaque_sweep_has_no_gaps_in_either_backend() {
+    let dir = tempfile::tempdir().unwrap();
+    let html = dir.path().join("sweep.html");
+    std::fs::write(&html, "<style>@page{size:200px 200px;margin:0}body{margin:0}div{width:200px;height:200px;background:conic-gradient(from 90deg,red,blue 50%,red 50%,blue)}</style><div></div>").unwrap();
+    for engine in ["raikiri", "blitz"] {
+        let pdf = dir.path().join(format!("{engine}.pdf"));
+        assert!(
+            Command::new(env!("CARGO_BIN_EXE_fulgur-dev"))
+                .args(["render", "--engine", engine])
+                .arg(&html)
+                .arg("-o")
+                .arg(&pdf)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let output = Command::new("pdftocairo")
+            .args(["-png", "-singlefile", "-r", "96"])
+            .arg(pdf)
+            .arg("-")
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let image = image::load_from_memory(&output.stdout).unwrap().to_rgb8();
+        assert_eq!(image.dimensions(), (200, 200));
+        for (x, y, pixel) in image.enumerate_pixels() {
+            assert!(pixel[1] <= 2, "{engine} gap at ({x},{y}): {pixel:?}");
+            let dx = x as f32 + 0.5 - 100.;
+            let dy = y as f32 + 0.5 - 100.;
+            if dx.hypot(dy) > 40. && dy.abs() > 2. {
+                let t = (dy.atan2(dx) / std::f32::consts::PI).rem_euclid(1.);
+                let blue = (255. * t).round() as u8;
+                assert!(
+                    pixel[2].abs_diff(blue) <= 5 && pixel[0].abs_diff(255 - blue) <= 5,
+                    "{engine} at ({x},{y}): {pixel:?}, expected blue {blue}"
+                );
+            }
+        }
+    }
+}

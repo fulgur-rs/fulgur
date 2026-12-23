@@ -140,6 +140,24 @@ impl Layer {
         page: &mut yuba::Page<'_, W>,
         ctm: yuba::geom::Transform,
     ) -> Result<()> {
+        if let Gradient::Sweep(geometry) = self.gradient.shape
+            && matches!(self.gradient.domain, Domain::Full)
+            && matches!(self.placement, Placement::Fill)
+            && self.gradient.transform == Transform::identity()
+            && let Area::Box(bounds) = &self.area
+            && let Some(path) = bounds.path()
+            && fulgur_pdf::fill_opaque_sweep(
+                page,
+                &path,
+                geometry,
+                self.gradient.stops.iter().map(|s| {
+                    let c = s.color;
+                    (s.offset.get(), [c.r, c.g, c.b, c.a])
+                }),
+            )
+        {
+            return Ok(());
+        }
         let ids = self.gradient.register(page, || {
             let path = match &self.area {
                 Area::Box(r) => {

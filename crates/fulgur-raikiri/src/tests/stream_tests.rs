@@ -1650,8 +1650,8 @@ fn writer_stream_nested_opacity_uses_groups() {
 
 #[test]
 fn writer_stream_native_gradient_shapes() {
-    let html = SHADINGS;
-    let bytes = via_writer(html, &Config::default(), Default::default());
+    let html = SHADINGS.replace("40deg,red,blue,red", "40deg,red,rgba(0,0,255,.5),red");
+    let bytes = via_writer(&html, &Config::default(), Default::default());
     let text = String::from_utf8_lossy(&bytes);
     for token in [
         "/ShadingType 2",
@@ -1898,18 +1898,11 @@ div{width:100px;height:100px;background:conic-gradient(red 25%,blue 75%)}
 fn writer_stream_conic_ranges() {
     let bytes = via_writer(CONIC_RANGES, &Config::default(), Default::default());
     let pdf = lopdf::Document::load_mem(&bytes).unwrap();
-    assert_eq!(
-        pdf.objects
-            .values()
-            .filter_map(|o| o.as_stream().ok())
-            .filter(|s| s
-                .dict
-                .get(b"ShadingType")
-                .and_then(lopdf::Object::as_i64)
-                .is_ok_and(|n| n == 6))
-            .count(),
-        1
-    );
+    // The opaque sweep is a vector fan. Only the repeating sweep
+    // needs a calculator function.
+    let ops = operations_of(&pdf);
+    assert!(ops.iter().filter(|op| op.operator == "f").count() >= 128);
+    assert!(!String::from_utf8_lossy(&bytes).contains("/Subtype /Image"));
     assert_eq!(
         String::from_utf8_lossy(&bytes)
             .matches("/FunctionType 4")

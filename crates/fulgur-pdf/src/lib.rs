@@ -1,5 +1,7 @@
 //! Shared PDF output for fulgur layout backends.
 mod glyph;
+mod sweep;
+pub use sweep::fill_opaque_sweep;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod output;
 mod tables;

@@ -1226,7 +1226,13 @@ fn conic_gradients_sweep_from_the_start_angle_around_the_center() {
     // Inspect the outer corners of the RGB Coons patches in CSS space.
     // Each flag-zero patch has twelve 16-bit coordinate pairs and four colors.
     let sweep = |gradient: &str, center: [f32; 2]| {
-        let (pdf, ops, _) = gradient_box(&format!("background-image: {gradient}"));
+        // Transparent sweeps still use a mesh with a separate alpha mask.
+        let gradient = gradient
+            .replace("red", "rgba(255,0,0,.5)")
+            .replace("blue", "rgba(0,0,255,.5)");
+        let (pdf, ops) = operations(&format!(
+            r#"{CSS}<p style="background-image:{gradient}"></p>"#
+        ));
         let mesh = pdf
             .objects
             .values()
@@ -1237,6 +1243,10 @@ fn conic_gradients_sweep_from_the_start_angle_around_the_center() {
                     .and_then(lopdf::Object::as_i64)
                     .ok()
                     == Some(6)
+                    && s.dict
+                        .get(b"ColorSpace")
+                        .and_then(lopdf::Object::as_name)
+                        .is_ok_and(|name| name == b"DeviceRGB")
             })
             .unwrap();
         let [a, b, c, d, e, f] = ops
