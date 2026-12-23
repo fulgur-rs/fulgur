@@ -1271,3 +1271,51 @@ fn native_running_links_checked_ua() {
         })
         .unwrap();
 }
+
+#[test]
+fn streamed_zero_rowspan_counts_rows_across_pages_once() {
+    let rows = "<tr><td>continued</td></tr>".repeat(45);
+    let html = format!(
+        "<style>@page {{size:250px 200px;margin:10px}}</style>
+        <table><thead><tr><th>Group</th><th>Value</th></tr></thead>
+        <tbody><tr><th scope=rowgroup rowspan=0>Group</th><td>First</td></tr>
+        {rows}</tbody><tbody><tr><td>Next</td><td>Last</td></tr></tbody></table>"
+    );
+    for pdf in [stream_pdf(&html), tagged_pdf(&html, &tagged())] {
+        assert!(pdf.get_pages().len() > 1);
+        let spans: Vec<_> = elements(&pdf, b"TH")
+            .iter()
+            .filter_map(|cell| {
+                cell.get(b"A").ok()?.as_array().ok()?[0]
+                    .as_dict()
+                    .ok()?
+                    .get(b"RowSpan")
+                    .ok()?
+                    .as_i64()
+                    .ok()
+            })
+            .collect();
+        assert_eq!(spans, [46]);
+    }
+}
+
+#[test]
+fn zero_rowspan_includes_empty_cells_in_the_structure() {
+    let html = "<table><tbody><tr><th rowspan=0>Group</th><td>A</td></tr>
+                <tr><td></td></tr><tr><td>C</td></tr></tbody></table>";
+    for pdf in [stream_pdf(html), tagged_pdf(html, &tagged())] {
+        assert_eq!(elements(&pdf, b"TR").len(), 3);
+        assert_eq!(elements(&pdf, b"TD").len(), 3);
+        let head = elements(&pdf, b"TH")[0];
+        assert_eq!(
+            head.get(b"A").unwrap().as_array().unwrap()[0]
+                .as_dict()
+                .unwrap()
+                .get(b"RowSpan")
+                .unwrap()
+                .as_i64()
+                .unwrap(),
+            3
+        );
+    }
+}

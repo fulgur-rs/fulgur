@@ -691,3 +691,43 @@ fn checked_ua_table_spans_and_forward_headers() {
         assert!(text.contains("/Headers ["));
     }
 }
+
+const ROW_GROUPS: &str = "<!doctype html><html lang=en><title>Rows</title><body><table>
+    <thead><tr><th scope=col>A</th><th scope=col>B</th></tr></thead>
+    <tbody><tr><td>1</td><td>2</td></tr><tr><th scope=rowgroup rowspan=0>Group</th><td>3</td></tr>
+    <tr><td>4</td></tr><tr><td>5</td></tr></tbody>
+    <tbody><tr><td rowspan='+00'>6</td><td>7</td></tr><tr><td>8</td></tr></tbody>
+    <tfoot><tr><td rowspan=0>9</td><td>10</td></tr></tfoot>
+    </table></body></html>";
+
+#[test]
+fn zero_rowspan_stops_at_each_row_group() {
+    let engine = Engine::builder().tagged(true).build();
+    for &backend in BACKENDS {
+        let mut bytes = Vec::new();
+        engine
+            .render_html_to_with(backend, ROW_GROUPS, &mut bytes)
+            .unwrap();
+        let text = String::from_utf8_lossy(&bytes);
+        assert_eq!(text.matches("/RowSpan 3").count(), 1, "{backend:?}");
+        assert_eq!(text.matches("/RowSpan 2").count(), 1, "{backend:?}");
+        assert_eq!(text.matches("/RowSpan ").count(), 2, "{backend:?}");
+    }
+}
+
+#[cfg(feature = "blitz-verapdf")]
+#[test]
+#[ignore = "requires veraPDF"]
+fn checked_zero_rowspan_groups() {
+    let engine = Engine::builder()
+        .pdf_ua(true)
+        .verapdf(
+            std::env::var_os("VERAPDF").unwrap_or_else(|| "verapdf".into()),
+            None,
+        )
+        .build();
+    for &backend in BACKENDS {
+        let bytes = engine.render_html_with(backend, ROW_GROUPS).unwrap();
+        assert!(String::from_utf8_lossy(&bytes).contains("pdfuaid:part"));
+    }
+}

@@ -4,7 +4,7 @@ mod glyph;
 pub mod output;
 mod tables;
 mod tagging;
-pub use tables::{HeaderRefs, TableLinks};
+pub use tables::{HeaderRefs, RowContext, TableLinks, cell_spans};
 mod validation;
 pub use glyph::{GlyphRun, ShapedGlyph};
 use std::io::Write;

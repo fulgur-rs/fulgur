@@ -581,13 +581,8 @@ fn walk_semantics(
             }
 
             if matches!(tag, PdfTag::Th { .. } | PdfTag::Td) {
-                let span = |name| {
-                    get_attr(elem, name)
-                        .and_then(|v| v.parse::<i32>().ok())
-                        .filter(|&n| n > 0)
-                        .unwrap_or(1)
-                };
-                let spans = (span("colspan"), span("rowspan"));
+                let spans =
+                    fulgur_pdf::cell_spans(get_attr(elem, "colspan"), get_attr(elem, "rowspan"));
                 if spans != (1, 1) {
                     out.cell_spans.insert(node_id, spans);
                 }

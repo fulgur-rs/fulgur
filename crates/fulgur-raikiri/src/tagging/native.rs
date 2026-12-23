@@ -97,11 +97,26 @@ impl Native {
     }
     pub(super) fn begin_page(&mut self, page: &Page<'_>) {
         self.ids = Ids::new();
-        self.repeats.extend(
-            page.fragments()
-                .filter(|f| f.repeat().is_some())
-                .map(|f| f.node()),
-        );
+        let dom = page.dom();
+        for fragment in page.fragments() {
+            let node = fragment.node();
+            if fragment.repeat().is_some() {
+                self.repeats.insert(node);
+            }
+            // An empty cell has no paint mark to create its logical row.
+            // Capture it while the layout window still owns the DOM.
+            if fragment.kind() == raikiri_html::FragmentKind::Box
+                && matches!(dom.local_name(node), Some("td" | "th"))
+                && page.computed(node).is_some_and(|s| {
+                    matches!(
+                        s.visibility,
+                        raikiri_html::computed::ComputedVisibility::Visible
+                    )
+                })
+            {
+                self.container(page, node);
+            }
+        }
     }
     pub(super) fn end_page(&mut self) {
         self.seen.extend(self.repeats.drain());
@@ -160,13 +175,10 @@ impl Native {
                             tables.record(table.0, self.elements.len(), id, headers);
                         }
                     }
-                    let span = |attr| {
-                        dom.attr(node, attr)
-                            .and_then(|s| s.parse::<i32>().ok())
-                            .filter(|&n| n > 0)
-                            .unwrap_or(1)
-                    };
-                    let (cols, rows) = (span("colspan"), span("rowspan"));
+                    let (cols, rows) = fulgur_pdf::cell_spans(
+                        dom.attr(node, "colspan"),
+                        dom.attr(node, "rowspan"),
+                    );
                     if (cols, rows) != (1, 1) {
                         let tag = &mut element.properties().tag;
                         tag.col_span = cols;
@@ -309,8 +321,13 @@ impl Native {
         let mut links = Links::new();
         // Emit depth-first so wide sibling lists do not require a second
         // set of live Yuba elements. Only unresolved links stay open.
-        let mut stack = vec![(None, root, ordered(&mut elements[0]))];
-        while let Some((_, parent, items)) = stack.last_mut() {
+        let mut stack = vec![(
+            None,
+            root,
+            fulgur_pdf::RowContext::default(),
+            ordered(&mut elements[0]),
+        )];
+        while let Some((_, parent, rows, items)) = stack.last_mut() {
             match items.next() {
                 Some((_, Item::Content(content))) => doc.attach_tag(parent, &content)?,
                 Some((_, Item::Element(child))) => {
@@ -331,15 +348,20 @@ impl Native {
                     };
                     let link = pending_link.then_some((child, link_name));
                     headers.apply(child, &mut tag);
+                    let child_rows = rows.child(&mut tag, || {
+                        items.as_slice().iter().filter(|(_, item)| {
+                            matches!(item, Item::Element(index) if elements[*index].role == Role::TR)
+                        }).count()
+                    });
                     let id = if let Some(reserved) = reserved {
                         doc.tag_annotations(parent, tag, *reserved)?
                     } else {
                         doc.tag(Some(parent), tag)?
                     };
-                    stack.push((link, id, ordered(element)));
+                    stack.push((link, id, child_rows, ordered(&mut elements[child])));
                 }
                 None => {
-                    let (link, id, _) = stack.pop().unwrap();
+                    let (link, id, _, _) = stack.pop().unwrap();
                     if let Some((index, name)) = link {
                         links.insert(index, (id, name));
                     } else {

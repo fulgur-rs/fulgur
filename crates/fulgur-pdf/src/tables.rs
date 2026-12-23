@@ -2,6 +2,43 @@
 use std::collections::HashMap;
 use yuba::{Role, Tag};
 
+/// Keep HTML's zero row span until all logical rows are known.
+/// A zero column span has no corresponding special meaning.
+pub fn cell_spans(columns: Option<&str>, rows: Option<&str>) -> (i32, i32) {
+    let parse = |value: Option<&str>| {
+        value
+            .and_then(|s| s.parse::<u32>().ok())
+            .and_then(|n| i32::try_from(n).ok())
+            .unwrap_or(1)
+    };
+    (parse(columns).max(1), parse(rows))
+}
+
+/// State for a single frame of the logical structure walk. On a group
+/// this counts rows still to visit, on a row it includes the current row.
+/// Repeated headers and physical page boundaries never enter the count.
+#[derive(Default)]
+pub struct RowContext(usize);
+
+impl RowContext {
+    /// Prepare a child for emission and return its own traversal state.
+    /// Count only sibling TR elements, once per group in logical order.
+    pub fn child(&mut self, tag: &mut Tag, later_rows: impl FnOnce() -> usize) -> Self {
+        if tag.role == Role::TR {
+            if self.0 == 0 {
+                self.0 = later_rows().saturating_add(1);
+            }
+            let row = Self(self.0);
+            self.0 -= 1;
+            return row;
+        }
+        if matches!(tag.role, Role::TD | Role::TH) && tag.row_span == 0 {
+            tag.row_span = i32::try_from(self.0.max(1)).unwrap_or(i32::MAX);
+        }
+        Self::default()
+    }
+}
+
 /// Keep one copy of each HTML header name per table. A cell can refer to a
 /// later row, after the layout window containing the cell has been released.
 #[derive(Default)]
@@ -110,6 +147,26 @@ impl HeaderRefs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_zero_rows_require_late_resolution() {
+        assert_eq!(cell_spans(Some("0"), Some("+00")), (1, 0));
+        assert_eq!(cell_spans(Some("2"), Some("-0")), (2, 1));
+        assert_eq!(cell_spans(None, Some("0x")), (1, 1));
+        let mut group = RowContext::default();
+        for left in (1..=10_000).rev() {
+            let mut row = group.child(&mut Tag::new(Role::TR), || {
+                assert_eq!(left, 10_000);
+                9_999
+            });
+            for (span, expected) in [(0, left), (2, 2)] {
+                let mut cell = Tag::new(Role::TD);
+                cell.row_span = span;
+                row.child(&mut cell, || unreachable!());
+                assert_eq!(cell.row_span, expected);
+            }
+        }
+    }
 
     #[test]
     fn table_local_targets_preserve_token_order_for_nonmonotonic_node_ids() {

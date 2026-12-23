@@ -93,10 +93,14 @@ impl NativeTags {
     ) -> io::Result<()> {
         // A heap stack keeps deep HTML from consuming the process stack.
         let mut children = drawables.semantic_children();
-        let mut stack = vec![(root, children.remove(&None).unwrap_or_default().into_iter())];
-        while let Some((parent, remaining)) = stack.last_mut() {
+        let mut stack = vec![(
+            root,
+            fulgur_pdf::RowContext::default(),
+            children.remove(&None).unwrap_or_default().into_iter(),
+        )];
+        while let Some((parent, rows, remaining)) = stack.last_mut() {
             let Some(node) = remaining.next() else {
-                let (id, _) = stack.pop().unwrap();
+                let (id, _, _) = stack.pop().unwrap();
                 doc.close_tag(&id)?;
                 continue;
             };
@@ -111,6 +115,13 @@ impl NativeTags {
                     drawables.table_headers.apply(node, &mut tag);
                 }
             }
+            let child_rows = rows.child(&mut tag, || {
+                remaining
+                    .as_slice()
+                    .iter()
+                    .filter(|id| matches!(drawables.semantics[*id].tag, super::PdfTag::Tr))
+                    .count()
+            });
             tag.alt = semantic.alt_text.clone();
             let entry = self.nodes.remove(&node).unwrap_or_default();
             tag.title = entry.title;
@@ -150,6 +161,7 @@ impl NativeTags {
             }
             stack.push((
                 id,
+                child_rows,
                 children.remove(&Some(node)).unwrap_or_default().into_iter(),
             ));
         }
