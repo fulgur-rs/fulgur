@@ -212,7 +212,7 @@ fn an_svg_the_scene_builder_leaves_to_the_raster_path_is_pixels() {
 }
 
 /// Text stroked with glyphs stretched to fit a length when `stretched`:
-/// Krilla strokes text in the space the glyph is drawn in, so the painter
+/// PDF strokes text in the space the glyph is drawn in, so the painter
 /// draws such a picture as pixels instead.
 fn stroked_text(stretched: bool) -> String {
     let fit = if stretched {

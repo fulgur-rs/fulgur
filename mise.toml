@@ -110,10 +110,10 @@ run = '''
 #!/usr/bin/env bash
 set -euo pipefail
 args=(-p fulgur -p fulgur-cli --features fulgur/verapdf,fulgur-cli/raikiri)
-# Include every default consumer, even those outside the selected tests.
-deps=$(cargo tree --workspace --locked --edges normal,build,dev --prefix none)
+# Include every consumer and optional feature, even outside the selected tests.
+deps=$(cargo tree --workspace --all-features --locked --edges normal,build,dev --prefix none)
 if grep -E '^krilla(-svg)? v' <<< "$deps"; then
-  echo "Unexpected dependency in default workspace" >&2
+  echo "Unexpected dependency in workspace with all features" >&2
   exit 1
 fi
 deps=$(cargo tree "${args[@]}" --edges normal,build,dev --prefix none)

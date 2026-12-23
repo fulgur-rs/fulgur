@@ -303,7 +303,7 @@ fn paint_without_groups(html: &str) -> (lopdf::Document, usize) {
     let size = (100.0, 100.0);
     let mut surface = Surface::record(&mut ops);
     let mut svg = SvgCache::default();
-    crate::paint::paint_legacy(
+    crate::paint::paint_fragments(
         &mut surface,
         &page,
         &page.paint_order(),
@@ -354,7 +354,7 @@ fn a_raster_inline_svg_keeps_its_own_opacity_where_nothing_composites_it() {
 
 #[test]
 fn inline_svg_with_stroked_glyphs_off_a_similarity_is_drawn_as_pixels() {
-    // Krilla strokes text in glyph space, so Raikiri hands over pixels for
+    // PDF strokes text in glyph space, so Raikiri hands over pixels for
     // glyphs that `textLength` stretches.
     let stretched = "<svg width='100' height='40'><text x='5' y='30' font-size='20' fill='none' stroke='navy' \
         textLength='90' lengthAdjust='spacingAndGlyphs'>Vector</text></svg>";
@@ -385,8 +385,7 @@ const REJECTED_SVG: &str = "<svg width='20' height='20' style='position:fixed;ri
      <rect width='20' height='20' fill='red'/></svg>";
 
 /// Asserts that rendering `html` fails with the error of the SVG that cannot
-/// be drawn, where it used to panic as Krilla dropped a surface with pushes
-/// still open.
+/// be drawn, even with open graphics states.
 fn assert_rejects_the_svg(html: &str) {
     match render_html_with_font(html, |_| {}) {
         Err(fulgur_core::Error::Layout(message)) => {

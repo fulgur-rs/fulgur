@@ -75,7 +75,7 @@ fn recorded_rasters_and_opacity_use_native_values() {
 }
 
 #[test]
-fn rejected_glyphs_never_materialize_a_compatibility_page() {
+fn rejected_glyphs_leave_the_page_buffer_empty() {
     use crate::paint::CssColor;
     let data = std::sync::Arc::new(
         std::fs::read(
@@ -226,7 +226,13 @@ fn raster_urls_are_shared_only_until_the_surface_closes() {
 }
 
 #[test]
-fn recording_surface_does_not_embed_a_second_renderer() {
-    // One target pointer and a discriminant, regardless of backend size.
-    assert!(size_of::<Output>() <= size_of::<[usize; 2]>());
+fn recording_reuses_the_page_buffer() {
+    let mut ops = Vec::with_capacity(2);
+    let ptr = ops.as_ptr();
+    let mut surface = Surface::record(&mut ops);
+    surface.push_transform(&Transform::identity());
+    surface.pop();
+    surface.finish();
+    assert_eq!(ops.as_ptr(), ptr);
+    assert_eq!(ops.len(), 2);
 }

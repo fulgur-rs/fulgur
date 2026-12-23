@@ -207,8 +207,9 @@ impl crate::Renderer<'_> {
     ) -> Result<PdfSettings> {
         crate::validate_render(config)?;
         let settings = self.render_settings(config)?;
-        let native = settings.native()?;
-        let (pdf, targets) = native.checked(config, settings.profile()?, *requested)?;
+        let (pdf, targets) = settings
+            .pdf
+            .checked(config, settings.required, *requested)?;
         *requested = targets.archive;
         Ok(pdf)
     }

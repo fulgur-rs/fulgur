@@ -2,7 +2,7 @@
 //!
 //! A box whose `overflow` is anything but `visible` on an axis clips its
 //! descendants' painting on that axis to its padding box. Raikiri's
-//! legacy fragments are a flat list, so the fallback painter finds clips by
+//! fragments are a flat list, so the fallback painter finds clips by
 //! walking DOM ancestors. Ordered painting consumes producer clip events
 //! directly, including the geometry of each column placement.
 //!

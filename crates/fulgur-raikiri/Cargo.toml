@@ -13,8 +13,6 @@ categories = ["text-processing"]
 
 [features]
 default = ["fontconfig-dlopen"]
-## Opt in to the previous serializer settings and implicit validation.
-legacy = ["dep:krilla", "dep:flpdf"]
 fontconfig-dlopen = ["dep:fontique"]
 verapdf = ["yuba/verapdf"]
 streaming-diagnostics = ["raikiri-html/streaming-diagnostics"]
@@ -33,7 +31,6 @@ pdf-writer = "0.14"
 rayon = "1"
 raikiri-dom = "0.0.18"
 raikiri-style = "0.0.18"
-krilla = { optional = true, version = "0.7.0", features = ["rayon"] }
 tiny-skia = "0.12"
 smallvec = "1"
 skrifa.workspace = true
@@ -43,7 +40,6 @@ raikiri-net = "0.0.18"
 raikiri-traits = "0.0.18"
 url = "2.5"
 percent-encoding = "2"
-flpdf = { version = "0.10", optional = true }
 tempfile = "3"
 
 [dev-dependencies]

@@ -1,12 +1,5 @@
 use crate::paint::RootSpace;
 use fulgur_core::units::PX_TO_PT;
-#[cfg(feature = "legacy")]
-use fulgur_core::{Error, Result};
-#[cfg(feature = "legacy")]
-use krilla::{
-    destination::XyzDestination,
-    outline::{Outline, OutlineNode},
-};
 use raikiri_html::{
     ConsumerPropertyRegistration, DocumentLayout, DomView, FragmentKind, NodeId, Page,
     computed::ComputedVisibility,
@@ -16,9 +9,6 @@ use raikiri_traits::{
 };
 use std::collections::HashMap;
 use yuba::geom::Point;
-
-#[cfg(feature = "legacy")]
-mod raw;
 
 #[derive(Default)]
 struct Heading {
@@ -86,22 +76,6 @@ fn first_descendant(
         pending.extend(children.into_iter().rev());
     }
     None
-}
-
-/// A PDF outline and the open state of each entry in preorder.
-#[derive(Default)]
-#[cfg(feature = "legacy")]
-pub(super) struct BookmarkOutline {
-    pub(super) outline: Outline,
-    pub(super) open: Vec<bool>,
-}
-
-/// The document outline of a laid-out document.
-#[cfg(feature = "legacy")]
-pub(super) fn outline(document: &DocumentLayout, collector: BookmarkCollector) -> BookmarkOutline {
-    let mut builder = OutlineBuilder::default();
-    builder.add_layout(document, collector);
-    builder.finish()
 }
 
 /// A heading placed in the outline.
@@ -257,132 +231,6 @@ impl OutlineBuilder {
             .sort_by_key(|entry| (entry.source_order, entry.node));
         self.entries
     }
-
-    /// Nest the placed headings by level, in source order.
-    #[cfg(feature = "legacy")]
-    pub(super) fn finish(self) -> BookmarkOutline {
-        let mut outline = Outline::new();
-        let mut open = Vec::new();
-        let mut pending: Vec<(i32, OutlineNode)> = Vec::new();
-        let attach = |pending: &mut Vec<(i32, OutlineNode)>, outline: &mut Outline| {
-            if let Some((_, node)) = pending.pop() {
-                if let Some((_, parent)) = pending.last_mut() {
-                    parent.push_child(node);
-                } else {
-                    outline.push_child(node);
-                }
-            }
-        };
-        for entry in self.into_entries() {
-            while pending
-                .last()
-                .is_some_and(|(parent_level, _)| *parent_level >= entry.level)
-            {
-                attach(&mut pending, &mut outline);
-            }
-            // The initial value of `bookmark-state` is `open` (CSS GCPM 3).
-            open.push(!entry.closed);
-            pending.push((
-                entry.level,
-                OutlineNode::new(
-                    entry.label,
-                    XyzDestination::new(
-                        entry.position.0,
-                        krilla::geom::Point::from_xy(entry.position.1.x, entry.position.1.y),
-                    ),
-                ),
-            ));
-        }
-        while !pending.is_empty() {
-            attach(&mut pending, &mut outline);
-        }
-        BookmarkOutline { outline, open }
-    }
-}
-
-/// Rewrite the outline `/Count` entries of a finished PDF so that entries
-/// marked open in `open` (preorder, matching the outline passed to Krilla)
-/// start expanded.
-///
-/// Krilla 0.7 writes every entry closed, with a negative count of its direct
-/// children. ISO 32000-2 §12.3.3 defines an open entry's count as its number
-/// of visible descendants and a closed entry's as the negated number that
-/// would be visible if it were opened; the outline root counts every visible
-/// entry. A document with no open parent entry is returned unchanged.
-///
-/// Only the outline dictionaries are read, through the cross-reference
-/// table, and the counts are patched in place (see [`raw`]); the rest of
-/// the document is neither parsed nor copied.
-#[cfg(feature = "legacy")]
-pub(super) fn apply_open_state(pdf: Vec<u8>, open: &[bool]) -> Result<Vec<u8>> {
-    if !open.contains(&true) {
-        return Ok(pdf);
-    }
-    let malformed = || Error::PdfGeneration("outline state: unexpected PDF structure".into());
-    let (layout, edits) = {
-        let raw = raw::RawPdf::new(&pdf).ok_or_else(malformed)?;
-        let catalog = raw.dictionary(raw.root).ok_or_else(malformed)?;
-        let Some(raw::Value::Reference(root)) = raw::get(&catalog, b"Outlines") else {
-            return Err(malformed());
-        };
-        let root = *root;
-        let mut states = open.iter().copied();
-        let mut counts = Vec::new();
-        let visible =
-            visible_descendants(&raw, root, &mut states, &mut counts).ok_or_else(malformed)?;
-        counts.push((root, visible));
-        let mut edits = Vec::new();
-        for (number, count) in counts {
-            let dictionary = raw.dictionary(number).ok_or_else(malformed)?;
-            let Some(entry) = raw::entry(&dictionary, b"Count") else {
-                return Err(malformed());
-            };
-            if entry.value != raw::Value::Integer(count) {
-                edits.push((entry.span.clone(), format!("/Count {count}").into_bytes()));
-            }
-        }
-        (raw.layout(), edits)
-    };
-    if edits.is_empty() {
-        return Ok(pdf);
-    }
-    raw::patch(pdf, layout, edits).ok_or_else(malformed)
-}
-
-/// Count the entries below `parent` that are visible when it is open, and
-/// record the `/Count` of every child that has children of its own.
-///
-/// Running out of `states` means the outline is not the one that was
-/// written, which also bounds the walk.
-#[cfg(feature = "legacy")]
-fn visible_descendants(
-    pdf: &raw::RawPdf<'_>,
-    parent: u32,
-    states: &mut impl Iterator<Item = bool>,
-    counts: &mut Vec<(u32, i64)>,
-) -> Option<i64> {
-    let mut visible = 0;
-    let mut next = match raw::get(&pdf.dictionary(parent)?, b"First") {
-        Some(raw::Value::Reference(first)) => Some(*first),
-        _ => None,
-    };
-    while let Some(child) = next {
-        let open = states.next()?;
-        let entry = pdf.dictionary(child)?;
-        let below = if raw::get(&entry, b"First").is_some() {
-            let below = visible_descendants(pdf, child, states, counts)?;
-            counts.push((child, if open { below } else { -below }));
-            below
-        } else {
-            0
-        };
-        visible += 1 + if open { below } else { 0 };
-        next = match raw::get(&entry, b"Next") {
-            Some(raw::Value::Reference(next)) => Some(*next),
-            _ => None,
-        };
-    }
-    Some(visible)
 }
 
 fn visible(page: &Page<'_>, node: NodeId) -> bool {

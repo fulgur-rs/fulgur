@@ -10,9 +10,6 @@ use std::{
 use fulgur_pdf::GlyphRun;
 pub(in crate::paint) use fulgur_pdf::ShapedGlyph as PlacedGlyph;
 
-#[cfg(feature = "legacy")]
-pub(in crate::paint) mod legacy;
-
 pub(in crate::paint) struct TextGradient {
     pub(in crate::paint) paint: Resolved,
     pub(in crate::paint) bounds: yuba::geom::Rect,
@@ -114,28 +111,10 @@ impl Surface<'_> {
     }
 
     pub(in crate::paint) fn placed_text(&mut self, run: Text<'_>, fonts: &crate::paint::PdfFonts) {
-        if !self.try_place_text(run, fonts) {
-            self.missing_font = true;
+        if let Some(checked) = self.capture_placed(run, fonts) {
+            self.ops.push(Op::Text(checked.into_owned()));
         }
     }
-
-    // A missing face is handled by the source (HTML or SVG). Placement
-    // errors are reported when the page surface is closed.
-    pub(in crate::paint) fn try_place_text(
-        &mut self,
-        run: Text<'_>,
-        fonts: &crate::paint::PdfFonts,
-    ) -> bool {
-        let run = self.capture_placed(run, fonts);
-        #[cfg(feature = "legacy")]
-        if let Some(run) = run {
-            return run.replay(self.compatibility(), fonts);
-        }
-        #[cfg(not(feature = "legacy"))]
-        debug_assert!(run.is_none());
-        true
-    }
-
     pub(super) fn capture_placed<'t>(
         &mut self,
         input: Text<'t>,
@@ -175,17 +154,6 @@ impl Surface<'_> {
                 checked.run.source(),
                 checked.foreground(),
             );
-            #[cfg(feature = "legacy")]
-            let check = if self.recording() {
-                check
-            } else {
-                match check {
-                    Err(error) if error.kind() != std::io::ErrorKind::Unsupported => Err(error),
-                    _ => {
-                        fonts.check_replay_clips(&checked.data, checked.index, checked.run.source())
-                    }
-                }
-            };
             if let Err(error) = check {
                 self.paint_error
                     .get_or_insert_with(|| fulgur_core::Error::PdfGeneration(error.to_string()));
@@ -201,11 +169,7 @@ impl Surface<'_> {
                 checked.gradient = stroke.gradient;
             }
         }
-        let Some(ops) = self.ops() else {
-            return Some(checked);
-        };
-        ops.push(Op::Text(checked.into_owned()));
-        None
+        Some(checked)
     }
 }
 

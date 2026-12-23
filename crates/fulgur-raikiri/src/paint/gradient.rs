@@ -10,13 +10,6 @@ mod resolved;
 use super::shape::RoundedRect;
 use super::surface::{Area, Surface};
 use super::tiling;
-#[cfg(feature = "legacy")]
-use krilla::color::rgb;
-#[cfg(feature = "legacy")]
-use krilla::paint::{
-    Fill, LinearGradient as KrillaLinear, Paint, RadialGradient as KrillaRadial, SpreadMethod,
-    SweepGradient,
-};
 use raikiri_html::PaintRect;
 use raikiri_html::computed::{
     AnglePercentage, AngularColorStop, ComputedBackgroundLayer, ComputedBackgroundSize,
@@ -91,7 +84,7 @@ pub(super) fn paint_layer(
     // without borders, the area is filled directly.
     if let ([x], [y]) = (tiles.x.as_slice(), tiles.y.as_slice()) {
         let tile = RoundedRect::rect(*x as f32, *y as f32, width, height);
-        let Some(resolved) = resolve(gradient, &tile, current, surface.recording()) else {
+        let Some(resolved) = resolve(gradient, &tile, current) else {
             return Ok(());
         };
         let covers = tile.x <= painting.x
@@ -117,7 +110,7 @@ pub(super) fn paint_layer(
     }
     // `round` rescales the tile, so the gradient is built for the used size.
     let tile = RoundedRect::rect(0.0, 0.0, width, height);
-    let Some(resolved) = resolve(gradient, &tile, current, surface.recording()) else {
+    let Some(resolved) = resolve(gradient, &tile, current) else {
         return Ok(());
     };
     let layer = Layer {
@@ -166,15 +159,14 @@ pub(super) fn resolve(
     gradient: &ComputedGradient,
     area: &RoundedRect,
     current: CssColor,
-    recording: bool,
 ) -> Option<Resolved> {
     if area.is_empty() {
         return None;
     }
     match gradient {
-        ComputedGradient::Linear(linear) => linear_paint(linear, area, current, recording),
-        ComputedGradient::Radial(radial) => radial_paint(radial, area, current, recording),
-        ComputedGradient::Conic(conic) => conic_paint(conic, area, current, recording),
+        ComputedGradient::Linear(linear) => linear_paint(linear, area, current),
+        ComputedGradient::Radial(radial) => radial_paint(radial, area, current),
+        ComputedGradient::Conic(conic) => conic_paint(conic, area, current),
         _ => None,
     }
 }
@@ -186,7 +178,6 @@ fn linear_paint(
     gradient: &LinearGradient,
     area: &RoundedRect,
     current: CssColor,
-    recording: bool,
 ) -> Option<Resolved> {
     let (w, h) = (area.width, area.height);
     // Unit direction of the line in y-down space.
@@ -234,11 +225,10 @@ fn linear_paint(
     let stops = resolve_positions(&gradient.stops, length, current);
     // The line runs from corner to corner, so one repetition of it covers
     // the box.
-    let repeat = gradient.repeating.then_some((0.0, 1.0));
-    let line = if recording && gradient.repeating {
+    let line = if gradient.repeating {
         ColorLine::periodic(&stops, 1.)?
     } else {
-        ColorLine::new(&stops, repeat, ALL)?
+        ColorLine::new(&stops, None, ALL)?
     };
     let at = |t: f32| (start.0 + dx * length * t, start.1 + dy * length * t);
     let (x1, y1) = at(line.start);
@@ -258,7 +248,6 @@ fn radial_paint(
     gradient: &RadialGradient,
     area: &RoundedRect,
     current: CssColor,
-    recording: bool,
 ) -> Option<Resolved> {
     let (w, h) = (area.width, area.height);
     let (px, py) = resolve_position(gradient.position, w, h);
@@ -286,13 +275,12 @@ fn radial_paint(
         .iter()
         .map(|(x, y)| ((x - px) / rx).hypot((y - py) / ry))
         .fold(0.0, f32::max);
-    let repeat = gradient.repeating.then_some((0.0, reach));
-    let line = if recording && gradient.repeating {
+    let line = if gradient.repeating {
         ColorLine::periodic(&stops, reach)?
     } else {
         ColorLine::resolve(
             &stops,
-            repeat,
+            None,
             (0.0, f32::INFINITY),
             usize::MAX,
             Extent::Pad(reach),
@@ -375,7 +363,6 @@ fn conic_paint(
     gradient: &ConicGradient,
     area: &RoundedRect,
     current: CssColor,
-    recording: bool,
 ) -> Option<Resolved> {
     let (px, py) = resolve_position(gradient.position, area.width, area.height);
     let stops = resolve_angular_positions(&gradient.stops, current);
@@ -383,37 +370,13 @@ fn conic_paint(
         &stops,
         gradient.repeating,
         [area.x + px, area.y + py, gradient.angle.0 - 90.],
-        recording,
     )
 }
 
-// Resolve once, before the page retains the drawing command. Only the
-// mesh needs a full turn. The compatibility painter repeats a single period.
-fn sweep_paint(
-    stops: &[ColorStop],
-    repeating: bool,
-    geometry: [f32; 3],
-    _recording: bool,
-) -> Option<Resolved> {
+// Resolve once, before the page retains the drawing command. Repeating sweeps retain one period.
+fn sweep_paint(stops: &[ColorStop], repeating: bool, geometry: [f32; 3]) -> Option<Resolved> {
     let turn = (0., 1.);
     let shape = yuba::Gradient::Sweep(geometry);
-    #[cfg(any(test, feature = "legacy"))]
-    if !_recording {
-        let [cx, cy, angle] = geometry;
-        let visible = if repeating { ALL } else { turn };
-        let line = ColorLine::resolve(stops, None, visible, MAX_SWEEP_STOPS, Extent::Period)?;
-        return Some(Resolved {
-            shape,
-            spread: if repeating {
-                yuba::GradientSpread::Repeat
-            } else {
-                yuba::GradientSpread::Pad
-            },
-            transform: Transform::from_rotate_at(angle, cx, cy),
-            domain: Domain::Angles([line.start * 360., line.end * 360.]),
-            stops: line.stops,
-        });
-    }
     let line = if repeating {
         ColorLine::periodic(stops, 1.)?
     } else {
@@ -613,8 +576,8 @@ struct ColorLine {
 /// Upper bound on the stops a repeating gradient expands to.
 const MAX_REPEATED_STOPS: usize = 4096;
 
-// Krilla 0.7 trims longer PostScript sweeps by index, losing authored stops.
-#[cfg(any(test, feature = "legacy"))]
+// Test budget for preserving authored stops during hint interpolation.
+#[cfg(test)]
 const MAX_SWEEP_STOPS: usize = 97;
 
 enum Extent {
@@ -668,7 +631,7 @@ impl ColorLine {
     /// cannot leave [0, 1].
     ///
     /// `repeat` holds the part of the gradient line a repeating gradient
-    /// must cover on the compatibility surface, which needs explicit stops.
+    /// must cover when the normalized period exceeds the numeric range.
     ///
     /// `visible` is the part of the line that can be seen; the stops are
     /// cut to it, keeping the colors the line has at its ends. A radial
@@ -1020,16 +983,11 @@ mod tests {
             },
         );
         stops[1].color.r = 0;
-        let mesh = sweep_paint(&stops, true, [10., 20., 45.], true).unwrap();
+        let mesh = sweep_paint(&stops, true, [10., 20., 45.]).unwrap();
         assert_eq!(mesh.stops.len(), 2);
         assert!(matches!(mesh.domain, Domain::Period(ref r) if *r == (0.0..0.25)));
         assert_eq!(mesh.transform, Transform::identity());
         assert_eq!(mesh.spread, yuba::GradientSpread::Pad);
-        let period = sweep_paint(&stops, true, [10., 20., 45.], false).unwrap();
-        assert_eq!(period.stops.len(), 2);
-        assert_eq!(period.transform, Transform::from_rotate_at(45., 10., 20.));
-        assert_eq!(period.spread, yuba::GradientSpread::Repeat);
-        assert!(matches!(period.domain, Domain::Angles([90., 180.])));
     }
 
     #[test]

@@ -2,11 +2,8 @@ use crate::tests::render_tag_fixture as render;
 use fulgur_core::Config;
 use lopdf::{Dictionary, Document, Object};
 
-#[cfg(any(feature = "legacy", feature = "verapdf"))]
+#[cfg(feature = "verapdf")]
 fn assert_language_error(error: fulgur_core::Error) {
-    #[cfg(feature = "legacy")]
-    assert!(error.to_string().contains("document language"), "{error}");
-    #[cfg(not(feature = "legacy"))]
     {
         let fulgur_core::Error::Io(err) = error else {
             panic!("{error}");
@@ -326,8 +323,8 @@ fn text_shadows_are_artifacts() {
 }
 
 #[test]
-#[cfg(any(feature = "legacy", feature = "verapdf"))]
-#[cfg_attr(not(feature = "legacy"), ignore = "requires veraPDF")]
+#[cfg(feature = "verapdf")]
+#[ignore = "requires veraPDF"]
 fn pdf_ua_output_validates() {
     let config = Config::builder()
         .pdf_ua(true)
@@ -346,14 +343,14 @@ fn pdf_ua_output_validates() {
     assert!(catalog.has(b"Outlines"), "PDF/UA implies bookmarks");
 }
 
-#[cfg(any(feature = "legacy", feature = "verapdf"))]
+#[cfg(feature = "verapdf")]
 fn pdf_ua() -> Config {
     Config::builder().pdf_ua(true).lang("en").build()
 }
 
 #[test]
-#[cfg(any(feature = "legacy", feature = "verapdf"))]
-#[cfg_attr(not(feature = "legacy"), ignore = "requires veraPDF")]
+#[cfg(feature = "verapdf")]
+#[ignore = "requires veraPDF"]
 fn pdf_ua_takes_the_title_from_the_html() {
     let pdf = tagged_pdf(
         "<html><head><title> From HTML </title></head><body><p>Body</p></body></html>",
@@ -366,8 +363,8 @@ fn pdf_ua_takes_the_title_from_the_html() {
 }
 
 #[test]
-#[cfg(any(feature = "legacy", feature = "verapdf"))]
-#[cfg_attr(not(feature = "legacy"), ignore = "requires veraPDF")]
+#[cfg(feature = "verapdf")]
+#[ignore = "requires veraPDF"]
 fn pdf_ua_omits_invisible_figures_and_headings() {
     let config = Config::builder().pdf_ua(true).title("T").lang("en").build();
     let pdf = tagged_pdf(
@@ -380,8 +377,8 @@ fn pdf_ua_omits_invisible_figures_and_headings() {
 }
 
 #[test]
-#[cfg(any(feature = "legacy", feature = "verapdf"))]
-#[cfg_attr(not(feature = "legacy"), ignore = "requires veraPDF")]
+#[cfg(feature = "verapdf")]
+#[ignore = "requires veraPDF"]
 fn image_links_are_named_by_their_alt_text() {
     let config = Config::builder().pdf_ua(true).title("T").lang("en").build();
     let pdf = tagged_pdf(
@@ -496,10 +493,9 @@ fn list_style_types_map_to_list_numbering() {
 }
 
 #[test]
-#[cfg(feature = "legacy")]
-fn every_tag_converts_to_krilla() {
+fn every_tag_converts_to_a_structure_element() {
     use fulgur_core::tagging::{ListNumbering, PdfTag, TableHeaderScope};
-    use krilla::tagging::TagKind;
+    use yuba::Role;
     let mut tags = vec![
         PdfTag::P,
         PdfTag::H { level: 0 },
@@ -541,19 +537,19 @@ fn every_tag_converts_to_krilla() {
         .map(|scope| PdfTag::Th { scope }),
     );
     for tag in &tags {
-        let kind = super::krilla_tag(tag, None, None);
+        let kind = fulgur_pdf::structure_tag(tag);
         match tag {
-            PdfTag::H { .. } => assert!(matches!(kind, TagKind::Hn(_))),
-            PdfTag::L { .. } => assert!(matches!(kind, TagKind::L(_))),
-            PdfTag::Th { .. } => assert!(matches!(kind, TagKind::TH(_))),
+            PdfTag::H { .. } => assert!(matches!(kind.role, Role::H1 | Role::H6)),
+            PdfTag::L { .. } => assert!(kind.role == Role::L && kind.numbering.is_some()),
+            PdfTag::Th { .. } => assert!(kind.role == Role::TH && kind.scope.is_some()),
             _ => {}
         }
     }
 }
 
 #[test]
-#[cfg(any(feature = "legacy", feature = "verapdf"))]
-#[cfg_attr(not(feature = "legacy"), ignore = "requires veraPDF")]
+#[cfg(feature = "verapdf")]
+#[ignore = "requires veraPDF"]
 fn pdf_ua_skips_undisplayed_and_decorative_images() {
     let config = Config::builder().pdf_ua(true).title("T").lang("en").build();
     let pdf = tagged_pdf(
@@ -566,8 +562,8 @@ fn pdf_ua_skips_undisplayed_and_decorative_images() {
 }
 
 #[test]
-#[cfg(any(feature = "legacy", feature = "verapdf"))]
-#[cfg_attr(not(feature = "legacy"), ignore = "requires veraPDF")]
+#[cfg(feature = "verapdf")]
+#[ignore = "requires veraPDF"]
 fn headings_without_text_take_their_accessible_name() {
     let config = Config::builder().pdf_ua(true).title("T").lang("en").build();
     let pdf = tagged_pdf(
@@ -579,8 +575,8 @@ fn headings_without_text_take_their_accessible_name() {
 }
 
 #[test]
-#[cfg(any(feature = "legacy", feature = "verapdf"))]
-#[cfg_attr(not(feature = "legacy"), ignore = "requires veraPDF")]
+#[cfg(feature = "verapdf")]
+#[ignore = "requires veraPDF"]
 fn aria_labelledby_names_links_and_headings() {
     let config = Config::builder().pdf_ua(true).title("T").lang("en").build();
     let pdf = tagged_pdf(
@@ -600,8 +596,8 @@ fn aria_labelledby_names_links_and_headings() {
 }
 
 #[test]
-#[cfg(any(feature = "legacy", feature = "verapdf"))]
-#[cfg_attr(not(feature = "legacy"), ignore = "requires veraPDF")]
+#[cfg(feature = "verapdf")]
+#[ignore = "requires veraPDF"]
 fn pdf_ua_takes_the_language_from_the_html() {
     let config = Config::builder().pdf_ua(true).title("T").build();
     let pdf = tagged_pdf("<html lang='ja'><body><p>本文</p></body></html>", &config);
@@ -610,8 +606,8 @@ fn pdf_ua_takes_the_language_from_the_html() {
 }
 
 #[test]
-#[cfg(any(feature = "legacy", feature = "verapdf"))]
-#[cfg_attr(not(feature = "legacy"), ignore = "requires veraPDF")]
+#[cfg(feature = "verapdf")]
+#[ignore = "requires veraPDF"]
 fn pdf_ua_without_a_language_is_rejected() {
     let config = Config::builder().pdf_ua(true).title("T").build();
     let dir = tempfile::tempdir().unwrap();
@@ -622,8 +618,8 @@ fn pdf_ua_without_a_language_is_rejected() {
 }
 
 #[test]
-#[cfg(any(feature = "legacy", feature = "verapdf"))]
-#[cfg_attr(not(feature = "legacy"), ignore = "requires veraPDF")]
+#[cfg(feature = "verapdf")]
+#[ignore = "requires veraPDF"]
 fn pdf_ua_treats_a_blank_language_as_unset() {
     let config = Config::builder().pdf_ua(true).title("T").lang(" ").build();
     let dir = tempfile::tempdir().unwrap();
@@ -637,8 +633,8 @@ fn pdf_ua_treats_a_blank_language_as_unset() {
 }
 
 #[test]
-#[cfg(any(feature = "legacy", feature = "verapdf"))]
-#[cfg_attr(not(feature = "legacy"), ignore = "requires veraPDF")]
+#[cfg(feature = "verapdf")]
+#[ignore = "requires veraPDF"]
 fn running_elements_are_footer_and_header_artifacts() {
     let config = Config::builder().pdf_ua(true).title("T").lang("en").build();
     let pdf = tagged_pdf(
@@ -891,7 +887,6 @@ fn fixed_generated_content_and_marker_images_are_tagged_once() {
 
 fn stream_pdf(html: &str) -> Document {
     let mut bytes = Vec::new();
-    let before = crate::paint::COMPAT_DOCUMENTS.get();
     crate::Renderer::new(crate::RenderOptions::default())
         .unwrap()
         .render_generated_streaming_to(None, &tagged(), &mut bytes, |w| {
@@ -899,7 +894,6 @@ fn stream_pdf(html: &str) -> Document {
             Ok(())
         })
         .unwrap();
-    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
     let mut strict = flpdf::Pdf::open_with_options(
         std::io::Cursor::new(bytes.clone()),
         flpdf::PdfOpenOptions {
@@ -1100,12 +1094,7 @@ fn image_accessible_names_follow_explicit_labelling() {
         <img src="{image}" alt="" aria-label="Explicit">
         <img src="{image}" alt="" aria-labelledby="missing"></p></html>"#
     );
-    for pdf in [
-        stream_pdf(&html),
-        tagged_pdf(&html, &tagged()),
-        #[cfg(feature = "legacy")]
-        tagged_pdf(&html, &Config::builder().pdf_ua(true).build()),
-    ] {
+    for pdf in [stream_pdf(&html), tagged_pdf(&html, &tagged())] {
         let mut names: Vec<_> = elements(&pdf, b"Figure")
             .into_iter()
             .map(|d| text(d, b"Alt"))
@@ -1133,14 +1122,12 @@ fn checked_ua_image_label_in_streamed_link() {
         .unwrap()
         .with_verapdf(program, None);
     let config = Config::builder().pdf_ua(true).build();
-    let before = crate::paint::COMPAT_DOCUMENTS.get();
     let bytes = renderer
         .render_generated_streaming(None, &config, |w| {
             w.write_all(html.as_bytes())?;
             Ok(())
         })
         .unwrap();
-    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
     let pdf = Document::load_mem(&bytes).unwrap();
     assert_eq!(text(elements(&pdf, b"Figure")[0], b"Alt"), "Chart");
 }
@@ -1251,14 +1238,12 @@ fn checked_ua_table_headers() {
         .unwrap()
         .with_verapdf(program, None);
     let config = Config::builder().pdf_ua(true).build();
-    let before = crate::paint::COMPAT_DOCUMENTS.get();
     let bytes = renderer
         .render_generated_streaming(None, &config, |w| {
             w.write_all(html.as_bytes())?;
             Ok(())
         })
         .unwrap();
-    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
     assert_eq!(
         String::from_utf8_lossy(&bytes)
             .matches("/Headers [")
@@ -1374,7 +1359,6 @@ fn native_body_links_precede_running_links_when_targets_are_deferred() {
     let html = RUNNING_LINKS.replace("<p>Body</p>",
         "<p><a href='#end'>Body</a> <a href='#missing'>Skip</a> <a href='https://example.org/'>Site</a></p>")
         .replace("Two</p>", &format!("Two</p><!--{}-->", " ".repeat(70_000)));
-    let before = crate::paint::COMPAT_DOCUMENTS.get();
     for pdf in [stream_pdf(&html), tagged_pdf(&html, &tagged())] {
         let pages = pdf.get_pages();
         let page = pdf.get_dictionary(pages[&1]).unwrap();
@@ -1389,7 +1373,6 @@ fn native_body_links_precede_running_links_when_targets_are_deferred() {
             .collect();
         assert_eq!(names, ["Body", "Site", "Home", "End"]);
     }
-    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
 }
 
 #[test]

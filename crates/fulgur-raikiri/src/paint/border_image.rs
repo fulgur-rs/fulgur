@@ -8,27 +8,12 @@ use super::shape::{Edges, RoundedRect, Slice};
 use super::surface::{Area, Surface};
 use super::{border, gradient, raster, tiling};
 use fulgur_core::Result;
-#[cfg(feature = "legacy")]
-use krilla::geom::{Size, Transform};
-#[cfg(feature = "legacy")]
-use krilla::image::Image;
-#[cfg(feature = "legacy")]
-use krilla::num::NormalizedF32;
-#[cfg(feature = "legacy")]
-use krilla::paint::{Fill, FillRule, Paint};
 use raikiri_html::PaintRect;
 use raikiri_html::computed::{ComputedBackgroundImage, ComputedValues, Sides};
 use raikiri_html::image_geometry::{BorderImageGeometry, BorderImagePart, border_image_geometry};
 use raikiri_traits::DecodedImage;
 use std::{io::Write, sync::Arc};
 use yuba::{PageBox, geom::Transform as Matrix};
-
-/// What one tile draws: the sized image, or a gradient over its box.
-#[cfg(feature = "legacy")]
-enum Source {
-    Image(Image),
-    Gradient(Paint),
-}
 
 /// Draw the border image of the box fragment `rect`, whose broken edges
 /// are `slice`. Returns whether the image replaces the border styles: true
@@ -73,18 +58,12 @@ pub(super) fn paint(
             let Some(pixels) = raster.sized_pixels(&url, width as f32, height as f32) else {
                 return Ok(false);
             };
-            if surface.recording() {
-                surface.capture_border(Border {
-                    geometry,
-                    source: Native::Pixels(pixels),
-                });
-            } else {
-                #[cfg(feature = "legacy")]
-                {
-                    let image = surface.converted_picture(&pixels, true)?;
-                    draw(surface.compatibility(), &geometry, &Source::Image(image))?;
-                }
-            }
+
+            surface.capture_border(Border {
+                geometry,
+                source: Native::Pixels(pixels),
+            });
+
             Ok(true)
         }
         ComputedBackgroundImage::Gradient(gradient) => {
@@ -93,20 +72,11 @@ pub(super) fn paint(
             };
             let (width, height) = geometry.image_size;
             let area = RoundedRect::rect(0.0, 0.0, width as f32, height as f32);
-            if let Some(g) = gradient::resolve(gradient, &area, style.color, surface.recording()) {
-                if surface.recording() {
-                    surface.capture_border(Border {
-                        geometry,
-                        source: Native::Gradient(g),
-                    });
-                } else {
-                    #[cfg(feature = "legacy")]
-                    draw(
-                        surface.compatibility(),
-                        &geometry,
-                        &Source::Gradient(g.compatibility()),
-                    )?;
-                }
+            if let Some(g) = gradient::resolve(gradient, &area, style.color) {
+                surface.capture_border(Border {
+                    geometry,
+                    source: Native::Gradient(g),
+                });
             }
             Ok(true)
         }
@@ -121,76 +91,6 @@ fn sides(edges: Edges) -> Sides<f64> {
         bottom: f64::from(edges.bottom),
         left: f64::from(edges.left),
     }
-}
-
-/// Draw every tile of every part of `geometry`.
-#[cfg(feature = "legacy")]
-fn draw(
-    surface: &mut krilla::surface::Surface<'_>,
-    geometry: &BorderImageGeometry,
-    source: &Source,
-) -> Result<()> {
-    let (image_width, image_height) = geometry.image_size;
-    let Some(image_size) = Size::from_wh(image_width as f32, image_height as f32) else {
-        return Ok(());
-    };
-    for part in &geometry.parts {
-        let (area_x, area_y, area_w, area_h) = part.area;
-        // Raikiri only returns non-empty parts of a non-empty image, with a
-        // bounded number of tiles each.
-        let Some(area) = super::surface::compat_box(RoundedRect::rect(
-            area_x as f32,
-            area_y as f32,
-            area_w as f32,
-            area_h as f32,
-        )) else {
-            continue;
-        };
-        let grid = tiling::Grid::new(&part.x, &part.y, part.tile_width, part.tile_height)?;
-        surface.push_clip_path(&area, &FillRule::NonZero);
-        grid.replay(surface, &mut |tile| {
-            draw_tile(tile, part, source, image_size)
-        });
-        surface.pop();
-    }
-    Ok(())
-}
-
-/// Draw one tile of `part` with its top left corner at the origin.
-#[cfg(feature = "legacy")]
-fn draw_tile(
-    surface: &mut krilla::surface::Surface<'_>,
-    part: &BorderImagePart,
-    source: &Source,
-    image_size: Size,
-) {
-    let (src_x, src_y, src_w, src_h) = part.source;
-    let Some(source_rect) = super::surface::compat_box(RoundedRect::rect(
-        src_x as f32,
-        src_y as f32,
-        src_w as f32,
-        src_h as f32,
-    )) else {
-        return;
-    };
-    let [a, b, c, d, e, f] = tile_matrix(part);
-    surface.push_transform(&Transform::from_row(a, b, c, d, e, f));
-    match source {
-        Source::Image(image) => {
-            surface.push_clip_path(&source_rect, &FillRule::NonZero);
-            surface.draw_image(image.clone(), image_size);
-            surface.pop();
-        }
-        Source::Gradient(paint) => {
-            surface.set_fill(Some(Fill {
-                paint: paint.clone(),
-                opacity: NormalizedF32::ONE,
-                rule: FillRule::NonZero,
-            }));
-            surface.draw_path(&source_rect);
-        }
-    }
-    surface.pop();
 }
 
 #[cfg(test)]

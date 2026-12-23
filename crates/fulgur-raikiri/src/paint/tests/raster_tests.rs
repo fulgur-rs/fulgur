@@ -26,7 +26,7 @@ impl ReplacedResolver for RedPixels {
 }
 
 #[test]
-fn legacy_pages_keep_raster_pixels_and_own_opacity_and_allow_no_source() {
+fn fragment_pages_keep_raster_pixels_and_own_opacity_and_allow_no_source() {
     let pixels = RedPixels(Arc::new(DecodedImage::new(
         4,
         2,
@@ -60,7 +60,7 @@ fn legacy_pages_keep_raster_pixels_and_own_opacity_and_allow_no_source() {
                 .then(|| resources.image_pixel_source_ref())
                 .flatten(),
         );
-        paint_legacy(
+        paint_fragments(
             &mut surface,
             &page,
             &page.paint_order(),
@@ -262,7 +262,7 @@ fn background_url_skips_missing_sources_and_unusable_pixels() {
                 .then(|| resources.image_pixel_source_ref())
                 .flatten(),
         );
-        paint_legacy(
+        paint_fragments(
             &mut surface,
             &page,
             &page.paint_order(),
@@ -420,7 +420,7 @@ fn ordered_generated_image_events_draw_the_content_image() {
 }
 
 #[test]
-fn legacy_pages_draw_generated_images_with_their_owner_opacity() {
+fn fragment_pages_draw_generated_images_with_their_owner_opacity() {
     let pixels = red_8x4();
     let layout = generated_image_layout(&pixels, "p{opacity:.5}");
     let page = layout.page(0).unwrap();
@@ -431,7 +431,7 @@ fn legacy_pages_draw_generated_images_with_their_owner_opacity() {
     let mut fonts = FontCache::default();
     let mut svg = svg::SvgCache::default();
     let mut raster = raster::RasterCache::for_tests(source.image_pixel_source_ref());
-    paint_legacy(
+    paint_fragments(
         &mut surface,
         &page,
         &page.paint_order(),
@@ -447,7 +447,7 @@ fn legacy_pages_draw_generated_images_with_their_owner_opacity() {
     let bytes = crate::stream::output::test_page(size, ops);
     let (images, _) = images_and_draws(&bytes);
     assert_eq!(images, vec![[255, 0, 0].repeat(32)]);
-    // The legacy painter has no opacity groups, so the image carries its
+    // The fragment painter has no opacity groups, so the image carries its
     // owner's opacity itself.
     let parsed = lopdf::Document::load_mem(&bytes).unwrap();
     assert!(
@@ -460,7 +460,7 @@ fn legacy_pages_draw_generated_images_with_their_owner_opacity() {
 }
 
 #[test]
-fn legacy_pages_draw_generated_images_inside_their_transforms() {
+fn fragment_pages_draw_generated_images_inside_their_transforms() {
     let pixels = red_8x4();
     let image_matrix = |css: &str| {
         let layout = generated_image_layout(&pixels, css);
@@ -473,7 +473,7 @@ fn legacy_pages_draw_generated_images_inside_their_transforms() {
         let mut svg = svg::SvgCache::default();
         let mut raster = raster::RasterCache::for_tests(source.image_pixel_source_ref());
         let runs = page.text_runs();
-        paint_legacy(
+        paint_fragments(
             &mut surface,
             &page,
             &page.paint_order_for_text_runs(&runs),
@@ -501,7 +501,7 @@ fn legacy_pages_draw_generated_images_inside_their_transforms() {
     let size = (100.0, 100.0);
     let mut surface = Surface::record(&mut ops);
     let runs = page.text_runs();
-    paint_legacy(
+    paint_fragments(
         &mut surface,
         &page,
         &page.paint_order_for_text_runs(&runs),
@@ -612,7 +612,7 @@ fn an_img_whose_scene_cannot_be_drawn_and_has_no_pixels_draws_nothing() {
     let mut fonts = FontCache::default();
     let mut svg = svg::SvgCache::default();
     let mut raster = raster::RasterCache::for_tests(resources.image_pixel_source_ref());
-    paint_legacy(
+    paint_fragments(
         &mut surface,
         &page,
         &page.paint_order(),

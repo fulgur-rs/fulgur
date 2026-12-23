@@ -1,4 +1,4 @@
-//! Draw a Raikiri layout into page commands or a legacy document.
+//! Draw a Raikiri layout into page commands.
 //!
 //! The painter reads Raikiri's pages directly: page geometry, the fragments
 //! placed on each page, and the computed style of their nodes. Raikiri works
@@ -27,18 +27,12 @@ use surface::PlacedGlyph;
 pub(crate) mod tiling;
 mod transform;
 
-#[cfg(feature = "legacy")]
-mod legacy;
 use crate::tagging::ArtifactType;
 use crate::tagging::{Tags, Target};
 pub(crate) use canvas::RootSpace;
 use clip::{ClipMap, ClipStack};
 use fulgur_core::units::PX_TO_PT;
 use fulgur_core::{Error, Result};
-#[cfg(feature = "legacy")]
-use legacy::fill;
-#[cfg(feature = "legacy")]
-pub(crate) use legacy::{LegacyPainter, paint_document};
 use navigation::PageLink;
 use raikiri_html::computed::{
     ComputedBackgroundImage, ComputedBackgroundLayer, ComputedDisplay,
@@ -110,43 +104,6 @@ pub(crate) struct LinkTargets<'u> {
     pub(crate) base_url: Option<&'u url::Url>,
     /// A target naming this URL with a fragment is an internal link.
     pub(crate) document_url: &'u url::Url,
-    /// Destinations of internal links, `None` while they are not known yet.
-    #[cfg(feature = "legacy")]
-    pub(crate) anchors: Option<Destinations<'u>>,
-}
-
-/// Where the internal links of a document land: its anchors, and the space
-/// each page draws its content in.
-#[derive(Clone, Copy)]
-#[cfg(feature = "legacy")]
-pub(crate) struct Destinations<'u> {
-    pub(crate) anchors: &'u raikiri_html::AnchorIndex,
-    /// The space of each page by page index; a page without an entry is
-    /// drawn as laid out.
-    pub(crate) spaces: &'u [RootSpace],
-}
-
-#[cfg(feature = "legacy")]
-impl Destinations<'_> {
-    /// The page index and the point on that page, in CSS px, where the
-    /// anchor `name` is drawn. `None` when the document has no such anchor,
-    /// its point is not finite, or its page is not rendered.
-    pub(crate) fn point(&self, name: &str) -> Option<(usize, (f32, f32))> {
-        let anchor = self.anchors.get(name)?;
-        let page = anchor.page_index as usize;
-        // The anchors follow the transforms of the elements but leave out
-        // the root element's, which moves the whole page.
-        let space = self.spaces.get(page).copied().unwrap_or(RootSpace::Plain);
-        let point = space
-            .apply(anchor.point)
-            .filter(|point| point.0.is_finite() && point.1.is_finite())?;
-        Some((page, point))
-    }
-}
-
-#[cfg(test)]
-thread_local! {
-    pub(crate) static COMPAT_DOCUMENTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Each native painter owns just the current page's commands.
@@ -464,9 +421,7 @@ fn in_page_area(
 
 /// Draw a page on `surface` with `draw`, in CSS px, then finish the surface.
 ///
-/// When `draw` fails, the pushes it left open are closed first: Krilla panics
-/// when a surface with an open push is dropped, which would turn the error
-/// into a panic.
+/// Close outstanding graphics states when drawing fails.
 fn draw_page<'s, T>(
     mut surface: Surface<'s>,
     draw: impl FnOnce(&mut Surface<'s>) -> Result<T>,
@@ -483,15 +438,12 @@ fn draw_page<'s, T>(
 
 fn finish_surface<T>(mut surface: Surface<'_>, drawn: Result<T>) -> Result<T> {
     let paint_error = surface.paint_error.take();
-    let missing_font = surface.missing_font;
+
     surface.finish();
     if let Some(error) = paint_error
         && drawn.is_ok()
     {
         return Err(error);
-    }
-    if missing_font && drawn.is_ok() {
-        return Err(Error::Asset("unable to draw positioned font".into()));
     }
     drawn
 }
@@ -538,7 +490,7 @@ fn paint_body(
             canvas_owner,
         )
     } else {
-        paint_legacy(
+        paint_fragments(
             surface,
             page,
             events,
@@ -598,8 +550,7 @@ fn inside_root_transform<'e, 'a>(
     }
 }
 
-/// Whether `page` is painted in its paint order rather than by the legacy
-/// whole-page painter.
+/// Whether every run has a usable paint event on this page.
 #[cfg(test)]
 pub(crate) fn supports_order(page: &Page<'_>) -> bool {
     let runs = page.text_runs();
@@ -609,7 +560,7 @@ pub(crate) fn supports_order(page: &Page<'_>) -> bool {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn paint_legacy(
+fn paint_fragments(
     surface: &mut Surface<'_>,
     page: &Page<'_>,
     events: &[PaintEvent<'_>],
@@ -728,7 +679,7 @@ fn paint_ordered(
     tags: &mut Tags,
     canvas_owner: Option<NodeId>,
 ) -> Result<()> {
-    // Ordered painting consumes every producer clip directly. The legacy
+    // Ordered painting consumes every producer clip directly. The
     // DOM-based clip lookup would apply the same shape twice and cannot
     // identify repeated column placements.
     let clips = ClipMap::default();
@@ -1503,8 +1454,6 @@ impl CheckedGlyphs {
 }
 #[derive(Default)]
 struct Instances {
-    #[cfg(feature = "legacy")]
-    legacy: Option<Box<surface::LegacyFonts>>,
     checked: HashMap<InstanceKey, (yuba::FontData, CheckedGlyphs)>,
 }
 
@@ -1671,8 +1620,7 @@ fn paint_glyph_run(surface: &mut Surface<'_>, run: &PositionedGlyphRun<'_>, font
 ///
 /// The pen of a vertical run moves down the page and each glyph's outline
 /// is drawn from its own origin, turned by the run's glyph transform when
-/// it is set sideways. Krilla only advances along the text's x axis, so
-/// every glyph is placed by its offset from the first pen position instead,
+/// it is set sideways. Each glyph is placed by its offset from the first pen position,
 /// in the coordinates of that transform: the outline origin of glyph `i`
 /// on the page is `origin + G(x_offset[i], y_offset[i])` in those
 /// coordinates, where `G` is the glyph transform. Returns `None` when the
@@ -1746,12 +1694,7 @@ fn draw_glyphs_at(
         outlined: !run.owns_text,
         glyphs,
     };
-    if !surface.try_place_text(placed, &fonts.instances)
-        && fonts.bundled_only
-        && run.glyphs.iter().all(|glyph| glyph.id == 0)
-    {
-        fonts.missing_face = true;
-    }
+    surface.placed_text(placed, &fonts.instances);
 }
 
 #[cfg(test)]

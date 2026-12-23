@@ -22,10 +22,8 @@ const PAGE_CSS: &str = "<style>@page { size: 300px 200px; margin: 40px } \
 fn both(html: &str, config: &Config) -> (Vec<u8>, Vec<u8>) {
     let (_dir, path) = input(html);
     let batch = render(&path, config).expect("batch PDF");
-    let before = crate::paint::COMPAT_DOCUMENTS.get();
     let streamed =
         render_streaming(&path, config, &RenderOptions::default()).expect("streamed PDF");
-    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
     (batch, streamed)
 }
 
@@ -200,14 +198,12 @@ fn uniform_table_streaming_preserves_every_row_and_replays_wrapped_cells() {
         let (_dir, path) = input(&html);
         let expected = render_with_options(&path, &Default::default(), &options).unwrap();
         let before = crate::stream::COMPLETED_TABLE_SAMPLES.get();
-        let compat = crate::paint::COMPAT_DOCUMENTS.get();
         let actual = render_streaming(&path, &Default::default(), &options).unwrap();
         assert_eq!(
             crate::stream::COMPLETED_TABLE_SAMPLES.get() - before,
             usize::from(!wrap && spacing.is_empty()),
             "wrap={wrap}, spacing={spacing}"
         );
-        assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), compat);
         compare_pages(&expected, &actual);
     }
 }
@@ -610,14 +606,12 @@ fn validated_fixed_ranges_preserve_every_row_and_replay_wrapped_cells() {
         // Joined shaping splits "Item 1 end" before the digit.
         let direct = crate::stream::DIRECT_TABLES.get();
         let before = crate::stream::COMPLETED_TABLE_SAMPLES.get();
-        let compat = crate::paint::COMPAT_DOCUMENTS.get();
         let actual = render_streaming(&path, &Default::default(), &options).unwrap();
         assert_eq!(crate::stream::DIRECT_TABLES.get(), direct);
         if !wrap {
             assert!(crate::stream::COMPLETED_TABLE_SAMPLES.get() > before);
         }
 
-        assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), compat);
         compare_pages(&expected, &actual);
     }
 }
@@ -651,10 +645,8 @@ fn fixed_table_reuses_single_lines_across_script_changes() {
     let (_dir, path) = input(&html);
     let expected = render_with_options(&path, &Default::default(), &options).unwrap();
     let before = crate::stream::COMPLETED_TABLE_SAMPLES.get();
-    let compat = crate::paint::COMPAT_DOCUMENTS.get();
     let actual = render_streaming(&path, &Default::default(), &options).unwrap();
     assert!(crate::stream::COMPLETED_TABLE_SAMPLES.get() > before);
-    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), compat);
     compare_pages(&expected, &actual);
 }
 
@@ -703,13 +695,11 @@ fn check_fixed_table(html: &str, options: &RenderOptions<'_>, expected_ranges: u
     let (_dir, path) = input(html);
     let expected = render_with_options(&path, &Default::default(), options).unwrap();
     let before = crate::stream::COMPLETED_TABLE_SAMPLES.get();
-    let compat = crate::paint::COMPAT_DOCUMENTS.get();
     let actual = render_streaming(&path, &Default::default(), options).unwrap();
     assert_eq!(
         crate::stream::COMPLETED_TABLE_SAMPLES.get() - before,
         expected_ranges
     );
-    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), compat);
     compare_pages(&expected, &actual);
 }
 
@@ -881,7 +871,6 @@ fn ascii_output_supports_rotation_and_deferred_margins() {
     let config = Config::default();
     let (_dir, path) = input("<p>Hello</p>");
     assert!(renderer.render(&path, &config).unwrap().is_ascii());
-    let before = crate::paint::COMPAT_DOCUMENTS.get();
     assert!(
         renderer
             .render_streaming(&path, &config)
@@ -902,11 +891,9 @@ fn ascii_output_supports_rotation_and_deferred_margins() {
     assert!(bytes.is_ascii());
     let pdf = lopdf::Document::load_mem(&bytes).unwrap();
     assert_eq!(margin_text(&pdf, 1).trim(), "5");
-    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
     let batch = renderer.render(&rotated, &config).unwrap();
     assert!(batch.is_ascii());
     assert_eq!(rotations(&batch), [90]);
-    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
 }
 
 #[test]
@@ -937,7 +924,6 @@ fn icc_streaming_shares_profiles_across_images_and_pages() {
     });
     let (dir, path) = input(&html);
     std::fs::write(dir.path().join("dot.png"), super::assets_tests::dot_png()).unwrap();
-    let before = crate::paint::COMPAT_DOCUMENTS.get();
     let renderer = Renderer::new(RenderOptions::default())
         .unwrap()
         .with_pdf_settings(PdfSettings {
@@ -947,7 +933,6 @@ fn icc_streaming_shares_profiles_across_images_and_pages() {
     let bytes = renderer
         .render_streaming(&path, &Config::default())
         .unwrap();
-    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
     let pdf = lopdf::Document::load_mem(&bytes).unwrap();
     assert_eq!(pdf.get_pages().len(), 5);
     let raw = String::from_utf8_lossy(&bytes);
@@ -1024,7 +1009,6 @@ fn check_early_settings(tagged: bool, settings: PdfSettings) {
     let renderer = Renderer::new(RenderOptions::default())
         .unwrap()
         .with_pdf_settings(settings);
-    let before = crate::paint::COMPAT_DOCUMENTS.get();
     let css = format!(
         "{PAGE_CSS}<style>@page{{@bottom-center{{content:counter(pages)}}}}p{{background:linear-gradient(red,blue);border:2px dashed blue;box-shadow:1px 2px 3px gray}}</style>"
     );
@@ -1048,7 +1032,6 @@ fn check_early_settings(tagged: bool, settings: PdfSettings) {
         .unwrap();
     drop(pipe);
     let data = consumer.join().unwrap();
-    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
     let (major, minor) = settings.version.numbers();
     assert!(data.starts_with(format!("%PDF-{major}.{minor}").as_bytes()));
     if settings.ascii_compatible {
@@ -1188,9 +1171,7 @@ fn check_writer_navigation(mark: &str) {
     });
     let config = Config::builder().bookmarks(true).build();
     let html = html.replace("missing</a>", &format!("missing</a>{mark}"));
-    let before = crate::paint::COMPAT_DOCUMENTS.get();
     let bytes = via_writer(&html, &config, Default::default());
-    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
     let pdf = lopdf::Document::load_mem(&bytes).unwrap();
     let pages = pdf.get_pages();
     assert_eq!(pages.len(), 5);
@@ -1332,13 +1313,11 @@ fn writer_stream_margin_image_uses_document_base() {
         super::assets_tests::dot_png(),
     )
     .unwrap();
-    let before = crate::paint::COMPAT_DOCUMENTS.get();
     let mut bytes = Vec::new();
     Renderer::new(RenderOptions::default())
         .unwrap()
         .render_streaming_to(&path, &Config::default(), &mut bytes)
         .unwrap();
-    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
     let pdf = lopdf::Document::load_mem(&bytes).unwrap();
     assert!(
         pdf.objects
@@ -1428,11 +1407,9 @@ fn writer_stream_matches_rendered_pixels() {
 }
 
 #[test]
-fn writer_stream_plain_pages_skip_compatibility_document() {
-    let before = crate::paint::COMPAT_DOCUMENTS.get();
+fn writer_stream_preserves_plain_page_count() {
     let html = long_input(PAGE_CSS, 3, |i| format!("<p>plain {i}</p>"));
     let bytes = via_writer(&html, &Config::default(), Default::default());
-    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
     let pdf = lopdf::Document::load_mem(&bytes).unwrap();
     assert_eq!(pdf.get_pages().len(), 4);
 }
@@ -1450,7 +1427,6 @@ fn ascii_svg_preserves_filters_on_deferred_margins() {
         4,
         |i| format!("<p>page {i}{SVG_MARK}</p>"),
     );
-    let before = crate::paint::COMPAT_DOCUMENTS.get();
     let bytes = via_writer(
         &html,
         &Config::default(),
@@ -1459,7 +1435,6 @@ fn ascii_svg_preserves_filters_on_deferred_margins() {
             ..Default::default()
         },
     );
-    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
     assert!(bytes.is_ascii());
     let pdf = lopdf::Document::load_mem(&bytes).unwrap();
     assert_eq!(pdf.get_pages().len(), 5);
@@ -1470,9 +1445,7 @@ fn ascii_svg_preserves_filters_on_deferred_margins() {
 #[test]
 fn writer_stream_late_graphics_keep_text_prefix() {
     let html = "<style>@page{size:400px 300px;margin:20px}div{opacity:.5;background:linear-gradient(red,blue);border:2px dotted black}</style><p>before</p><div>inside{SVG_MARK}</div><p>after</p>".replace("{SVG_MARK}", SVG_MARK);
-    let before = crate::paint::COMPAT_DOCUMENTS.get();
     let bytes = via_writer(&html, &Config::default(), Default::default());
-    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
     let pdf = lopdf::Document::load_mem(&bytes).unwrap();
     let text = pdf.extract_text(&[1]).unwrap();
     for word in ["before", "after"] {
@@ -1533,11 +1506,9 @@ fn writer_stream_segments_large_text_pages() {
 }
 
 #[test]
-fn writer_stream_solid_boxes_skip_compatibility_document() {
+fn writer_stream_paints_rounded_double_borders() {
     let html = "<style>@page{size:400px 300px;margin:20px}div{background:#0080ff;border:6px double #bf3010;border-radius:12px;padding:12px}</style><div>solid</div>";
-    let before = crate::paint::COMPAT_DOCUMENTS.get();
     let bytes = via_writer(html, &Config::default(), Default::default());
-    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
     let pdf = lopdf::Document::load_mem(&bytes).unwrap();
     let content = pdf.get_page_content(pdf.get_pages()[&1]);
     let ops = lopdf::content::Content::decode(&content)
@@ -1549,7 +1520,7 @@ fn writer_stream_solid_boxes_skip_compatibility_document() {
 }
 
 #[test]
-fn writer_stream_reuses_clipped_rasters_without_compatibility() {
+fn writer_stream_reuses_clipped_rasters() {
     let html = long_input(
         "<style>@page{size:300px 200px;margin:10px}p{break-after:page}img{width:60px;height:60px;border-radius:12px}</style>",
         2,
@@ -1557,13 +1528,11 @@ fn writer_stream_reuses_clipped_rasters_without_compatibility() {
     );
     let (dir, path) = input(&html);
     std::fs::write(dir.path().join("dot.png"), super::assets_tests::dot_png()).unwrap();
-    let before = crate::paint::COMPAT_DOCUMENTS.get();
     let mut bytes = Vec::new();
     Renderer::new(RenderOptions::default())
         .unwrap()
         .render_streaming_to(&path, &Config::default(), &mut bytes)
         .unwrap();
-    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
     let pdf = lopdf::Document::load_mem(&bytes).unwrap();
     assert_eq!(pdf.get_pages().len(), 3);
     let images = pdf
@@ -1594,18 +1563,16 @@ fn writer_stream_reuses_clipped_rasters_without_compatibility() {
 }
 
 #[test]
-fn writer_stream_raster_grid_skips_compatibility() {
+fn writer_stream_paints_raster_grid() {
     let (dir, path) = input(
         "<style>@page{size:300px 200px;margin:0}body{margin:0}div{width:80px;height:60px;background:url(dot.png) repeat 0 0/20px 20px;border-radius:8px}</style><div></div>",
     );
     std::fs::write(dir.path().join("dot.png"), super::assets_tests::dot_png()).unwrap();
-    let before = crate::paint::COMPAT_DOCUMENTS.get();
     let mut bytes = Vec::new();
     Renderer::new(RenderOptions::default())
         .unwrap()
         .render_streaming_to(&path, &Config::default(), &mut bytes)
         .unwrap();
-    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
     let pdf = lopdf::Document::load_mem(&bytes).unwrap();
     let content = pdf.get_page_content(pdf.get_pages()[&1]);
     let ops = lopdf::content::Content::decode(&content)
@@ -1668,9 +1635,7 @@ fn writer_stream_encodes_large_raster_grids_once() {
 #[test]
 fn writer_stream_nested_opacity_uses_groups() {
     let html = "<style>@page{size:300px 200px;margin:10px}section{background:red;opacity:.5;transform:translateX(12px)}div{opacity:.6;background:blue;height:30px}</style><section><div>inner</div></section><p>outside</p>";
-    let before = crate::paint::COMPAT_DOCUMENTS.get();
     let bytes = via_writer(html, &Config::default(), Default::default());
-    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
     let pdf = lopdf::Document::load_mem(&bytes).unwrap();
     assert_eq!(pdf.get_pages().len(), 1);
     let groups = pdf
@@ -1686,9 +1651,7 @@ fn writer_stream_nested_opacity_uses_groups() {
 #[test]
 fn writer_stream_native_gradient_shapes() {
     let html = SHADINGS;
-    let before = crate::paint::COMPAT_DOCUMENTS.get();
     let bytes = via_writer(html, &Config::default(), Default::default());
-    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
     let text = String::from_utf8_lossy(&bytes);
     for token in [
         "/ShadingType 2",
@@ -1707,13 +1670,11 @@ const SHADINGS: &str = r#"<style>@page{size:400px 400px;margin:0}body{margin:0}d
 fn tagged_rasters(html: &str, width: usize, height: usize) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
     let (dir, path) = input(html);
     let renderer = Renderer::new(RenderOptions::default()).unwrap();
-    let before = crate::paint::COMPAT_DOCUMENTS.get();
     let plain = renderer.render(&path, &Config::default()).unwrap();
     let mut tagged = Vec::new();
     renderer
         .render_streaming_to(&path, &Config::builder().tagged(true).build(), &mut tagged)
         .unwrap();
-    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
     let pdf = lopdf::Document::load_mem(&tagged).unwrap();
     assert!(pdf.catalog().unwrap().has(b"StructTreeRoot"));
     checked_rasters(dir.path(), &plain, tagged, width, height)
@@ -1731,36 +1692,15 @@ fn shading_rasters_with_options(
 ) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
     let (dir, path) = input(html);
     let config = Config::default();
-    // Keep an independent raster reference when batch and streaming
-    // rendering share the same native PDF writer.
+    // Compare full layout and incremental layout with the same writer.
     let renderer = Renderer::new(options).unwrap();
-    #[cfg(not(feature = "legacy"))]
+
     let old = renderer.render(&path, &config).unwrap();
-    #[cfg(feature = "legacy")]
-    let old = with_layout(
-        Source::File(&path),
-        &config,
-        &renderer,
-        LayoutConfig::default(),
-        |status, resources, collector, url| {
-            draw_compatibility(
-                &super::super::completed(status)?,
-                resources,
-                &config,
-                collector,
-                url,
-                renderer.pdf_settings(&config)?,
-            )
-        },
-    )
-    .unwrap();
-    let before = crate::paint::COMPAT_DOCUMENTS.get();
     let mut new = Vec::new();
     Renderer::new(options)
         .unwrap()
         .render_streaming_to(&path, &config, &mut new)
         .unwrap();
-    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
     checked_rasters(dir.path(), &old, new, width, height)
 }
 
@@ -1881,9 +1821,7 @@ div{height:40px;width:200px;margin-left:10px;background:linear-gradient(to right
 
 #[test]
 fn writer_stream_tiled_gradients() {
-    let before = crate::paint::COMPAT_DOCUMENTS.get();
     let bytes = via_writer(TILED_GRADIENTS, &Config::default(), Default::default());
-    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
     let pdf = lopdf::Document::load_mem(&bytes).unwrap();
     assert_eq!(pdf.get_pages().len(), 1);
     let patterns = pdf
@@ -1958,9 +1896,7 @@ div{width:100px;height:100px;background:conic-gradient(red 25%,blue 75%)}
 
 #[test]
 fn writer_stream_conic_ranges() {
-    let before = crate::paint::COMPAT_DOCUMENTS.get();
     let bytes = via_writer(CONIC_RANGES, &Config::default(), Default::default());
-    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
     let pdf = lopdf::Document::load_mem(&bytes).unwrap();
     assert_eq!(
         pdf.objects
@@ -2019,9 +1955,7 @@ fn writer_stream_conic_ranges_tagged_pixels() {
 #[test]
 fn writer_stream_dense_conic_keeps_the_period() {
     let html = CONIC_RANGES.replace("90deg", "0.1deg");
-    let before = crate::paint::COMPAT_DOCUMENTS.get();
     let bytes = via_writer(&html, &Config::default(), Default::default());
-    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
     let raw = String::from_utf8_lossy(&bytes);
     assert!(raw.contains("/ShadingType 1"));
     assert!(raw.contains("atan"));
@@ -2123,9 +2057,7 @@ const DENSE_GRADIENTS: &str = "<style>@page{size:200px 200px;margin:0}body{margi
 
 #[test]
 fn writer_stream_dense_gradients_preserve_color_and_alpha_periods() {
-    let before = crate::paint::COMPAT_DOCUMENTS.get();
     let bytes = via_writer(DENSE_GRADIENTS, &Config::default(), Default::default());
-    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
     let raw = String::from_utf8_lossy(&bytes);
     assert_eq!(raw.matches("/FunctionType 4").count(), 3);
     assert!(raw.contains("/SMask"));
@@ -2136,9 +2068,7 @@ fn writer_stream_dense_gradients_preserve_color_and_alpha_periods() {
 fn tagged_dense_sweep_keeps_the_page_native() {
     let html = format!("{}<p>label</p>", CONIC_RANGES.replace("90deg", "0.1deg"));
     let config = Config::builder().tagged(true).build();
-    let before = crate::paint::COMPAT_DOCUMENTS.get();
     let bytes = via_writer(&html, &config, Default::default());
-    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
     let pdf = lopdf::Document::load_mem(&bytes).unwrap();
     assert!(pdf.catalog().unwrap().has(b"StructTreeRoot"));
     assert!(pdf.extract_text(&[1]).unwrap().contains("label"));
@@ -2175,9 +2105,7 @@ span{text-decoration:line-through dashed red}
 
 #[test]
 fn writer_stream_line_styles() {
-    let before = crate::paint::COMPAT_DOCUMENTS.get();
     let bytes = via_writer(LINE_STYLES, &Config::default(), Default::default());
-    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
     let pdf = lopdf::Document::load_mem(&bytes).unwrap();
     let ops = pdf.get_page_content(pdf.get_pages()[&1]);
     let ops = String::from_utf8_lossy(&ops);
@@ -2228,9 +2156,7 @@ p{font-size:24px;text-shadow:2px 3px red, -2px -1px 3px blue}
 
 #[test]
 fn writer_stream_shadows() {
-    let before = crate::paint::COMPAT_DOCUMENTS.get();
     let bytes = via_writer(SHADOWS, &Config::default(), Default::default());
-    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
     let pdf = lopdf::Document::load_mem(&bytes).unwrap();
     assert_eq!(pdf.extract_text(&[1]).unwrap().matches("Shadow").count(), 1);
     let images: Vec<_> = pdf
@@ -2265,9 +2191,7 @@ fn writer_stream_shadows_pixels() {
 fn writer_stream_native_deferred_margins() {
     let css = "<style>@page {size:300px 200px;margin:40px;@bottom-center {content: counter(page) ' of ' counter(pages);background:#cfc;border:1px solid blue;text-decoration:underline}} body,p{margin:0} p{break-after:page}</style>";
     let html = long_input(css, 4, |i| format!("<p>row {i}</p>"));
-    let before = crate::paint::COMPAT_DOCUMENTS.get();
     let bytes = via_writer(&html, &Config::default(), Default::default());
-    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
     let pdf = lopdf::Document::load_mem(&bytes).unwrap();
     assert_eq!(pdf.get_pages().len(), 5);
     let mut deferred = 0;
@@ -2311,9 +2235,7 @@ aside{margin-top:10px;height:40px;width:180px;border:6px solid transparent;backg
 
 #[test]
 fn writer_stream_outline_backgrounds() {
-    let before = crate::paint::COMPAT_DOCUMENTS.get();
     let bytes = via_writer(OUTLINE_BACKGROUNDS, &Config::default(), Default::default());
-    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
     let pdf = lopdf::Document::load_mem(&bytes).unwrap();
     let content = pdf.get_page_content(pdf.get_pages()[&1]);
     let ops = String::from_utf8_lossy(&content);
@@ -2368,13 +2290,11 @@ fn writer_stream_outline_raster_layers() {
     );
     let (dir, path) = input(&html);
     std::fs::write(dir.path().join("dot.png"), super::assets_tests::dot_png()).unwrap();
-    let before = crate::paint::COMPAT_DOCUMENTS.get();
     let mut bytes = Vec::new();
     Renderer::new(RenderOptions::default())
         .unwrap()
         .render_streaming_to(&path, &Config::default(), &mut bytes)
         .unwrap();
-    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
     let pdf = lopdf::Document::load_mem(&bytes).unwrap();
     let content = pdf.get_page_content(pdf.get_pages()[&1]);
     let ops = String::from_utf8_lossy(&content);
@@ -2402,13 +2322,11 @@ fn writer_stream_vertical_and_alpha_text() {
         ..Default::default()
     };
     let (_dir, path) = input(VERTICAL_TEXT);
-    let before = crate::paint::COMPAT_DOCUMENTS.get();
     let mut bytes = Vec::new();
     Renderer::new(options)
         .unwrap()
         .render_streaming_to(&path, &Config::default(), &mut bytes)
         .unwrap();
-    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
     let pdf = lopdf::Document::load_mem(&bytes).unwrap();
     let contents = pdf.get_page_content(pdf.get_pages()[&1]);
     let ops = String::from_utf8_lossy(&contents);
@@ -2450,9 +2368,7 @@ fn writer_stream_vertical_pixels() {
 #[test]
 fn writer_stream_translucent_text_keeps_segmentation() {
     let html = sample_html("rgba(0,0,255,.4)");
-    let before = crate::paint::COMPAT_DOCUMENTS.get();
     let bytes = via_writer(&html, &Config::default(), Default::default());
-    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
     let pdf = lopdf::Document::load_mem(&bytes).unwrap();
     assert!(pdf.get_page_contents(pdf.get_pages()[&1]).len() >= 2);
     check_sample_strings(&pdf);
@@ -2490,9 +2406,7 @@ fn writer_stream_clusters() {
 #[ignore = "requires Noto Naskh Arabic and pdftotext"]
 fn writer_stream_arabic_order() {
     let html = "<meta charset=utf-8><style>@page{size:320px 300px;margin:0}body{margin:10px;font:24px 'Noto Naskh Arabic'}</style><p dir='rtl'>سلام</p>";
-    let before = crate::paint::COMPAT_DOCUMENTS.get();
     let pdf = via_writer(html, &Config::default(), Default::default());
-    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
     let (dir, _) = input(html);
     let path = dir.path().join("ar.pdf");
     std::fs::write(&path, &pdf).unwrap();
@@ -2525,9 +2439,7 @@ fn writer_stream_split_line_has_one_text_owner() {
         })
         .collect();
     assert!(counts.iter().any(|&(_, n)| n > 0), "{counts:?}");
-    let before = crate::paint::COMPAT_DOCUMENTS.get();
     let bytes = via_writer(html, &Config::default(), Default::default());
-    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
     let pdf = lopdf::Document::load_mem(&bytes).unwrap();
     let pages = pdf.get_pages();
     let text = pdf
@@ -2606,9 +2518,7 @@ const SVG_SOLIDS: &str = r#"<style>@page{size:320px 200px;margin:0}body{margin:1
 
 #[test]
 fn writer_stream_svg_solid_paths() {
-    let before = crate::paint::COMPAT_DOCUMENTS.get();
     let bytes = via_writer(SVG_SOLIDS, &Config::default(), Default::default());
-    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
     let pdf = lopdf::Document::load_mem(&bytes).unwrap();
     let content = pdf.get_page_content(pdf.get_pages()[&1]);
     let ops = String::from_utf8_lossy(&content);
@@ -2658,9 +2568,7 @@ fn svg_translucent_stroke_composites_over_even_odd_fill() {
 
 #[test]
 fn writer_stream_svg_strokes() {
-    let before = crate::paint::COMPAT_DOCUMENTS.get();
     let bytes = via_writer(SVG_STROKES, &Config::default(), Default::default());
-    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
     let pdf = lopdf::Document::load_mem(&bytes).unwrap();
     let content = pdf.get_page_content(pdf.get_pages()[&1]);
     let ops = String::from_utf8_lossy(&content);
@@ -2739,9 +2647,7 @@ const SVG_GRADIENTS: &str = r#"<style>@page{size:260px 200px;margin:0}body{margi
 
 #[test]
 fn writer_stream_svg_gradient_resources() {
-    let before = crate::paint::COMPAT_DOCUMENTS.get();
     let bytes = via_writer(SVG_GRADIENTS, &Config::default(), Default::default());
-    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
     let pdf = String::from_utf8_lossy(&bytes);
     assert_eq!(pdf.matches("/ShadingType 2").count(), 2);
     assert_eq!(pdf.matches("/ShadingType 3").count(), 1);
@@ -2844,9 +2750,7 @@ const SVG_SPREAD: &str = r#"<style>@page{size:260px 200px;margin:0}body{margin:0
 
 #[test]
 fn writer_stream_svg_spread_resources() {
-    let before = crate::paint::COMPAT_DOCUMENTS.get();
     let bytes = via_writer(SVG_SPREAD, &Config::default(), Default::default());
-    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
     let pdf = String::from_utf8_lossy(&bytes);
     assert_eq!(pdf.matches("/FunctionType 4").count(), 4);
 }
@@ -2895,9 +2799,7 @@ const SVG_CLIP_UNION: &str = r#"<style>@page{size:240px 180px;margin:0}body{marg
 
 #[test]
 fn writer_stream_svg_clip_union() {
-    let before = crate::paint::COMPAT_DOCUMENTS.get();
     let pdf = via_writer(SVG_CLIP_UNION, &Config::default(), Default::default());
-    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
     assert_eq!(String::from_utf8_lossy(&pdf).matches("/SMask").count(), 2);
 }
 #[test]
@@ -2931,13 +2833,11 @@ const SVG_LABELS: &str = r#"<meta charset="utf-8"><style>@page{size:340px 200px;
 
 #[test]
 fn writer_stream_svg_positioned_text() {
-    let before = crate::paint::COMPAT_DOCUMENTS.get();
     let bytes = via_writer(
         "<svg width='200' height='50'><text x='5' y='30' font-size='20'>Vector</text></svg>",
         &Config::default(),
         Default::default(),
     );
-    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
     let pdf = lopdf::Document::load_mem(&bytes).unwrap();
     assert_eq!(pdf.extract_text(&[1]).unwrap().trim(), "Vector");
 }
@@ -2967,9 +2867,7 @@ fn writer_stream_svg_label_pixels() {
 #[test]
 fn writer_stream_svg_shares_html_font_across_pages() {
     let html = "<style>body, text{font-family:sans-serif}p{break-after:page}</style><p>Body</p><svg width='200' height='50'><text x='5' y='30' font-size='20'>Vector</text></svg>";
-    let before = crate::paint::COMPAT_DOCUMENTS.get();
     let bytes = via_writer(html, &Config::default(), Default::default());
-    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
     let pdf = lopdf::Document::load_mem(&bytes).unwrap();
     assert_eq!(pdf.extract_text(&[1]).unwrap().trim(), "Body");
     assert_eq!(pdf.extract_text(&[2]).unwrap().trim(), "Vector");
@@ -2992,9 +2890,7 @@ const SVG_TEXT_LINES: &str = r#"<style>@page{size:320px 200px;margin:0}body{marg
 
 #[test]
 fn writer_stream_svg_text_lines() {
-    let before = crate::paint::COMPAT_DOCUMENTS.get();
     let bytes = via_writer(SVG_TEXT_LINES, &Config::default(), Default::default());
-    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
     let pdf = lopdf::Document::load_mem(&bytes).unwrap();
     let text = pdf.extract_text(&[1]).unwrap();
     assert_eq!(
@@ -3034,9 +2930,7 @@ const SVG_TEXT_INK: &str = r#"<style>@page{size:340px 240px;margin:0}body{margin
 
 #[test]
 fn writer_stream_svg_text_gradient() {
-    let before = crate::paint::COMPAT_DOCUMENTS.get();
     let bytes = via_writer(SVG_TEXT_INK, &Config::default(), Default::default());
-    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
     let pdf = lopdf::Document::load_mem(&bytes).unwrap();
     assert_eq!(
         pdf.extract_text(&[1])
@@ -3151,9 +3045,7 @@ const CANVAS_MOVED: &str = r#"<style>@page{size:320px 200px;margin:20px}html{hei
 
 #[test]
 fn writer_stream_transformed_canvas() {
-    let before = crate::paint::COMPAT_DOCUMENTS.get();
     let bytes = via_writer(CANVAS_MOVED, &Config::default(), Default::default());
-    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
     assert!(String::from_utf8_lossy(&bytes).contains("/ShadingType 2"));
 }
 
@@ -3183,9 +3075,7 @@ aside{margin-top:10px;width:240px;height:70px;border:10px solid;border-image:lin
 
 #[test]
 fn writer_stream_border_paints() {
-    let before = crate::paint::COMPAT_DOCUMENTS.get();
     let bytes = via_writer(BORDER_PAINT, &Config::default(), Default::default());
-    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
     let raw = String::from_utf8_lossy(&bytes);
     assert!(raw.contains("/PatternType 1"));
     assert_eq!(raw.matches("/ShadingType 2").count(), 3);
@@ -3230,13 +3120,11 @@ fn border_image_pdf() -> Vec<u8> {
         *p = tiny_skia::PremultipliedColorU8::from_rgba(r, g, b, a).unwrap();
     }
     pixmap.save_png(dir.path().join("dot.png")).unwrap();
-    let before = crate::paint::COMPAT_DOCUMENTS.get();
     let mut bytes = Vec::new();
     Renderer::new(RenderOptions::default())
         .unwrap()
         .render_streaming_to(&path, &Config::default(), &mut bytes)
         .unwrap();
-    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
     bytes
 }
 
@@ -3325,9 +3213,7 @@ fn writer_stream_split_bitmap_emoji() {
         .replace("sans-serif", "'Noto Color Emoji'")
         .replace("Split", "😀")
         .replace("<style>", "<meta charset=utf-8><style>");
-    let before = crate::paint::COMPAT_DOCUMENTS.get();
     let bytes = via_writer(&html, &Config::default(), Default::default());
-    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
     let pdf = lopdf::Document::load_mem(&bytes).unwrap();
     let pages = pdf.get_pages();
     assert!(pages.len() >= 2);
@@ -3356,7 +3242,6 @@ fn writer_stream_split_bitmap_emoji() {
 
 #[test]
 fn writer_stream_notdef_stays_native() {
-    let before = crate::paint::COMPAT_DOCUMENTS.get();
     let html = "<meta charset=utf-8><p>first \u{10fffd} last</p>";
     for tagged in [false, true] {
         let bytes = via_writer(
@@ -3364,7 +3249,6 @@ fn writer_stream_notdef_stays_native() {
             &Config::builder().tagged(tagged).build(),
             Default::default(),
         );
-        assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
         let pdf = lopdf::Document::load_mem(&bytes).unwrap();
         let text = page_text(&pdf, 1);
         assert!(text.contains("first") && text.contains("last"), "{text}");
@@ -3377,7 +3261,6 @@ fn tangent_focus_is_native_in_tagged_output() {
     let svg = EQUAL_RADIUS.replace(" fr='50%'", "");
     let html = format!("<p>Before{svg}</p>");
     let config = Config::builder().tagged(true).build();
-    let before = crate::paint::COMPAT_DOCUMENTS.get();
     for bytes in [
         render_html(&html, None, &config).unwrap(),
         via_writer(&html, &config, Default::default()),
@@ -3387,15 +3270,12 @@ fn tangent_focus_is_native_in_tagged_output() {
         assert!(pdf.catalog().unwrap().has(b"StructTreeRoot"));
         assert_eq!(page_text(&pdf, 1).trim(), "Before");
     }
-    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
 }
 
 #[test]
 fn exterior_radial_focus_stays_native() {
     let svg = EQUAL_RADIUS.replace("fx='100%' fr='50%'", "fx='200%'");
-    let before = crate::paint::COMPAT_DOCUMENTS.get();
     let bytes = via_writer(&svg, &Config::default(), Default::default());
-    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
     assert!(String::from_utf8_lossy(&bytes).contains("/ShadingType 3"));
 }
 
@@ -3430,14 +3310,12 @@ fn writer_stream_invalid_colr_v1_does_not_retry() {
         let (_dir, path) = input(&format!(
             "<style>body{{font:32px 'Noto Sans'}}</style>{prefix}<p>ABA</p>{suffix}"
         ));
-        let before = crate::paint::COMPAT_DOCUMENTS.get();
         let result = Renderer::new(options).unwrap().render_streaming_to(
             &path,
             &Config::default(),
             &mut Vec::new(),
         );
         assert!(result.is_err(), "{prefix} / {suffix}");
-        assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
     }
 }
 
@@ -3639,30 +3517,6 @@ mod svg_font;
 use svg_font::svg_font_assets;
 
 #[test]
-#[cfg(feature = "legacy")]
-fn completed_layout_preserves_custom_svg_glyph_renderer() {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    static CALLED: AtomicBool = AtomicBool::new(false);
-    let assets = svg_font_assets();
-    let renderer = Renderer::new(RenderOptions {
-        assets: Some(&assets),
-        system_fonts: false,
-        ..Default::default()
-    })
-    .unwrap()
-    .with_serialize_settings(krilla::SerializeSettings {
-        render_svg_glyph_fn: |_, _, _, _, _| {
-            CALLED.store(true, Ordering::Relaxed);
-            None
-        },
-        ..Default::default()
-    });
-    let (_dir, path) = input(r#"<p style="font-family:'Noto Sans'">A</p>"#);
-    renderer.render(&path, &Config::default()).unwrap();
-    assert!(CALLED.load(Ordering::Relaxed));
-}
-
-#[test]
 #[ignore = "requires qpdf and Poppler"]
 fn writer_stream_svg_glyphs() {
     let assets = svg_font_assets();
@@ -3748,7 +3602,6 @@ fn completed_html_layout_uses_native_pages_and_preserves_late_css() {
         </style></body></html>"##;
     let (_dir, path) = input(html);
     let config = Config::builder().tagged(true).bookmarks(true).build();
-    let before = crate::paint::COMPAT_DOCUMENTS.get();
     for pdf in [
         render_html(html, None, &config).unwrap(),
         render(&path, &config).unwrap(),
@@ -3764,7 +3617,6 @@ fn completed_html_layout_uses_native_pages_and_preserves_late_css() {
         assert!(page_text(&pdf, 1).replace(' ', "").contains("1/2"));
         assert!(page_text(&pdf, 2).replace(' ', "").contains("2/2"));
     }
-    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
 }
 
 #[test]
@@ -3798,7 +3650,6 @@ fn tangent_focus_pixels_use_the_svg_object_bounds() {
 
 #[test]
 fn radial_spread_is_native_in_tagged_output() {
-    let before = crate::paint::COMPAT_DOCUMENTS.get();
     let config = Config::builder().tagged(true).build();
     for gradient in [EQUAL_RADIUS, DECREASING_RADIUS] {
         for spread in ["repeat", "reflect"] {
@@ -3816,7 +3667,6 @@ fn radial_spread_is_native_in_tagged_output() {
             }
         }
     }
-    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
 }
 
 #[test]
@@ -3844,7 +3694,6 @@ fn shrinking_radial_svg_uses_the_later_circle() {
 
 #[test]
 fn coincident_svg_circles_skip_only_the_gradient_in_tagged_output() {
-    let before = crate::paint::COMPAT_DOCUMENTS.get();
     let config = Config::builder().tagged(true).build();
     for spread in ["pad", "repeat", "reflect"] {
         for paint in ["fill", "stroke"] {
@@ -3868,7 +3717,6 @@ fn coincident_svg_circles_skip_only_the_gradient_in_tagged_output() {
             }
         }
     }
-    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
 }
 
 #[test]
@@ -3913,60 +3761,6 @@ fn coincident_svg_text_preserves_the_visible_pass_once() {
             .collect::<String>(),
         "StrokeFill"
     );
-}
-
-#[test]
-#[cfg(feature = "legacy")]
-fn custom_svg_callbacks_are_not_silently_ignored_by_streaming() {
-    let renderer = Renderer::new(RenderOptions::default())
-        .unwrap()
-        .with_serialize_settings(krilla::SerializeSettings {
-            render_svg_glyph_fn: |_, _, _, _, _| Some(()),
-            ..Default::default()
-        });
-    for tagged in [false, true] {
-        let config = Config::builder().tagged(tagged).build();
-        let mut bytes = Vec::new();
-        let mut produced = false;
-        let mut produce = |sink: &mut dyn std::io::Write| {
-            produced = true;
-            sink.write_all(b"<p>Content</p>")?;
-            Ok(())
-        };
-        let writer =
-            renderer.render_generated_streaming_to(None, &config, &mut bytes, &mut produce);
-        let vector = renderer.render_generated_streaming(None, &config, &mut produce);
-        assert!(writer.unwrap_err().to_string().contains("SVG glyph"));
-        assert!(vector.unwrap_err().to_string().contains("SVG glyph"));
-        assert!(bytes.is_empty());
-        assert!(!produced);
-    }
-}
-
-#[test]
-#[cfg(feature = "legacy")]
-fn conflicting_svg_glyph_callbacks_fail_before_input_or_output() {
-    let renderer = Renderer::new(RenderOptions::default())
-        .unwrap()
-        .with_svg_glyph_renderer(|_, _| Ok(None))
-        .with_serialize_settings(krilla::SerializeSettings {
-            render_svg_glyph_fn: |_, _, _, _, _| Some(()),
-            ..Default::default()
-        });
-    let mut bytes = Vec::new();
-    let produce = |_: &mut dyn std::io::Write| panic!("unexpected input request");
-    let config = Config::default();
-    for err in [
-        renderer
-            .render_generated_streaming_to(None, &config, &mut bytes, produce)
-            .unwrap_err(),
-        renderer
-            .render_generated_streaming(None, &config, produce)
-            .unwrap_err(),
-    ] {
-        assert!(err.to_string().contains("cannot combine"), "{err}");
-    }
-    assert!(bytes.is_empty());
 }
 
 #[test]
@@ -4022,12 +3816,10 @@ fn writer_stream_colr_v1_composite() {
             ..Default::default()
         })
         .unwrap();
-        let before = crate::paint::COMPAT_DOCUMENTS.get();
         let mut pdf = Vec::new();
         renderer
             .render_streaming_to(&path, &Config::default(), &mut pdf)
             .unwrap();
-        assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
         let doc = lopdf::Document::load_mem(&pdf).unwrap();
         assert_eq!(
             page_text(&doc, 1).split_whitespace().collect::<String>(),
@@ -4046,7 +3838,7 @@ fn writer_stream_colr_v1_composite() {
             > 250
     );
     // Offset 8 paints a red A, offset 14 its unbounded red brush.
-    // Every combination should keep the A without a compatibility replay.
+    // Every combination should preserve the A glyph.
     data[offset + 52..offset + 63].copy_from_slice(&paint);
     data[24..28].copy_from_slice(&63u32.to_be_bytes());
     for (mode, source, backdrop) in [(23, 8, 8), (9, 8, 8), (10, 8, 8), (5, 14, 8), (6, 8, 14)] {
@@ -4068,7 +3860,7 @@ fn writer_stream_colr_v1_composite() {
 }
 
 #[test]
-fn writer_stream_rejects_deep_colr_without_compatibility_retry() {
+fn writer_stream_rejects_deep_colr() {
     let mut data = colr_fixture(true);
     let offset = u32::from_be_bytes(data[20..24].try_into().unwrap()) as usize;
     let glyph = data[offset + 44..offset + 55].to_vec();
@@ -4089,17 +3881,15 @@ fn writer_stream_rejects_deep_colr_without_compatibility_retry() {
         ..Default::default()
     };
     let (_dir, path) = input("<style>body{font:32px 'Noto Sans'}</style><p>ABA</p>");
-    let before = crate::paint::COMPAT_DOCUMENTS.get();
     let error = Renderer::new(options)
         .unwrap()
         .render_streaming_to(&path, &Config::default(), &mut Vec::new())
         .unwrap_err();
     assert!(error.to_string().contains("composite depth"), "{error}");
-    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
 }
 
 #[test]
-fn invalid_colr_sibling_never_triggers_compatibility_replay() {
+fn invalid_colr_sibling_rejects_the_page() {
     let (_dir, path) = input("<style>body{font:32px 'Noto Sans'}</style><p>ABA</p>");
     for mode in [11, 12] {
         let mut data = colr_fixture(true);
@@ -4119,13 +3909,11 @@ fn invalid_colr_sibling_never_triggers_compatibility_replay() {
         })
         .unwrap();
         for tagged in [false, true] {
-            let before = crate::paint::COMPAT_DOCUMENTS.get();
             let mut out = Vec::new();
             let error = renderer
                 .render_streaming_to(&path, &Config::builder().tagged(tagged).build(), &mut out)
                 .unwrap_err();
             assert!(error.to_string().contains("invalid layer glyph"), "{error}");
-            assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
             assert!(!out.windows(9).any(|bytes| bytes == b"startxref"));
         }
     }
@@ -4176,7 +3964,6 @@ fn writer_stream_checks_colr_per_variation_instance() {
         ..Default::default()
     })
     .unwrap();
-    let before = crate::paint::COMPAT_DOCUMENTS.get();
     for (weight, suffix) in [(400, ""), (900, ""), (900, SVG_MARK)] {
         let (_dir, path) = input(&format!(
             "<style>body{{font:32px 'Noto Sans'}}</style><p>A</p><p style='font-weight:{weight};font-variation-settings:&quot;wght&quot; {weight}'>A{suffix}</p>"
@@ -4192,9 +3979,7 @@ fn writer_stream_checks_colr_per_variation_instance() {
                     .contains("invalid COLR clip")
             );
         }
-        if suffix.is_empty() {
-            assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
-        }
+        if suffix.is_empty() {}
     }
 }
 
@@ -4380,14 +4165,12 @@ fn writer_stream_bitmap_notdef_stays_native() {
     .unwrap();
     let html = "<meta charset=utf-8><style>@page{size:320px 120px;margin:0}body{margin:0;font:48px 'Noto Color Emoji'}</style>😀🐶🦀";
     let (dir, path) = input(html);
-    let before = crate::paint::COMPAT_DOCUMENTS.get();
     for tagged in [false, true] {
         let config = Config::builder().tagged(tagged).build();
         let mut bytes = Vec::new();
         renderer
             .render_streaming_to(&path, &config, &mut bytes)
             .unwrap();
-        assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
         assert!(bytes.windows(6).any(|w| w == b"/Type3"));
         let parsed = lopdf::Document::load_mem(&bytes).unwrap();
         assert_eq!(parsed.catalog().unwrap().has(b"StructTreeRoot"), tagged);
@@ -4451,11 +4234,7 @@ fn writer_stream_rejects_missing_color_tables_without_replay() {
             let (_dir, path) = input(&format!(
                 "<style>body{{font:32px 'Noto Sans'}}</style>{prefix}<p>ABA</p>"
             ));
-            let before = crate::paint::COMPAT_DOCUMENTS.get();
             let result = renderer.render_streaming_to(&path, &Config::default(), &mut Vec::new());
-            if prefix.is_empty() {
-                assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before, "{table:?}");
-            }
             let message = result.unwrap_err().to_string();
             let expected = if table == b"COLR" { "CPAL" } else { "CBLC" };
             assert!(
@@ -4534,7 +4313,6 @@ fn native_svg_glyph_callback_reaches_all_page_writers() {
     let (dir, path) = input(
         "<html lang=en><title>Color</title><style>@page{size:240px 120px;margin:0}body{margin:0;font:72px/1.5 'Noto Sans';color:blue}</style><body>ABA</body></html>",
     );
-    let before = crate::paint::COMPAT_DOCUMENTS.get();
     for tagged in [false, true] {
         let config = Config::builder().tagged(tagged).build();
         let mut stream = Vec::new();
@@ -4579,7 +4357,6 @@ fn native_svg_glyph_callback_reaches_all_page_writers() {
             assert_eq!(pixels[60 * 240 + 25], [0, 255, 0]);
         }
     }
-    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
 }
 
 #[test]
@@ -4677,7 +4454,6 @@ fn bounded_colr_next_to_svg_uses_native_composite_bounds() {
         for (prefix, suffix) in [(SVG_MARK, ""), ("", SVG_MARK)] {
             let html = format!("{prefix}{text}{suffix}");
             let (_dir, path) = input(&html);
-            let before = crate::paint::COMPAT_DOCUMENTS.get();
             for tagged in [false, true] {
                 let config = Config::builder().tagged(tagged).build();
                 let mut out = Vec::new();
@@ -4690,7 +4466,6 @@ fn bounded_colr_next_to_svg_uses_native_composite_bounds() {
                     assert_eq!(pdf.catalog().unwrap().has(b"StructTreeRoot"), tagged);
                 }
             }
-            assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
         }
     }
 }
@@ -4736,13 +4511,11 @@ fn gradient_composite_glyphs_stay_native_with_tags() {
             ..Default::default()
         })
         .unwrap();
-        let before = crate::paint::COMPAT_DOCUMENTS.get();
         for tagged in [false, true] {
             let mut pdf = Vec::new();
             renderer
                 .render_streaming_to(&path, &Config::builder().tagged(tagged).build(), &mut pdf)
                 .unwrap();
-            assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
             let parsed = lopdf::Document::load_mem(&pdf).unwrap();
             assert_eq!(parsed.catalog().unwrap().has(b"StructTreeRoot"), tagged);
             assert_eq!(
@@ -4813,7 +4586,6 @@ fn checked_composite_glyphs_keep_structure_and_alpha() {
     let (dir, path) = input(
         "<html lang=en><title>Report</title><style>@page{size:240px 120px;margin:0}body{margin:0;font:72px/1.5 'Noto Sans';color:blue}</style><p style='margin:0'>ABA</p></html>",
     );
-    let before = crate::paint::COMPAT_DOCUMENTS.get();
     for (mode, green) in [(9, 112), (10, 112), (11, 127), (12, 64)] {
         let assets = gradient_composite_font(mode, mode < 11);
         let renderer = Renderer::new(RenderOptions {
@@ -4830,7 +4602,6 @@ fn checked_composite_glyphs_keep_structure_and_alpha() {
         renderer
             .render_streaming_to(&path, &Config::builder().pdf_ua(true).build(), &mut pdf)
             .unwrap();
-        assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
         let parsed = lopdf::Document::load_mem(&pdf).unwrap();
         assert!(parsed.catalog().unwrap().has(b"StructTreeRoot"));
         assert_eq!(
@@ -4857,13 +4628,11 @@ fn css_hard_edges_keep_native_shading_and_tags() {
     #c{background:conic-gradient(red 50%,blue 50%)}
     #d{background:repeating-linear-gradient(to right,rgba(255,0,0,.5) 0px,rgba(255,0,0,.5) 10px,blue 10px,blue 20px)}</style>
     <div id="a"></div><div id="b"></div><div id="c"></div><div id="d"></div>"#;
-    let before = crate::paint::COMPAT_DOCUMENTS.get();
     let bytes = via_writer(
         html,
         &Config::builder().tagged(true).build(),
         Default::default(),
     );
-    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
     let pdf = lopdf::Document::load_mem(&bytes).unwrap();
     assert!(pdf.catalog().unwrap().has(b"StructTreeRoot"));
     let dir = tempfile::tempdir().unwrap();
@@ -4900,7 +4669,6 @@ fn css_hard_edges_keep_native_shading_and_tags() {
 #[test]
 fn native_pdf_settings_cover_all_versions_and_output_paths() {
     let (_dir, path) = input("<html lang=en><p>Body</p></html>");
-    let before = crate::paint::COMPAT_DOCUMENTS.get();
     for version in [
         PdfVersion::V1_4,
         PdfVersion::V1_5,
@@ -4943,7 +4711,6 @@ fn native_pdf_settings_cover_all_versions_and_output_paths() {
             );
         }
     }
-    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
 }
 
 #[test]
@@ -4989,17 +4756,14 @@ fn unbounded_colr_rejects_without_replaying_the_page() {
         let html = format!("<span style=\"font-family:'Noto Sans'\">BBB</span>{content}");
         let (_dir, path) = input(&html);
         for tagged in [false, true] {
-            let before = crate::paint::COMPAT_DOCUMENTS.get();
             let config = Config::builder().tagged(tagged).build();
             let mut out = Vec::new();
             let err = renderer
                 .render_streaming_to(&path, &config, &mut out)
                 .unwrap_err();
             assert!(err.to_string().contains("unbounded COLR brush"), "{err}");
-            assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
             assert!(!out.windows(9).any(|s| s == b"startxref"));
             assert!(renderer.render_html(&html, None, &config).is_err());
-            assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
         }
     }
 }
@@ -5020,7 +4784,6 @@ fn svg_miter_clip_keeps_the_clipped_join_in_vector_output() {
     </g></g></svg>"##;
     let (dir, path) = input(html);
     let renderer = Renderer::new(RenderOptions::default()).unwrap();
-    let before = crate::paint::COMPAT_DOCUMENTS.get();
     for tagged in [false, true] {
         let config = Config::builder().tagged(tagged).build();
         let mut out = Vec::new();
@@ -5028,7 +4791,6 @@ fn svg_miter_clip_keeps_the_clipped_join_in_vector_output() {
             .render_streaming_to(&path, &config, &mut out)
             .unwrap();
         for pdf in [out, renderer.render_html(html, None, &config).unwrap()] {
-            assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
             let doc = lopdf::Document::load_mem(&pdf).unwrap();
             assert!(!doc.objects.values().any(|v| v.as_stream().is_ok_and(|s| {
                 s.dict
@@ -5113,9 +4875,7 @@ fn deferred_margin_artifact_follows_slot_and_pdf_version() {
 #[test]
 fn writer_stream_solid_rectangles_use_compound_paths() {
     let html = "<style>@page{size:400px 300px;margin:20px}div{background:#0080ff;border:6px double #bf3010;padding:12px}</style><div>solid</div>";
-    let before = crate::paint::COMPAT_DOCUMENTS.get();
     let bytes = via_writer(html, &Config::default(), Default::default());
-    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
     let pdf = lopdf::Document::load_mem(&bytes).unwrap();
     let content = pdf.get_page_content(pdf.get_pages()[&1]);
     let ops = lopdf::content::Content::decode(&content)
@@ -5138,7 +4898,6 @@ fn writer_stream_solid_rectangles_use_compound_paths() {
 #[ignore = "requires qpdf and Poppler"]
 fn svg_text_miter_clip_retains_text_and_paint_order() {
     let (dir, _) = input("");
-    let before = crate::paint::COMPAT_DOCUMENTS.get();
     for (html, width, height, text) in [
         (SVG_TEXT_LINES, 320, 200, "StrokeBothFirst"),
         (SVG_TEXT_INK, 340, 240, "GradientStrokeBoth"),
@@ -5184,7 +4943,6 @@ fn svg_text_miter_clip_retains_text_and_paint_order() {
             }
         }
     }
-    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
 }
 
 #[test]
@@ -5223,13 +4981,11 @@ fn svg_text_miter_clip_paints_in_requested_order() {
 fn sharp_rectangular_shadows_keep_their_holes_and_offsets() {
     let (dir, _) = input("");
     let html = "<style>@page{size:120px 100px;margin:0}body{margin:20px}div{width:60px;height:50px;box-shadow:10px 8px blue,inset 6px 5px red}</style><div></div>";
-    let before = crate::paint::COMPAT_DOCUMENTS.get();
     let bytes = via_writer(
         html,
         &Config::builder().tagged(true).build(),
         Default::default(),
     );
-    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
     let pdf = lopdf::Document::load_mem(&bytes).unwrap();
     let content = pdf.get_page_content(pdf.get_pages()[&1]);
     let ops = lopdf::content::Content::decode(&content)
@@ -5258,7 +5014,6 @@ fn dense_svg_patterns_obey_offset_orientation_and_group_clip() {
     let html = "<style>@page{size:200px 160px;margin:0}body{margin:0}div{width:160px;height:120px;background:url(tile.svg) 4px 2px/16px 12px repeat;transform:translate(12px,10px);opacity:.5}</style><div></div>";
     let (dir, path) = input(html);
     std::fs::write(dir.path().join("tile.svg"), r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="12"><rect width="16" height="6" fill="red"/><rect y="6" width="16" height="6" fill="blue"/></svg>"#).unwrap();
-    let before = crate::paint::COMPAT_DOCUMENTS.get();
     let renderer = Renderer::new(RenderOptions::default()).unwrap();
     for (tagged, mark, raster) in [
         (false, "", false),
@@ -5277,7 +5032,6 @@ fn dense_svg_patterns_obey_offset_orientation_and_group_clip() {
         renderer
             .render_streaming_to(&path, &config, &mut bytes)
             .unwrap();
-        assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
         assert!(String::from_utf8_lossy(&bytes).contains("/PatternType 1"));
         if mark.is_empty() {
             assert_eq!(

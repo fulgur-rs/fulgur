@@ -10,7 +10,7 @@ const CSS: &str = "<style>@page { size: 300px 200px; margin: 20px } body { margi
 // Exercise the same UA fixtures against the external verifier when the
 // standalone build has no implicit validator.
 pub(crate) fn render_tag_fixture(path: &Path, config: &Config) -> Result<Vec<u8>> {
-    #[cfg(all(not(feature = "legacy"), feature = "verapdf"))]
+    #[cfg(feature = "verapdf")]
     if config.pdf_ua {
         let program = std::env::var_os("VERAPDF").unwrap_or_else(|| "verapdf".into());
         return Renderer::new(Default::default())?
@@ -20,7 +20,6 @@ pub(crate) fn render_tag_fixture(path: &Path, config: &Config) -> Result<Vec<u8>
     render(path, config)
 }
 
-#[cfg(not(feature = "legacy"))]
 #[test]
 fn ua_requires_verifier_before_opening_input() {
     let config = Config::builder().pdf_ua(true).build();
@@ -426,8 +425,7 @@ fn an_element_combined_with_other_content_draws_the_box_text() {
 }
 
 /// Render `html` and decode the drawing operations of every content stream:
-/// page contents and Form XObjects (Krilla draws some fills, such as
-/// translucent ones, through those).
+/// page contents and Form XObjects, including transparency groups.
 fn operations(html: &str) -> (lopdf::Document, Vec<lopdf::content::Operation>) {
     operations_with(html, &RenderOptions::default())
 }

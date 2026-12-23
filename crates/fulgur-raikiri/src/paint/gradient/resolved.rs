@@ -12,8 +12,6 @@ type GradientIds = (GradientId, Option<GradientId>);
 pub(super) enum Domain {
     Full,
     Period(std::ops::Range<f32>),
-    #[cfg(any(test, feature = "legacy"))]
-    Angles([f32; 2]),
 }
 
 pub(in crate::paint) struct Resolved {
@@ -25,92 +23,6 @@ pub(in crate::paint) struct Resolved {
 }
 
 impl Resolved {
-    #[cfg(feature = "legacy")]
-    pub(in crate::paint) fn compatibility(self) -> Paint {
-        let transform = crate::paint::surface::compat_transform(self.transform);
-        let mut source = self.stops;
-        if matches!(self.domain, Domain::Period(_)) {
-            // Preserve the flat fallback for restricted output.
-            let last = source.last().expect("resolved gradient").color;
-            source = ColorLine::flat(last).stops;
-        }
-        let [start_angle, end_angle] = match self.domain {
-            Domain::Angles(angles) => angles,
-            _ => [0., 360.],
-        };
-        // Only the compatibility renderer needs positive-length
-        // segments at CSS hard edges.
-        if source.windows(2).any(|w| w[0].offset == w[1].offset) {
-            let step = (1e-3 / source.len() as f32).min(1e-5);
-            let mut lower = 0.;
-            for s in &mut source {
-                let offset = s.offset.get().max(lower);
-                s.offset = NormalizedF32::new(offset).unwrap_or(NormalizedF32::ONE);
-                lower = offset + step;
-            }
-            let mut upper = 1.;
-            for s in source.iter_mut().rev() {
-                let offset = s.offset.get().min(upper);
-                s.offset = NormalizedF32::new(offset).unwrap_or(NormalizedF32::ZERO);
-                upper = offset - step;
-            }
-        }
-        let stops = source
-            .into_iter()
-            .map(|s| {
-                let c = s.color;
-                krilla::paint::Stop {
-                    offset: crate::paint::surface::compat_unit(s.offset),
-                    color: rgb::Color::new(c.r, c.g, c.b).into(),
-                    opacity: krilla::num::NormalizedF32::new(f32::from(c.a) / 255.)
-                        .unwrap_or(krilla::num::NormalizedF32::ONE),
-                }
-            })
-            .collect();
-        let spread_method = match self.spread {
-            GradientSpread::Pad => SpreadMethod::Pad,
-            GradientSpread::Repeat => SpreadMethod::Repeat,
-            GradientSpread::Reflect => SpreadMethod::Reflect,
-        };
-        match self.shape {
-            Gradient::Linear([x1, y1, x2, y2]) => KrillaLinear {
-                x1,
-                y1,
-                x2,
-                y2,
-                transform,
-                stops,
-                spread_method,
-                anti_alias: false,
-            }
-            .into(),
-            Gradient::Radial([fx, fy, fr, cx, cy, cr]) => KrillaRadial {
-                fx,
-                fy,
-                fr,
-                cx,
-                cy,
-                cr,
-                transform,
-                stops,
-                spread_method,
-                anti_alias: false,
-            }
-            .into(),
-            Gradient::Sweep([cx, cy, _]) => SweepGradient {
-                cx,
-                cy,
-                start_angle,
-                end_angle,
-                transform,
-                stops,
-                spread_method,
-                anti_alias: false,
-            }
-            .into(),
-        }
-    }
-
     pub(in crate::paint) fn supported(&self) -> bool {
         self.transform.invert().is_some()
             && self
@@ -218,34 +130,8 @@ impl Layer {
                 Area::Box(shape) => surface.solid_box(shape, None, a.color),
                 Area::Outline(path, rule) => surface.fill_path(path, rule, a.color),
             }
-        } else if surface.recording() {
+        } else {
             surface.capture_gradient(Box::new(self));
-        } else {
-            #[cfg(feature = "legacy")]
-            self.replay(surface.compatibility());
-        }
-    }
-
-    #[cfg(feature = "legacy")]
-    pub(crate) fn replay(self, surface: &mut krilla::surface::Surface<'_>) {
-        let Some((path, rule)) = self.area.compatibility() else {
-            return;
-        };
-        let fill = Fill {
-            paint: self.gradient.compatibility(),
-            opacity: krilla::num::NormalizedF32::ONE,
-            rule,
-        };
-        if let Placement::Stroke(line) = self.placement {
-            line.replay_with(surface, &path, fill.paint, fill.opacity);
-        } else if let Placement::Grid(grid) = self.placement {
-            grid.replay(surface, &mut |tile| {
-                tile.set_fill(Some(fill.clone()));
-                tile.draw_path(&path);
-            });
-        } else {
-            surface.set_fill(Some(fill));
-            surface.draw_path(&path);
         }
     }
 

@@ -57,7 +57,7 @@ pub(in crate::paint) fn paint(
     group(surface, &scene.root, fonts, PaintTransform::IDENTITY)
 }
 
-/// Whether [`paint`] can draw `scene` without distorting it. Krilla strokes
+/// Whether [`paint`] can draw `scene` without distorting it. PDF strokes
 /// text in the space the glyph is drawn in, so a glyph whose transform is not
 /// a rotation, a reflection and a uniform scale cannot be stroked there; the
 /// caller draws such an image another way.
@@ -639,7 +639,7 @@ fn text(surface: &mut Surface<'_>, run: &scene::TextRun, fonts: &PdfFonts) {
 }
 
 /// The `(a, b, c, d)` of a glyph's transform followed by the scale from the
-/// font size to Krilla's design units.
+/// font size to the font's design units.
 fn linear_part(transform: PaintTransform, scale: f32) -> [f32; 4] {
     [transform.a, transform.b, transform.c, transform.d].map(|value| value * scale)
 }

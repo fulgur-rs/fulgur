@@ -2,8 +2,8 @@ use super::*;
 use raikiri_html::{LayoutConfig, LayoutOptions, LayoutStatus, PageDefaults, RenderResources};
 
 #[test]
-fn legacy_pages_keep_inline_svg_root_opacity() {
-    // The legacy painter has no opacity groups, so the SVG must keep its root
+fn fragment_pages_keep_inline_svg_root_opacity() {
+    // The fragment painter has no opacity groups, so the SVG must keep its root
     // opacity instead of leaving it to a PushOpacity event.
     let resources = RenderResources::new();
     let document = raikiri_html::parse_html_with_resources(
@@ -26,7 +26,7 @@ fn legacy_pages_keep_inline_svg_root_opacity() {
     let mut fonts = FontCache::default();
     let mut svg = svg::SvgCache::default();
     let mut raster = raster::RasterCache::for_tests(resources.image_pixel_source_ref());
-    paint_legacy(
+    paint_fragments(
         &mut surface,
         &page,
         &page.paint_order(),
@@ -50,7 +50,7 @@ fn legacy_pages_keep_inline_svg_root_opacity() {
 }
 
 #[test]
-fn legacy_pages_keep_inline_svg_vectors() {
+fn fragment_pages_keep_inline_svg_vectors() {
     let resources = RenderResources::new();
     let document = raikiri_html::parse_html_with_resources(
         &b"<style>@page{size:100px 100px;margin:0}body{margin:0}svg{display:block}</style><svg width='20' height='10'><rect width='20' height='10' fill='red'/></svg>"[..],
@@ -72,7 +72,7 @@ fn legacy_pages_keep_inline_svg_vectors() {
     let mut fonts = FontCache::default();
     let mut svg = svg::SvgCache::default();
     let mut raster = raster::RasterCache::for_tests(resources.image_pixel_source_ref());
-    paint_legacy(
+    paint_fragments(
         &mut surface,
         &page,
         &page.paint_order(),
@@ -255,7 +255,7 @@ fn producer_fragmentainer_clip_is_applied_before_its_opacity_group() {
 }
 
 #[test]
-fn legacy_pages_skip_the_background_given_to_the_canvas() {
+fn fragment_pages_skip_the_background_given_to_the_canvas() {
     let resources = RenderResources::new();
     let document = raikiri_html::parse_html_with_resources(
         &b"<style>@page{size:100px 100px;margin:0}body{margin:0;height:50px;background:rgb(0,128,0)}</style>"[..],
@@ -283,7 +283,7 @@ fn legacy_pages_skip_the_background_given_to_the_canvas() {
         let mut fonts = FontCache::default();
         let mut svg = svg::SvgCache::default();
         let mut raster = raster::RasterCache::for_tests(resources.image_pixel_source_ref());
-        paint_legacy(
+        paint_fragments(
             &mut surface,
             &page,
             &page.paint_order(),
@@ -470,8 +470,6 @@ fn replacement_cell_runs_keep_the_sample_page_borders_and_header() {
     let targets = LinkTargets {
         base_url: None,
         document_url: &url,
-        #[cfg(feature = "legacy")]
-        anchors: None,
     };
     let style = StandaloneStyle {
         font_size: 10.0,
@@ -581,8 +579,6 @@ fn html_and_svg_use_one_pdf_font_instance() {
     let targets = LinkTargets {
         base_url: None,
         document_url: &url,
-        #[cfg(feature = "legacy")]
-        anchors: None,
     };
     let mut painter = Painter::native(&resources, url.clone(), &Default::default());
     painter
@@ -645,8 +641,6 @@ fn joined_script_slices_preserve_source_ranges_and_pen_positions() {
     let targets = LinkTargets {
         base_url: None,
         document_url: &url,
-        #[cfg(feature = "legacy")]
-        anchors: None,
     };
     let mut pdf = Painter::native(&resources, url.clone(), &Default::default());
     pdf.page(&page, &[], &targets).unwrap();
@@ -705,7 +699,7 @@ fn joined_script_slices_preserve_source_ranges_and_pen_positions() {
 }
 
 #[test]
-fn unmapped_text_run_still_paints_via_legacy_fallback() {
+fn unmapped_text_run_still_paints_via_fragment_order() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("input.html");
     std::fs::write(&path, "<p>Hello</p>").unwrap();
@@ -913,8 +907,6 @@ fn vertical_text_paints_its_text_and_shadow() {
     let targets = LinkTargets {
         base_url: None,
         document_url: &url,
-        #[cfg(feature = "legacy")]
-        anchors: None,
     };
     let mut painter = Painter::native(&resources, url.clone(), &Default::default());
     painter

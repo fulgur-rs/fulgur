@@ -40,7 +40,7 @@ fn duplicate_text_events_are_not_drawn_twice() {
 }
 
 #[test]
-fn missing_text_event_uses_legacy_page() {
+fn missing_text_event_uses_fragment_order() {
     let document = document();
     let page = document.page(0).unwrap();
     let events: Vec<_> = page
@@ -52,7 +52,7 @@ fn missing_text_event_uses_legacy_page() {
 }
 
 #[test]
-fn generated_run_uses_legacy_page() {
+fn generated_run_uses_fragment_order() {
     let document = document();
     let page = document.page(0).unwrap();
     let mut runs = page.text_runs();

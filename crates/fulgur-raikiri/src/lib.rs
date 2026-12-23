@@ -100,8 +100,7 @@ impl<'a> Renderer<'a> {
 
     /// Override OpenType SVG glyphs in native batch and streaming output.
     /// Returning `None` selects the built-in renderer for that glyph.
-    /// Use the checked streaming APIs for conformance validation. Pages
-    /// requiring a legacy drawing surface cannot use a native callback.
+    /// Use the checked streaming APIs for conformance validation.
     ///
     /// ```
     /// use fulgur_raikiri::{RenderOptions, Renderer, svg_glyph::{geom, paint}};
@@ -178,7 +177,7 @@ impl<'a> Renderer<'a> {
     ///
     /// # Errors
     /// Discard partial output on layout, validation or I/O errors. Conformance
-    /// targets require a configured verifier. Legacy callbacks are unsupported.
+    /// targets require a configured verifier.
     pub fn render_to(
         &self,
         input: &Path,
@@ -218,7 +217,7 @@ impl<'a> Renderer<'a> {
         out: &mut dyn std::io::Write,
     ) -> Result<()> {
         validate_render(config)?;
-        let settings = self.pdf_settings(config)?.for_writer(config)?;
+        let settings = self.pdf_settings(config)?;
         let writer = stream::output::LayoutWriter {
             settings,
             glyph_renderer: self.glyph_renderer,
@@ -268,7 +267,7 @@ impl<'a> Renderer<'a> {
                 .map(|_| ());
         }
         stream::validate_stream(config)?;
-        let settings = self.pdf_settings(config)?.for_writer(config)?;
+        let settings = self.pdf_settings(config)?;
         let mut file = std::fs::File::open(input)?;
         stream::output::render(Source::File(input), config, self, settings, out, |dest| {
             std::io::copy(&mut file, dest)?;
@@ -297,7 +296,7 @@ impl<'a> Renderer<'a> {
             Source::Html { html: "", base_dir },
             config,
             self,
-            self.pdf_settings(config)?.for_writer(config)?,
+            self.pdf_settings(config)?,
             out,
             produce,
         )
@@ -540,62 +539,16 @@ fn draw(
     config: &Config,
     collector: bookmarks::BookmarkCollector,
     document_url: &url::Url,
-    settings: Settings,
+    settings: PdfSettings,
     glyph_renderer: Option<SvgGlyphRenderer>,
 ) -> Result<Vec<u8>> {
     let document = completed(status)?;
-    #[cfg(feature = "legacy")]
-    if settings.requires_validation(config) || settings.custom_callback() {
-        if glyph_renderer.is_some() {
-            return Err(Error::Other(
-                "native SVG glyph callbacks require checked streaming for validation".into(),
-            ));
-        }
-        return draw_compatibility(
-            &document,
-            resources,
-            config,
-            collector,
-            document_url,
-            settings,
-        );
-    }
     stream::output::LayoutWriter {
-        settings: settings.pdf,
+        settings,
         glyph_renderer,
         out: Vec::new(),
     }
     .paint(&document, resources, config, collector, document_url)
-}
-
-#[cfg(feature = "legacy")]
-fn draw_compatibility(
-    document: &DocumentLayout,
-    resources: &RenderResources<'_>,
-    config: &Config,
-    collector: bookmarks::BookmarkCollector,
-    document_url: &url::Url,
-    settings: Settings,
-) -> Result<Vec<u8>> {
-    let want_bookmarks = config.effective_bookmarks();
-    let bookmarks = if want_bookmarks {
-        bookmarks::outline(document, collector)
-    } else {
-        bookmarks::BookmarkOutline::default()
-    };
-    let outline = want_bookmarks.then_some(bookmarks.outline);
-    let settings = if config.pdf_ua {
-        settings.with_ua_validator()?
-    } else {
-        settings
-    };
-    let ascii_compatible = settings.pdf.ascii_compatible;
-    let (pdf, rotations) =
-        paint::paint_document(document, resources, config, outline, document_url, settings)?;
-    rotations.apply(
-        bookmarks::apply_open_state(pdf, &bookmarks.open)?,
-        ascii_compatible,
-    )
 }
 
 #[cfg(test)]
@@ -819,8 +772,6 @@ mod bookmarks;
 
 mod tagging;
 
-#[cfg(feature = "legacy")]
-mod merge;
 mod orientation;
 mod stream;
 

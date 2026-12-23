@@ -265,7 +265,6 @@ fn check_early_delivery_mode(renderer: &Renderer<'_>, archive: Option<PdfA>, mod
         }
     };
     if mode == Mode::Strict {
-        let before = crate::paint::COMPAT_DOCUMENTS.get();
         let error = renderer
             .render_generated_streaming_to(None, &config, &mut writer, produce)
             .unwrap_err();
@@ -283,7 +282,6 @@ fn check_early_delivery_mode(renderer: &Renderer<'_>, archive: Option<PdfA>, mod
         assert!(!contains(&prefix, b"startxref"));
         assert!(!contains(&prefix, b"pdfaid:part"));
         assert!(!contains(&prefix, b"pdfuaid:part"));
-        assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
         return;
     }
     let errors = renderer
@@ -343,7 +341,6 @@ fn checked_layout_retains_late_styles_and_navigation_without_a_retry() {
         mode: Mode::Report,
         verifier: Reject::default(),
     };
-    let before = crate::paint::COMPAT_DOCUMENTS.get();
     for (bytes, diagnostics) in [
         renderer
             .render_html_checked(html, None, &config, check())
@@ -379,7 +376,6 @@ fn checked_layout_retains_late_styles_and_navigation_without_a_retry() {
     assert!(matches!(err, Error::Io(e) if e.get_ref().unwrap().is::<validation::Rejected>()));
     assert!(contains(&out, b"/Type /Page"));
     assert!(!contains(&out, b"startxref"));
-    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
 }
 
 #[test]
@@ -434,7 +430,6 @@ fn checked_layout_pdfa_with_ua_and_attachments() {
         )
         .replace("<p style=", "<p id=end style=");
     let (_dir, path) = input(&html);
-    let before = crate::paint::COMPAT_DOCUMENTS.get();
     for archive in [PdfA::A1a, PdfA::A2u, PdfA::A3a, PdfA::A4f] {
         let ua = matches!(archive, PdfA::A2u | PdfA::A3a);
         let config = Config::builder().tagged(true).pdf_ua(ua).build();
@@ -474,7 +469,6 @@ fn checked_layout_pdfa_with_ua_and_attachments() {
         assert_eq!(flpdf::pages::page_refs(&mut strict).unwrap().len(), 2);
         assert!(!strict.any_warnings());
     }
-    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
 }
 
 #[cfg(feature = "verapdf")]
@@ -508,7 +502,6 @@ fn archive_validator_stream_uses_the_final_page_tree() {
         })
         .unwrap();
     assert!(errors.is_empty(), "{errors:?}");
-    let before = crate::paint::COMPAT_DOCUMENTS.get();
     let mut native = Vec::new();
     let check = Validation {
         archive: None,
@@ -522,7 +515,6 @@ fn archive_validator_stream_uses_the_final_page_tree() {
     renderer
         .render_checked_streaming_to(&path, &config, &mut native, check)
         .unwrap();
-    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
     for data in [data, native] {
         assert!(contains(&data, b"pdfaid:part"));
         let doc = lopdf::Document::load_mem(&data).unwrap();
@@ -572,7 +564,6 @@ fn archive_validator_stream_rejects_conflicting_profiles_before_writing() {
 #[ignore = "requires veraPDF"]
 fn strict_renderer_validates_every_entry_point() {
     let (_dir, path) = input(HTML);
-    let before = crate::paint::COMPAT_DOCUMENTS.get();
     let renderer = Renderer::new(RenderOptions::default())
         .unwrap()
         .with_verapdf(
@@ -609,14 +600,12 @@ fn strict_renderer_validates_every_entry_point() {
             2
         );
     }
-    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
 }
 
 #[cfg(feature = "verapdf")]
 #[test]
 fn strict_renderer_never_retries_when_verification_fails() {
     let (dir, path) = input(HTML);
-    let before = crate::paint::COMPAT_DOCUMENTS.get();
     let renderer = Renderer::new(RenderOptions::default())
         .unwrap()
         .with_verapdf(dir.path().join("missing"), None);
@@ -637,14 +626,12 @@ fn strict_renderer_never_retries_when_verification_fails() {
     assert!(!contains(&out, b"startxref"));
     assert!(!contains(&out, b"pdfuaid:part"));
     assert!(renderer.render(&path, &config).is_err());
-    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
 }
 
 #[cfg(feature = "verapdf")]
 #[test]
 #[ignore = "requires veraPDF"]
 fn checked_profiles_inherit_archive_with_ua() {
-    let before = crate::paint::COMPAT_DOCUMENTS.get();
     let config = Config::builder().pdf_ua(true).build();
     let html = HTML
         .replace(
@@ -674,7 +661,6 @@ fn checked_profiles_inherit_archive_with_ua() {
             assert!(contains(&pdf, b"pdfuaid:part"));
         }
     }
-    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
 }
 
 #[test]
@@ -739,7 +725,6 @@ fn verifier_factory_gates_each_api_and_never_retries_rejected_documents() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let (_dir, path) = input(HTML);
     let calls = AtomicUsize::new(0);
-    let before = crate::paint::COMPAT_DOCUMENTS.get();
     let renderer = Renderer::new(RenderOptions::default())
         .unwrap()
         .with_verifier(None, || {
@@ -801,7 +786,6 @@ fn verifier_factory_gates_each_api_and_never_retries_rejected_documents() {
     assert_eq!(diagnostics.len(), 1);
     assert!(bytes.ends_with(b"%%EOF\n"));
     assert_eq!(calls.load(Ordering::Relaxed), 8);
-    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
 }
 
 #[test]
@@ -1006,7 +990,6 @@ fn native_profiles_require_verification_and_stream_before_eof() {
             );
         let config = Config::builder().pdf_ua(profile == Profile::Ua1).build();
         let mut bytes = Vec::new();
-        let before = crate::paint::COMPAT_DOCUMENTS.get();
         for err in [
             renderer.render_html(HTML, None, &config).unwrap_err(),
             renderer
@@ -1016,67 +999,10 @@ fn native_profiles_require_verification_and_stream_before_eof() {
             assert!(err.to_string().contains("verifier"), "{err}");
         }
         assert!(bytes.is_empty());
-        assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
         let archive = match profile {
             Profile::Archive(a) => Some(a),
             Profile::Ua1 => None,
         };
         check_early_delivery(renderer, archive);
-    }
-}
-
-#[test]
-#[ignore = "requires Ghostscript CMYK profile"]
-#[cfg(feature = "legacy")]
-fn legacy_cmyk_is_never_silently_dropped_by_native_output() {
-    let data = std::fs::read("/usr/share/ghostscript/iccprofiles/default_cmyk.icc").unwrap();
-    let profile = krilla::icc::ICCProfile::new(&data).unwrap();
-    for verified in [false, true] {
-        let mut builder = Renderer::new(RenderOptions::default())
-            .unwrap()
-            .with_serialize_settings(krilla::SerializeSettings {
-                cmyk_profile: Some(profile.clone()),
-                ..Default::default()
-            });
-        if verified {
-            builder = builder.with_verifier(Some(PdfA::A2b), || -> io::Result<Reject> {
-                panic!("profile must be checked before verifier creation")
-            });
-        }
-
-        let mut out = Vec::new();
-        let err = builder
-            .render_html_to(HTML, None, &Config::default(), &mut out)
-            .unwrap_err();
-        assert!(err.to_string().contains("AssetBundle"), "{err}");
-        assert!(out.is_empty());
-    }
-}
-
-#[test]
-#[cfg(feature = "legacy")]
-fn legacy_validator_conflicts_fail_before_ordinary_rendering() {
-    use krilla::configure::{Configuration, Validator};
-    for (validator, ua, reason) in [
-        (Validator::UA1, false, "requires pdf_ua"),
-        (Validator::A2_A, false, "requires tagging"),
-        (Validator::A2_B, true, "PDF/UA"),
-    ] {
-        let renderer = Renderer::new(RenderOptions::default())
-            .unwrap()
-            .with_serialize_settings(krilla::SerializeSettings {
-                configuration: Configuration::new_with_validator(validator),
-                ..Default::default()
-            });
-        let config = Config::builder().tagged(false).pdf_ua(ua).build();
-        let err = renderer.render_html(HTML, None, &config).unwrap_err();
-        assert!(err.to_string().contains(reason), "{validator:?} {err}");
-        let mut out = Vec::new();
-        assert!(
-            renderer
-                .render_html_to(HTML, None, &config, &mut out)
-                .is_err()
-        );
-        assert!(out.is_empty());
     }
 }

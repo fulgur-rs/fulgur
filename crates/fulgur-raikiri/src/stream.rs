@@ -10,11 +10,7 @@ pub(super) mod output;
 use crate::bookmarks::{BookmarkCollector, OutlineBuilder};
 use crate::images::layout_error;
 use crate::paint::navigation::PageLink;
-#[cfg(feature = "legacy")]
-use crate::paint::{Destinations, LegacyPainter};
 use crate::paint::{LinkTargets, RootSpace, document_lang, html_title, margin_boxes};
-#[cfg(feature = "legacy")]
-use crate::tagging::Tags;
 use crate::{RenderOptions, Source, bookmarks, metadata, page_defaults, with_resources};
 use fulgur_core::{Config, Error, Result};
 use raikiri_html::{
@@ -96,45 +92,13 @@ pub(super) fn render_generated(
             source,
             config,
             renderer,
-            settings.for_writer(config)?,
+            settings,
             &mut pdf as &mut dyn Write,
             produce,
         )?;
         return Ok(pdf);
     }
-    #[cfg(feature = "legacy")]
-    if settings.requires_validation(config) {
-        if renderer.glyph_renderer.is_some() {
-            return Err(Error::Other(
-                "native SVG glyph callbacks require checked streaming for validation".into(),
-            ));
-        }
-        // Preserve document-wide validation.
-        let options = &renderer.options;
-        return with_resources(source, config, renderer, |resources, document_url| {
-            let failure = Rc::new(RefCell::new(None));
-            let sink = ValidatedSink {
-                resources,
-                config,
-                settings,
-                painter: None,
-                lang: None,
-                document_url,
-                outline: config.effective_bookmarks().then(OutlineBuilder::default),
-                pages: Vec::new(),
-                failure: Rc::clone(&failure),
-            };
-            drive(resources, config, options, sink, failure, produce)
-        });
-    }
-    output::render(
-        source,
-        config,
-        renderer,
-        settings.native()?,
-        Vec::new(),
-        produce,
-    )
+    output::render(source, config, renderer, settings, Vec::new(), produce)
 }
 
 fn drive<T>(
@@ -237,164 +201,6 @@ impl<S: PageSink> Feed<'_, '_, '_, S> {
             self.error = Some(error);
             io
         })
-    }
-}
-
-#[cfg(feature = "legacy")]
-/// What a delivered page still needs once the layout ends.
-struct PendingPage {
-    page_box: PaintRect,
-    /// Whether its margin boxes were left out for showing the page count.
-    margin_boxes: bool,
-    internal_links: Vec<PageLink>,
-    /// The space the page draws its content in, which moves the destinations
-    /// of links to its anchors.
-    space: RootSpace,
-}
-
-#[cfg(feature = "legacy")]
-struct ValidatedSink<'a, 'u> {
-    resources: &'a RenderResources<'a>,
-    config: &'u Config,
-    settings: crate::Settings,
-    /// Started with the first page, whose `<head>` gives the metadata and
-    /// the base URL of images.
-    painter: Option<LegacyPainter<'a>>,
-    lang: Option<String>,
-    document_url: &'u url::Url,
-    outline: Option<OutlineBuilder>,
-    pages: Vec<PendingPage>,
-    /// A painting error, kept because the sink can only report IO errors.
-    failure: Rc<RefCell<Option<Error>>>,
-}
-
-#[cfg(feature = "legacy")]
-impl<'a> ValidatedSink<'a, '_> {
-    /// Start the PDF with the metadata of `page`, the first page, and with
-    /// images resolving against `base`.
-    fn start(&mut self, page: Option<&raikiri_html::Page<'_>>, base: url::Url) -> Result<()> {
-        self.lang = document_lang(self.config, page);
-        let mut painter = LegacyPainter::new(
-            self.resources,
-            self.settings.clone(),
-            base,
-            Tags::disabled(),
-        );
-        painter.set_metadata(metadata::build(
-            self.config,
-            page.and_then(html_title),
-            self.lang.clone(),
-        )?);
-        self.painter = Some(painter);
-        Ok(())
-    }
-
-    fn paint(&mut self, page: StreamPage<'_>, events: Vec<ConsumerPropertyEvent>) -> Result<()> {
-        let index = page.index();
-        let base_url = page.base_url();
-        let page = page.page();
-        if self.painter.is_none() {
-            let base = base_url.unwrap_or(self.document_url).clone();
-            self.start(Some(&page), base)?;
-        }
-        let painter = self.painter.as_mut().expect("started above");
-        let margin_boxes = margin_boxes(&page);
-        let deferred = margin_boxes
-            .iter()
-            .any(|margin_box| !margin_box.deferred.is_empty());
-        let shown: &[MarginBox] = if deferred { &[] } else { &margin_boxes };
-        let targets = LinkTargets {
-            base_url,
-            document_url: self.document_url,
-            anchors: None,
-        };
-        let internal_links = painter.page(&page, shown, &targets)?;
-        if let Some(outline) = &mut self.outline {
-            outline.add_stream_page(&page, events)?;
-        }
-        debug_assert_eq!(self.pages.len(), index as usize);
-        self.pages.push(PendingPage {
-            page_box: page.geometry().page_box,
-            margin_boxes: deferred,
-            internal_links,
-            space: RootSpace::of_page(&page),
-        });
-        Ok(())
-    }
-
-    fn finish(mut self, summary: StreamSummary) -> Result<Vec<u8>> {
-        crate::images::check_limits(&summary.warnings)?;
-        #[cfg(feature = "streaming-diagnostics")]
-        eprintln!("{:?}", summary.diagnostics);
-        if self.painter.is_none() {
-            self.start(None, self.document_url.clone())?;
-        }
-        let mut painter = self.painter.take().expect("started above");
-        let open = match self.outline.take() {
-            Some(outline) => {
-                let outline = outline.finish();
-                painter.set_outline(outline.outline);
-                outline.open
-            }
-            None => Vec::new(),
-        };
-        let mut margin_boxes: BTreeMap<_, _> =
-            summary.page_count_margin_boxes.into_iter().collect();
-        let mut extra_pages = Vec::new();
-        let spaces: Vec<RootSpace> = self.pages.iter().map(|page| page.space).collect();
-        let destinations = Destinations {
-            anchors: &summary.anchors,
-            spaces: &spaces,
-        };
-        for (index, page) in self.pages.iter().enumerate() {
-            let boxes = if page.margin_boxes {
-                margin_boxes.remove(&(index as u32)).unwrap_or_default()
-            } else {
-                Vec::new()
-            };
-            let resolves = page
-                .internal_links
-                .iter()
-                .any(|link| link.annotation(Some(destinations)).is_some());
-            if boxes.is_empty() && !resolves {
-                continue;
-            }
-            painter.margin_page(page.page_box, &boxes, &page.internal_links, destinations)?;
-            extra_pages.push(index as u32);
-        }
-        let rotations = painter.take_rotations();
-        let pdf = painter.finish(self.lang)?;
-        // Before the merge, which writes object streams and a cross-reference
-        // stream that this in-place rewrite does not handle.
-        let pdf = bookmarks::apply_open_state(pdf, &open)?;
-        // The extra pages come after the delivered ones, so merging them
-        // leaves the page indices of the rotations as they are.
-        if extra_pages.is_empty() {
-            rotations.apply(pdf, self.settings.pdf.ascii_compatible)
-        } else {
-            crate::merge::merge_extra_pages(pdf, &extra_pages, &self.settings.pdf, rotations)
-        }
-    }
-}
-
-#[cfg(feature = "legacy")]
-impl PageSink for ValidatedSink<'_, '_> {
-    type Output = Result<Vec<u8>>;
-
-    fn page(
-        &mut self,
-        page: StreamPage<'_>,
-        events: Vec<ConsumerPropertyEvent>,
-    ) -> std::io::Result<()> {
-        self.paint(page, events).map_err(|error| {
-            let io = std::io::Error::other(error.to_string());
-            *self.failure.borrow_mut() = Some(error);
-            io
-        })
-    }
-
-    fn finish(self, summary: StreamSummary) -> std::io::Result<Self::Output> {
-        Ok(ValidatedSink::finish(self, summary))
     }
 }
 

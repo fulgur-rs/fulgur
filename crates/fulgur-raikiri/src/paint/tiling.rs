@@ -1,17 +1,6 @@
 //! Repeated tiles of an image, drawn one by one or through one tiling
 //! pattern.
 
-#[cfg(feature = "legacy")]
-use super::shape::RoundedRect;
-#[cfg(feature = "legacy")]
-use krilla::geom::Transform;
-#[cfg(feature = "legacy")]
-use krilla::num::NormalizedF32;
-#[cfg(feature = "legacy")]
-use krilla::paint::{Fill, FillRule, Pattern};
-#[cfg(feature = "legacy")]
-use krilla::surface::Surface;
-
 /// Grids with at least this many tiles are drawn through one tiling pattern
 /// instead of one placement per tile. A few tiles are drawn one by one,
 /// which avoids the seams some viewers show between pattern cells.
@@ -90,22 +79,6 @@ impl<T: AsRef<[f64]>> Grid<T> {
         }
     }
 
-    #[cfg(feature = "legacy")]
-    pub(super) fn replay(&self, surface: &mut Surface<'_>, draw: &mut dyn FnMut(&mut Surface<'_>)) {
-        match self {
-            Self::Pattern(pattern) => pattern.replay(surface, draw),
-            Self::Individual { columns, rows } => {
-                for &y in rows.as_ref() {
-                    for &x in columns.as_ref() {
-                        surface.push_transform(&Transform::from_translate(x as f32, y as f32));
-                        draw(surface);
-                        surface.pop();
-                    }
-                }
-            }
-        }
-    }
-
     pub(super) fn emit<W: std::io::Write>(
         &self,
         page: &mut yuba::Page<'_, W>,
@@ -166,47 +139,6 @@ impl TilePattern {
             draw,
         )?;
         page.fill_pattern_rect(&pattern, self.area)
-    }
-
-    #[cfg(feature = "legacy")]
-    pub(super) fn replay(
-        &self,
-        surface: &mut Surface<'_>,
-        draw_tile: &mut dyn FnMut(&mut Surface<'_>),
-    ) {
-        self.replay_cell(surface, |mut cell| {
-            draw_tile(&mut cell);
-            cell.finish();
-        });
-    }
-
-    #[cfg(feature = "legacy")]
-    pub(super) fn replay_cell(&self, surface: &mut Surface<'_>, draw: impl FnOnce(Surface<'_>)) {
-        let [width, height] = self.step;
-        let area = RoundedRect::rect(
-            self.area.x(),
-            self.area.y(),
-            self.area.width(),
-            self.area.height(),
-        );
-        let Some(tiles) = super::surface::compat_box(area) else {
-            return;
-        };
-        let mut builder = surface.stream_builder();
-        draw(builder.surface());
-        let pattern = Pattern {
-            stream: builder.finish(),
-            transform: Transform::from_translate(area.x, area.y),
-            width,
-            height,
-        };
-        surface.set_fill(Some(Fill {
-            paint: pattern.into(),
-            opacity: NormalizedF32::ONE,
-            rule: FillRule::NonZero,
-        }));
-        surface.draw_path(&tiles);
-        surface.set_fill(None);
     }
 }
 

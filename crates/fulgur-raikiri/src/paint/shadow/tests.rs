@@ -114,6 +114,4 @@ fn shadow_paths_support_every_segment_kind() {
     sink.close();
     let path: tiny_skia::Path = sink.finish().expect("a path");
     assert_eq!(path.verbs().len(), 5);
-    #[cfg(feature = "legacy")]
-    let _ = crate::paint::surface::compat_path(&path);
 }
