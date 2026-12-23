@@ -1438,20 +1438,56 @@ fn writer_stream_late_graphics_keep_text_prefix() {
     }
 }
 
+// lopdf adds a space after every TJ array, even halfway through a word.
+// Check every character here and exercise word boundaries with Poppler below.
+fn check_sample_strings(pdf: &lopdf::Document) {
+    let text = pdf.extract_text(&[1]).unwrap();
+    assert_eq!(
+        text.split_whitespace().collect::<String>(),
+        format!("{}tail", "sample".repeat(400))
+    );
+}
+
+fn sample_html(color: &str) -> String {
+    format!(
+        "<style>@page{{size:900px 1400px;margin:10px}}p{{font-size:10px;margin:0;color:{color}}}</style><p>{} tail</p>",
+        "sample ".repeat(400)
+    )
+}
+
+#[test]
+#[ignore = "requires pdftotext"]
+fn writer_stream_segmented_word_boundaries() {
+    for color in ["black", "rgba(0,0,255,.4)"] {
+        let html = sample_html(color);
+        let bytes = via_writer(&html, &Config::default(), Default::default());
+        let (dir, _) = input(&html);
+        let path = dir.path().join("segments.pdf");
+        std::fs::write(&path, bytes).unwrap();
+        let out = std::process::Command::new("pdftotext")
+            .arg("-raw")
+            .arg(path)
+            .arg("-")
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert_eq!(
+            text.split_whitespace().collect::<Vec<_>>().join(" "),
+            format!("{}tail", "sample ".repeat(400))
+        );
+    }
+}
+
 #[test]
 fn writer_stream_segments_large_text_pages() {
-    let html = format!(
-        "<style>@page{{size:900px 1400px;margin:10px}}p{{font-size:10px;margin:0}}</style><p>{} tail</p>",
-        "sample ".repeat(400)
-    );
+    let html = sample_html("black");
     let bytes = via_writer(&html, &Config::default(), Default::default());
     let pdf = lopdf::Document::load_mem(&bytes).unwrap();
     let pages = pdf.get_pages();
     assert_eq!(pages.len(), 1);
     assert!(pdf.get_page_contents(pages[&1]).len() >= 2);
-    let text = pdf.extract_text(&[1]).unwrap();
-    assert_eq!(text.matches("sample").count(), 400);
-    assert!(text.contains("tail"));
+    check_sample_strings(&pdf);
 }
 
 #[test]
@@ -2271,18 +2307,13 @@ fn writer_stream_vertical_pixels() {
 
 #[test]
 fn writer_stream_translucent_text_keeps_segmentation() {
-    let html = format!(
-        "<style>@page{{size:900px 1400px;margin:10px}}p{{font-size:10px;margin:0;color:rgba(0,0,255,.4)}}</style><p>{} tail</p>",
-        "sample ".repeat(400)
-    );
+    let html = sample_html("rgba(0,0,255,.4)");
     let before = crate::paint::COMPAT_DOCUMENTS.get();
     let bytes = via_writer(&html, &Config::default(), Default::default());
     assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
     let pdf = lopdf::Document::load_mem(&bytes).unwrap();
     assert!(pdf.get_page_contents(pdf.get_pages()[&1]).len() >= 2);
-    let text = pdf.extract_text(&[1]).unwrap();
-    assert_eq!(text.matches("sample").count(), 400);
-    assert!(text.contains("tail"));
+    check_sample_strings(&pdf);
 }
 
 #[test]
@@ -2365,7 +2396,7 @@ fn writer_stream_split_line_has_one_text_owner() {
     for ((owners, copies), page) in counts.into_iter().zip(pages.values()) {
         let bytes = pdf.get_page_content(*page);
         let ops = String::from_utf8_lossy(&bytes);
-        assert_eq!(ops.contains(" Tj"), owners > 0);
+        assert_eq!(ops.contains(" Tj") || ops.contains(" TJ"), owners > 0);
         if copies > 0 {
             assert!(ops.contains(" c\n") && ops.contains("\nf\n"));
         }
