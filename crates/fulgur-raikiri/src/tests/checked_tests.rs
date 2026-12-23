@@ -368,11 +368,14 @@ fn checked_layout_errors_do_not_publish_or_retry() {
     let (_dir, path) = input(HTML);
     let result = renderer.render_checked_to(&path, &config, &mut Broken, check());
     assert!(matches!(result, Err(Error::Io(e)) if e.kind() == io::ErrorKind::BrokenPipe));
-    let html = HTML.replace("End", "End<svg width='4' height='4' data-test-replay='true'><rect width='4' height='4' fill='red'/></svg>");
+    let html = HTML.replace(
+        "End",
+        "End<svg width='4' height='4'><rect width='4' height='4' fill='red'/></svg>",
+    );
     let err = renderer
         .render_html_checked_to(&html, None, &config, &mut out, check())
         .unwrap_err();
-    assert!(err.to_string().contains("native page drawing"), "{err}");
+    assert!(matches!(err, Error::Io(e) if e.get_ref().unwrap().is::<validation::Rejected>()));
     assert!(!contains(&out, b"startxref"));
     assert!(!contains(&out, b"pdfuaid:part"));
 }

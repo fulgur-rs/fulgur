@@ -901,7 +901,7 @@ fn text_batch(
         gradient,
     }) = text_style(run, glyphs, inverse, width_scale)
     else {
-        surface.replay_error.get_or_insert_with(|| {
+        surface.paint_error.get_or_insert_with(|| {
             fulgur_core::Error::PdfGeneration("invalid SVG text paint".into())
         });
         return;

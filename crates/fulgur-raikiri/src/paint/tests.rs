@@ -163,15 +163,11 @@ fn producer_fragmentainer_clip_is_applied_before_its_opacity_group() {
         )
         .unwrap();
     };
-    let mut recorded = Some(Vec::new());
-    let mut native = Surface::record(
-        || panic!("unexpected page replay"),
-        &mut recorded,
-        Default::default(),
-    );
+    let mut recorded = Vec::new();
+    let mut native = Surface::record(&mut recorded);
     draw(&mut native);
     native.finish();
-    let ops = recorded.unwrap();
+    let ops = recorded;
     let [
         surface::Op::BoxClip(clip),
         surface::Op::Opacity(alpha),

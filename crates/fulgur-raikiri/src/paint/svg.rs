@@ -57,16 +57,6 @@ impl SvgCache {
         if let Some(alpha) = own_opacity {
             surface.push_opacity(NormalizedF32::new(alpha).unwrap_or(NormalizedF32::ONE));
         }
-        // Exercise prefix replay at a precise location without depending on
-        // any particular SVG feature remaining unsupported.
-        #[cfg(test)]
-        if page
-            .dom()
-            .attr(fragment.node(), "data-test-replay")
-            .is_some()
-        {
-            surface.compatibility();
-        }
         let result = match &svg.content {
             ImageContent::Vector(picture) => scene::paint(surface, picture, &mut self.assets),
             ImageContent::Raster(pixels) => {

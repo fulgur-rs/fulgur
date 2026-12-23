@@ -5345,7 +5345,6 @@ dependencies = [
  "hashbrown 0.17.1",
  "image",
  "iri-string",
- "lopdf",
  "pdf-writer",
  "png 0.18.1",
  "read-fonts 0.39.2",

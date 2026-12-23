@@ -1,5 +1,5 @@
-//! Record operations supported by Yuba. Materialize a compatibility page
-//! on the first other operation. Track pushes so errors can unwind safely.
+//! The document selects its drawing target once. A recording surface can
+//! only append native operations, including nested mask contents.
 
 use krilla::mask::Mask;
 use yuba::geom::{NormalizedF32, Transform};
@@ -22,17 +22,12 @@ pub(in crate::paint) fn compat_transform(t: Transform) -> krilla::geom::Transfor
     krilla::geom::Transform::from_row(t.sx, t.ky, t.kx, t.sy, t.tx, t.ty)
 }
 
-type Create<'a> = Box<dyn FnOnce() -> krilla::surface::Surface<'a> + 'a>;
-
-/// Native commands remain replayable up to the first unsupported operation.
-/// Fallback materializes exactly one page and replays the prefix once.
 pub(crate) struct Surface<'a> {
     inner: Option<krilla::surface::Surface<'a>>,
     open: usize,
-    capture: Option<&'a mut Option<Vec<Op>>>,
-    fallback: Option<(Create<'a>, super::PdfFonts)>,
+    capture: Option<&'a mut Vec<Op>>,
     pub(super) missing_font: bool,
-    pub(super) replay_error: Option<fulgur_core::Error>,
+    pub(super) paint_error: Option<fulgur_core::Error>,
 }
 
 impl<'a> Surface<'a> {
@@ -41,101 +36,24 @@ impl<'a> Surface<'a> {
             inner: Some(inner),
             open: 0,
             capture: None,
-            fallback: None,
             missing_font: false,
-            replay_error: None,
+            paint_error: None,
         }
     }
 
-    pub(super) fn record(
-        create: impl FnOnce() -> krilla::surface::Surface<'a> + 'a,
-        capture: &'a mut Option<Vec<Op>>,
-        fonts: super::PdfFonts,
-    ) -> Self {
+    pub(super) fn record(capture: &'a mut Vec<Op>) -> Self {
         Self {
             inner: None,
             open: 0,
             capture: Some(capture),
-            fallback: Some((Box::new(create), fonts)),
             missing_font: false,
-            replay_error: None,
+            paint_error: None,
         }
     }
 
     pub(crate) fn mark_op(&mut self, op: Op) {
-        if let Some(Some(ops)) = &mut self.capture {
+        if let Some(ops) = &mut self.capture {
             ops.push(op);
-        }
-    }
-    fn complex(&mut self) {
-        let Some((create, fonts)) = self.fallback.take() else {
-            return;
-        };
-        let mut surface = create();
-        let ops = self
-            .capture
-            .take()
-            .and_then(Option::take)
-            .expect("recording prefix");
-        self.replay(&mut surface, &mut ops.into_iter(), &fonts);
-        self.inner = Some(surface);
-    }
-
-    fn replay(
-        &mut self,
-        surface: &mut krilla::surface::Surface<'_>,
-        ops: &mut std::vec::IntoIter<Op>,
-        fonts: &super::PdfFonts,
-    ) {
-        while let Some(op) = ops.next() {
-            match op {
-                Op::Mark(..) | Op::Artifact(_) | Op::EndMark => {}
-                Op::BeginMask => {
-                    let mut builder = surface.stream_builder();
-                    {
-                        let mut inner = builder.surface();
-                        self.replay(&mut inner, ops, fonts);
-                        inner.finish();
-                    }
-                    let stream = builder.finish();
-                    surface.push_mask(Mask::new(stream, krilla::mask::MaskType::Alpha));
-                }
-                Op::ApplyMask => return,
-                Op::Border(border) => {
-                    if let Err(error) = border.replay(surface) {
-                        self.replay_error = Some(error);
-                    }
-                }
-                Op::Stroke(path, line) => line.replay(surface, path.as_ref()),
-                Op::PathClip(path, rule) => line::replay_clip(surface, path.as_ref(), rule),
-                Op::Gradient(layer) => layer.replay(surface),
-                Op::Opacity(alpha) => surface.push_opacity(compat_unit(alpha)),
-                Op::BoxClip(clip) => line::replay_box_clip(surface, clip),
-                Op::FilledPath(path, rule, color) => {
-                    line::replay_fill(surface, path.as_ref(), rule, color)
-                }
-                Op::Raster {
-                    pixels,
-                    size,
-                    grid,
-                    interpolate,
-                } => match super::raster::krilla_image(&pixels, interpolate) {
-                    Ok(image) => grid.replay(surface, image, size),
-                    Err(e) => self.replay_error = Some(e),
-                },
-                Op::Transform(t) => surface.push_transform(&compat_transform(t)),
-                Op::Pop => surface.pop(),
-                Op::Solid(shape) => shape.replay(surface),
-                Op::Text(run) => {
-                    if let Err(err) = fonts.check_replay_clips(&run.data, run.index, &run.glyphs) {
-                        self.replay_error.get_or_insert_with(|| {
-                            fulgur_core::Error::PdfGeneration(err.to_string())
-                        });
-                    } else {
-                        self.missing_font |= !run.replay(surface, fonts);
-                    }
-                }
-            }
         }
     }
 
@@ -153,14 +71,14 @@ impl<'a> Surface<'a> {
             inner,
             color,
         };
-        if let Some(Some(ops)) = &mut self.capture {
+        if let Some(ops) = &mut self.capture {
             ops.push(Op::Solid(shape));
         } else {
             shape.replay(self.compatibility());
         }
     }
     pub(super) fn push_box_clip(&mut self, clip: &super::clip::Clip) {
-        if let Some(Some(ops)) = &mut self.capture {
+        if let Some(ops) = &mut self.capture {
             ops.push(Op::BoxClip(*clip));
         } else {
             line::replay_box_clip(self.compatibility(), *clip);
@@ -169,15 +87,11 @@ impl<'a> Surface<'a> {
     }
 
     pub(super) fn capture_border(&mut self, border: super::border_image::Border) {
-        if let Some(Some(ops)) = &mut self.capture {
-            ops.push(Op::Border(Box::new(border)));
-        } else if let Err(error) = border.replay(self.compatibility()) {
-            self.replay_error = Some(error);
-        }
+        self.mark_op(Op::Border(Box::new(border)));
     }
 
     pub(super) fn capture_gradient(&mut self, layer: Box<super::gradient::Layer>) {
-        if let Some(Some(ops)) = &mut self.capture {
+        if let Some(ops) = &mut self.capture {
             ops.push(Op::Gradient(layer));
         } else {
             layer.replay(self.compatibility());
@@ -185,7 +99,7 @@ impl<'a> Surface<'a> {
     }
 
     pub(super) fn recording(&self) -> bool {
-        matches!(self.capture, Some(Some(_)))
+        self.capture.is_some()
     }
 
     pub(super) fn capture_raster(
@@ -195,7 +109,7 @@ impl<'a> Surface<'a> {
         grid: Option<RasterPlacement>,
         interpolate: bool,
     ) -> bool {
-        let Some(Some(ops)) = &mut self.capture else {
+        let Some(ops) = &mut self.capture else {
             return false;
         };
         ops.push(Op::Raster {
@@ -208,7 +122,7 @@ impl<'a> Surface<'a> {
     }
 
     pub(crate) fn push_transform(&mut self, transform: &Transform) {
-        if let Some(Some(ops)) = &mut self.capture {
+        if let Some(ops) = &mut self.capture {
             ops.push(Op::Transform(*transform));
         } else {
             self.compatibility()
@@ -218,7 +132,7 @@ impl<'a> Surface<'a> {
     }
 
     pub(crate) fn push_opacity(&mut self, opacity: NormalizedF32) {
-        if let Some(Some(ops)) = &mut self.capture {
+        if let Some(ops) = &mut self.capture {
             ops.push(Op::Opacity(opacity));
         } else {
             self.compatibility().push_opacity(compat_unit(opacity));
@@ -229,12 +143,11 @@ impl<'a> Surface<'a> {
     /// Record an opaque clip union in a separate alpha group. Only
     /// transforms, nested clips and solid fills occur inside the mask.
     pub(super) fn push_clip_mask(&mut self, draw: impl FnOnce(&mut Surface<'_>)) {
-        if let Some(Some(ops)) = &mut self.capture {
+        if let Some(ops) = &mut self.capture {
             ops.push(Op::BeginMask);
             draw(self);
             self.capture
                 .as_mut()
-                .and_then(|ops| ops.as_mut())
                 .expect("native clip commands")
                 .push(Op::ApplyMask);
             self.open += 1;
@@ -255,7 +168,7 @@ impl<'a> Surface<'a> {
 
     /// Close the last push.
     pub(crate) fn pop(&mut self) {
-        if let Some(Some(ops)) = &mut self.capture {
+        if let Some(ops) = &mut self.capture {
             ops.push(Op::Pop);
         } else {
             self.compatibility().pop();
@@ -280,7 +193,6 @@ impl<'a> Surface<'a> {
 
 impl<'a> Surface<'a> {
     pub(crate) fn compatibility(&mut self) -> &mut krilla::surface::Surface<'a> {
-        self.complex();
         self.inner.as_mut().expect("materialized surface")
     }
     pub(crate) fn set_fill(&mut self, fill: Option<krilla::paint::Fill>) {
@@ -369,8 +281,7 @@ impl SolidBox {
     }
 }
 
-/// Replayable native commands for a single page. Any unhandled operation
-/// invalidates the whole recording, preserving the full painter output.
+/// Native commands for a single page or deferred margin form.
 pub(crate) enum Op {
     Mark(usize, crate::tagging::native::Order),
     Artifact(crate::tagging::ArtifactType),

@@ -16,7 +16,7 @@ verapdf = ["yuba/verapdf"]
 streaming-diagnostics = ["raikiri-html/streaming-diagnostics"]
 
 [dependencies]
-yuba = { path = "../../../yuba", default-features = false, features = ["svg", "pdf"] }
+yuba = { path = "../../../yuba", default-features = false, features = ["svg"] }
 pdf-writer = "0.14"
 rayon = "1"
 raikiri-dom = "0.0.18"

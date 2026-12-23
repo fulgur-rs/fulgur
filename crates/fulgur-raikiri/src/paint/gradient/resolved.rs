@@ -220,7 +220,7 @@ impl Layer {
                 Area::Box(shape) => surface.solid_box(shape, None, a.color),
                 Area::Outline(path, rule) => surface.fill_path(path, rule, a.color),
             }
-        } else if surface.recording() && self.gradient.supported() {
+        } else if surface.recording() {
             surface.capture_gradient(Box::new(self));
         } else {
             self.replay(surface.compatibility());

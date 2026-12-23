@@ -4,7 +4,6 @@ use super::*;
 use crate::tagging::{ArtifactType, margin_group, native::Native};
 mod checked;
 pub use checked::Validation;
-mod import;
 mod navigation;
 use pdf_writer::{Rect, Ref};
 type Doc<W> = yuba::Document<W>;
@@ -37,10 +36,6 @@ struct Attributes<'a> {
 }
 use crate::paint::surface::Op;
 use yuba::geom::Transform as Matrix;
-enum PageOutput {
-    Written,
-    RequiresTaggedReplay,
-}
 
 enum Frame {
     Clip,
@@ -122,19 +117,7 @@ pub(crate) fn render_layout(
         Default::default(),
     )?;
     let mut collector = collector;
-    if let PageOutput::RequiresTaggedReplay = sink.paint_layout(layout, &mut collector)? {
-        // Only completed layouts can restart before publishing any bytes.
-        let settings = sink.settings.clone();
-        drop(sink);
-        return crate::draw_compatibility(
-            layout,
-            resources,
-            config,
-            collector,
-            document_url,
-            settings,
-        );
-    }
+    sink.paint_layout(layout, &mut collector)?;
     sink.finish_document(layout.anchors(), BTreeMap::new())
 }
 
@@ -253,20 +236,16 @@ impl<'a, W: Write> Sink<'a, '_, W> {
         &mut self,
         layout: &raikiri_html::DocumentLayout,
         collector: &mut BookmarkCollector,
-    ) -> Result<PageOutput> {
+    ) -> Result<()> {
         for page in layout.pages() {
-            if let PageOutput::RequiresTaggedReplay =
-                self.paint_page(&page, layout.base_url(), None)?
-            {
-                return Ok(PageOutput::RequiresTaggedReplay);
-            }
+            self.paint_page(&page, layout.base_url(), None)?;
         }
         if let Some(outline) = &mut self.outline
             && let Some(first) = layout.page(0)
         {
             outline.add_headings(&first, std::mem::take(collector));
         }
-        Ok(PageOutput::Written)
+        Ok(())
     }
 
     fn deliver(
@@ -286,12 +265,7 @@ impl<'a, W: Write> Sink<'a, '_, W> {
         delivered: StreamPage<'_>,
         events: Vec<ConsumerPropertyEvent>,
     ) -> Result<()> {
-        match self.paint_page(&delivered.page(), delivered.base_url(), Some(events))? {
-            PageOutput::Written => Ok(()),
-            PageOutput::RequiresTaggedReplay => Err(Error::PdfGeneration(
-                "tagged output requires native page drawing".into(),
-            )),
-        }
+        self.paint_page(&delivered.page(), delivered.base_url(), Some(events))
     }
 
     fn paint_page(
@@ -299,7 +273,7 @@ impl<'a, W: Write> Sink<'a, '_, W> {
         page: &raikiri_html::Page<'_>,
         base_url: Option<&url::Url>,
         events: Option<Vec<ConsumerPropertyEvent>>,
-    ) -> Result<PageOutput> {
+    ) -> Result<()> {
         if self.pages.is_empty() {
             self.lang = document_lang(self.config, Some(page));
             self.title = html_title(page);
@@ -316,10 +290,6 @@ impl<'a, W: Write> Sink<'a, '_, W> {
         let deferred = events.is_some() && boxes.iter().any(|b| !b.deferred.is_empty());
         let links = painter.page(page, if deferred { &[] } else { &boxes }, &targets)?;
         self.tags = painter.tags.native.take();
-        if self.tags.is_some() && self.glyph_renderer.is_none() && painter.capture.is_none() {
-            painter.check_fonts()?;
-            return Ok(PageOutput::RequiresTaggedReplay);
-        }
         let rotation = crate::orientation::degrees(page.page_style().page_orientation());
         if let Some(outline) = &mut self.outline {
             outline.add_page(page);
@@ -337,13 +307,13 @@ impl<'a, W: Write> Sink<'a, '_, W> {
             None
         };
         self.emit_page(page, painter, links, rotation, margin)?;
-        Ok(PageOutput::Written)
+        Ok(())
     }
 
     fn emit_page(
         &mut self,
         page: &raikiri_html::Page<'_>,
-        painter: Painter<'_>,
+        painter: Painter<'_, Vec<Op>>,
         links: Vec<PageLink>,
         rotation: Option<i64>,
         margin: Option<(yuba::DeferredForm, ArtifactType)>,
@@ -422,7 +392,7 @@ impl<'a, W: Write> Sink<'a, '_, W> {
                 let bounds = page.bounds;
                 let boxes = margins.remove(&(index as u32)).unwrap_or_default();
                 let mut painter = self.painter(self.margin_base.as_ref());
-                painter.margin_page(bounds, &boxes, &[], destinations)?;
+                painter.margin_form(&boxes)?;
                 self.write_paint(bounds, painter, Attributes::default(), Some(form))?;
             }
         }
@@ -451,38 +421,22 @@ impl<'a, W: Write> Sink<'a, '_, W> {
         finish(self.doc, &metadata)
     }
 
-    fn painter(&self, base: Option<&url::Url>) -> Painter<'a> {
-        let mut settings = self.settings.clone();
-        settings.pdf.xmp_metadata = false;
-        let mut painter = Painter::new(
+    fn painter(&self, base: Option<&url::Url>) -> Painter<'a, Vec<Op>> {
+        Painter::native(
             self.resources,
-            settings,
             base.unwrap_or(self.document_url).clone(),
-            Tags::disabled(),
-        );
-        painter.capture = Some(Vec::new());
-        painter.share_fonts(&self.fonts);
-        painter.collect_links = true;
-        painter
+            &self.fonts,
+        )
     }
 
     fn write_paint(
         &mut self,
         bounds: PaintRect,
-        mut painter: Painter<'_>,
+        painter: Painter<'_, Vec<Op>>,
         attrs: Attributes<'_>,
         form: Option<yuba::DeferredForm>,
     ) -> Result<(Ref, Option<yuba::DeferredAnnotations>)> {
-        painter.check_fonts()?;
-        let Some(ops) = painter.capture.take() else {
-            if self.glyph_renderer.is_some() {
-                return Err(Error::PdfGeneration(
-                    "native SVG glyph callback cannot be replayed on a compatibility page".into(),
-                ));
-            }
-            return import::page(&mut self.doc, painter.finish(None)?, attrs, form);
-        };
-        drop(painter);
+        let ops = painter.into_ops()?;
         let mut images = std::collections::HashMap::new();
         let mut gradients = Vec::new();
         let mut fonts = Vec::new();

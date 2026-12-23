@@ -1,9 +1,9 @@
-//! Draw a Raikiri `DocumentLayout` into a PDF with Krilla.
+//! Draw a Raikiri layout into page commands or a legacy document.
 //!
 //! The painter reads Raikiri's pages directly: page geometry, the fragments
 //! placed on each page, and the computed style of their nodes. Raikiri works
 //! in CSS px with the origin at the top-left of the page box and y growing
-//! downward, which is also Krilla's orientation, so each page surface is
+//! downward. Each page surface is
 //! scaled by [`PX_TO_PT`] once and everything below draws in px.
 
 mod border;
@@ -197,39 +197,15 @@ thread_local! {
     pub(crate) static COMPAT_DOCUMENTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// A native page needs neither a compatibility document nor a font subset.
-/// Create the document only when the painter requests an unsupported operation.
-struct CompatibilityPdf {
-    settings: Option<crate::Settings>,
-    document: Option<krilla::Document>,
-}
-impl CompatibilityPdf {
-    fn get(&mut self) -> &mut krilla::Document {
-        self.document.get_or_insert_with(|| {
-            #[cfg(test)]
-            COMPAT_DOCUMENTS.set(COMPAT_DOCUMENTS.get() + 1);
-            krilla::Document::new_with(self.settings.take().expect("first use").into_legacy())
-        })
-    }
-    fn finish(mut self) -> fulgur_core::Result<Vec<u8>> {
-        self.get();
-        self.document
-            .unwrap()
-            .finish()
-            .map_err(|error| Error::PdfGeneration(format!("{error:?}")))
-    }
-}
-
-/// A PDF being written page by page.
-pub(crate) struct Painter<'a> {
-    pdf: CompatibilityPdf,
+/// Choose the page destination before painting. Native pages own only
+/// the commands being prepared for the streaming writer.
+pub(crate) struct Painter<'a, D = krilla::Document> {
+    pdf: D,
     fonts: FontCache,
     svg: svg::SvgCache,
     raster: raster::RasterCache<'a>,
     pub(crate) tags: Tags,
     rotations: Rotations,
-    pub(crate) capture: Option<Vec<surface::Op>>,
-    pub(crate) collect_links: bool,
 }
 
 impl<'a> Painter<'a> {
@@ -241,63 +217,82 @@ impl<'a> Painter<'a> {
         base: url::Url,
         tags: Tags,
     ) -> Self {
-        let pdf = CompatibilityPdf {
-            settings: Some(settings),
-            document: None,
-        };
-        let fonts = FontCache {
-            bundled_only: resources
-                .font_collection_ref()
-                .is_some_and(|fonts| fonts.is_bundled_only()),
-            ..Default::default()
-        };
-        let mut svg = svg::SvgCache::default();
-        let mut raster = raster::RasterCache::new(resources.image_pixel_source_ref(), base);
-        svg.assets.fonts = fonts.instances.clone();
-        raster.scene_assets.fonts = fonts.instances.clone();
-        Self {
-            pdf,
-            fonts,
-            svg,
-            raster,
+        #[cfg(test)]
+        COMPAT_DOCUMENTS.set(COMPAT_DOCUMENTS.get() + 1);
+        Self::with_target(
+            resources,
+            base,
             tags,
-            rotations: Rotations::default(),
-            capture: None,
-            collect_links: false,
-        }
+            krilla::Document::new_with(settings.into_legacy()),
+            PdfFonts::default(),
+        )
     }
 
-    pub(crate) fn share_fonts(&mut self, instances: &PdfFonts) {
-        self.fonts.instances = instances.clone();
-        self.svg.assets.fonts = instances.clone();
-        self.raster.scene_assets.fonts = instances.clone();
+    /// Add an untagged page of `page_box` size that holds only `margin_boxes`
+    /// and the internal `links` that resolve against `destinations`.
+    ///
+    /// The boxes are drawn without running elements, which need the page
+    /// they belong to, so a box showing one falls back to its text.
+    pub(crate) fn margin_page(
+        &mut self,
+        page_box: PaintRect,
+        margin_boxes: &[MarginBox],
+        links: &[PageLink],
+        destinations: Destinations<'_>,
+    ) -> Result<()> {
+        let mut pdf_page = None;
+        let surface = self.pdf.start(&mut pdf_page, page_box)?;
+        draw_margins(
+            surface,
+            margin_boxes,
+            &mut self.fonts,
+            &mut self.svg,
+            &mut self.raster,
+        )?;
+        for link in links {
+            if let Some(annotation) = link.annotation(Some(destinations)) {
+                pdf_page
+                    .as_mut()
+                    .expect("compatibility annotations")
+                    .add_annotation(Annotation::new_link(annotation, None));
+            }
+        }
+        if let Some(page) = pdf_page {
+            page.finish();
+        }
+        Ok(())
     }
 
     pub(crate) fn set_metadata(&mut self, metadata: krilla::metadata::Metadata) {
-        self.pdf.get().set_metadata(metadata);
+        self.pdf.set_metadata(metadata);
     }
 
     pub(crate) fn set_outline(&mut self, outline: krilla::outline::Outline) {
-        self.pdf.get().set_outline(outline);
+        self.pdf.set_outline(outline);
     }
 
-    /// The pages drawn so far whose `page-orientation` turns them, to set on
-    /// the finished PDF.
     pub(crate) fn take_rotations(&mut self) -> Rotations {
         std::mem::take(&mut self.rotations)
     }
 
-    /// Draw `page` with `margin_boxes` below its body, and add its links.
-    ///
-    /// Returns the internal links left out because `targets` has no anchors
-    /// yet, placed on the page.
-    pub(crate) fn page(
-        &mut self,
-        page: &Page<'_>,
-        margin_boxes: &[MarginBox],
-        targets: &LinkTargets<'_>,
-    ) -> Result<Vec<PageLink>> {
-        self.page_with_runs(page, margin_boxes, targets, &page.text_runs())
+    pub(crate) fn finish(mut self, lang: Option<String>) -> Result<Vec<u8>> {
+        self.check_fonts()?;
+        if let Some(tree) = self.tags.finish(lang) {
+            self.pdf.set_tag_tree(tree);
+        }
+        self.pdf
+            .finish()
+            .map_err(|error| Error::PdfGeneration(format!("{error:?}")))
+    }
+}
+
+impl<'a> Painter<'a, Vec<surface::Op>> {
+    pub(crate) fn native(
+        resources: &'a raikiri_html::RenderResources<'_>,
+        base: url::Url,
+        fonts: &PdfFonts,
+    ) -> Self {
+        Self::with_target(resources, base, Tags::disabled(), Vec::new(), fonts.clone())
     }
 
     // The caller has excluded all box painting, links, decorations and transforms.
@@ -307,15 +302,7 @@ impl<'a> Painter<'a> {
         page: &Page<'_>,
         runs: &[PositionedGlyphRun<'_>],
     ) -> Result<()> {
-        self.rotations.add(page);
-        let mut pdf_page = None;
-        let surface = page_surface(
-            &mut self.pdf,
-            &mut pdf_page,
-            page.geometry().page_box,
-            &mut self.capture,
-            &self.fonts.instances,
-        )?;
+        let surface = Surface::record(&mut self.pdf);
         draw_page(surface, |surface| {
             in_page_area(surface, page, |surface| {
                 // The template reuses line IDs across rows. Only adjacent
@@ -344,6 +331,64 @@ impl<'a> Painter<'a> {
         })
     }
 
+    pub(crate) fn margin_form(&mut self, boxes: &[MarginBox]) -> Result<()> {
+        draw_margins(
+            Surface::record(&mut self.pdf),
+            boxes,
+            &mut self.fonts,
+            &mut self.svg,
+            &mut self.raster,
+        )
+    }
+
+    pub(crate) fn into_ops(self) -> Result<Vec<surface::Op>> {
+        self.check_fonts()?;
+        Ok(self.pdf)
+    }
+}
+
+impl<'a, D: PageTarget> Painter<'a, D> {
+    fn with_target(
+        resources: &'a raikiri_html::RenderResources<'_>,
+        base: url::Url,
+        tags: Tags,
+        pdf: D,
+        instances: PdfFonts,
+    ) -> Self {
+        let fonts = FontCache {
+            instances,
+            bundled_only: resources
+                .font_collection_ref()
+                .is_some_and(|fonts| fonts.is_bundled_only()),
+            ..Default::default()
+        };
+        let mut svg = svg::SvgCache::default();
+        let mut raster = raster::RasterCache::new(resources.image_pixel_source_ref(), base);
+        svg.assets.fonts = fonts.instances.clone();
+        raster.scene_assets.fonts = fonts.instances.clone();
+        Self {
+            pdf,
+            fonts,
+            svg,
+            raster,
+            tags,
+            rotations: Rotations::default(),
+        }
+    }
+
+    /// Draw `page` with `margin_boxes` below its body, and add its links.
+    ///
+    /// Returns the internal links left out because `targets` has no anchors
+    /// yet, placed on the page.
+    pub(crate) fn page(
+        &mut self,
+        page: &Page<'_>,
+        margin_boxes: &[MarginBox],
+        targets: &LinkTargets<'_>,
+    ) -> Result<Vec<PageLink>> {
+        self.page_with_runs(page, margin_boxes, targets, &page.text_runs())
+    }
+
     pub(crate) fn page_with_runs<'p>(
         &mut self,
         page: &Page<'p>,
@@ -358,18 +403,12 @@ impl<'a> Painter<'a> {
             raster,
             tags,
             rotations,
-            capture,
-            collect_links,
         } = self;
-        rotations.add(page);
+        if !D::NATIVE {
+            rotations.add(page);
+        }
         let mut pdf_page = None;
-        let surface = page_surface(
-            pdf,
-            &mut pdf_page,
-            page.geometry().page_box,
-            capture,
-            &fonts.instances,
-        )?;
+        let surface = pdf.start(&mut pdf_page, page.geometry().page_box)?;
 
         tags.begin_page(page);
         // The root's transform moves the page content and the canvas images
@@ -433,7 +472,7 @@ impl<'a> Painter<'a> {
             space,
             targets,
         ) {
-            if *collect_links {
+            if D::NATIVE {
                 link.tag = tags
                     .native
                     .as_mut()
@@ -461,7 +500,7 @@ impl<'a> Painter<'a> {
             };
             let running_page = running.layout.page();
             for link in navigation::links(&running_page, placement, RootSpace::Plain, targets) {
-                if *collect_links {
+                if D::NATIVE {
                     pending.push(link);
                     continue;
                 }
@@ -484,71 +523,33 @@ impl<'a> Painter<'a> {
         Ok(pending)
     }
 
-    /// Add an untagged page of `page_box` size that holds only `margin_boxes`
-    /// and the internal `links` that resolve against `destinations`.
-    ///
-    /// The boxes are drawn without running elements, which need the page
-    /// they belong to, so a box showing one falls back to its text.
-    pub(crate) fn margin_page(
-        &mut self,
-        page_box: PaintRect,
-        margin_boxes: &[MarginBox],
-        links: &[PageLink],
-        destinations: Destinations<'_>,
-    ) -> Result<()> {
-        let mut pdf_page = None;
-        let surface = page_surface(
-            &mut self.pdf,
-            &mut pdf_page,
-            page_box,
-            &mut self.capture,
-            &self.fonts.instances,
-        )?;
-        draw_page(surface, |surface| {
-            margin::paint(
-                surface,
-                None,
-                margin_boxes,
-                &mut self.fonts,
-                &mut self.svg,
-                &mut self.raster,
-                &mut Tags::disabled(),
-            )
-        })?;
-        for link in links {
-            if let Some(annotation) = link.annotation(Some(destinations)) {
-                pdf_page
-                    .as_mut()
-                    .expect("compatibility annotations")
-                    .add_annotation(Annotation::new_link(annotation, None));
-            }
-        }
-        if let Some(page) = pdf_page {
-            page.finish();
-        }
-        Ok(())
-    }
-
-    pub(crate) fn check_fonts(&self) -> Result<()> {
+    fn check_fonts(&self) -> Result<()> {
         if self.fonts.missing_face {
             return Err(Error::Asset("text requires a usable font when system fonts are disabled; bundle a matching font".into()));
         }
         Ok(())
     }
+}
 
-    /// Finish the PDF, with the structure tree in `lang` when tagged, and
-    /// return its bytes.
-    pub(crate) fn finish(mut self, lang: Option<String>) -> Result<Vec<u8>> {
-        if self.fonts.missing_face {
-            return Err(Error::Asset(
-                "text requires a usable font when system fonts are disabled; bundle a matching font".into(),
-            ));
-        }
-        if let Some(tree) = self.tags.finish(lang) {
-            self.pdf.get().set_tag_tree(tree);
-        }
-        self.pdf.finish()
-    }
+fn draw_margins(
+    surface: Surface<'_>,
+    margin_boxes: &[MarginBox],
+    fonts: &mut FontCache,
+    svg: &mut svg::SvgCache,
+    raster: &mut raster::RasterCache<'_>,
+) -> Result<()> {
+    draw_page(surface, |surface| {
+        margin::paint(
+            surface,
+            None,
+            margin_boxes,
+            fonts,
+            svg,
+            raster,
+            &mut Tags::disabled(),
+        )
+    })?;
+    Ok(())
 }
 
 fn page_area(page: &Page<'_>) -> RoundedRect {
@@ -597,34 +598,52 @@ fn draw_page<'s, T>(
     } else {
         surface.pop();
     }
-    let replay_error = surface.replay_error.take();
+    let paint_error = surface.paint_error.take();
     let missing_font = surface.missing_font;
     surface.finish();
-    if let Some(error) = replay_error
+    if let Some(error) = paint_error
         && drawn.is_ok()
     {
         return Err(error);
     }
     if missing_font && drawn.is_ok() {
-        return Err(Error::Asset("unable to replay captured font".into()));
+        return Err(Error::Asset("unable to draw positioned font".into()));
     }
     drawn
 }
 
-fn page_surface<'s, 'p: 's>(
-    pdf: &'p mut CompatibilityPdf,
-    slot: &'s mut Option<krilla::page::Page<'p>>,
-    bounds: PaintRect,
-    capture: &'s mut Option<Vec<surface::Op>>,
-    fonts: &PdfFonts,
-) -> Result<Surface<'s>> {
-    let settings = PageSettings::from_wh(bounds.width * PX_TO_PT, bounds.height * PX_TO_PT)
-        .ok_or_else(|| Error::PdfGeneration("Invalid page dimensions".into()))?;
-    let create = move || slot.insert(pdf.get().start_page_with(settings)).surface();
-    if capture.is_some() {
-        Ok(Surface::record(create, capture, fonts.clone()))
-    } else {
-        Ok(Surface::new(create()))
+pub(crate) trait PageTarget {
+    const NATIVE: bool;
+    fn start<'s, 'p: 's>(
+        &'p mut self,
+        slot: &'s mut Option<krilla::page::Page<'p>>,
+        bounds: PaintRect,
+    ) -> Result<Surface<'s>>;
+}
+
+impl PageTarget for Vec<surface::Op> {
+    const NATIVE: bool = true;
+    fn start<'s, 'p: 's>(
+        &'p mut self,
+        _: &'s mut Option<krilla::page::Page<'p>>,
+        _: PaintRect,
+    ) -> Result<Surface<'s>> {
+        Ok(Surface::record(self))
+    }
+}
+
+impl PageTarget for krilla::Document {
+    const NATIVE: bool = false;
+    fn start<'s, 'p: 's>(
+        &'p mut self,
+        slot: &'s mut Option<krilla::page::Page<'p>>,
+        bounds: PaintRect,
+    ) -> Result<Surface<'s>> {
+        let settings = PageSettings::from_wh(bounds.width * PX_TO_PT, bounds.height * PX_TO_PT)
+            .ok_or_else(|| Error::PdfGeneration("Invalid page dimensions".into()))?;
+        Ok(Surface::new(
+            slot.insert(self.start_page_with(settings)).surface(),
+        ))
     }
 }
 
@@ -1657,7 +1676,7 @@ impl FontCache {
                 );
                 (font, v1)
             });
-        // A page can already be in compatibility mode before its first text.
+        // Legacy documents also validate color paints before drawing glyphs.
         if *colr_v1
             && let Err(error) = self.instances.check_colr(
                 &run.font.data.to_arc(),
@@ -1682,9 +1701,9 @@ impl FontCache {
 }
 
 impl PdfFonts {
-    // The replay surface requires a concrete clip path for every fill.
+    // The legacy surface requires a concrete clip path for every fill.
     // A composite can instead bound a brush by its other operand. Keep such
-    // glyphs on the native path and fail before opening any replay layers.
+    // glyphs on the native path and fail before opening any legacy layers.
     fn check_replay_clips(
         &self,
         data: &FontStorage,
@@ -1742,10 +1761,10 @@ impl PdfFonts {
                 // Variation coordinates change geometry, not the clip stack.
                 color
                     .paint(skrifa::instance::LocationRef::default(), &mut clips)
-                    .map_err(|_| std::io::Error::other("invalid COLR replay paint"))?;
+                    .map_err(|_| std::io::Error::other("invalid COLR paint"))?;
                 if clips.missing {
                     return Err(std::io::Error::other(
-                        "page replay requires an explicit COLR clip",
+                        "legacy rendering requires an explicit COLR clip",
                     ));
                 }
             }
@@ -2054,7 +2073,7 @@ fn draw_glyphs_at(
         Ok(font) => font,
         Err(e) => {
             surface
-                .replay_error
+                .paint_error
                 .get_or_insert_with(|| Error::PdfGeneration(e.to_string()));
             return;
         }

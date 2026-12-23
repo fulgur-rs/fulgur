@@ -1142,15 +1142,11 @@ fn malformed_dash_cannot_silently_drop_a_stroke_or_force_replay() {
     shape.stroke = Some(stroke);
     let scene = scene_of(vec![Node::Path(shape)]);
     let mut assets = SceneAssets::default();
-    let mut ops = Some(vec![]);
-    let mut surface = Surface::record(
-        || panic!("unexpected replay"),
-        &mut ops,
-        assets.fonts.clone(),
-    );
+    let mut ops = vec![];
+    let mut surface = Surface::record(&mut ops);
     assert!(paint(&mut surface, &scene, &mut assets).is_err());
     surface.finish();
-    assert!(ops.unwrap().is_empty());
+    assert!(ops.is_empty());
     let mut pdf = krilla::Document::new();
     let mut page = pdf.start_page_with(PageSettings::from_wh(200., 200.).unwrap());
     let mut surface = Surface::new(page.surface());

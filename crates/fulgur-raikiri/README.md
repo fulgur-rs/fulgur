@@ -9,10 +9,10 @@ document with Raikiri, then uses Yuba to draw page geometry, box
 backgrounds and borders (including `url()` background images), text, text
 decorations, PNG/JPEG images, and inline SVG. The completed layout includes styles
 at the end of the document and already knows the final page count.
-Validators and custom SVG glyph callbacks still select Krilla. If a tagged
-completed layout requires a compatibility operation, the renderer releases
-the partial PDF and draws the layout with Krilla to preserve the structure
-tree. This is possible only before returning the completed byte vector.
+Legacy validators without an external verifier and legacy SVG glyph
+callbacks still select Krilla before drawing starts. Native drawing errors
+propagate to the caller, including in tagged documents. The renderer
+never redraws earlier content to switch PDF writers.
 
 The config's page size and margins act as defaults that the document's own
 `@page` rules override; fields the caller set explicitly (`Config::overrides`)
@@ -82,8 +82,8 @@ shaper is disabled for this backend. When one line crosses a page
 boundary only its owning page contains extractable text. Other pages draw
 the clipped glyph outlines. Bitmap-only CBDT fonts such as Noto Color Emoji
 use shared PNG glyphs. Clipped copies reuse the image without repeating the
-text. Stroked or gradient bitmap text and other color font formats still
-use the compatibility path.
+text. Bitmap-only glyphs have no contour to stroke. The writer
+uses their intrinsic colors and the visible paint's opacity or mask.
 Solid and stroked SVG text share positioned glyphs and font subsets with HTML
 text. Stroke-first runs draw outlines under the text to avoid duplicate
 extraction. Gradient text shares the path shading resources. Patterned strokes
@@ -99,26 +99,24 @@ a function shading covers the half-plane swept by the circles. The writer combin
 with an alpha mask. Nested masks intersect through isolated groups.
 Sharp shadows use filled outlines. Blurred shadows reuse the raster image
 pipeline with interpolation disabled. The writer borrows RGBA samples from the decoded image
-and shares matching image objects across pages. If a later operation
-requires Krilla, the painter replays the recorded prefix once into a
-page-local document. CSS opacity groups use nested forms with their own
+and shares matching image objects across pages. CSS opacity groups use nested forms with their own
 resources. Linear and radial gradients use PDF shadings and a
 luminosity mask for variable alpha. Conic gradients use a mesh that
 pads or repeats the specified stops over one turn. Rendering can differ
 near the center and the edge. Uniform grids of five
 or more gradient tiles use a PDF tiling pattern. Smaller or irregular grids
 place tiles individually. Background layers clipped to text
-or the border ring share one outline per box. Conic repeats exceeding the
-existing 4,096-stop expansion budget still use the compatibility path.
-A repeated raster layer keeps the column and row coordinates separately.
-On pages, the writer splits its drawing commands every 1,024 tiles.
-Deferred forms require one continuous stream.
+or the border ring share one outline per box. Uniform raster grids above 64 tiles use one
+pattern. Both kinds of regular background grids release the coordinates
+as soon as the pattern is recorded. Irregular grids retain their axes
+and return an error if they require over 100,000 individual draws.
+On pages the writer can split individual raster draws every 1,024 tiles.
+Groups and deferred forms require one continuous stream.
 Text output is split every 1,024 glyphs without closing the text object.
-Recording still retains the current page's commands until the paint path
-is known. The threshold bounds glyphs per stream, not total working memory.
-The output must be discarded on error. They retain page references, navigation
-and font state. Complex paint can embed a separate subset per page through
-the single-page Krilla adapter. For checked output, use
+The renderer retains the current page's commands until it emits the page.
+Page references, navigation, tagging and shared font state can grow
+with the document. Discard partial output on error.
+For checked output, use
 `Renderer::render_checked_streaming_to` for files or
 `Renderer::render_generated_checked_streaming_to` for generated HTML.
 For full layout, use `Renderer::render_checked_to` for a file or
@@ -228,8 +226,9 @@ in document order; text outside any classified element gets its own `P`.
 Backgrounds, borders, text decorations, column rules and margin boxes
 are artifacts, as are the
 repeated copies of table headers and `position: fixed` boxes after the page
-that first shows them. The standard `render` and `render_html` methods still use Krilla for
-`Config::pdf_ua`. The checked methods use Yuba and the supplied verifier.
+that first shows them. For `Config::pdf_ua`, the standard methods use Krilla
+unless the renderer is configured with `with_verapdf`. The checked methods
+use Yuba and the supplied verifier.
 In both cases PDF/UA implies tagging and bookmarks. The title and language
 come from `Config`, falling back to `<title>` and `<html lang>`. Strict
 validation fails when the document has no language.
@@ -237,8 +236,8 @@ validation fails when the document has no language.
 Raikiri PDF links use all quads supplied by the page API. Fragment links use
 rendered anchors (including percent-encoded names and the first duplicate
 anchor); missing targets are omitted. Other links are resolved against the
-document base URL. Destinations and link rectangles convert CSS px to pt,
-with the PDF coordinate transform applied once by Krilla.
+document base URL. The writer converts destinations and link rectangles from CSS pixels to
+PDF points in the page coordinate system.
 
 `--bookmarks` enables heading outlines. Raikiri receives resolved level and
 label values through render-local consumer callbacks, then builds destinations
@@ -299,11 +298,9 @@ a mask. Its viewport uses Raikiri's resolved content box, including border,
 padding, fixed repeats, and page cuts. SVG text is set in the faces the page was
 laid out with, so it follows the same bundled-font and system-font options as
 the HTML text and shares its embedded fonts. Resolved root font sizes and
-complete family candidate lists preserve relative sizing and fallback. An SVG
-that uses what the scene leaves out (masks and patterns), that goes over a
-budget of the scene, or that strokes text under a transform that is not a
-rotation and a uniform scale, is drawn from its parsed tree through Krilla SVG
-instead.
+complete family candidate lists preserve relative sizing and fallback. When Raikiri supplies raster pixels instead of a vector
+scene, the writer clips the image to the same viewport and uses the
+configured SVG raster scale.
 Parent and SVG-root
 opacity composite once while explicit inherited descendant opacity is retained.
 Source preparation preserves selector matches before rewriting the root viewport

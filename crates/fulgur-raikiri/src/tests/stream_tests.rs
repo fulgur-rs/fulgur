@@ -1133,8 +1133,8 @@ fn writer_stream_navigation() {
 }
 
 #[test]
-fn writer_stream_navigation_on_imported_page() {
-    check_writer_navigation(REPLAY_MARK);
+fn writer_stream_navigation_with_inline_svg() {
+    check_writer_navigation(SVG_MARK);
 }
 
 fn check_writer_navigation(mark: &str) {
@@ -1148,10 +1148,7 @@ fn check_writer_navigation(mark: &str) {
     let html = html.replace("missing</a>", &format!("missing</a>{mark}"));
     let before = crate::paint::COMPAT_DOCUMENTS.get();
     let bytes = via_writer(&html, &config, Default::default());
-    assert_eq!(
-        crate::paint::COMPAT_DOCUMENTS.get() - before,
-        usize::from(!mark.is_empty())
-    );
+    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
     let pdf = lopdf::Document::load_mem(&bytes).unwrap();
     let pages = pdf.get_pages();
     assert_eq!(pages.len(), 5);
@@ -1315,14 +1312,13 @@ fn writer_stream_margin_image_uses_document_base() {
 #[test]
 #[ignore = "requires pdftoppm"]
 fn writer_stream_matches_rendered_pixels() {
-    // Force replay after the masked SVG so that page one still tests
-    // exact rendering of the prefix. Check native group coordinates separately.
+    // A second SVG after the masked one catches leaked clip and opacity state.
     let html = long_input(
         r#"<style>@page{size:400px 230px;margin:24px;@bottom-center{content:counter(pages);background:green}}div{background:linear-gradient(to right,red,blue);opacity:.7;border:2px dotted black}p{break-after:page;margin:0}</style>"#,
         1,
         |i| {
             if i == 0 {
-                r#"<section style="background:teal url(dot.png) repeat 0 0/24px 17px;border-radius:9px;border:4px solid navy">Prefix<img src="dot.png" style="width:30px;height:16px;border-radius:5px"></section><div>Text<img src="dot.png"><svg width="50" height="50"><defs><mask id="mask"><rect width="20" height="20" fill="white"/></mask></defs><circle cx="12" cy="15" r="10" fill="green" mask="url(#mask)"/></svg></div><p>next</p>"#.replace("</svg>", &format!("</svg>{REPLAY_MARK}"))
+                r#"<section style="background:teal url(dot.png) repeat 0 0/24px 17px;border-radius:9px;border:4px solid navy">Prefix<img src="dot.png" style="width:30px;height:16px;border-radius:5px"></section><div>Text<img src="dot.png"><svg width="50" height="50"><defs><mask id="mask"><rect width="20" height="20" fill="white"/></mask></defs><circle cx="12" cy="15" r="10" fill="green" mask="url(#mask)"/></svg></div><p>next</p>"#.replace("</svg>", &format!("</svg>{SVG_MARK}"))
             } else {
                 "<p style='background:#0080ff url(dot.png) repeat 3px 1px/20px 20px;border:6px double #bf3010;border-radius:12px;padding:12px'><span style='opacity:.6;background:rgba(255,0,0,.5)'>Second page</span><img style='width:55px;height:42px;border-radius:15px' src='dot.png'></p>".into()
             }
@@ -1402,16 +1398,15 @@ fn writer_stream_plain_pages_skip_compatibility_document() {
 // The two circles have equal radii but distinct centers.
 const EQUAL_RADIUS: &str = "<svg width='4' height='4'><defs><radialGradient id='probe' fx='100%' fr='50%' spreadMethod='repeat'><stop stop-color='red'/><stop offset='1' stop-color='blue'/></radialGradient></defs><rect width='4' height='4' fill='url(#probe)'/></svg>";
 const DECREASING_RADIUS: &str = "<svg width='4' height='4'><defs><radialGradient id='probe' fx='100%' fr='75%' spreadMethod='repeat'><stop stop-color='red'/><stop offset='1' stop-color='blue'/></radialGradient></defs><rect width='4' height='4' fill='url(#probe)'/></svg>";
-// Trigger prefix replay only in the unit-test build.
-const REPLAY_MARK: &str = "<svg width='4' height='4' data-test-replay='true'><rect width='4' height='4' fill='red'/></svg>";
+const SVG_MARK: &str = "<svg width='4' height='4'><rect width='4' height='4' fill='red'/></svg>";
 const COINCIDENT: &str = "<svg width='4' height='4'><defs><radialGradient id='probe' fx='50%' fr='50%' spreadMethod='repeat'><stop stop-color='red'/><stop offset='1' stop-color='blue'/></radialGradient></defs><rect width='4' height='4' fill='url(#probe)'/></svg>";
 
 #[test]
-fn ascii_replay_preserves_filters_on_deferred_margins() {
+fn ascii_svg_preserves_filters_on_deferred_margins() {
     let html = long_input(
         "<style>@page{size:300px 200px;margin:40px;@bottom-center{content:counter(pages)}}p{margin:0;break-after:page}</style>",
         4,
-        |i| format!("<p>page {i}{REPLAY_MARK}</p>"),
+        |i| format!("<p>page {i}{SVG_MARK}</p>"),
     );
     let before = crate::paint::COMPAT_DOCUMENTS.get();
     let bytes = via_writer(
@@ -1422,7 +1417,7 @@ fn ascii_replay_preserves_filters_on_deferred_margins() {
             ..Default::default()
         },
     );
-    assert!(crate::paint::COMPAT_DOCUMENTS.get() > before);
+    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
     assert!(bytes.is_ascii());
     let pdf = lopdf::Document::load_mem(&bytes).unwrap();
     assert_eq!(pdf.get_pages().len(), 5);
@@ -1432,10 +1427,10 @@ fn ascii_replay_preserves_filters_on_deferred_margins() {
 
 #[test]
 fn writer_stream_late_graphics_keep_text_prefix() {
-    let html = "<style>@page{size:400px 300px;margin:20px}div{opacity:.5;background:linear-gradient(red,blue);border:2px dotted black}</style><p>before</p><div>inside{REPLAY_MARK}</div><p>after</p>".replace("{REPLAY_MARK}", REPLAY_MARK);
+    let html = "<style>@page{size:400px 300px;margin:20px}div{opacity:.5;background:linear-gradient(red,blue);border:2px dotted black}</style><p>before</p><div>inside{SVG_MARK}</div><p>after</p>".replace("{SVG_MARK}", SVG_MARK);
     let before = crate::paint::COMPAT_DOCUMENTS.get();
     let bytes = via_writer(&html, &Config::default(), Default::default());
-    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before + 1);
+    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
     let pdf = lopdf::Document::load_mem(&bytes).unwrap();
     let text = pdf.extract_text(&[1]).unwrap();
     for word in ["before", "after"] {
@@ -1630,26 +1625,30 @@ fn writer_stream_native_gradient_shapes() {
 
 const SHADINGS: &str = r#"<style>@page{size:400px 400px;margin:0}body{margin:0}div{height:60px;border-radius:10px}#a{background:linear-gradient(to right,red,green,blue);opacity:.7}#b{background:radial-gradient(ellipse,red,blue)}#c{background:conic-gradient(from 40deg,red,blue,red)}#d{background:linear-gradient(transparent,green)}</style><div id="a"></div><div id="b"></div><div id="c"></div><div id="d"></div>"#;
 
-fn shading_rasters(
-    html: &str,
-    width: usize,
-    height: usize,
-    expected_compat: usize,
-) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
-    shading_rasters_with_options(
-        html,
-        width,
-        height,
-        expected_compat,
-        RenderOptions::default(),
-    )
+// Adding structure and streaming the layout must leave the pixels unchanged.
+fn tagged_rasters(html: &str, width: usize, height: usize) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    let (dir, path) = input(html);
+    let renderer = Renderer::new(RenderOptions::default()).unwrap();
+    let before = crate::paint::COMPAT_DOCUMENTS.get();
+    let plain = renderer.render(&path, &Config::default()).unwrap();
+    let mut tagged = Vec::new();
+    renderer
+        .render_streaming_to(&path, &Config::builder().tagged(true).build(), &mut tagged)
+        .unwrap();
+    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+    let pdf = lopdf::Document::load_mem(&tagged).unwrap();
+    assert!(pdf.catalog().unwrap().has(b"StructTreeRoot"));
+    checked_rasters(dir.path(), &plain, tagged, width, height)
+}
+
+fn shading_rasters(html: &str, width: usize, height: usize) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    shading_rasters_with_options(html, width, height, RenderOptions::default())
 }
 
 fn shading_rasters_with_options(
     html: &str,
     width: usize,
     height: usize,
-    expected_compat: usize,
     options: RenderOptions<'_>,
 ) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
     let (dir, path) = input(html);
@@ -1680,10 +1679,17 @@ fn shading_rasters_with_options(
         .unwrap()
         .render_streaming_to(&path, &config, &mut new)
         .unwrap();
-    assert_eq!(
-        crate::paint::COMPAT_DOCUMENTS.get(),
-        before + expected_compat
-    );
+    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+    checked_rasters(dir.path(), &old, new, width, height)
+}
+
+fn checked_rasters(
+    dir: &Path,
+    old: &[u8],
+    new: Vec<u8>,
+    width: usize,
+    height: usize,
+) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
     let mut strict = flpdf::Pdf::open_with_options(
         std::io::Cursor::new(new.clone()),
         flpdf::PdfOpenOptions {
@@ -1694,8 +1700,8 @@ fn shading_rasters_with_options(
     .unwrap();
     assert_eq!(flpdf::pages::page_refs(&mut strict).unwrap().len(), 1);
     assert!(!strict.any_warnings());
-    let render = |bytes: &[u8]| raster_pdf(dir.path(), bytes, width, height);
-    (render(&old), render(&new), new)
+    let render = |bytes: &[u8]| raster_pdf(dir, bytes, width, height);
+    (render(old), render(&new), new)
 }
 
 fn raster_pdf(dir: &Path, bytes: &[u8], width: usize, height: usize) -> Vec<u8> {
@@ -1725,7 +1731,7 @@ fn raster_pdf(dir: &Path, bytes: &[u8], width: usize, height: usize) -> Vec<u8> 
 #[test]
 #[ignore = "requires pdftoppm and qpdf"]
 fn writer_stream_shading_pixels() {
-    let (a, b, _) = shading_rasters(SHADINGS, 400, 400, 0);
+    let (a, b, _) = shading_rasters(SHADINGS, 400, 400);
     // Compare each band separately so a blank region cannot hide a regression.
     // Mesh subdivision and antialiasing differ near the sweep center and rim.
     let row = 400 * 3;
@@ -1795,7 +1801,7 @@ fn writer_stream_tiled_gradients() {
 #[test]
 #[ignore = "requires pdftoppm, qpdf and Ghostscript"]
 fn writer_stream_tiled_pixels() {
-    let (a, b, native) = shading_rasters(TILED_GRADIENTS, 240, 200, 0);
+    let (a, b, native) = shading_rasters(TILED_GRADIENTS, 240, 200);
     let (dir, _) = input(TILED_GRADIENTS);
     std::fs::write(dir.path().join("tile.pdf"), native).unwrap();
     let gs = std::process::Command::new("gs")
@@ -1851,11 +1857,11 @@ fn writer_stream_tiled_pixels() {
 
 #[test]
 #[ignore = "requires pdftoppm and qpdf"]
-fn writer_stream_tiled_replay() {
+fn writer_stream_tiled_tagged_pixels() {
     let html = format!(
-        "{TILED_GRADIENTS}<aside style='border:2px dotted red;height:10px'>{REPLAY_MARK}</aside>"
+        "{TILED_GRADIENTS}<aside style='border:2px dotted red;height:10px'>{SVG_MARK}</aside>"
     );
-    let (a, b, _) = shading_rasters(&html, 240, 200, 1);
+    let (a, b, _) = tagged_rasters(&html, 240, 200);
     assert!(a == b);
 }
 
@@ -1888,7 +1894,7 @@ fn writer_stream_conic_ranges() {
 #[test]
 #[ignore = "requires pdftoppm and qpdf"]
 fn writer_stream_conic_ranges_pixels() {
-    let (_, pixels, _) = shading_rasters(CONIC_RANGES, 200, 100, 0);
+    let (_, pixels, _) = shading_rasters(CONIC_RANGES, 200, 100);
     for (x, y, blue) in [
         (75, 25, 0u8),
         (25, 25, 255),
@@ -1911,12 +1917,12 @@ fn writer_stream_conic_ranges_pixels() {
 
 #[test]
 #[ignore = "requires pdftoppm and qpdf"]
-fn writer_stream_conic_ranges_replay() {
+fn writer_stream_conic_ranges_tagged_pixels() {
     let html = format!(
-        "{CONIC_RANGES}<aside style='position:absolute;left:0;top:0;width:50px;height:20px;border:2px dotted red'>{REPLAY_MARK}</aside>"
+        "{CONIC_RANGES}<aside style='position:absolute;left:0;top:0;width:50px;height:20px;border:2px dotted red'>{SVG_MARK}</aside>"
     );
-    let (old, replay, _) = shading_rasters(&html, 200, 100, 1);
-    assert!(old == replay);
+    let (old, tagged, _) = tagged_rasters(&html, 200, 100);
+    assert!(old == tagged);
 }
 
 #[test]
@@ -1964,7 +1970,7 @@ fn tagged_dense_sweep_keeps_the_page_native() {
 #[ignore = "requires pdftoppm and qpdf"]
 fn dense_gradients_are_renderable() {
     let conic = CONIC_RANGES.replace("90deg", "0.1deg");
-    let (_, pixels, _) = shading_rasters(&conic, 200, 100, 0);
+    let (_, pixels, _) = shading_rasters(&conic, 200, 100);
     let varies = |rgb: &[[u8; 3]]| {
         let min = rgb.iter().map(|c| c[0]).min().unwrap();
         let max = rgb.iter().map(|c| c[0]).max().unwrap();
@@ -1972,7 +1978,7 @@ fn dense_gradients_are_renderable() {
     };
     let rgb = pixels.as_chunks::<3>().0;
     varies(&rgb[50 * 200 + 100..51 * 200]);
-    let (_, pixels, _) = shading_rasters(DENSE_GRADIENTS, 200, 200, 0);
+    let (_, pixels, _) = shading_rasters(DENSE_GRADIENTS, 200, 200);
     let rgb = pixels.as_chunks::<3>().0;
     varies(&rgb[..20000]);
     varies(&rgb[20000..]);
@@ -2005,13 +2011,13 @@ fn writer_stream_line_styles() {
 #[test]
 #[ignore = "requires pdftoppm and qpdf"]
 fn writer_stream_line_styles_pixels() {
-    let (old, native, _) = shading_rasters(LINE_STYLES, 320, 240, 0);
+    let (old, native, _) = shading_rasters(LINE_STYLES, 320, 240);
     // Compare text separately: fractional glyph placement can differ between
     // the two PDF text encodings. The decorations must add no new differences.
     let plain = LINE_STYLES
         .replace("underline wavy blue", "none")
         .replace("line-through dashed red", "none");
-    let (old_plain, native_plain, _) = shading_rasters(&plain, 320, 240, 0);
+    let (old_plain, native_plain, _) = shading_rasters(&plain, 320, 240);
     let mut decoration_pixels = 0;
     for (i, (&a, &b)) in old.iter().zip(&native).enumerate() {
         let (x, y) = (i / 3 % 320, i / 3 / 320);
@@ -2069,11 +2075,11 @@ fn writer_stream_shadows() {
 #[test]
 #[ignore = "requires pdftoppm and qpdf"]
 fn writer_stream_shadows_pixels() {
-    let (a, b, _) = shading_rasters(SHADOWS, 300, 180, 0);
+    let (a, b, _) = shading_rasters(SHADOWS, 300, 180);
     // The overlapping translucent colors can round to adjacent channel values.
     assert!(a.iter().zip(&b).all(|(x, y)| x.abs_diff(*y) <= 1));
-    let html = format!("{SHADOWS}{REPLAY_MARK}");
-    let (a, b, _) = shading_rasters(&html, 300, 180, 1);
+    let html = format!("{SHADOWS}{SVG_MARK}");
+    let (a, b, _) = tagged_rasters(&html, 300, 180);
     assert!(a == b);
 }
 
@@ -2140,7 +2146,7 @@ fn writer_stream_outline_backgrounds() {
 #[test]
 #[ignore = "requires pdftoppm and qpdf"]
 fn writer_stream_outline_backgrounds_pixels() {
-    let (old, new, _) = shading_rasters(OUTLINE_BACKGROUNDS, 320, 200, 0);
+    let (old, new, _) = shading_rasters(OUTLINE_BACKGROUNDS, 320, 200);
     let row = 320 * 3;
     for (y, lines) in new.chunks(row).enumerate() {
         if y < 116 {
@@ -2164,15 +2170,15 @@ fn writer_stream_outline_backgrounds_pixels() {
     // With the default padding-box origin the border is covered by
     // neighboring copies. The 180px cell starts at x=20 on the top edge.
     let tiled = OUTLINE_BACKGROUNDS.replace("background-origin:border-box;", "");
-    let (_, pixels, _) = shading_rasters(&tiled, 320, 200, 0);
+    let (_, pixels, _) = shading_rasters(&tiled, 320, 200);
     let at = 55 * row + 80 * 3;
     assert!(
         pixels[at].abs_diff(170) <= 2 && pixels[at + 2].abs_diff(85) <= 2,
         "{:?}",
         &pixels[at..at + 3]
     );
-    let replay = format!("{OUTLINE_BACKGROUNDS}{REPLAY_MARK}");
-    let (a, b, _) = shading_rasters(&replay, 320, 200, 1);
+    let tagged = format!("{OUTLINE_BACKGROUNDS}{SVG_MARK}");
+    let (a, b, _) = tagged_rasters(&tagged, 320, 200);
     assert!(a == b);
 }
 
@@ -2242,7 +2248,7 @@ fn writer_stream_vertical_and_alpha_text() {
 #[test]
 #[ignore = "requires Noto Sans CJK JP, pdftoppm, pdftotext and qpdf"]
 fn writer_stream_vertical_pixels() {
-    let (old, new, pdf) = shading_rasters(VERTICAL_TEXT, 320, 300, 0);
+    let (old, new, pdf) = shading_rasters(VERTICAL_TEXT, 320, 300);
     let (dir, _) = input(VERTICAL_TEXT);
     let path = dir.path().join("v.pdf");
     std::fs::write(&path, pdf).unwrap();
@@ -2283,7 +2289,7 @@ fn writer_stream_translucent_text_keeps_segmentation() {
 #[ignore = "requires Noto Sans Devanagari, pdftoppm, pdftotext and qpdf"]
 fn writer_stream_clusters() {
     let html = "<meta charset=utf-8><style>@page{size:320px 300px;margin:0}body{margin:10px;font:24px 'Noto Sans Devanagari'}</style>कि हिन्दी";
-    let (a, b, pdf) = shading_rasters(html, 320, 300, 0);
+    let (a, b, pdf) = shading_rasters(html, 320, 300);
     let (dir, _) = input(html);
     let path = dir.path().join("cluster.pdf");
     std::fs::write(&path, &pdf).unwrap();
@@ -2439,7 +2445,7 @@ fn writer_stream_svg_solid_paths() {
 #[test]
 #[ignore = "requires pdftoppm and qpdf"]
 fn writer_stream_svg_solid_pixels() {
-    let (old, new, _) = shading_rasters(SVG_SOLIDS, 320, 200, 0);
+    let (old, new, _) = shading_rasters(SVG_SOLIDS, 320, 200);
     assert!(old == new);
     assert!(new.as_chunks::<3>().0.contains(&[255, 0, 0]));
     assert!(new.as_chunks::<3>().0.contains(&[0, 0, 255]));
@@ -2468,10 +2474,10 @@ fn writer_stream_svg_strokes() {
 #[test]
 #[ignore = "requires pdftoppm and qpdf"]
 fn writer_stream_svg_stroke_pixels() {
-    let (old, new, _) = shading_rasters(SVG_STROKES, 320, 200, 0);
+    let (old, new, _) = shading_rasters(SVG_STROKES, 320, 200);
     assert!(old == new);
-    let replay = format!("{SVG_STROKES}{REPLAY_MARK}");
-    let (old, new, _) = shading_rasters(&replay, 320, 200, 1);
+    let tagged = format!("{SVG_STROKES}{SVG_MARK}");
+    let (old, new, _) = tagged_rasters(&tagged, 320, 200);
     assert!(old == new);
 }
 
@@ -2482,7 +2488,7 @@ fn writer_stream_svg_raster_pixels() {
     <svg width="100" height="80">
     <defs><mask id="mask"><rect width="40" height="40" fill="white"/></mask></defs>
     <circle cx="40" cy="40" r="30" fill="red" mask="url(#mask)"/></svg>"#;
-    let (old, new, _) = shading_rasters(html, 160, 120, 0);
+    let (old, new, _) = shading_rasters(html, 160, 120);
     assert!(old == new);
     let pixels = new.as_chunks::<3>().0;
     assert_eq!(pixels[36 * 160 + 36], [255, 0, 0]);
@@ -2495,7 +2501,7 @@ fn writer_stream_svg_in_gradient_group() {
     let html = r#"<style>@page{size:400px 160px;margin:24px}body{margin:8px}
     div{background:linear-gradient(to right,red,blue);opacity:.7;border:2px dotted black;height:80px}</style>
     <div><svg width="50" height="50"><defs><mask id="mask"><rect width="20" height="20" fill="white"/></mask></defs><circle cx="12" cy="15" r="10" fill="green" mask="url(#mask)"/></svg></div>"#;
-    let (_, image, _) = shading_rasters(html, 400, 160, 0);
+    let (_, image, _) = shading_rasters(html, 400, 160);
     // In CSS pixels the padding box spans x=34..366. At 70% opacity
     // on white, each channel retains 30% of the white backdrop.
     for x in 36..365 {
@@ -2541,7 +2547,7 @@ fn writer_stream_svg_gradient_resources() {
 #[test]
 #[ignore = "requires pdftoppm and qpdf"]
 fn writer_stream_svg_gradient_pixels() {
-    let (_, image, _) = shading_rasters(SVG_GRADIENTS, 260, 200, 0);
+    let (_, image, _) = shading_rasters(SVG_GRADIENTS, 260, 200);
     for (x, y, expected) in [
         (25, 40, [255, 0, 0]),
         (120, 40, [191, 128, 191]),
@@ -2561,9 +2567,9 @@ fn writer_stream_svg_gradient_pixels() {
 
 #[test]
 #[ignore = "requires pdftoppm and qpdf"]
-fn writer_stream_svg_gradient_replay() {
-    let html = format!("{SVG_GRADIENTS}{REPLAY_MARK}");
-    let (old, new, _) = shading_rasters(&html, 260, 200, 1);
+fn writer_stream_svg_gradient_tagged_pixels() {
+    let html = format!("{SVG_GRADIENTS}{SVG_MARK}");
+    let (old, new, _) = tagged_rasters(&html, 260, 200);
     assert!(old == new);
 }
 
@@ -2586,7 +2592,7 @@ const SVG_GRADIENT_LINES: &str = r#"<style>@page{size:260px 180px;margin:0}body{
 #[test]
 #[ignore = "requires pdftoppm and qpdf"]
 fn writer_stream_svg_gradient_lines() {
-    let (_, image, pdf) = shading_rasters(SVG_GRADIENT_LINES, 260, 180, 0);
+    let (_, image, pdf) = shading_rasters(SVG_GRADIENT_LINES, 260, 180);
     assert!(String::from_utf8_lossy(&pdf).contains("/PatternType 2"));
     for (x, y, expected) in [
         (40, 20, [230, 0, 26]),
@@ -2607,9 +2613,9 @@ fn writer_stream_svg_gradient_lines() {
 
 #[test]
 #[ignore = "requires pdftoppm and qpdf"]
-fn writer_stream_svg_gradient_line_replay() {
-    let html = format!("{SVG_GRADIENT_LINES}{REPLAY_MARK}");
-    let (old, new, _) = shading_rasters(&html, 260, 180, 1);
+fn writer_stream_svg_gradient_line_tagged_pixels() {
+    let html = format!("{SVG_GRADIENT_LINES}{SVG_MARK}");
+    let (old, new, _) = tagged_rasters(&html, 260, 180);
     assert!(old == new);
 }
 
@@ -2644,7 +2650,7 @@ fn writer_stream_svg_spread_resources() {
 #[test]
 #[ignore = "requires pdftoppm and qpdf"]
 fn writer_stream_svg_spread_pixels() {
-    let (_, image, _) = shading_rasters(SVG_SPREAD, 260, 200, 0);
+    let (_, image, _) = shading_rasters(SVG_SPREAD, 260, 200);
     for (x, y, expected) in [
         (30, 30, [204, 0, 51]),
         (80, 30, [204, 0, 51]),
@@ -2663,8 +2669,8 @@ fn writer_stream_svg_spread_pixels() {
             "{x},{y}: {rgb:?}"
         );
     }
-    let html = format!("{SVG_SPREAD}{REPLAY_MARK}");
-    let (old, new, _) = shading_rasters(&html, 260, 200, 1);
+    let html = format!("{SVG_SPREAD}{SVG_MARK}");
+    let (old, new, _) = tagged_rasters(&html, 260, 200);
     assert!(old == new);
 }
 
@@ -2693,7 +2699,7 @@ fn writer_stream_svg_clip_union() {
 #[test]
 #[ignore = "requires pdftoppm and qpdf"]
 fn writer_stream_svg_clip_union_pixels() {
-    let (_, image, _) = shading_rasters(SVG_CLIP_UNION, 240, 180, 0);
+    let (_, image, _) = shading_rasters(SVG_CLIP_UNION, 240, 180);
     for (x, y, expected) in [
         (24, 30, [255, 255, 255]),
         (40, 30, [255, 127, 127]),
@@ -2710,8 +2716,8 @@ fn writer_stream_svg_clip_union_pixels() {
             "{x},{y}: {rgb:?}"
         );
     }
-    let html = format!("{SVG_CLIP_UNION}{REPLAY_MARK}");
-    let (old, new, _) = shading_rasters(&html, 240, 180, 1);
+    let html = format!("{SVG_CLIP_UNION}{SVG_MARK}");
+    let (old, new, _) = tagged_rasters(&html, 240, 180);
     assert!(old == new);
 }
 
@@ -2735,7 +2741,7 @@ fn writer_stream_svg_positioned_text() {
 #[test]
 #[ignore = "requires Noto Sans CJK JP, pdftoppm, pdftotext and qpdf"]
 fn writer_stream_svg_label_pixels() {
-    let (old, new, bytes) = shading_rasters(SVG_LABELS, 340, 200, 0);
+    let (old, new, bytes) = shading_rasters(SVG_LABELS, 340, 200);
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("labels.pdf");
     std::fs::write(&path, bytes).unwrap();
@@ -2799,14 +2805,14 @@ fn writer_stream_svg_text_lines() {
 #[test]
 #[ignore = "requires pdftoppm and qpdf"]
 fn writer_stream_svg_text_line_pixels() {
-    let (old, new, _) = shading_rasters(SVG_TEXT_LINES, 320, 200, 0);
+    let (old, new, _) = shading_rasters(SVG_TEXT_LINES, 320, 200);
     assert!(
         old == new,
         "{} differing channels",
         old.iter().zip(new).filter(|(a, b)| **a != *b).count()
     );
-    let html = format!("{SVG_TEXT_LINES}{REPLAY_MARK}");
-    let (old, new, _) = shading_rasters(&html, 320, 200, 1);
+    let html = format!("{SVG_TEXT_LINES}{SVG_MARK}");
+    let (old, new, _) = tagged_rasters(&html, 320, 200);
     assert!(old == new);
 }
 
@@ -2842,7 +2848,7 @@ fn writer_stream_svg_text_gradient() {
 #[test]
 #[ignore = "requires pdftoppm and qpdf"]
 fn writer_stream_svg_text_gradient_pixels() {
-    let (_, new, _) = shading_rasters(SVG_TEXT_INK, 340, 240, 0);
+    let (_, new, _) = shading_rasters(SVG_TEXT_INK, 340, 240);
     let pixels = new.as_chunks::<3>().0;
     for (y0, y1) in [(10, 55), (76, 126), (152, 202)] {
         let row = &pixels[y0 * 340..y1 * 340];
@@ -2861,9 +2867,9 @@ fn writer_stream_svg_text_gradient_pixels() {
             assert!(count > 12, "y={y0} red={red} pixels={count}");
         }
     }
-    let html = format!("{SVG_TEXT_INK}{REPLAY_MARK}");
-    let (old, replay, _) = shading_rasters(&html, 340, 240, 1);
-    assert!(old == replay);
+    let html = format!("{SVG_TEXT_INK}{SVG_MARK}");
+    let (old, tagged, _) = tagged_rasters(&html, 340, 240);
+    assert!(old == tagged);
 }
 
 #[test]
@@ -2878,7 +2884,7 @@ fn writer_stream_svg_gradient_japanese() {
 <text y="65" fill="url(#fade)">日日日日</text>
 <text y="150" stroke-width="2" stroke="url(#fade)" fill="none">月月月月</text>
 </g></svg>"#;
-    let (_, new, bytes) = shading_rasters(html, 320, 200, 0);
+    let (_, new, bytes) = shading_rasters(html, 320, 200);
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("gradient.pdf");
     std::fs::write(&path, bytes).unwrap();
@@ -2950,7 +2956,7 @@ fn writer_stream_transformed_canvas() {
 #[test]
 #[ignore = "requires pdftoppm and qpdf"]
 fn writer_stream_transformed_canvas_pixels() {
-    let (_, rgb, _) = shading_rasters(CANVAS_MOVED, 320, 200, 0);
+    let (_, rgb, _) = shading_rasters(CANVAS_MOVED, 320, 200);
     let pixels = rgb.as_chunks::<3>().0;
     for (x, expected) in [
         (10, [255, 255, 255]),
@@ -2985,7 +2991,7 @@ fn writer_stream_border_paints() {
 #[test]
 #[ignore = "requires pdftoppm and qpdf"]
 fn writer_stream_border_paint_pixels() {
-    let (_, new, _) = shading_rasters(BORDER_PAINT, 320, 240, 0);
+    let (_, new, _) = shading_rasters(BORDER_PAINT, 320, 240);
     let pixels = new.as_chunks::<3>().0;
     for (x, y, expected) in [
         (5, 50, [255, 255, 255]),
@@ -3002,7 +3008,7 @@ fn writer_stream_border_paint_pixels() {
     for (x, y) in [(12, 50), (268, 50), (140, 112)] {
         assert_ne!(pixels[320 * y + x], [255, 255, 255]);
     }
-    let (old, new, _) = shading_rasters(&format!("{BORDER_PAINT}{REPLAY_MARK}"), 320, 240, 1);
+    let (old, new, _) = tagged_rasters(&format!("{BORDER_PAINT}{SVG_MARK}"), 320, 240);
     assert!(old == new);
 }
 
@@ -3089,7 +3095,7 @@ fn writer_stream_border_image_orientation() {
 #[ignore = "requires Noto Color Emoji, qpdf and Poppler"]
 fn writer_stream_bitmap_emoji() {
     let html = r#"<!doctype html><meta charset="utf-8"><style>@page{size:320px 160px;margin:0}body{margin:10px;font:48px/1.5 'Noto Color Emoji'}</style>😀🦀😀"#;
-    let (a, b, pdf) = shading_rasters(html, 320, 160, 0);
+    let (a, b, pdf) = shading_rasters(html, 320, 160);
     assert!(pdf.windows(6).any(|w| w == b"/Type3"));
     let colored = |pixels: &[u8]| {
         pixels
@@ -3216,7 +3222,7 @@ fn writer_stream_invalid_colr_v1_does_not_retry() {
         system_fonts: false,
         ..Default::default()
     };
-    for (prefix, suffix) in [("", ""), ("", REPLAY_MARK), (REPLAY_MARK, "")] {
+    for (prefix, suffix) in [("", ""), ("", SVG_MARK), (SVG_MARK, "")] {
         let (_dir, path) = input(&format!(
             "<style>body{{font:32px 'Noto Sans'}}</style>{prefix}<p>ABA</p>{suffix}"
         ));
@@ -3227,9 +3233,7 @@ fn writer_stream_invalid_colr_v1_does_not_retry() {
             &mut Vec::new(),
         );
         assert!(result.is_err(), "{prefix} / {suffix}");
-        if prefix.is_empty() && suffix.is_empty() {
-            assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
-        }
+        assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
     }
 }
 
@@ -3325,7 +3329,7 @@ fn check_stream_color_font(data: Vec<u8>) {
         ..Default::default()
     };
     let html = "<style>@page{size:240px 120px;margin:0}body{margin:0;font:72px/1.5 'Noto Sans';color:blue}</style>ABA";
-    let (old, new, pdf) = shading_rasters_with_options(html, 240, 120, 0, options);
+    let (old, new, pdf) = shading_rasters_with_options(html, 240, 120, options);
     let count = |pixels: &[u8], color: [u8; 3]| {
         pixels
             .as_chunks::<3>()
@@ -3496,7 +3500,7 @@ fn writer_stream_svg_glyphs() {
         ..Default::default()
     };
     let html = "<style>@page{size:240px 120px;margin:0}body{margin:0;font:72px/1.5 'Noto Sans';color:blue}span{color:lime}</style>A<span>A</span>";
-    let (_, new, pdf) = shading_rasters_with_options(html, 240, 120, 0, options);
+    let (_, new, pdf) = shading_rasters_with_options(html, 240, 120, options);
     let pixel = |x: usize| new.as_chunks::<3>().0[60 * 240 + x];
     assert_eq!(pixel(8), [255, 0, 0]);
     assert_eq!(pixel(25), [0, 0, 255]);
@@ -3543,7 +3547,7 @@ fn writer_stream_colr_v1_foreground_and_opacity() {
         ..Default::default()
     };
     let html = "<style>@page{size:240px 120px;margin:0}body{margin:0;font:72px/1.5 'Noto Sans';color:blue}span{color:lime}</style>A<span>A</span>";
-    let (_, pixels, pdf) = shading_rasters_with_options(html, 240, 120, 0, options);
+    let (_, pixels, pdf) = shading_rasters_with_options(html, 240, 120, options);
     let colors = pixels.as_chunks::<3>().0;
     assert!(
         colors
@@ -3592,8 +3596,8 @@ fn completed_html_layout_uses_native_pages_and_preserves_late_css() {
 }
 
 #[test]
-fn completed_tagged_layout_preserves_structure_on_unsupported_drawing() {
-    let html = format!("<h1>Intro</h1><p style='break-before:page'>Later{REPLAY_MARK}</p>");
+fn completed_tagged_layout_preserves_structure_with_inline_svg() {
+    let html = format!("<h1>Intro</h1><p style='break-before:page'>Later{SVG_MARK}</p>");
     let config = Config::builder().tagged(true).bookmarks(true).build();
     let bytes = render_html(&html, None, &config).unwrap();
     let pdf = lopdf::Document::load_mem(&bytes).unwrap();
@@ -3608,7 +3612,7 @@ fn completed_tagged_layout_preserves_structure_on_unsupported_drawing() {
 #[ignore = "requires qpdf and Poppler"]
 fn tangent_focus_pixels_use_the_svg_object_bounds() {
     let html = "<style>@page{size:160px 100px;margin:0}body{margin:0}svg{display:block}</style><svg width='160' height='100'><defs><radialGradient id='ring' fx='100%' spreadMethod='repeat'><stop stop-color='red'/><stop offset='1' stop-color='blue'/></radialGradient></defs><rect width='160' height='100' fill='url(#ring)'/></svg>";
-    let (_, pixels, _) = shading_rasters(html, 160, 100, 0);
+    let (_, pixels, _) = shading_rasters(html, 160, 100);
     // The apex is at the right edge. On the horizontal axis the
     // fraction increases from right to left across the full rectangle.
     for (x, y, blue) in [(120, 50, 64u8), (40, 50, 191), (80, 25, 159)] {
@@ -3654,7 +3658,7 @@ fn shrinking_radial_svg_uses_the_later_circle() {
             "<style>@page{{size:160px 100px;margin:0}}body{{margin:0}}svg{{display:block}}</style>{}",
             svg.replace("repeat", spread)
         );
-        let (_, pixels, _) = shading_rasters(&html, 160, 100, 0);
+        let (_, pixels, _) = shading_rasters(&html, 160, 100);
         // The later intersection on the center line is t=(280-x)/120.
         for (x, expected) in [(70, blue), (130, 255 - blue)] {
             let [r, g, b] = pixels.as_chunks::<3>().0[50 * 160 + x];
@@ -3705,7 +3709,7 @@ fn coincident_svg_gradient_leaves_the_background_and_sibling_pass_intact() {
     <rect x='10' y='10' width='60' height='80' fill='url(#g)' stroke='lime' stroke-width='10'/>
     <rect x='90' y='10' width='60' height='80' fill='lime' stroke='url(#g)' stroke-width='10'/>
     </svg>"#;
-    let (batch, stream, _) = shading_rasters(html, 160, 100, 0);
+    let (batch, stream, _) = shading_rasters(html, 160, 100);
     for raster in [batch, stream] {
         let row = &raster.as_chunks::<3>().0[50 * 160..];
         assert_eq!(row[10], [0, 255, 0]);
@@ -3999,7 +4003,7 @@ fn writer_stream_checks_colr_per_variation_instance() {
     })
     .unwrap();
     let before = crate::paint::COMPAT_DOCUMENTS.get();
-    for (weight, suffix) in [(400, ""), (900, ""), (900, REPLAY_MARK)] {
+    for (weight, suffix) in [(400, ""), (900, ""), (900, SVG_MARK)] {
         let (_dir, path) = input(&format!(
             "<style>body{{font:32px 'Noto Sans'}}</style><p>A</p><p style='font-weight:{weight};font-variation-settings:&quot;wght&quot; {weight}'>A{suffix}</p>"
         ));
@@ -4064,7 +4068,7 @@ fn writer_stream_styled_color_glyphs() {
             system_fonts: false,
             ..Default::default()
         };
-        let (_, new, pdf) = shading_rasters_with_options(html, 240, 320, 0, options);
+        let (_, new, pdf) = shading_rasters_with_options(html, 240, 320, options);
         let text = lopdf::Document::load_mem(&pdf)
             .unwrap()
             .extract_text(&[1])
@@ -4095,7 +4099,7 @@ fn writer_stream_styled_bitmap_emoji() {
 <text x="80" y="65" stroke="url(#g)" fill="none">😀</text>
 <text x="155" y="65" stroke="blue" fill="url(#g)" paint-order="stroke">😀</text>
 </g></svg>"#;
-    let (_, pixels, pdf) = shading_rasters(html, 240, 120, 0);
+    let (_, pixels, pdf) = shading_rasters(html, 240, 120);
     assert!(pdf.windows(6).any(|w| w == b"/Type3"));
     for x in [5, 80, 155] {
         let colored = pixels
@@ -4131,7 +4135,6 @@ fn writer_stream_colr_stroke_foreground() {
             html,
             240,
             120,
-            0,
             RenderOptions {
                 assets: Some(&assets),
                 system_fonts: false,
@@ -4270,7 +4273,7 @@ fn writer_stream_rejects_missing_color_tables_without_replay() {
             ..Default::default()
         })
         .unwrap();
-        for prefix in ["", REPLAY_MARK] {
+        for prefix in ["", SVG_MARK] {
             let (_dir, path) = input(&format!(
                 "<style>body{{font:32px 'Noto Sans'}}</style>{prefix}<p>ABA</p>"
             ));
@@ -4290,7 +4293,7 @@ fn writer_stream_rejects_missing_color_tables_without_replay() {
 }
 
 #[test]
-fn svg_glyphs_check_palette_indices_after_page_replay() {
+fn svg_glyphs_check_palette_indices_after_inline_svg() {
     let mut data = colr_fixture(true);
     let offset = u32::from_be_bytes(data[20..24].try_into().unwrap()) as usize;
     data[offset + 51..offset + 53].copy_from_slice(&1u16.to_be_bytes());
@@ -4302,7 +4305,7 @@ fn svg_glyphs_check_palette_indices_after_page_replay() {
         ..Default::default()
     })
     .unwrap();
-    for prefix in ["", REPLAY_MARK] {
+    for prefix in ["", SVG_MARK] {
         let (_dir, path) = input(&format!(
             r#"{prefix}<div><svg width="160" height="80"><text x="10" y="60" font-family="Noto Sans" font-size="48">A</text></svg></div>"#
         ));
@@ -4317,14 +4320,14 @@ fn svg_glyphs_check_palette_indices_after_page_replay() {
 }
 
 #[test]
-fn writer_stream_missing_face_keeps_asset_error_after_switch() {
+fn writer_stream_missing_face_keeps_asset_error_after_inline_svg() {
     let renderer = Renderer::new(RenderOptions {
         assets: None,
         system_fonts: false,
         ..Default::default()
     })
     .unwrap();
-    for prefix in ["", REPLAY_MARK] {
+    for prefix in ["", SVG_MARK] {
         let (_dir, path) = input(&format!("{prefix}<p>Hello</p>"));
         let err = renderer
             .render_streaming_to(&path, &Config::default(), &mut Vec::new())
@@ -4406,7 +4409,7 @@ fn native_svg_glyph_callback_reaches_all_page_writers() {
 }
 
 #[test]
-fn native_svg_glyph_errors_cannot_fall_back_to_page_replay() {
+fn native_svg_glyph_errors_propagate_with_adjacent_graphics() {
     let assets = svg_font_assets();
     let renderer = Renderer::new(RenderOptions {
         assets: Some(&assets),
@@ -4415,7 +4418,7 @@ fn native_svg_glyph_errors_cannot_fall_back_to_page_replay() {
     })
     .unwrap()
     .with_svg_glyph_renderer(|_, _| Err(std::io::Error::other("custom glyph failed")));
-    for suffix in ["", REPLAY_MARK] {
+    for suffix in ["", SVG_MARK] {
         let (_dir, path) = input(&format!(
             "<p style=\"font-family:'Noto Sans'\">A{suffix}</p>"
         ));
@@ -4426,14 +4429,7 @@ fn native_svg_glyph_errors_cannot_fall_back_to_page_replay() {
                 renderer.render_streaming(&path, &config).unwrap_err(),
             ] {
                 let message = error.to_string();
-                assert!(
-                    message.contains(if suffix.is_empty() {
-                        "custom glyph failed"
-                    } else {
-                        "SVG glyph"
-                    }),
-                    "{message}"
-                );
+                assert!(message.contains("custom glyph failed"), "{message}");
             }
         }
     }
@@ -4486,7 +4482,7 @@ fn native_svg_glyph_checked_output() {
 }
 
 #[test]
-fn replay_rejects_colr_fill_without_an_explicit_clip() {
+fn bounded_colr_next_to_svg_uses_native_composite_bounds() {
     let mut data = colr_fixture(true);
     let offset = u32::from_be_bytes(data[20..24].try_into().unwrap()) as usize;
     data.copy_within(offset + 44..offset + 55, offset + 52);
@@ -4504,16 +4500,23 @@ fn replay_rejects_colr_fill_without_an_explicit_clip() {
         "<span style=\"font-family:'Noto Sans'\">A</span>",
         r#"<svg width="160" height="80"><text x="10" y="60" font-family="Noto Sans" font-size="48">A</text></svg>"#,
     ] {
-        for (prefix, suffix) in [(REPLAY_MARK, ""), ("", REPLAY_MARK)] {
+        for (prefix, suffix) in [(SVG_MARK, ""), ("", SVG_MARK)] {
             let html = format!("{prefix}{text}{suffix}");
             let (_dir, path) = input(&html);
-            let err = renderer
-                .render_streaming_to(&path, &Config::default(), &mut Vec::new())
-                .unwrap_err();
-            assert!(
-                err.to_string().contains("explicit COLR clip"),
-                "{html} {err}"
-            );
+            let before = crate::paint::COMPAT_DOCUMENTS.get();
+            for tagged in [false, true] {
+                let config = Config::builder().tagged(tagged).build();
+                let mut out = Vec::new();
+                renderer
+                    .render_streaming_to(&path, &config, &mut out)
+                    .unwrap();
+                for bytes in [out, renderer.render(&path, &config).unwrap()] {
+                    let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+                    assert_eq!(page_text(&pdf, 1).trim(), "A");
+                    assert_eq!(pdf.catalog().unwrap().has(b"StructTreeRoot"), tagged);
+                }
+            }
+            assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
         }
     }
 }
@@ -4531,7 +4534,7 @@ fn unknown_colr_version_is_rejected_before_replay() {
         ..Default::default()
     })
     .unwrap();
-    for prefix in ["", REPLAY_MARK] {
+    for prefix in ["", SVG_MARK] {
         let (_dir, path) = input(&format!(
             "{prefix}<span style=\"font-family:'Noto Sans'\">A</span>"
         ));
@@ -4818,7 +4821,7 @@ fn unbounded_colr_rejects_without_replaying_the_page() {
             let err = renderer
                 .render_streaming_to(&path, &config, &mut out)
                 .unwrap_err();
-            assert!(err.to_string().contains("explicit COLR clip"), "{err}");
+            assert!(err.to_string().contains("unbounded COLR brush"), "{err}");
             assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
             assert!(!out.windows(9).any(|s| s == b"startxref"));
             assert!(renderer.render_html(&html, None, &config).is_err());
@@ -5083,17 +5086,14 @@ fn dense_raster_pattern_obeys_offset_orientation_and_group_clip() {
     std::fs::write(dir.path().join("tile.svg"), r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="12"><rect width="16" height="6" fill="red"/><rect y="6" width="16" height="6" fill="blue"/></svg>"#).unwrap();
     let before = crate::paint::COMPAT_DOCUMENTS.get();
     let renderer = Renderer::new(RenderOptions::default()).unwrap();
-    for (tagged, mark) in [(false, ""), (true, ""), (false, REPLAY_MARK)] {
+    for (tagged, mark) in [(false, ""), (true, ""), (false, SVG_MARK)] {
         std::fs::write(&path, format!("{html}{mark}")).unwrap();
         let config = Config::builder().tagged(tagged).build();
         let mut bytes = Vec::new();
         renderer
             .render_streaming_to(&path, &config, &mut bytes)
             .unwrap();
-        assert_eq!(
-            crate::paint::COMPAT_DOCUMENTS.get() - before,
-            usize::from(!mark.is_empty())
-        );
+        assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
         assert!(String::from_utf8_lossy(&bytes).contains("/PatternType 1"));
         let pixels = raster_pdf(dir.path(), &bytes, 200, 160);
         for (x, y, want) in [

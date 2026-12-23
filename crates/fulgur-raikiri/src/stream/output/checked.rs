@@ -138,13 +138,7 @@ impl crate::Renderer<'_> {
             |status, resources, mut collector, url| {
                 let layout = crate::completed(status)?;
                 let mut checked = Checked::new(resources, url, config, self, settings, out, check)?;
-                if let PageOutput::RequiresTaggedReplay =
-                    checked.sink.paint_layout(&layout, &mut collector)?
-                {
-                    return Err(Error::PdfGeneration(
-                        "tagged output requires native page drawing".into(),
-                    ));
-                }
+                checked.sink.paint_layout(&layout, &mut collector)?;
                 checked.complete(layout.anchors(), BTreeMap::new())
             },
         )

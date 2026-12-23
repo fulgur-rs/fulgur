@@ -81,12 +81,8 @@ fn materialized_surface_tracks_transforms() {
 
 #[test]
 fn recorded_rasters_and_opacity_use_native_values() {
-    let mut ops = Some(Vec::new());
-    let mut surface = Surface::record(
-        || panic!("unexpected page replay"),
-        &mut ops,
-        Default::default(),
-    );
+    let mut ops = Vec::new();
+    let mut surface = Surface::record(&mut ops);
     let alpha = yuba::geom::NormalizedF32::new(0.25).unwrap();
     let size = yuba::geom::Size::from_wh(30., 40.).unwrap();
     surface.push_opacity(alpha);
@@ -95,7 +91,7 @@ fn recorded_rasters_and_opacity_use_native_values() {
     surface.pop();
     surface.finish();
     assert!(
-        matches!(ops.as_deref(),Some([Op::Opacity(a), Op::Raster {size:s,pixels:p,..},Op::Pop]) if *a==alpha && *s==size && std::sync::Arc::ptr_eq(p,&pixels))
+        matches!(ops.as_slice(),[Op::Opacity(a), Op::Raster {size:s,pixels:p,..},Op::Pop] if *a==alpha && *s==size && std::sync::Arc::ptr_eq(p,&pixels))
     );
 }
 
@@ -116,12 +112,8 @@ fn rejected_glyphs_never_materialize_a_compatibility_page() {
         (1, 0..3, f32::NAN),
         (1, 0..3, f32::MAX),
     ] {
-        let mut ops = Some(Vec::new());
-        let mut surface = Surface::record(
-            || panic!("invalid run retried"),
-            &mut ops,
-            Default::default(),
-        );
+        let mut ops = Vec::new();
+        let mut surface = Surface::record(&mut ops);
         let run = Text {
             data: data.clone(),
             index: 0,
@@ -148,10 +140,10 @@ fn rejected_glyphs_never_materialize_a_compatibility_page() {
         };
         assert!(surface.capture_placed(run, &Default::default()).is_none());
         assert!(matches!(
-            surface.replay_error,
+            surface.paint_error,
             Some(fulgur_core::Error::PdfGeneration(_))
         ));
         surface.finish();
-        assert!(ops.unwrap().is_empty());
+        assert!(ops.is_empty());
     }
 }

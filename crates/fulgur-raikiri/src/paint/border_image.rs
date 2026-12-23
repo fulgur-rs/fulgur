@@ -88,7 +88,7 @@ pub(super) fn paint(
             let (width, height) = geometry.image_size;
             let area = RoundedRect::rect(0.0, 0.0, width as f32, height as f32);
             if let Some(g) = gradient::resolve(gradient, &area, style.color) {
-                if surface.recording() && g.supported() {
+                if surface.recording() {
                     surface.capture_border(Border {
                         geometry,
                         source: Native::Gradient(g),
@@ -217,14 +217,6 @@ enum Resource {
 }
 
 impl Border {
-    pub(in crate::paint) fn replay(self, surface: &mut krilla::surface::Surface<'_>) -> Result<()> {
-        let source = match self.source {
-            Native::Pixels(pixels) => Source::Image(raster::krilla_image(&pixels, true)?),
-            Native::Gradient(g) => Source::Gradient(g.compatibility()),
-        };
-        draw(surface, &self.geometry, &source)
-    }
-
     pub(crate) fn pixels(&self) -> Option<&Arc<DecodedImage>> {
         match &self.source {
             Native::Pixels(p) => Some(p),

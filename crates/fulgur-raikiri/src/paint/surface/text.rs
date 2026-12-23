@@ -77,8 +77,7 @@ struct FaceInfo {
 }
 
 impl Surface<'_> {
-    // Validate before either recording or drawing. An earlier operation
-    // may already have switched the page to the compatibility renderer.
+    // Validate before either recording or drawing.
     fn check_placement(
         &mut self,
         data: &yuba::FontData,
@@ -90,7 +89,7 @@ impl Surface<'_> {
     ) -> Option<FaceInfo> {
         use skrifa::raw::{ReadError, TableProvider};
         let mut reject = |message: &str| {
-            self.replay_error
+            self.paint_error
                 .get_or_insert_with(|| fulgur_core::Error::PdfGeneration(message.into()));
             None
         };
@@ -178,7 +177,7 @@ impl Surface<'_> {
             return;
         };
         if let Err(err) = fonts.check_replay_clips(&run.data, run.index, &run.glyphs) {
-            self.replay_error
+            self.paint_error
                 .get_or_insert_with(|| fulgur_core::Error::PdfGeneration(err.to_string()));
             return;
         }
@@ -208,20 +207,12 @@ impl Surface<'_> {
                 run.foreground(),
             )
         {
-            // Check a potentially unbounded paint before materializing
-            // a compatibility page or replaying its prefix.
-            let error = if error.kind() == std::io::ErrorKind::Unsupported {
-                match fonts.check_replay_clips(&run.data, run.index, &run.glyphs) {
-                    Ok(()) => {
-                        self.complex();
-                        return Some(run);
-                    }
-                    Err(error) => error,
-                }
-            } else {
-                error
-            };
-            self.replay_error
+            // Only an explicitly selected legacy document can use
+            // the legacy font renderer for an unsupported color paint.
+            if !self.recording() && error.kind() == std::io::ErrorKind::Unsupported {
+                return Some(run);
+            }
+            self.paint_error
                 .get_or_insert_with(|| fulgur_core::Error::PdfGeneration(error.to_string()));
             return None;
         }
@@ -234,7 +225,7 @@ impl Surface<'_> {
                 run.gradient = stroke.gradient;
             }
         }
-        let Some(Some(ops)) = &mut self.capture else {
+        let Some(ops) = &mut self.capture else {
             return Some(run);
         };
         ops.push(Op::Text(run));
