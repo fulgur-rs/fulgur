@@ -3370,3 +3370,51 @@ fn writer_stream_svg_glyphs() {
     assert!(out.status.success());
     assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), "AA");
 }
+
+#[test]
+#[ignore = "requires qpdf and Poppler"]
+fn writer_stream_colr_v1_foreground_and_opacity() {
+    let mut data = colr_fixture(true);
+    let start = u32::from_be_bytes(data[20..24].try_into().unwrap()) as usize;
+    // PaintLinearGradient across the A outline. Fade the HTML foreground
+    // from opaque to half opacity. Keep the template's base glyph record.
+    let mut paint = vec![4, 0, 0, 16];
+    paint.extend(
+        [0u16, 0, 640, 0, 0, 700]
+            .into_iter()
+            .flat_map(u16::to_be_bytes),
+    );
+    paint.push(0);
+    paint.extend(
+        [2u16, 0, 0xffff, 0x4000, 0x4000, 0xffff, 0x2000]
+            .into_iter()
+            .flat_map(u16::to_be_bytes),
+    );
+    data[24..28].copy_from_slice(&((50 + paint.len()) as u32).to_be_bytes());
+    data[start + 50..start + 50 + paint.len()].copy_from_slice(&paint);
+    let mut assets = fulgur_core::AssetBundle::new();
+    assets.add_font_bytes(data).unwrap();
+    let options = RenderOptions {
+        assets: Some(&assets),
+        system_fonts: false,
+        ..Default::default()
+    };
+    let html = "<style>@page{size:240px 120px;margin:0}body{margin:0;font:72px/1.5 'Noto Sans';color:blue}span{color:lime}</style>A<span>A</span>";
+    let (_, pixels, pdf) = shading_rasters_with_options(html, 240, 120, 0, options);
+    let colors = pixels.as_chunks::<3>().0;
+    assert!(
+        colors
+            .iter()
+            .filter(|[r, g, b]| r == g && *r < 120 && *b == 255)
+            .count()
+            > 250
+    );
+    assert!(
+        colors
+            .iter()
+            .filter(|[r, g, b]| r == b && *r < 120 && *g == 255)
+            .count()
+            > 250
+    );
+    assert!(String::from_utf8_lossy(&pdf).contains("/Luminosity"));
+}

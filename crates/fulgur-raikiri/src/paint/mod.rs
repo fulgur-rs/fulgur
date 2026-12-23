@@ -1659,9 +1659,12 @@ impl FontCache {
             });
         // A page can already be in compatibility mode before its first text.
         if *colr_v1
-            && let Err(error) =
-                self.instances
-                    .check_colr(&run.font.data.to_arc(), run.font.index, glyphs)
+            && let Err(error) = self.instances.check_colr(
+                &run.font.data.to_arc(),
+                run.font.index,
+                glyphs,
+                run.color,
+            )
             && error.kind() != std::io::ErrorKind::Unsupported
         {
             return Err(error);
@@ -1672,10 +1675,28 @@ impl FontCache {
 
 type FontStorage = std::sync::Arc<dyn AsRef<[u8]> + Send + Sync>;
 type InstanceKey = (usize, u32, Vec<([u8; 4], u32)>);
+// One value per glyph. None permits any foreground, otherwise remember
+// only the last color whose gradient interpolation passed the budget.
+#[derive(Default)]
+struct CheckedGlyphs(HashMap<u16, Option<[u8; 3]>>);
+impl CheckedGlyphs {
+    fn needs_check(&self, id: u16, rgb: [u8; 3]) -> bool {
+        match self.0.get(&id) {
+            Some(None) => false,
+            Some(Some(previous)) => *previous != rgb,
+            None => true,
+        }
+    }
+    fn record(&mut self, id: u16, rgb: [u8; 3], contextual: bool) {
+        if self.needs_check(id, rgb) {
+            self.0.insert(id, contextual.then_some(rgb));
+        }
+    }
+}
 #[derive(Default)]
 struct Instances {
     faces: HashMap<InstanceKey, (FontStorage, Option<krilla::text::Font>)>,
-    checked: HashMap<(usize, u32), (FontStorage, std::collections::HashSet<u16>)>,
+    checked: HashMap<(usize, u32), (FontStorage, CheckedGlyphs)>,
 }
 
 /// One instance per PDF across HTML and both SVG painters. The HTML
@@ -1691,6 +1712,7 @@ impl PdfFonts {
         data: &FontStorage,
         index: u32,
         glyphs: &[surface::PlacedGlyph],
+        color: CssColor,
     ) -> std::io::Result<()> {
         if glyphs.iter().any(|g| g.id > u32::from(u16::MAX)) {
             return Err(std::io::Error::new(
@@ -1707,15 +1729,23 @@ impl PdfFonts {
             .checked
             .entry(key)
             .or_insert_with(|| (data.clone(), Default::default()));
+        let rgb = [color.r, color.g, color.b];
         let mut pending = glyphs
             .iter()
             .map(|g| g.id as u16)
-            .filter(|gid| !checked.contains(gid))
+            .filter(|gid| checked.needs_check(*gid, rgb))
             .peekable();
         if pending.peek().is_some() {
-            yuba::check_colr_v1(data.as_ref().as_ref(), index, 0, pending, None)?;
+            let contextual = yuba::check_colr_v1_with_foreground(
+                data.as_ref().as_ref(),
+                index,
+                0,
+                pending,
+                None,
+                rgb,
+            )?;
             for g in glyphs {
-                checked.insert(g.id as u16);
+                checked.record(g.id as u16, rgb, contextual);
             }
         }
         Ok(())

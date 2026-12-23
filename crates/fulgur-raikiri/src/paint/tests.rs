@@ -939,3 +939,19 @@ fn a_vertical_run_area_stands_on_its_baseline() {
     assert!((area.y - sideways.origin.1).abs() < 1e-3, "{area:?}");
     assert!((area.height - sideways.advance).abs() < 1e-3);
 }
+
+#[test]
+fn colr_cached_foreground_survives_a_mixed_run() {
+    let mut checked = CheckedGlyphs::default();
+    let red = [255, 0, 0];
+    let blue = [0, 0, 255];
+    checked.record(1, red, true);
+    // In a red run with two glyphs only the second was checked again.
+    checked.record(1, red, false);
+    checked.record(2, red, false);
+    assert!(checked.needs_check(1, blue));
+    assert!(!checked.needs_check(2, blue));
+    checked.record(1, blue, true);
+    assert!(!checked.needs_check(1, blue));
+    assert!(checked.needs_check(1, red));
+}
