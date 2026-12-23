@@ -539,8 +539,7 @@ impl RunRegionTracker {
     ///
     /// When `canvas.in_marked_content` is already set (per-run tagging invoked
     /// under an outer marked-content sequence — e.g. an inline-box dispatched
-    /// from a tagged block's paragraph), the open is skipped: Krilla's
-    /// `start_tagged` is not nestable and would panic. The run's glyphs / images
+    /// from a tagged block's paragraph), the outer mark remains active. The run's glyphs / images
     /// still paint, but this run does not get its own `ParagraphRunItem` entry,
     /// so any link on the run falls through to `emit_link_annotations`'s
     /// unwired-fallback path (`add_annotation`) — no `add_tagged_annotation`
@@ -576,21 +575,7 @@ impl RunRegionTracker {
         let Some(tc) = canvas.tag_collector.as_mut() else {
             return;
         };
-        match id {
-            crate::surface::Mark::Native(id) => tc.native.record(self.node_id, None, span_ptr, id),
-            #[cfg(feature = "legacy")]
-            crate::surface::Mark::Legacy(id) => {
-                use crate::draw_primitives::ParagraphRunItem;
-                let item = match span_ptr {
-                    Some(span_ptr) => ParagraphRunItem::LinkContent {
-                        span_ptr,
-                        identifier: id,
-                    },
-                    None => ParagraphRunItem::Content(id),
-                };
-                tc.record_run(self.node_id, item);
-            }
-        }
+        tc.native.record(self.node_id, None, span_ptr, id)
     }
 }
 
@@ -601,27 +586,7 @@ fn link_span_ptr(link: Option<&Arc<LinkSpan>>) -> Option<usize> {
 }
 
 // Keep just the last successful face for this draw call. Font size, color and
-// glyph positions belong to each run, so they do not affect the Krilla font.
-#[derive(Default)]
-#[cfg(feature = "legacy")]
-struct RunFonts<'a> {
-    last: Option<(&'a Arc<Vec<u8>>, u32, krilla::text::Font)>,
-}
-
-#[cfg(feature = "legacy")]
-impl<'a> RunFonts<'a> {
-    fn resolve(&mut self, data: &'a Arc<Vec<u8>>, index: u32) -> Option<krilla::text::Font> {
-        if let Some((previous, face, font)) = &self.last
-            && *face == index
-            && Arc::ptr_eq(previous, data)
-        {
-            return Some(font.clone());
-        }
-        let font = krilla::text::Font::new(Arc::clone(data).into(), index)?;
-        self.last = Some((data, index, font.clone()));
-        Some(font)
-    }
-}
+// glyph positions belong to each run, so they do not affect the font.
 
 /// Draw pre-shaped text lines at the given position.
 pub fn draw_shaped_lines(
@@ -646,8 +611,6 @@ pub fn draw_shaped_lines(
         (true, Some(node_id)) => Some(RunRegionTracker::new(node_id)),
         _ => None,
     };
-    #[cfg(feature = "legacy")]
-    let mut fonts = RunFonts::default();
     for line in lines {
         let line_top_abs = y + line_top;
         let baseline_y = y + line.baseline;
@@ -661,58 +624,7 @@ pub fn draw_shaped_lines(
                     if run.glyphs.is_empty() {
                         continue;
                     }
-                    #[cfg(feature = "legacy")]
-                    if let Some(surface) = canvas.surface.legacy() {
-                        let Some(font) = fonts.resolve(&run.font_data, run.font_index) else {
-                            continue;
-                        };
 
-                        // Convert shaped glyphs to Krilla glyphs
-                        // Values are already normalized (/ font_size) in convert.rs
-                        let krilla_glyphs: Vec<krilla::text::KrillaGlyph> = run
-                            .glyphs
-                            .iter()
-                            .map(|g| krilla::text::KrillaGlyph {
-                                glyph_id: krilla::text::GlyphId::new(g.id),
-                                text_range: g.text_range.clone(),
-                                x_advance: g.x_advance,
-                                x_offset: g.x_offset,
-                                y_offset: g.y_offset,
-                                y_advance: 0.0,
-                                location: None,
-                            })
-                            .collect();
-
-                        // Set text color
-                        let fill = krilla::paint::Fill {
-                            paint: krilla::color::rgb::Color::new(
-                                run.color[0],
-                                run.color[1],
-                                run.color[2],
-                            )
-                            .into(),
-                            opacity: krilla::num::NormalizedF32::new(run.color[3] as f32 / 255.0)
-                                .unwrap_or(krilla::num::NormalizedF32::ONE),
-                            rule: Default::default(),
-                        };
-                        surface.set_fill(Some(fill));
-
-                        let start = krilla::geom::Point::from_xy(
-                            (x + run.x_offset).to_f32(),
-                            baseline_y.to_f32(),
-                        );
-                        surface.draw_glyphs(
-                            start,
-                            &krilla_glyphs,
-                            font,
-                            &run.text,
-                            run.font_size.to_f32(),
-                            false,
-                        );
-                    } else {
-                        canvas.surface.text(run, [x.to_f32(), baseline_y.to_f32()]);
-                    }
-                    #[cfg(not(feature = "legacy"))]
                     canvas.surface.text(run, [x.to_f32(), baseline_y.to_f32()]);
                     // After the glyphs are drawn, record a link rect if this
                     // run was emitted under an <a href>. Width mirrors the
@@ -771,7 +683,7 @@ pub fn draw_shaped_lines(
                 LineItem::InlineBox(ib) => {
                     // Close any open per-run tag region and clear
                     // `link_run_node_id` before dispatching inline-box
-                    // content. `start_tagged` is non-nestable in Krilla:
+                    // content. `start_tagged` is non-nestable here.
                     // leaving a region open or having `link_run_node_id` set
                     // while the sub-dispatch also calls `start_tagged` panics.
                     if let Some(tracker) = run_region.as_mut() {
@@ -1014,6 +926,6 @@ mod render_smoke_tests;
 
 // Tests for private draw helpers that are easier to verify by calling them
 // directly than by driving the full Engine pipeline.  All tests in this module
-// use a minimal Krilla surface so they run fast and in-process.
+// use a minimal page surface so they run fast and in-process.
 #[cfg(test)]
 mod draw_decoration_direct_tests;

@@ -1067,10 +1067,10 @@ fn resolve_stops(
     stops: &[crate::draw_primitives::GradientStop],
     line_length: Px,
     repeating: bool,
-    native: bool,
+    preserve_period: bool,
 ) -> Option<Ramp> {
     let mut after_hints = fixed_stops(stops, line_length)?;
-    if native && repeating {
+    if preserve_period && repeating {
         let (last, color) = *after_hints.last()?;
         let span = f64::from(last) - f64::from(after_hints[0].0);
         if span <= 0. || !(span.recip() as f32).is_finite() {
@@ -1246,7 +1246,7 @@ fn draw_linear_gradient(
     // `px / line_length` で fraction 化するので、line_length も CSS px に揃える。
     // (例: 400px box → length = 300pt → px 換算で 400 → 50px / 400 = 0.125)
     let length_px = length.as_pt().in_px();
-    let Some(ramp) = resolve_stops(stops, length_px, repeating, surface.is_native()) else {
+    let Some(ramp) = resolve_stops(stops, length_px, repeating, true) else {
         return;
     };
 
@@ -1358,7 +1358,7 @@ fn draw_radial_gradient(
     // rx は pt 単位 (ow/oh が pt) なので、`LengthPx` (CSS px) との比較のために
     // CSS px に揃える。
     let rx_px = rx.as_pt().in_px();
-    let Some(mut ramp) = resolve_stops(stops, rx_px, repeating, surface.is_native()) else {
+    let Some(mut ramp) = resolve_stops(stops, rx_px, repeating, true) else {
         return;
     };
 
@@ -1446,77 +1446,9 @@ fn draw_conic_gradient(
     );
 }
 
-/// The old drawing target approximates the ramp with clipped polygons.
-#[cfg(feature = "legacy")]
-pub(crate) fn conic_wedges(
-    surface: &mut dyn Surface<'_>,
-    origin_clip: &yuba::geom::Path,
-    [cx, cy, from_angle_rad]: [f32; 3],
-    normalized: &[(f32, [u8; 4])],
-    repeating: bool,
-) {
-    let rect = origin_clip.bounds();
-    let (ox, oy, ow, oh) = (rect.left(), rect.top(), rect.width(), rect.height());
-    surface.clip(origin_clip, yuba::paint::FillRule::NonZero);
-    let first = normalized.first().unwrap().0;
-    let last = normalized.last().unwrap().0;
-    let period = (last - first).max(1e-6);
-    const N: usize = 360;
-
-    // 各 wedge の中点角度 (CSS fraction) で色をサンプル。repeating 時は
-    // CSS Images 4 §3.x の周期展開で fraction を [first, last] にラップする。
-    // `mid_t` は意図的に clamp しない: stops は seam を跨いで負 / 1 超過しうる
-    // (例: `repeating-conic-gradient(red -30deg, blue 30deg)`)。
-    // `sample_conic_color` 側が範囲外を first / last 端点として吸収する。
-    let colors: Vec<[u8; 4]> = (0..N)
-        .map(|i| {
-            let mid_f = (i as f32 + 0.5) / N as f32;
-            let mid_t = if repeating {
-                first + (mid_f - first).rem_euclid(period)
-            } else {
-                mid_f
-            };
-            sample_conic_color(normalized, mid_t)
-        })
-        .collect();
-
-    // box 辺との交点を 0..=N でキャッシュ (隣接 wedge で同じ点を 2 回計算するのを避ける)。
-    let edge_points: Vec<(f32, f32)> = (0..=N)
-        .map(|k| {
-            let theta = from_angle_rad + (k as f32 / N as f32) * std::f32::consts::TAU;
-            box_edge_at_angle(theta, cx, cy, ox, oy, ow, oh)
-        })
-        .collect();
-
-    let mut i = 0usize;
-    while i < N {
-        let color = colors[i];
-        let mut j = i + 1;
-        while j < N && colors[j] == color {
-            j += 1;
-        }
-        // [i, j) の同色 wedge 群を 1 個の多角形にまとめる:
-        //   center → edge_points[i] → edge_points[i+1] → ... → edge_points[j]
-        let mut pb = yuba::geom::PathBuilder::new();
-        pb.move_to(cx, cy);
-        for &(px, py) in &edge_points[i..=j] {
-            pb.line_to(px, py);
-        }
-        pb.close();
-
-        let Some(path) = pb.finish() else {
-            i = j;
-            continue;
-        };
-        surface.fill(&path, color);
-        i = j;
-    }
-    surface.pop();
-}
-
 /// CSS conic ray angle θ から box 辺との交点 (cx + t·sin θ, cy − t·cos θ) を返す
 /// (CSS 規約: θ=0 は top, increasing CW)。
-#[cfg(any(test, feature = "legacy"))]
+#[cfg(test)]
 fn box_edge_at_angle(
     theta_rad: f32,
     cx: f32,
@@ -1625,7 +1557,7 @@ fn normalize_conic_stops(stops: &[crate::draw_primitives::GradientStop]) -> Vec<
 /// 直後を起点 segment にすれば、coincident pair (p1 == p2 == t) の境界上で
 /// 自動的に「後の色」が拾える ([..., (t, A), (t, B), (next, B)] で t を渡すと
 /// 起点 (t, B) → next 区間の alpha=0 → B が返る)。
-#[cfg(any(test, feature = "legacy"))]
+#[cfg(test)]
 fn sample_conic_color(stops: &[(f32, [u8; 4])], t: f32) -> [u8; 4] {
     if stops.is_empty() {
         return [0, 0, 0, 255];

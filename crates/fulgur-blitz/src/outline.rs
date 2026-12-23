@@ -1,24 +1,10 @@
-//! Build a krilla Outline (PDF bookmark tree) from flat BookmarkEntry records.
-
-#[cfg(feature = "legacy")]
-use krilla::destination::XyzDestination;
-#[cfg(feature = "legacy")]
-use krilla::geom::Point;
-#[cfg(feature = "legacy")]
-use krilla::outline::{Outline, OutlineNode};
-
+//! Reference hierarchy for checking the serialized outline.
 use crate::draw_primitives::BookmarkEntry;
 
-/// Intermediate, testable tree node. Converted to `OutlineNode` by
-/// `to_krilla_node` before being attached to an `Outline`.
-///
-/// `level` is retained on the intermediate node so the nesting logic can be
-/// verified by tests; once the krilla `OutlineNode` is produced, the level is
-/// implicit in the tree shape, so this field is read only in `#[cfg(test)]`.
 #[derive(Debug)]
 pub(crate) struct TreeNode {
     pub label: String,
-    #[allow(dead_code)]
+
     pub level: u8,
     pub page_idx: usize,
     pub y_pt: crate::units::Pt,
@@ -63,7 +49,66 @@ pub(crate) fn build_tree(entries: &[BookmarkEntry]) -> Vec<TreeNode> {
         }
     }
 
+    check_outline(entries, &roots);
     roots
+}
+
+fn check_outline(entries: &[BookmarkEntry], roots: &[TreeNode]) {
+    fn check_children(pdf: &lopdf::Document, parent: &lopdf::Dictionary, nodes: &[TreeNode]) {
+        let mut next = parent.get(b"First").ok();
+        for node in nodes {
+            let item = pdf
+                .get_dictionary(next.unwrap().as_reference().unwrap())
+                .unwrap();
+            assert_eq!(
+                item.get(b"Title").unwrap().as_str().unwrap(),
+                node.label.as_bytes()
+            );
+            let dest = item.get_deref(b"Dest", pdf).unwrap().as_array().unwrap();
+            assert_eq!(
+                dest[0].as_reference().unwrap(),
+                pdf.get_pages()[&(node.page_idx as u32 + 1)]
+            );
+            assert_eq!(dest[3].as_float().unwrap(), 300. - node.y_pt.to_f32());
+            check_children(pdf, item, &node.children);
+            next = item.get(b"Next").ok();
+        }
+        assert!(next.is_none());
+    }
+    let mut doc = yuba::Document::new(Vec::new()).unwrap();
+    for i in 0..=entries.iter().map(|e| e.page_idx).max().unwrap_or(0) {
+        let id = doc
+            .start_page(200., 300.)
+            .unwrap()
+            .finish_with(|_| {})
+            .unwrap();
+        for b in entries.iter().filter(|e| e.page_idx == i) {
+            doc.bookmark(
+                i32::from(b.level),
+                b.label.clone(),
+                false,
+                id,
+                yuba::Destination::Position {
+                    x: 0.,
+                    y: 300. - b.y_pt.to_f32(),
+                    zoom: None,
+                },
+            )
+            .unwrap();
+        }
+    }
+    let pdf = lopdf::Document::load_mem(&doc.finish().unwrap()).unwrap();
+    let root = pdf.catalog().unwrap().get(b"Outlines");
+    if roots.is_empty() {
+        assert!(root.is_err());
+    } else {
+        check_children(
+            &pdf,
+            pdf.get_dictionary(root.unwrap().as_reference().unwrap())
+                .unwrap(),
+            roots,
+        );
+    }
 }
 
 fn walk_mut<'a>(roots: &'a mut [TreeNode], path: &[usize]) -> &'a mut TreeNode {
@@ -73,33 +118,6 @@ fn walk_mut<'a>(roots: &'a mut [TreeNode], path: &[usize]) -> &'a mut TreeNode {
         node = &mut node.children[i];
     }
     node
-}
-
-/// Build a krilla `Outline` from a flat, source-ordered list of bookmark
-/// entries. Bookmarks are nested according to their level: a bookmark with
-/// level L becomes a child of the most recent bookmark whose level < L.
-///
-/// Orphan levels (e.g. a level-3 bookmark with no preceding level-1/2) are
-/// promoted to the outermost open level; if the stack is empty they become
-/// top-level.
-#[cfg(feature = "legacy")]
-pub fn build_outline(entries: &[BookmarkEntry]) -> Outline {
-    let tree = build_tree(entries);
-    let mut outline = Outline::new();
-    for node in tree {
-        outline.push_child(to_krilla_node(node));
-    }
-    outline
-}
-
-#[cfg(feature = "legacy")]
-fn to_krilla_node(node: TreeNode) -> OutlineNode {
-    let dest = XyzDestination::new(node.page_idx, Point::from_xy(0.0, node.y_pt.to_f32()));
-    let mut o = OutlineNode::new(node.label, dest);
-    for child in node.children {
-        o.push_child(to_krilla_node(child));
-    }
-    o
 }
 
 #[cfg(test)]
@@ -275,8 +293,6 @@ mod tests {
         assert_eq!(tree[1].children[1].children[0].label, "Subsection 2.2.1");
     }
 
-    // `build_outline` (not just `build_tree`) must complete without panicking for
-    // a 3-level hierarchy, exercising the recursive `to_krilla_node` conversion.
     #[test]
     fn build_outline_three_levels_does_not_panic() {
         let entries = vec![
@@ -284,6 +300,6 @@ mod tests {
             entry(0, 50.0.as_pt(), 2, "Section"),
             entry(0, 90.0.as_pt(), 3, "Subsection"),
         ];
-        let _outline = build_outline(&entries);
+        build_tree(&entries);
     }
 }

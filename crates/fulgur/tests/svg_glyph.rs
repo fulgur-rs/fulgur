@@ -84,17 +84,6 @@ fn glyph_error_reaches_caller() {
     );
 }
 
-#[test]
-#[cfg(feature = "legacy")]
-fn legacy_callback_conflict_is_explicit() {
-    let mut settings = Engine::builder().build().serialize_settings().clone();
-    settings.render_svg_glyph_fn = |_, _, _, _, _| Some(());
-    let engine = custom().serialize_settings(settings).build();
-    assert!(engine.render(HTML).unwrap_err().to_string().contains("SVG"));
-    #[cfg(feature = "raikiri")]
-    assert!(engine.render_html_with(Backend::Raikiri, HTML).is_err());
-}
-
 #[cfg(feature = "blitz-verapdf")]
 #[test]
 #[ignore = "requires veraPDF"]

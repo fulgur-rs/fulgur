@@ -44,7 +44,7 @@ pub trait EngineExt: sealed::Sealed {
     ///   path, asset bundle and system-font setting. Like
     ///   [`Engine::render`], it renders `html` and not a template registered
     ///   on the engine; use [`render_template_with`](Self::render_template_with)
-    ///   for that. Both backends use [`Engine::pdf_settings`] or the selected legacy settings.
+    ///   for that. Both backends use [`Engine::pdf_settings`].
     ///   Raikiri rejects settings that conflict with tagging or PDF/UA.
     ///   Without installed or bundled fonts, graphics can still render,
     ///   but HTML text without a usable face produces an asset error.
@@ -55,7 +55,6 @@ pub trait EngineExt: sealed::Sealed {
     ///
     /// # Errors
     /// Discard partial output on failure. PDF/UA requires a verifier.
-    /// Legacy serializer callbacks cannot be streamed.
     fn render_html_to_with(
         &self,
         backend: Backend,
@@ -182,24 +181,15 @@ pub fn raikiri_renderer(engine: &Engine) -> Result<fulgur_raikiri::Renderer<'_>>
         Some(callback) => renderer.with_svg_glyph_renderer(callback),
         None => renderer,
     };
-    if engine.pdf_settings().is_some() || engine.verification().is_some() {
-        let (settings, inherited) = engine.pdf_settings_for_validation()?;
-        let renderer = match engine.verification() {
-            Some(factory) => renderer.with_verification(factory.borrowed()),
-            None => renderer,
-        };
-        return Ok(match inherited {
-            Some(profile) => renderer.with_profiled_pdf_settings(settings, profile),
-            None => renderer.with_pdf_settings(settings),
-        });
-    }
-    match engine.native_pdf_settings() {
-        Some(settings) => Ok(renderer.with_pdf_settings(settings)),
-        #[cfg(feature = "legacy")]
-        None => Ok(renderer.with_serialize_settings(engine.serialize_settings().clone())),
-        #[cfg(not(feature = "legacy"))]
-        None => Err(Error::Other("Raikiri needs native PDF settings".into())),
-    }
+    let (settings, inherited) = engine.pdf_settings_for_validation()?;
+    let renderer = match engine.verification() {
+        Some(factory) => renderer.with_verification(factory.borrowed()),
+        None => renderer,
+    };
+    Ok(match inherited {
+        Some(profile) => renderer.with_profiled_pdf_settings(settings, profile),
+        None => renderer.with_pdf_settings(settings),
+    })
 }
 
 #[cfg(feature = "raikiri")]

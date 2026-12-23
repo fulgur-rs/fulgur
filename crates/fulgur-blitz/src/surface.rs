@@ -1,7 +1,5 @@
 //! Page-local drawing targets. Errors are sticky until the dispatcher hands
 //! the page back to the writer. No display list or previous page is retained.
-#[cfg(feature = "legacy")]
-use crate::stroke::legacy_path;
 use crate::{
     draw_primitives::Affine2D,
     paragraph::ShapedGlyphRun,
@@ -16,22 +14,12 @@ use yuba::{
 
 type Tile = (f32, f32, f32, f32);
 
-pub enum Mark {
-    #[cfg(feature = "legacy")]
-    Legacy(krilla::tagging::Identifier),
-    Native(yuba::ContentId),
-}
-
+pub type Mark = yuba::ContentId;
 pub trait Surface<'doc> {
     fn start_margins(&mut self) {}
-    fn is_native(&self) -> bool {
-        true
-    }
     fn begin_span(&mut self) -> Option<Mark>;
     fn end_span(&mut self);
 
-    #[cfg(feature = "legacy")]
-    fn legacy(&mut self) -> Option<&mut krilla::surface::Surface<'doc>>;
     fn conic(
         &mut self,
         path: &Path,
@@ -73,182 +61,6 @@ pub trait Surface<'doc> {
     }
     fn svg(&mut self, tree: &usvg::Tree, [x, y, w, h]: [f32; 4]) {
         self.svgs(tree, &[(x, y, w, h)]);
-    }
-}
-
-#[cfg(feature = "legacy")]
-impl<'doc> Surface<'doc> for krilla::surface::Surface<'doc> {
-    fn begin_span(&mut self) -> Option<Mark> {
-        use krilla::tagging::{ContentTag, SpanTag};
-        Some(Mark::Legacy(
-            self.start_tagged(ContentTag::Span(SpanTag::empty())),
-        ))
-    }
-    fn end_span(&mut self) {
-        self.end_tagged();
-    }
-    fn is_native(&self) -> bool {
-        false
-    }
-    fn legacy(&mut self) -> Option<&mut Self> {
-        Some(self)
-    }
-    fn conic(
-        &mut self,
-        path: &Path,
-        geometry: [f32; 3],
-        stops: Vec<(f32, [u8; 4])>,
-        repeating: bool,
-    ) {
-        crate::background::conic_wedges(self, path, geometry, &stops, repeating);
-    }
-    fn gradient(
-        &mut self,
-        path: &Path,
-        shape: yuba::Gradient,
-        t: Transform,
-        stops: &[(f32, [u8; 4])],
-        interval: Option<std::ops::Range<f32>>,
-    ) {
-        use krilla::paint::{LinearGradient, RadialGradient, SpreadMethod};
-        let transform = krilla::geom::Transform::from_row(t.sx, t.ky, t.kx, t.sy, t.tx, t.ty);
-        debug_assert!(interval.is_none());
-        let stops = legacy_stops(stops);
-        let paint = match shape {
-            yuba::Gradient::Linear([x1, y1, x2, y2]) => LinearGradient {
-                x1,
-                y1,
-                x2,
-                y2,
-                transform,
-                stops,
-                spread_method: SpreadMethod::Pad,
-                anti_alias: false,
-            }
-            .into(),
-            yuba::Gradient::Radial([fx, fy, fr, cx, cy, cr]) => RadialGradient {
-                fx,
-                fy,
-                fr,
-                cx,
-                cy,
-                cr,
-                transform,
-                stops,
-                spread_method: SpreadMethod::Pad,
-                anti_alias: false,
-            }
-            .into(),
-            yuba::Gradient::Sweep(_) => unreachable!("legacy conic gradients use wedges"),
-        };
-        self.set_fill(Some(krilla::paint::Fill {
-            paint,
-            ..Default::default()
-        }));
-        self.set_stroke(None);
-        self.draw_path(&legacy_path(path));
-        self.set_fill(None);
-    }
-    fn tile(&mut self, grid: crate::background::UniformGrid, draw: &mut PaintCell<'_>) {
-        let mut sb = self.stream_builder();
-        {
-            let mut ps = sb.surface();
-            draw(&mut ps);
-            ps.finish();
-        }
-        let pattern = krilla::paint::Pattern {
-            stream: sb.finish(),
-            transform: krilla::geom::Transform::from_translate(grid.origin.0, grid.origin.1),
-            width: grid.step.0,
-            height: grid.step.1,
-        };
-        if let Some(rect) = grid.rect() {
-            self.set_fill(Some(krilla::paint::Fill {
-                paint: pattern.into(),
-                ..Default::default()
-            }));
-            self.set_stroke(None);
-            self.draw_path(&legacy_path(&yuba::geom::PathBuilder::from_rect(rect)));
-            self.set_fill(None);
-        }
-    }
-    fn shadow(&mut self, path: &Path, color: [u8; 4], mask: &mut PaintCell<'_>) {
-        let mut sb = self.stream_builder();
-        {
-            let mut ms = sb.surface();
-            mask(&mut ms);
-            ms.finish();
-        }
-        let stream = sb.finish();
-        self.push_mask(krilla::mask::Mask::new(
-            stream,
-            krilla::mask::MaskType::Luminosity,
-        ));
-        Surface::fill(self, path, color);
-        self.set_fill(None);
-        self.pop();
-    }
-    fn transform(&mut self, m: Affine2D) {
-        self.push_transform(&m.to_krilla());
-    }
-    fn clip(&mut self, path: &Path, rule: FillRule) {
-        let rule = match rule {
-            FillRule::NonZero => Default::default(),
-            FillRule::EvenOdd => krilla::paint::FillRule::EvenOdd,
-        };
-        self.push_clip_path(&legacy_path(path), &rule);
-    }
-    fn opacity(&mut self, value: f32) {
-        self.push_opacity(
-            krilla::num::NormalizedF32::new(value).unwrap_or(krilla::num::NormalizedF32::ONE),
-        );
-    }
-    fn pop(&mut self) {
-        self.pop()
-    }
-    fn fill(&mut self, path: &Path, [r, g, b, a]: [u8; 4]) {
-        self.set_fill(Some(krilla::paint::Fill {
-            paint: krilla::color::rgb::Color::new(r, g, b).into(),
-            opacity: crate::draw_primitives::alpha_to_opacity(a),
-            rule: Default::default(),
-        }));
-        self.set_stroke(None);
-        self.draw_path(&legacy_path(path));
-    }
-    fn line(&mut self, path: &Path, line: Stroke) {
-        self.stroke(path, line);
-    }
-    fn text(&mut self, _: &ShapedGlyphRun, _: [f32; 2]) {
-        unreachable!("legacy text uses RunFonts")
-    }
-    fn images(
-        &mut self,
-        data: &std::sync::Arc<Vec<u8>>,
-        format: crate::image::ImageFormat,
-        tiles: &[Tile],
-    ) {
-        let Some(image) = crate::draw_primitives::decode_raster(format, data) else {
-            return;
-        };
-        for &(x, y, w, h) in tiles {
-            let Some(size) = krilla::geom::Size::from_wh(w, h) else {
-                continue;
-            };
-            self.push_transform(&krilla::geom::Transform::from_translate(x, y));
-            self.draw_image(image.clone(), size);
-            self.pop();
-        }
-    }
-    fn svgs(&mut self, tree: &usvg::Tree, tiles: &[Tile]) {
-        use krilla_svg::{SurfaceExt, SvgSettings};
-        for &(x, y, w, h) in tiles {
-            let Some(size) = krilla::geom::Size::from_wh(w, h) else {
-                continue;
-            };
-            self.push_transform(&krilla::geom::Transform::from_translate(x, y));
-            let _ = self.draw_svg(tree, size, SvgSettings::default());
-            self.pop();
-        }
     }
 }
 
@@ -334,7 +146,7 @@ impl<'doc, W: Write> Surface<'doc> for Native<'_, '_, W> {
     fn begin_span(&mut self) -> Option<Mark> {
         let mut mark = None;
         self.apply(|s| {
-            mark = Some(Mark::Native(s.page.begin_deferred_tag()?));
+            mark = Some(s.page.begin_deferred_tag()?);
             s.marked = true;
             Ok(())
         });
@@ -343,10 +155,6 @@ impl<'doc, W: Write> Surface<'doc> for Native<'_, '_, W> {
     fn end_span(&mut self) {
         self.marked = false;
         self.apply(|s| s.page.end_mark());
-    }
-    #[cfg(feature = "legacy")]
-    fn legacy(&mut self) -> Option<&mut krilla::surface::Surface<'doc>> {
-        None
     }
     fn conic(
         &mut self,
@@ -587,17 +395,6 @@ impl<'doc, W: Write> Surface<'doc> for Native<'_, '_, W> {
 }
 
 type PaintCell<'a> = dyn FnMut(&mut dyn Surface<'_>) + 'a;
-#[cfg(feature = "legacy")]
-fn legacy_stops(stops: &[(f32, [u8; 4])]) -> Vec<krilla::paint::Stop> {
-    stops
-        .iter()
-        .map(|&(p, [r, g, b, a])| krilla::paint::Stop {
-            offset: krilla::num::NormalizedF32::new(p).expect("normalized CSS stop"),
-            color: krilla::color::rgb::Color::new(r, g, b).into(),
-            opacity: crate::draw_primitives::alpha_to_opacity(a),
-        })
-        .collect()
-}
 
 fn gradient<W: Write>(
     page: &mut yuba::Page<'_, W>,

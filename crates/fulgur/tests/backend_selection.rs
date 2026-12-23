@@ -623,12 +623,12 @@ mod raikiri {
     }
 
     #[test]
-    #[cfg(any(feature = "legacy", feature = "verapdf"))]
-    #[cfg_attr(not(feature = "legacy"), ignore = "requires veraPDF")]
+    #[cfg(feature = "verapdf")]
+    #[ignore = "requires veraPDF"]
     fn raikiri_batch_keeps_document_errors_local() {
         let valid = "<html lang=en><title>Test</title><body><p>Hello</p></body></html>";
         let builder = pinned().pdf_ua(true);
-        #[cfg(not(feature = "legacy"))]
+
         let builder = builder.verapdf(
             std::env::var_os("VERAPDF").unwrap_or_else(|| "verapdf".into()),
             None,
@@ -676,7 +676,7 @@ mod raikiri {
     }
 
     #[test]
-    #[cfg(any(feature = "legacy", feature = "verapdf"))]
+    #[cfg(feature = "verapdf")]
     #[cfg_attr(feature = "verapdf", ignore = "requires veraPDF")]
     fn raikiri_accepts_compatible_pdf_ua_settings() {
         let builder = pinned();

@@ -912,7 +912,6 @@ fn native_profile_cannot_fall_back_to_unchecked_output() {
     );
 }
 
-#[cfg(not(feature = "legacy"))]
 #[test]
 fn ua_without_verification_never_emits_a_claim() {
     let engine = Engine::builder().pdf_ua(true).template("ua", HTML).build();

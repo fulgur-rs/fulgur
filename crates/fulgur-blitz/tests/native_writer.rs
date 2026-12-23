@@ -693,7 +693,6 @@ fn repeated_axes_store_only_one_period_including_the_alpha_mask() {
     }
 }
 
-#[cfg(not(feature = "legacy"))]
 #[test]
 fn ua_without_verifier_never_falls_back_to_an_unchecked_document() {
     let engine = Engine::builder().pdf_ua(true).build();

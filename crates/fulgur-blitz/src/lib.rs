@@ -383,8 +383,8 @@ pub(crate) mod link;
 #[doc(hidden)]
 pub mod multicol_layout;
 pub(crate) mod net;
-#[cfg(feature = "legacy")]
-pub mod outline;
+#[cfg(test)]
+mod outline;
 #[doc(hidden)]
 pub mod pagination_layout;
 pub mod paragraph;
@@ -406,8 +406,6 @@ pub use error::{Error, Result};
 pub use fulgur_pdf::output;
 pub use fulgur_pdf::{PdfSettings, PdfVersion, Validation, Verification};
 pub use layout::{PageGeometry, PageLayout};
-#[cfg(feature = "legacy")]
-pub use outline::build_outline;
 pub use yuba::{AssociationKind, Attachment, svg::GlyphRenderer as SvgGlyphRenderer, validation};
 
 /// Drawing types for [EngineBuilder::svg_glyph_renderer].

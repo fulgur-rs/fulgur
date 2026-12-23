@@ -1,8 +1,6 @@
 //! Solid CSS strokes used by borders, column rules and text decorations.
 use crate::draw_primitives::Canvas;
 use std::io::{self, Write};
-#[cfg(feature = "legacy")]
-use yuba::geom::PathSegment;
 use yuba::{geom::Path, paint};
 
 #[derive(Clone, Copy, Debug)]
@@ -96,45 +94,4 @@ impl StrokeTarget for Canvas<'_, '_> {
     fn stroke(&mut self, path: &Path, line: Stroke) {
         self.surface.line(path, line);
     }
-}
-
-#[cfg(feature = "legacy")]
-impl StrokeTarget for krilla::surface::Surface<'_> {
-    fn stroke(&mut self, path: &Path, line: Stroke) {
-        use krilla::paint::{LineCap, StrokeDash};
-        let [r, g, b] = line.rgb;
-        self.set_fill(None);
-        self.set_stroke(Some(krilla::paint::Stroke {
-            paint: krilla::color::rgb::Color::new(r, g, b).into(),
-            width: line.width,
-            line_cap: if line.round {
-                LineCap::Round
-            } else {
-                LineCap::Butt
-            },
-            opacity: krilla::num::NormalizedF32::new(line.opacity.get()).unwrap(),
-            dash: line.dash.map(|d| StrokeDash {
-                array: d.into(),
-                offset: 0.,
-            }),
-            ..Default::default()
-        }));
-        self.draw_path(&legacy_path(path));
-        self.set_stroke(None);
-    }
-}
-
-#[cfg(feature = "legacy")]
-pub(crate) fn legacy_path(path: &Path) -> krilla::geom::Path {
-    let mut b = krilla::geom::PathBuilder::new();
-    for segment in path.segments() {
-        match segment {
-            PathSegment::MoveTo(p) => b.move_to(p.x, p.y),
-            PathSegment::LineTo(p) => b.line_to(p.x, p.y),
-            PathSegment::QuadTo(a, p) => b.quad_to(a.x, a.y, p.x, p.y),
-            PathSegment::CubicTo(a, c, p) => b.cubic_to(a.x, a.y, c.x, c.y, p.x, p.y),
-            PathSegment::Close => b.close(),
-        }
-    }
-    b.finish().expect("copy of a finished path")
 }

@@ -1,8 +1,6 @@
 use crate::config::Config;
 use crate::draw_primitives::Canvas;
 use crate::drawables::Drawables;
-#[cfg(feature = "legacy")]
-use crate::error::Error;
 use crate::error::Result;
 use crate::gcpm::GcpmContext;
 use crate::gcpm::counter::resolve_content_to_html_with_anchor;
@@ -10,12 +8,6 @@ use crate::gcpm::margin_box::{Edge, MarginBoxPosition, MarginBoxRect, compute_ed
 use crate::gcpm::running::RunningElementStore;
 use crate::gcpm::target_ref::AnchorMap;
 use crate::units::F32Units;
-#[cfg(feature = "legacy")]
-use krilla::SerializeSettings;
-#[cfg(feature = "legacy")]
-use krilla::configure::{Configuration, Validator};
-#[cfg(feature = "legacy")]
-use krilla::tagging::{Identifier, Node, TagGroup, TagTree};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
@@ -26,7 +18,6 @@ use std::sync::Arc;
 /// (size, margins, landscape, GCPM `@page` overrides) resolve once per
 /// page.
 #[allow(clippy::too_many_arguments)]
-#[cfg(feature = "legacy")]
 pub fn render_v2(
     config: &Config,
     geometry: &crate::pagination_layout::PaginationGeometryTable,
@@ -37,10 +28,13 @@ pub fn render_v2(
     system_fonts: bool,
     string_set_by_node: &HashMap<usize, Vec<(String, String)>>,
     html_title: Option<String>,
-    serialize_settings: SerializeSettings,
+    settings: crate::PdfSettings,
     anchor_map: Option<&AnchorMap>,
     implicit_href_by_page: &BTreeMap<usize, String>,
 ) -> Result<Vec<u8>> {
+    if config.pdf_ua {
+        return Err(crate::Error::Other("PDF/UA requires verification".into()));
+    }
     let mut bytes = Vec::new();
     render_document(
         config,
@@ -52,34 +46,50 @@ pub fn render_v2(
         system_fonts,
         string_set_by_node,
         html_title,
-        Output::<&mut dyn std::io::Write>::Legacy(&serialize_settings, &mut bytes),
+        Output(settings, &mut bytes as &mut dyn std::io::Write, None, None),
         anchor_map,
         implicit_href_by_page,
     )?;
     Ok(bytes)
 }
 
+// Config accepts truncated UTC times as well as complete timestamps.
+fn parse_datetime(value: &str) -> Option<yuba::Timestamp> {
+    if let Some((_, time)) = value.split_once('T') {
+        let suffix = match time.strip_suffix('Z').unwrap_or(time).len() {
+            2 => ":00:00",
+            5 => ":00",
+            _ => return value.parse().ok(),
+        };
+        return format!("{}{suffix}", value.strip_suffix('Z').unwrap_or(value))
+            .parse()
+            .ok();
+    }
+    value.parse().ok()
+}
+fn build_metadata<'a>(config: &'a Config, html_title: Option<&'a str>) -> yuba::Metadata<'a> {
+    yuba::Metadata {
+        title: config.title.as_deref().or(html_title),
+        authors: &config.authors,
+        description: config.description.as_deref(),
+        keywords: &config.keywords,
+        language: config.lang.as_deref(),
+        creator: config.creator.as_deref(),
+        producer: config.producer.as_deref(),
+        created: config.creation_date.as_deref().and_then(parse_datetime),
+        ..Default::default()
+    }
+}
 mod target;
 pub(crate) use target::Checked;
 pub(crate) use target::Target;
 
-pub(crate) enum Output<'a, T> {
-    #[cfg(feature = "legacy")]
-    Legacy(&'a SerializeSettings, &'a mut Vec<u8>),
-    Native(
-        crate::PdfSettings,
-        T,
-        Option<&'a [u8]>,
-        Option<crate::SvgGlyphRenderer>,
-    ),
-}
-
-enum Document<#[cfg(feature = "legacy")] 'a, W: std::io::Write, F> {
-    #[cfg(feature = "legacy")]
-    Legacy(Box<krilla::Document>, &'a mut Vec<u8>),
-    Native(Box<yuba::Document<W>>, crate::PdfSettings, F),
-}
-
+pub(crate) struct Output<'a, T>(
+    pub crate::PdfSettings,
+    pub T,
+    pub Option<&'a [u8]>,
+    pub Option<crate::SvgGlyphRenderer>,
+);
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_document(
     config: &Config,
@@ -95,39 +105,10 @@ pub(crate) fn render_document(
     anchor_map: Option<&AnchorMap>,
     implicit_href_by_page: &BTreeMap<usize, String>,
 ) -> Result<()> {
-    let mut document = match output {
-        Output::Native(settings, out, profile, glyph_renderer) => {
-            let (mut doc, finish) = out.start(settings)?;
-            doc.set_svg_glyph_renderer(glyph_renderer);
-            fulgur_pdf::apply_cmyk(&mut doc, profile)?;
-            Document::Native(Box::new(doc), settings, finish)
-        }
-        #[cfg(feature = "legacy")]
-        Output::Legacy(settings, out) => {
-            let serialize_settings = settings.clone();
-            let document = if config.effective_tagging() {
-                let configuration = if config.pdf_ua {
-                    Configuration::new_with(
-                        Validator::UA1,
-                        serialize_settings.configuration.version(),
-                    )
-                    .ok_or_else(|| Error::Other("PDF/UA-1 requires PDF 1.7 or earlier".into()))?
-                } else {
-                    serialize_settings.configuration
-                };
-                krilla::Document::new_with(SerializeSettings {
-                    enable_tagging: true,
-                    configuration,
-                    ..serialize_settings
-                })
-            } else {
-                krilla::Document::new_with(serialize_settings)
-            };
-
-            #[cfg(feature = "legacy")]
-            Document::Legacy(Box::new(document), out)
-        }
-    };
+    let Output(settings, out, profile, glyph_renderer) = output;
+    let (mut doc, finish) = out.start(settings)?;
+    doc.set_svg_glyph_renderer(glyph_renderer);
+    fulgur_pdf::apply_cmyk(&mut doc, profile)?;
     let mut bookmark_collector = if config.effective_bookmarks() {
         Some(crate::draw_primitives::BookmarkCollector::new())
     } else {
@@ -140,13 +121,11 @@ pub(crate) fn render_document(
         None
     };
 
-    let root = match &mut document {
-        Document::Native(doc, _, _) if config.effective_tagging() => {
-            Some(doc.tag(None, yuba::Tag::new(yuba::Role::Document))?)
-        }
-        _ => None,
+    let root = if config.effective_tagging() {
+        Some(doc.tag(None, yuba::Tag::new(yuba::Role::Document))?)
+    } else {
+        None
     };
-
     let page_count = crate::pagination_layout::implied_page_count(geometry).max(1) as usize;
 
     // Pre-pass: register `id` anchors for `href="#..."` resolution.
@@ -208,16 +187,9 @@ pub(crate) fn render_document(
     // margin box — the paint order would otherwise let the visible text
     // and the clickable URI disagree. Margin-box occurrences are emitted
     // unclipped so `@page @bottom-*` anchors remain clickable.
-    let mut anchors = if matches!(document, Document::Native(..)) {
-        dest_registry.names_by_page()
-    } else {
-        BTreeMap::new()
-    };
+    let mut anchors = dest_registry.names_by_page();
     let mut body_link_collector = crate::draw_primitives::LinkCollector::new();
     let mut margin_link_collector = crate::draw_primitives::LinkCollector::new();
-
-    #[cfg(feature = "legacy")]
-    let mut link_annot_ids: BTreeMap<usize, Vec<krilla::tagging::Identifier>> = BTreeMap::new();
 
     // Build the GCPM margin-box renderer once. Reused across pages so
     // measure / layout / render caches survive between pages and the
@@ -427,119 +399,57 @@ pub(crate) fn render_document(
             let margin_per_page = margin_link_collector.take_page(page_idx);
             (body_per_page, margin_per_page)
         };
-        match &mut document {
-            #[cfg(feature = "legacy")]
-            Document::Legacy(doc, _) => {
-                let settings =
-                    krilla::page::PageSettings::from_wh(page_size.width, page_size.height)
-                        .ok_or_else(|| Error::PdfGeneration("Invalid page dimensions".into()))?;
-                let mut page = doc.start_page_with(settings);
-                let (body, margin) = paint(&mut page.surface());
-                let wired_ptrs = tag_collector.as_ref().map(|tc| tc.wired_link_span_ptrs());
-                for links in [body, margin] {
-                    for (ptr, id) in crate::link::emit_link_annotations(
-                        &mut page,
-                        &links,
-                        &dest_registry,
-                        wired_ptrs.as_ref(),
-                    ) {
-                        link_annot_ids.entry(ptr).or_default().push(id);
-                    }
+        let h = page_size.height;
+        let mut page = doc.start_page(page_size.width, h)?;
+        let mut target =
+            crate::surface::Native::new(&mut page, page_size.width, h, config.effective_tagging())?;
+        let (body, margin) = paint(&mut target);
+        target.finish()?;
+        if let Some(names) = anchors.remove(&page_idx) {
+            for name in names {
+                if let Some((_, x, y)) = dest_registry.get(name) {
+                    page.destination(
+                        name,
+                        yuba::Destination::Position {
+                            x: x.to_f32(),
+                            y: h - y.to_f32(),
+                            zoom: None,
+                        },
+                    )?;
                 }
             }
-            Document::Native(doc, settings, _) => {
-                let h = page_size.height;
-                let mut page = doc.start_page(page_size.width, h)?;
-                let mut target = crate::surface::Native::new(
-                    &mut page,
-                    page_size.width,
-                    h,
-                    config.effective_tagging(),
+        }
+        crate::link::emit_native(
+            &mut page,
+            h,
+            settings.version,
+            body.into_iter().chain(margin),
+            &dest_registry,
+            tag_collector.as_mut().map(|tc| &mut tc.native),
+        )?;
+        let id = page.finish_with(|_| {})?;
+        if let Some(c) = bookmark_collector.as_mut() {
+            for b in c.drain_page() {
+                doc.bookmark(
+                    i32::from(b.level),
+                    b.label,
+                    false,
+                    id,
+                    yuba::Destination::Position {
+                        x: 0.,
+                        y: h - b.y_pt.to_f32(),
+                        zoom: None,
+                    },
                 )?;
-                let (body, margin) = paint(&mut target);
-                target.finish()?;
-                if let Some(names) = anchors.remove(&page_idx) {
-                    for name in names {
-                        if let Some((_, x, y)) = dest_registry.get(name) {
-                            page.destination(
-                                name,
-                                yuba::Destination::Position {
-                                    x: x.to_f32(),
-                                    y: h - y.to_f32(),
-                                    zoom: None,
-                                },
-                            )?;
-                        }
-                    }
-                }
-                crate::link::emit_native(
-                    &mut page,
-                    h,
-                    settings.version,
-                    body.into_iter().chain(margin),
-                    &dest_registry,
-                    tag_collector.as_mut().map(|tc| &mut tc.native),
-                )?;
-                let id = page.finish_with(|_| {})?;
-                if let Some(c) = bookmark_collector.as_mut() {
-                    for b in c.drain_page() {
-                        doc.bookmark(
-                            i32::from(b.level),
-                            b.label,
-                            false,
-                            id,
-                            yuba::Destination::Position {
-                                x: 0.,
-                                y: h - b.y_pt.to_f32(),
-                                zoom: None,
-                            },
-                        )?;
-                    }
-                }
-                doc.flush()?;
             }
         }
+        doc.flush()?;
     }
-
-    match document {
-        #[cfg(feature = "legacy")]
-        Document::Legacy(mut document, out) => {
-            if let Some(tc) = tag_collector {
-                let mut tree = TagTree::new().with_lang(config.lang.clone());
-                build_struct_tree(tc, drawables, &link_annot_ids, &mut tree);
-                document.set_tag_tree(tree);
-            }
-
-            if let Some(c) = bookmark_collector {
-                let entries = c.into_entries();
-                if !entries.is_empty() {
-                    document.set_outline(crate::outline::build_outline(&entries));
-                }
-            }
-
-            document.set_metadata(build_metadata(config, html_title.as_deref()));
-            *out = document
-                .finish()
-                .map_err(|e| Error::PdfGeneration(format!("{e:?}")))?;
-        }
-        Document::Native(mut doc, _, finish) => {
-            if let (Some(tc), Some(root)) = (tag_collector, root) {
-                tc.native.finish(&mut doc, root, drawables)?;
-            }
-            let metadata = yuba::Metadata {
-                title: config.title.as_deref().or(html_title.as_deref()),
-                authors: &config.authors,
-                description: config.description.as_deref(),
-                keywords: &config.keywords,
-                language: config.lang.as_deref(),
-                creator: config.creator.as_deref(),
-                producer: config.producer.as_deref(),
-                created: config.creation_date.as_deref().and_then(|s| s.parse().ok()),
-                ..Default::default()
-            };
-            finish(*doc, &metadata)?;
-        }
+    if let (Some(tc), Some(root)) = (tag_collector, root) {
+        tc.native.finish(&mut doc, root, drawables)?;
     }
+    let metadata = build_metadata(config, html_title.as_deref());
+    finish(doc, &metadata)?;
     Ok(())
 }
 
@@ -1103,12 +1013,7 @@ fn para_has_link_runs(entry: &crate::drawables::ParagraphEntry) -> bool {
 
 /// The struct-tree node id that per-run link tags for `node_id` should nest
 /// under, or `None` when the node has no home in the tag tree — in which case
-/// per-run tagging MUST be skipped. Otherwise `RunRegionTracker` records a
-/// `ParagraphRunItem::LinkContent` that marks the span "wired", so
-/// `emit_link_annotations` uses `add_tagged_annotation`, but `build_struct_tree`
-/// only walks ids present in `drawables.semantics`; the annotation's OBJR never
-/// enters the StructTree and Krilla panics during serialization
-/// ("annotation identifier ... doesn't appear in the tag tree").
+/// per-run tagging is skipped to avoid dangling annotation references.
 ///
 /// A semantic `<li>` remaps to its synthetic LBody id. Any other node must
 /// itself be present in `drawables.semantics`. A CSS list item or inline root
@@ -1166,7 +1071,7 @@ pub(crate) fn heading_title_of(para: &crate::drawables::ParagraphEntry) -> Optio
     (!title.is_empty()).then_some(title)
 }
 
-/// Start a Krilla tagged content sequence for a paragraph-bearing node when
+/// Start a marked content sequence for a paragraph-bearing node when
 /// tagging is enabled and the node has a P / H / Span semantic entry.
 ///
 /// Returns `Some((tag, id))` on success so that `finish_tagged` can close it.
@@ -1176,8 +1081,7 @@ pub(crate) fn heading_title_of(para: &crate::drawables::ParagraphEntry) -> Optio
 /// second call before `end_tagged`), OR the canvas is already inside an
 /// outer marked-content sequence (`canvas.in_marked_content == true`). The
 /// last case fires when a tagged inline-root block dispatches an inline-box
-/// whose content would itself want a P/Span/LBody tag; nested opens would
-/// panic in Krilla (`can't start marked content twice`), so the inner tag is
+/// whose descendants reuse the outer mark. The inner tag is
 /// dropped and its sub-tree renders as a graceful, untagged extension of the
 /// outer sequence. Link annotations under the skipped tag still land in the
 /// PDF via `emit_link_annotations`'s unwired-fallback path (`add_annotation`).
@@ -1980,7 +1884,7 @@ fn draw_under_transform(
 /// draw_with_opacity(canvas, opacity, |c| {
 ///     bg + border + shadow at (x, y, total_w, total_h);
 ///     if let Some(clip) = compute_overflow_clip_path(...) {
-///         c.surface.push_clip_path(&crate::stroke::legacy_path(&clip), FillRule::default());
+///         c.surface.clip(&clip, FillRule::default());
 ///         for child in children { child.draw(c, x + child.x, y + child.y, ..); }
 ///         c.surface.pop();
 ///     }
@@ -2400,7 +2304,7 @@ fn draw_under_opacity(
         // re-use `dispatch_fragment` because it already handles the
         // shared-node_id case via `draw_block_with_inner_content`,
         // which itself opens a `draw_with_opacity(block.opacity, ..)`
-        // wrap. That nested wrap is harmless: krilla composes nested
+        // wrap. That nested wrap is harmless: PDF composes nested
         // opacity groups by multiplication (0.4 × 1.0 = 0.4, since the
         // inner block-with-inner-content uses the SAME opacity),
         // matching the v1 chain `draw_with_opacity(0.4) → child draws`
@@ -2850,12 +2754,6 @@ fn draw_image_inner_paint(
         entry.format,
         [x, y, entry.width.to_f32(), entry.height.to_f32()],
     );
-}
-
-#[cfg(test)]
-#[cfg(feature = "legacy")]
-fn decode_image_for_v2(entry: &crate::drawables::ImageEntry) -> Option<krilla::image::Image> {
-    crate::draw_primitives::decode_raster(entry.format, &entry.image_data)
 }
 
 /// v2 SVG draw. Mirrors `svg::SvgRender::draw`.
@@ -3514,7 +3412,7 @@ fn draw_list_item_marker(
 /// When `canvas.in_marked_content` is already set (a nested tagged marker
 /// inside an outer marked-content sequence — e.g. a `<ul><li>...</li></ul>`
 /// dispatched from a tagged block's inline-box), the Lbl tag is skipped so
-/// Krilla's non-nestable `start_tagged` does not panic. The marker glyphs
+/// marked content does not nest. The marker glyphs
 /// / image still paint; only the structural Lbl association is dropped for
 /// the nested case (graceful degradation).
 fn draw_list_item_marker_tagged(
@@ -3706,77 +3604,6 @@ fn paragraph_lines_for_page(
         })
         .collect();
     Some(sliced)
-}
-
-/// Build krilla Metadata from Config.
-#[cfg(feature = "legacy")]
-fn build_metadata(config: &Config, html_title: Option<&str>) -> krilla::metadata::Metadata {
-    let mut metadata = krilla::metadata::Metadata::new();
-    let effective_title = config.title.as_deref().or(html_title);
-    if let Some(title) = effective_title {
-        metadata = metadata.title(title.to_string());
-    }
-    if !config.authors.is_empty() {
-        metadata = metadata.authors(config.authors.clone());
-    }
-    if let Some(ref description) = config.description {
-        metadata = metadata.description(description.clone());
-    }
-    if !config.keywords.is_empty() {
-        metadata = metadata.keywords(config.keywords.clone());
-    }
-    if let Some(ref lang) = config.lang {
-        metadata = metadata.language(lang.clone());
-    }
-    if let Some(ref creator) = config.creator {
-        metadata = metadata.creator(creator.clone());
-    }
-    if let Some(ref producer) = config.producer {
-        metadata = metadata.producer(producer.clone());
-    }
-    if let Some(ref date_str) = config.creation_date {
-        if let Some(dt) = parse_datetime(date_str) {
-            metadata = metadata.creation_date(dt);
-        }
-    }
-    metadata
-}
-
-/// Parse an ISO 8601 date string into a krilla DateTime.
-/// Supports: "YYYY", "YYYY-MM", "YYYY-MM-DD", "YYYY-MM-DDThh:mm:ss".
-/// Returns None if any component fails to parse.
-#[cfg(feature = "legacy")]
-fn parse_datetime(s: &str) -> Option<krilla::metadata::DateTime> {
-    let parts: Vec<&str> = s.splitn(2, 'T').collect();
-    let date_tokens: Vec<&str> = parts[0].split('-').collect();
-    let year: u16 = date_tokens.first()?.parse().ok()?;
-    let mut dt = krilla::metadata::DateTime::new(year);
-    if let Some(month_str) = date_tokens.get(1) {
-        let month: u8 = month_str.parse().ok()?;
-        dt = dt.month(month);
-    }
-    if let Some(day_str) = date_tokens.get(2) {
-        let day: u8 = day_str.parse().ok()?;
-        dt = dt.day(day);
-    }
-    if let Some(time_str) = parts.get(1) {
-        // Strip trailing 'Z' for UTC
-        let time_str = time_str.trim_end_matches('Z');
-        let time_tokens: Vec<&str> = time_str.split(':').collect();
-        if let Some(hour_str) = time_tokens.first() {
-            let hour: u8 = hour_str.parse().ok()?;
-            dt = dt.hour(hour);
-        }
-        if let Some(minute_str) = time_tokens.get(1) {
-            let minute: u8 = minute_str.parse().ok()?;
-            dt = dt.minute(minute);
-        }
-        if let Some(second_str) = time_tokens.get(2) {
-            let second: u8 = second_str.parse().ok()?;
-            dt = dt.second(second);
-        }
-    }
-    Some(dt)
 }
 
 /// Cached max-content width and rendered `Drawables` for margin boxes.
@@ -4355,152 +4182,6 @@ fn strip_display_none(css: &str) -> String {
     css.replace("display: none", "").replace("display:none", "")
 }
 
-/// Build a hierarchical [`TagTree`] from [`TagCollector`] entries and
-/// the `semantics` map in [`Drawables`].
-///
-/// The flat approach used before fulgur-izp.5 created one top-level
-/// [`TagGroup`] per tagged NodeId. This function instead uses
-/// [`crate::tagging::SemanticEntry::parent`] to nest groups, so that
-/// `<section><h1>…</h1></section>` produces a Div group containing an
-/// Hn group rather than two sibling groups.
-#[cfg(feature = "legacy")]
-fn build_struct_tree(
-    tc: crate::draw_primitives::TagCollector,
-    drawables: &Drawables,
-    link_annot_ids: &BTreeMap<usize, Vec<Identifier>>,
-    tree: &mut TagTree,
-) {
-    let mut identifiers: BTreeMap<crate::drawables::NodeId, Vec<Identifier>> = BTreeMap::new();
-    let mut heading_titles: BTreeMap<crate::drawables::NodeId, String> = BTreeMap::new();
-    // `into_parts` returns `entries` and `run_entries` together so neither
-    // field needs to be borrowed before the other is moved.
-    let (tc_entries, run_entries) = tc.into_parts();
-    for (node_id, _tag, id, heading_title) in tc_entries {
-        identifiers.entry(node_id).or_default().push(id);
-        if let Some(title) = heading_title {
-            heading_titles.entry(node_id).or_insert(title);
-        }
-    }
-    // Nodes that use per-run tagging (run_entries) bypass try_start_tagged and
-    // therefore never record a heading_title through tc_entries. Backfill their
-    // titles here so <h1><a href>…</a></h1> still gets the /T attribute.
-    // `heading_title_of` filters out invisible headings so the tag tree does
-    // not leak `visibility: hidden` content that the paint path suppressed.
-    for &node_id in run_entries.keys() {
-        if heading_titles.contains_key(&node_id) {
-            continue;
-        }
-        if let Some(entry) = drawables.semantics.get(&node_id) {
-            if matches!(entry.tag, crate::tagging::PdfTag::H { .. }) {
-                if let Some(title) = drawables
-                    .paragraphs
-                    .get(&node_id)
-                    .and_then(heading_title_of)
-                {
-                    heading_titles.insert(node_id, title);
-                }
-            }
-        }
-    }
-
-    let mut children_map = drawables.semantic_children();
-    let roots = children_map.remove(&None).unwrap_or_default();
-
-    for root_id in roots {
-        let group = build_tag_group(
-            root_id,
-            drawables,
-            &identifiers,
-            &heading_titles,
-            &children_map,
-            &run_entries,
-            link_annot_ids,
-        );
-        tree.push(Node::Group(group));
-    }
-}
-
-#[cfg(feature = "legacy")]
-fn build_tag_group(
-    node_id: crate::drawables::NodeId,
-    drawables: &Drawables,
-    identifiers: &BTreeMap<crate::drawables::NodeId, Vec<Identifier>>,
-    heading_titles: &BTreeMap<crate::drawables::NodeId, String>,
-    children_map: &BTreeMap<Option<crate::drawables::NodeId>, Vec<crate::drawables::NodeId>>,
-    run_entries: &BTreeMap<crate::drawables::NodeId, Vec<crate::draw_primitives::ParagraphRunItem>>,
-    link_annot_ids: &BTreeMap<usize, Vec<Identifier>>,
-) -> TagGroup {
-    let entry = &drawables.semantics[&node_id]; // invariant: node_id always derived from drawables.semantics
-    let title = heading_titles.get(&node_id).cloned();
-    let mut group = TagGroup::new(crate::tagging::pdf_tag_to_krilla_tag(
-        &entry.tag,
-        title,
-        entry.alt_text.clone(),
-    ));
-
-    // Paragraphs with per-run link tagging use run_entries instead of the
-    // single identifiers path.
-    if let Some(run_items) = run_entries.get(&node_id) {
-        let mut i = 0;
-        while i < run_items.len() {
-            use crate::draw_primitives::ParagraphRunItem;
-            match &run_items[i] {
-                ParagraphRunItem::Content(id) => {
-                    group.push(Node::Leaf(*id));
-                    i += 1;
-                }
-                ParagraphRunItem::LinkContent { span_ptr, .. } => {
-                    let ptr = *span_ptr;
-                    let mut link_group = TagGroup::new(crate::tagging::pdf_tag_to_krilla_tag(
-                        &crate::tagging::PdfTag::Link,
-                        None,
-                        None,
-                    ));
-                    // Collect all consecutive items with the same span_ptr.
-                    while let Some(ParagraphRunItem::LinkContent {
-                        span_ptr: p,
-                        identifier: id,
-                    }) = run_items.get(i)
-                        && *p == ptr
-                    {
-                        link_group.push(Node::Leaf(*id));
-                        i += 1;
-                    }
-                    // Annotation identifiers (OBJR) follow content identifiers.
-                    // A cross-page link produces one identifier per page.
-                    if let Some(annot_ids) = link_annot_ids.get(&ptr) {
-                        for &annot_id in annot_ids {
-                            link_group.push(Node::Leaf(annot_id));
-                        }
-                    }
-                    group.push(Node::Group(link_group));
-                }
-            }
-        }
-    } else if let Some(ids) = identifiers.get(&node_id) {
-        for &id in ids {
-            group.push(Node::Leaf(id));
-        }
-    }
-
-    if let Some(children) = children_map.get(&Some(node_id)) {
-        for &child_id in children {
-            let child = build_tag_group(
-                child_id,
-                drawables,
-                identifiers,
-                heading_titles,
-                children_map,
-                run_entries,
-                link_annot_ids,
-            );
-            group.push(Node::Group(child));
-        }
-    }
-
-    group
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4830,100 +4511,82 @@ mod tests {
     // --- parse_datetime ---
 
     #[test]
-    #[cfg(feature = "legacy")]
     fn parse_datetime_valid_year_only() {
         assert!(parse_datetime("2024").is_some());
     }
 
     #[test]
-    #[cfg(feature = "legacy")]
     fn parse_datetime_valid_year_month() {
         assert!(parse_datetime("2024-06").is_some());
     }
 
     #[test]
-    #[cfg(feature = "legacy")]
     fn parse_datetime_valid_year_month_day() {
         assert!(parse_datetime("2024-06-15").is_some());
     }
 
     #[test]
-    #[cfg(feature = "legacy")]
     fn parse_datetime_valid_full_datetime() {
         assert!(parse_datetime("2024-06-15T10:30:45").is_some());
     }
 
     #[test]
-    #[cfg(feature = "legacy")]
     fn parse_datetime_valid_full_datetime_with_z() {
         assert!(parse_datetime("2024-06-15T10:30:45Z").is_some());
     }
 
     #[test]
-    #[cfg(feature = "legacy")]
     fn parse_datetime_valid_midnight() {
         assert!(parse_datetime("2024-01-01T00:00:00").is_some());
     }
 
     #[test]
-    #[cfg(feature = "legacy")]
     fn parse_datetime_valid_hour_only_in_time() {
         // only hour field present in time part → still valid
         assert!(parse_datetime("2024-01-01T12").is_some());
     }
 
     #[test]
-    #[cfg(feature = "legacy")]
     fn parse_datetime_valid_hour_minute_in_time() {
         assert!(parse_datetime("2024-01-01T12:30").is_some());
     }
 
     #[test]
-    #[cfg(feature = "legacy")]
     fn parse_datetime_invalid_empty_string() {
         assert!(parse_datetime("").is_none());
     }
 
     #[test]
-    #[cfg(feature = "legacy")]
     fn parse_datetime_invalid_non_numeric_year() {
         assert!(parse_datetime("abcd").is_none());
     }
 
     #[test]
-    #[cfg(feature = "legacy")]
     fn parse_datetime_invalid_non_numeric_month() {
         assert!(parse_datetime("2024-ab").is_none());
     }
 
     #[test]
-    #[cfg(feature = "legacy")]
     fn parse_datetime_invalid_non_numeric_day() {
         assert!(parse_datetime("2024-06-ab").is_none());
     }
 
     #[test]
-    #[cfg(feature = "legacy")]
     fn parse_datetime_invalid_non_numeric_hour() {
         assert!(parse_datetime("2024-06-15Tabc:30:45").is_none());
     }
 
     #[test]
-    #[cfg(feature = "legacy")]
     fn parse_datetime_invalid_non_numeric_minute() {
         assert!(parse_datetime("2024-06-15T10:abc:45").is_none());
     }
 
     #[test]
-    #[cfg(feature = "legacy")]
     fn parse_datetime_invalid_non_numeric_second() {
         assert!(parse_datetime("2024-06-15T10:30:abc").is_none());
     }
 
     // --- build_tag_group: LinkContent branch ---
-
-    #[cfg(feature = "legacy")]
-    use crate::draw_primitives::run_tag_tests::make_identifier;
 
     /// Build a minimal [`Drawables`] with a single semantic paragraph node.
     fn drawables_with_para(node_id: crate::drawables::NodeId) -> Drawables {
@@ -4937,104 +4600,6 @@ mod tests {
             },
         );
         d
-    }
-
-    #[test]
-    #[cfg(feature = "legacy")]
-    fn build_tag_group_link_content_creates_nested_link_group() {
-        // Paragraph node_id = 1 has one non-link run and one link run (ptr=99).
-        let node_id: crate::drawables::NodeId = 1;
-        let content_id = make_identifier();
-        let link_id = make_identifier();
-        let annot_id = make_identifier();
-
-        let mut run_entries: BTreeMap<
-            crate::drawables::NodeId,
-            Vec<crate::draw_primitives::ParagraphRunItem>,
-        > = BTreeMap::new();
-        run_entries.insert(
-            node_id,
-            vec![
-                crate::draw_primitives::ParagraphRunItem::Content(content_id),
-                crate::draw_primitives::ParagraphRunItem::LinkContent {
-                    span_ptr: 99,
-                    identifier: link_id,
-                },
-            ],
-        );
-
-        let mut link_annot_ids: BTreeMap<usize, Vec<Identifier>> = BTreeMap::new();
-        link_annot_ids.entry(99).or_default().push(annot_id);
-
-        let drawables = drawables_with_para(node_id);
-        let identifiers: BTreeMap<crate::drawables::NodeId, Vec<Identifier>> = BTreeMap::new();
-        let heading_titles: BTreeMap<crate::drawables::NodeId, String> = BTreeMap::new();
-        let children_map = BTreeMap::new();
-
-        let group = build_tag_group(
-            node_id,
-            &drawables,
-            &identifiers,
-            &heading_titles,
-            &children_map,
-            &run_entries,
-            &link_annot_ids,
-        );
-
-        // The group should have two children: one Leaf (Content) and one Group (Link).
-        assert_eq!(group.children.len(), 2, "expected Leaf + Group(Link)");
-        // Second child should be a Group (the Link TagGroup).
-        assert!(
-            matches!(group.children[1], Node::Group(_)),
-            "second child should be a Link Group"
-        );
-    }
-
-    #[test]
-    #[cfg(feature = "legacy")]
-    fn build_tag_group_link_content_no_annot_id_still_builds_group() {
-        // Same as above but no annotation identifier in link_annot_ids.
-        let node_id: crate::drawables::NodeId = 2;
-        let link_id = make_identifier();
-
-        let mut run_entries: BTreeMap<
-            crate::drawables::NodeId,
-            Vec<crate::draw_primitives::ParagraphRunItem>,
-        > = BTreeMap::new();
-        run_entries.insert(
-            node_id,
-            vec![crate::draw_primitives::ParagraphRunItem::LinkContent {
-                span_ptr: 77,
-                identifier: link_id,
-            }],
-        );
-
-        let link_annot_ids: BTreeMap<usize, Vec<Identifier>> = BTreeMap::new(); // empty — no OBJR
-
-        let drawables = drawables_with_para(node_id);
-        let identifiers: BTreeMap<crate::drawables::NodeId, Vec<Identifier>> = BTreeMap::new();
-        let heading_titles: BTreeMap<crate::drawables::NodeId, String> = BTreeMap::new();
-        let children_map = BTreeMap::new();
-
-        let group = build_tag_group(
-            node_id,
-            &drawables,
-            &identifiers,
-            &heading_titles,
-            &children_map,
-            &run_entries,
-            &link_annot_ids,
-        );
-
-        assert_eq!(
-            group.children.len(),
-            1,
-            "link without OBJR should still produce one Link Group"
-        );
-        assert!(
-            matches!(group.children[0], Node::Group(_)),
-            "child should be a Link Group"
-        );
     }
 
     // --- para_has_link_runs ---
@@ -5852,285 +5417,19 @@ mod tests {
         );
     }
 
-    // --- build_struct_tree ---
-
-    #[cfg(feature = "legacy")]
-    fn make_p_semantic_entry(parent: Option<usize>) -> crate::tagging::SemanticEntry {
-        crate::tagging::SemanticEntry {
-            tag: crate::tagging::PdfTag::P,
-            parent,
-            alt_text: None,
-        }
-    }
-
-    #[cfg(feature = "legacy")]
-    fn make_h1_semantic_entry(parent: Option<usize>) -> crate::tagging::SemanticEntry {
-        crate::tagging::SemanticEntry {
-            tag: crate::tagging::PdfTag::H { level: 1 },
-            parent,
-            alt_text: None,
-        }
-    }
-
     #[test]
-    #[cfg(feature = "legacy")]
-    fn build_struct_tree_empty_inputs_yields_empty_tree() {
-        let tc = crate::draw_primitives::TagCollector::new();
-        let d = Drawables::new();
-        let link_annot_ids: BTreeMap<usize, Vec<Identifier>> = BTreeMap::new();
-        let mut tree = TagTree::new();
-        build_struct_tree(tc, &d, &link_annot_ids, &mut tree);
-        assert!(
-            tree.children.is_empty(),
-            "empty inputs should produce no tree nodes"
-        );
-    }
-
-    #[test]
-    #[cfg(feature = "legacy")]
-    fn build_struct_tree_single_p_node_produces_one_root_group() {
-        let node_id: usize = 1;
-        let id = make_identifier();
-        let mut tc = crate::draw_primitives::TagCollector::new();
-        tc.record(node_id, crate::tagging::PdfTag::P, id, None);
-        let mut d = Drawables::new();
-        d.semantics.insert(node_id, make_p_semantic_entry(None));
-        let link_annot_ids: BTreeMap<usize, Vec<Identifier>> = BTreeMap::new();
-        let mut tree = TagTree::new();
-        build_struct_tree(tc, &d, &link_annot_ids, &mut tree);
-        assert_eq!(tree.children.len(), 1, "one semantic root → one Group");
-        assert!(matches!(tree.children[0], Node::Group(_)));
-    }
-
-    #[test]
-    #[cfg(feature = "legacy")]
-    fn build_struct_tree_tc_entry_heading_title_is_forwarded() {
-        // An H2 node recorded via tc.record with an explicit heading_title should
-        // result in a single root Group in the tree (title is opaque to test code,
-        // so we only verify the structure).
-        let node_id: usize = 10;
-        let id = make_identifier();
-        let mut tc = crate::draw_primitives::TagCollector::new();
-        tc.record(
-            node_id,
-            crate::tagging::PdfTag::H { level: 2 },
-            id,
-            Some("Section title".to_string()),
-        );
-        let mut d = Drawables::new();
-        d.semantics.insert(node_id, make_h1_semantic_entry(None));
-        let link_annot_ids: BTreeMap<usize, Vec<Identifier>> = BTreeMap::new();
-        let mut tree = TagTree::new();
-        build_struct_tree(tc, &d, &link_annot_ids, &mut tree);
-        assert_eq!(tree.children.len(), 1, "one root Group");
-        assert!(matches!(tree.children[0], Node::Group(_)));
-    }
-
-    #[test]
-    #[cfg(feature = "legacy")]
-    fn build_struct_tree_run_entry_h_tag_backfills_title_from_paragraph() {
-        // Node uses per-run tagging (tc.record_run, not tc.record), so
-        // heading_titles starts empty. The backfill loop in build_struct_tree
-        // should detect the H tag + non-empty paragraph text and insert the title.
-        let node_id: usize = 20;
-        let id = make_identifier();
-        let mut tc = crate::draw_primitives::TagCollector::new();
-        tc.record_run(
-            node_id,
-            crate::draw_primitives::ParagraphRunItem::Content(id),
-        );
-        let mut d = Drawables::new();
-        d.semantics.insert(node_id, make_h1_semantic_entry(None));
-        let text_line = make_shaped_line(vec![crate::paragraph::LineItem::Text(make_glyph_run(
-            "Intro", None,
-        ))]);
-        d.paragraphs.insert(node_id, make_para(vec![text_line]));
-        let link_annot_ids: BTreeMap<usize, Vec<Identifier>> = BTreeMap::new();
-        let mut tree = TagTree::new();
-        build_struct_tree(tc, &d, &link_annot_ids, &mut tree);
-        assert_eq!(tree.children.len(), 1, "one root Group from run_entries");
-        assert!(matches!(tree.children[0], Node::Group(_)));
-    }
-
-    #[test]
-    #[cfg(feature = "legacy")]
-    fn build_struct_tree_child_semantic_is_nested_under_parent() {
-        // parent_id has no parent (root); child_id has parent = parent_id.
-        // After build_struct_tree only parent_id appears at the tree root,
-        // with child_id nested one level deeper.
-        let parent_id: usize = 1;
-        let child_id: usize = 2;
-        let parent_tc_id = make_identifier();
-        let child_tc_id = make_identifier();
-        let mut tc = crate::draw_primitives::TagCollector::new();
-        tc.record(parent_id, crate::tagging::PdfTag::P, parent_tc_id, None);
-        tc.record(child_id, crate::tagging::PdfTag::Span, child_tc_id, None);
-        let mut d = Drawables::new();
-        d.semantics.insert(parent_id, make_p_semantic_entry(None));
-        d.semantics.insert(
-            child_id,
-            crate::tagging::SemanticEntry {
-                tag: crate::tagging::PdfTag::Span,
-                parent: Some(parent_id),
-                alt_text: None,
-            },
-        );
-        let link_annot_ids: BTreeMap<usize, Vec<Identifier>> = BTreeMap::new();
-        let mut tree = TagTree::new();
-        build_struct_tree(tc, &d, &link_annot_ids, &mut tree);
-        assert_eq!(tree.children.len(), 1, "only parent_id at root level");
-        // parent group: Leaf(parent_tc_id) + Group(child). Use a matches! guard
-        // to inspect the inner structure without a let-else panic arm that would
-        // be unreachable in a passing test and flagged by coverage tools.
-        assert!(
-            matches!(
-                &tree.children[0],
-                Node::Group(g)
-                    if g.children.len() == 2 && matches!(g.children[1], Node::Group(_))
-            ),
-            "root Group should contain Leaf + nested child Group"
-        );
-    }
-
-    // --- build_metadata ---
-    //
-    // krilla::metadata::Metadata fields are pub(crate), so we use Debug formatting
-    // to assert field values where meaningful behavior needs verification.
-
-    #[test]
-    #[cfg(feature = "legacy")]
-    fn build_metadata_default_config_does_not_panic() {
-        // Config::default() has producer=Some("fulgur") — exercises the producer
-        // branch. All other optional fields are None / empty, so their branches
-        // are skipped without panicking.
-        let config = Config::default();
-        let meta = build_metadata(&config, None);
-        let debug = format!("{meta:?}");
-        assert!(
-            debug.contains("\"fulgur\""),
-            "default producer should appear in metadata"
-        );
-    }
-
-    #[test]
-    #[cfg(feature = "legacy")]
-    fn build_metadata_config_title_overrides_html_title() {
-        // config.title is Some → effective_title = Some("Config Title"), html_title ignored.
+    fn metadata_falls_back_to_html_and_omits_invalid_dates() {
         let config = Config {
-            title: Some("Config Title".to_string()),
+            creation_date: Some("not-a-date".into()),
             ..Default::default()
         };
         let meta = build_metadata(&config, Some("HTML Title"));
-        let debug = format!("{meta:?}");
-        assert!(
-            debug.contains("\"Config Title\""),
-            "config.title should take priority"
-        );
-        assert!(
-            !debug.contains("\"HTML Title\""),
-            "html_title should be ignored when config.title is set"
-        );
+        assert_eq!(meta.title, Some("HTML Title"));
+        assert_eq!(meta.producer, Some("fulgur"));
+        assert_eq!(meta.created, None);
     }
 
     #[test]
-    #[cfg(feature = "legacy")]
-    fn build_metadata_html_title_fallback_when_config_title_none() {
-        // config.title is None → effective_title = html_title via .or().
-        let config = Config::default();
-        let meta = build_metadata(&config, Some("HTML Title"));
-        let debug = format!("{meta:?}");
-        assert!(
-            debug.contains("\"HTML Title\""),
-            "html_title should be used as fallback when config.title is None"
-        );
-    }
-
-    #[test]
-    #[cfg(feature = "legacy")]
-    fn build_metadata_with_authors() {
-        let config = Config {
-            authors: vec!["Alice".to_string(), "Bob".to_string()],
-            ..Default::default()
-        };
-        let _ = build_metadata(&config, None);
-    }
-
-    #[test]
-    #[cfg(feature = "legacy")]
-    fn build_metadata_with_description() {
-        let config = Config {
-            description: Some("A test document.".to_string()),
-            ..Default::default()
-        };
-        let _ = build_metadata(&config, None);
-    }
-
-    #[test]
-    #[cfg(feature = "legacy")]
-    fn build_metadata_with_keywords() {
-        let config = Config {
-            keywords: vec!["rust".to_string(), "pdf".to_string()],
-            ..Default::default()
-        };
-        let _ = build_metadata(&config, None);
-    }
-
-    #[test]
-    #[cfg(feature = "legacy")]
-    fn build_metadata_with_lang() {
-        let config = Config {
-            lang: Some("ja".to_string()),
-            ..Default::default()
-        };
-        let _ = build_metadata(&config, None);
-    }
-
-    #[test]
-    #[cfg(feature = "legacy")]
-    fn build_metadata_with_creator() {
-        let config = Config {
-            creator: Some("FulgurTest".to_string()),
-            ..Default::default()
-        };
-        let _ = build_metadata(&config, None);
-    }
-
-    #[test]
-    #[cfg(feature = "legacy")]
-    fn build_metadata_with_valid_creation_date() {
-        // Exercises the `if let Some(dt) = parse_datetime(date_str)` true branch.
-        // Debug output shows `creation_date: Some(...)` when the date is valid.
-        let config = Config {
-            creation_date: Some("2026-05-12T10:30:00".to_string()),
-            ..Default::default()
-        };
-        let meta = build_metadata(&config, None);
-        let debug = format!("{meta:?}");
-        assert!(
-            debug.contains("creation_date: Some"),
-            "valid ISO-8601 date should be parsed and set: {debug}"
-        );
-    }
-
-    #[test]
-    #[cfg(feature = "legacy")]
-    fn build_metadata_with_invalid_creation_date_does_not_set_date() {
-        // parse_datetime returns None → the inner `if let Some(dt)` arm is skipped,
-        // leaving creation_date unset on the Metadata struct.
-        let config = Config {
-            creation_date: Some("not-a-date".to_string()),
-            ..Default::default()
-        };
-        let meta = build_metadata(&config, None);
-        let debug = format!("{meta:?}");
-        assert!(
-            debug.contains("creation_date: None"),
-            "invalid date should leave creation_date as None: {debug}"
-        );
-    }
-
-    #[test]
-    #[cfg(feature = "legacy")]
     fn build_metadata_all_optional_fields_set() {
         let config = Config {
             title: Some("Full Test Title".to_string()),
@@ -6143,7 +5442,15 @@ mod tests {
             creation_date: Some("2026-01-01".to_string()),
             ..Default::default()
         };
-        let _ = build_metadata(&config, None);
+        let meta = build_metadata(&config, Some("HTML Title"));
+        assert_eq!(meta.title, Some("Full Test Title"));
+        assert_eq!(meta.authors, ["Author A"]);
+        assert_eq!(meta.description, Some("Full description."));
+        assert_eq!(meta.keywords, ["key1", "key2"]);
+        assert_eq!(meta.language, Some("en"));
+        assert_eq!(meta.creator, Some("Creator App"));
+        assert_eq!(meta.producer, Some("Fulgur PDF"));
+        assert_eq!(meta.created.unwrap().components(), (2026, 1, 1, 0, 0, 0));
     }
 
     // --- paragraph_lines_for_page: inline-image computed_y rebasing ---
@@ -6193,65 +5500,6 @@ mod tests {
     }
 
     // --- build_struct_tree: H run_entry with missing / empty paragraph ---
-
-    #[test]
-    #[cfg(feature = "legacy")]
-    fn build_struct_tree_run_entry_h_no_paragraph_no_backfill() {
-        // H node uses per-run tagging but has NO paragraph in drawables.
-        // The backfill loop's `if let Some(para)` arm yields None → silent skip.
-        let node_id: usize = 40;
-        let id = make_identifier();
-        let mut tc = crate::draw_primitives::TagCollector::new();
-        tc.record_run(
-            node_id,
-            crate::draw_primitives::ParagraphRunItem::Content(id),
-        );
-        let mut d = Drawables::new();
-        d.semantics.insert(node_id, make_h1_semantic_entry(None));
-        let link_annot_ids: BTreeMap<usize, Vec<Identifier>> = BTreeMap::new();
-        let mut tree = TagTree::new();
-        build_struct_tree(tc, &d, &link_annot_ids, &mut tree);
-        assert_eq!(tree.children.len(), 1);
-        assert!(matches!(tree.children[0], Node::Group(_)));
-    }
-
-    #[test]
-    #[cfg(feature = "legacy")]
-    fn build_struct_tree_run_entry_h_empty_title_no_backfill() {
-        // H node uses per-run tagging; paragraph exists but contains only an
-        // InlineBox (no Text runs). extract_heading_title returns "" →
-        // `if !title.is_empty()` is false → heading_titles entry is NOT inserted.
-        let node_id: usize = 41;
-        let id = make_identifier();
-        let mut tc = crate::draw_primitives::TagCollector::new();
-        tc.record_run(
-            node_id,
-            crate::draw_primitives::ParagraphRunItem::Content(id),
-        );
-        let mut d = Drawables::new();
-        d.semantics.insert(node_id, make_h1_semantic_entry(None));
-        let ib = crate::paragraph::InlineBoxItem {
-            node_id: None,
-            width: 50.0_f32.as_pt(),
-            height: 20.0_f32.as_pt(),
-            x_offset: crate::units::Pt::ZERO,
-            computed_y: crate::units::Pt::ZERO,
-            link: None,
-            opacity: 1.0,
-            visible: true,
-        };
-        let line = crate::paragraph::ShapedLine {
-            height: 16.0_f32.as_pt(),
-            baseline: 12.0_f32.as_pt(),
-            items: vec![crate::paragraph::LineItem::InlineBox(ib)],
-        };
-        d.paragraphs.insert(node_id, make_para(vec![line]));
-        let link_annot_ids: BTreeMap<usize, Vec<Identifier>> = BTreeMap::new();
-        let mut tree = TagTree::new();
-        build_struct_tree(tc, &d, &link_annot_ids, &mut tree);
-        assert_eq!(tree.children.len(), 1);
-        assert!(matches!(tree.children[0], Node::Group(_)));
-    }
 
     // --- build_page_skip_sets: table overflow_clip with empty descendants ---
 
@@ -6347,93 +5595,7 @@ mod tests {
 
     // --- build_struct_tree: missing branches ---
 
-    #[test]
-    #[cfg(feature = "legacy")]
-    fn build_struct_tree_run_entry_p_tag_skips_heading_backfill() {
-        // A node in run_entries with PdfTag::P (not H).
-        // The backfill loop's `if matches!(entry.tag, PdfTag::H { .. })` is false → skip.
-        // The tree should still build correctly via build_tag_group's run_entries branch.
-        let node_id: usize = 50;
-        let id = make_identifier();
-        let mut tc = crate::draw_primitives::TagCollector::new();
-        tc.record_run(
-            node_id,
-            crate::draw_primitives::ParagraphRunItem::Content(id),
-        );
-        let mut d = Drawables::new();
-        d.semantics.insert(node_id, make_p_semantic_entry(None));
-        let link_annot_ids: BTreeMap<usize, Vec<Identifier>> = BTreeMap::new();
-        let mut tree = TagTree::new();
-        build_struct_tree(tc, &d, &link_annot_ids, &mut tree);
-        assert_eq!(tree.children.len(), 1, "one root Group");
-        assert!(matches!(tree.children[0], Node::Group(_)));
-    }
-
-    #[test]
-    #[cfg(feature = "legacy")]
-    fn build_struct_tree_run_entry_h_already_in_heading_titles_continues() {
-        // A node appears in both tc_entries (populating heading_titles) AND run_entries.
-        // The backfill loop's `if heading_titles.contains_key(&node_id) { continue; }` fires.
-        let node_id: usize = 60;
-        let tc_id = make_identifier();
-        let run_id = make_identifier();
-        let mut tc = crate::draw_primitives::TagCollector::new();
-        tc.record(
-            node_id,
-            crate::tagging::PdfTag::H { level: 1 },
-            tc_id,
-            Some("Pre-existing title".to_string()),
-        );
-        tc.record_run(
-            node_id,
-            crate::draw_primitives::ParagraphRunItem::Content(run_id),
-        );
-        let mut d = Drawables::new();
-        d.semantics.insert(node_id, make_h1_semantic_entry(None));
-        let text_line = make_shaped_line(vec![crate::paragraph::LineItem::Text(make_glyph_run(
-            "Different title",
-            None,
-        ))]);
-        d.paragraphs.insert(node_id, make_para(vec![text_line]));
-        let link_annot_ids: BTreeMap<usize, Vec<Identifier>> = BTreeMap::new();
-        let mut tree = TagTree::new();
-        build_struct_tree(tc, &d, &link_annot_ids, &mut tree);
-        assert_eq!(tree.children.len(), 1, "one root Group");
-        assert!(matches!(tree.children[0], Node::Group(_)));
-    }
-
     // --- decode_image_for_v2: Jpeg and Gif format branches ---
-
-    #[cfg(feature = "legacy")]
-    fn make_image_entry(
-        format: crate::image::ImageFormat,
-        data: Vec<u8>,
-    ) -> crate::drawables::ImageEntry {
-        crate::drawables::ImageEntry {
-            image_data: Arc::new(data),
-            format,
-            width: 10.0_f32.as_pt(),
-            height: 10.0_f32.as_pt(),
-            opacity: 1.0,
-            visible: true,
-        }
-    }
-
-    #[test]
-    #[cfg(feature = "legacy")]
-    fn decode_image_for_v2_jpeg_invalid_data_returns_none() {
-        let entry = make_image_entry(crate::image::ImageFormat::Jpeg, vec![0xFF, 0xD8, 0xFF]);
-        let result = decode_image_for_v2(&entry);
-        assert!(result.is_none(), "invalid JPEG bytes should return None");
-    }
-
-    #[test]
-    #[cfg(feature = "legacy")]
-    fn decode_image_for_v2_gif_invalid_data_returns_none() {
-        let entry = make_image_entry(crate::image::ImageFormat::Gif, b"GIF89a".to_vec());
-        let result = decode_image_for_v2(&entry);
-        assert!(result.is_none(), "invalid GIF bytes should return None");
-    }
 
     // --- MarginBoxRenderer::new: non-empty GCPM mapping branches ---
 
@@ -6971,14 +6133,14 @@ mod tests {
     // --- PDF/UA mode (Validator::UA1) ---
 
     #[test]
-    #[cfg(any(feature = "legacy", feature = "verapdf"))]
-    #[cfg_attr(not(feature = "legacy"), ignore = "requires veraPDF")]
+    #[cfg(feature = "verapdf")]
+    #[ignore = "requires veraPDF"]
     fn render_smoke_pdf_ua_mode() {
         let builder = crate::engine::Engine::builder()
             .pdf_ua(true)
             .lang("en")
             .title("PDF/UA Test Document");
-        #[cfg(not(feature = "legacy"))]
+
         let builder = builder.verapdf(
             std::env::var_os("VERAPDF").unwrap_or_else(|| "verapdf".into()),
             None,
@@ -7121,7 +6283,6 @@ mod tests {
     // --- build_metadata: producer=None branch ---
 
     #[test]
-    #[cfg(feature = "legacy")]
     fn build_metadata_producer_none_skips_producer_field() {
         // Config::default() sets producer=Some("fulgur"). Override with None to
         // exercise the `if let Some(ref producer)` false branch in build_metadata.
@@ -7130,11 +6291,7 @@ mod tests {
             ..Default::default()
         };
         let meta = build_metadata(&config, None);
-        let debug = format!("{meta:?}");
-        assert!(
-            debug.contains("producer: None"),
-            "producer:None should leave the metadata producer field unset: {debug}"
-        );
+        assert_eq!(meta.producer, None);
     }
 
     // --- multi-page document with tall content (is_split paths) ---
@@ -7885,7 +7042,7 @@ mod tests {
         // When a tagged <p> sequence is open (`in_marked_content = true`),
         // any nested dispatch_fragment call for an inline-block span inside
         // the paragraph also calls try_start_tagged — which returns None at
-        // line 1000 to prevent a Krilla `can't start marked content twice` panic.
+        // this point to keep the outer mark.
         let pdf = render_html_tagged(
             r#"<!doctype html><html><body>
             <p>Outer text

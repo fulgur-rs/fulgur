@@ -1,109 +1,17 @@
-#[cfg(feature = "legacy")]
-use crate::PdfVersion;
 use crate::asset::AssetBundle;
 use crate::config::{Config, ConfigBuilder, Margin, PageSize};
 use crate::convert::ConvertContext;
 use crate::error::Result;
 use crate::units::F32Units;
 use crate::{PdfSettings, validation::Profile};
-#[cfg(feature = "legacy")]
-use krilla::{SerializeSettings, configure::Validator};
 use std::collections::{BTreeMap, HashMap};
 use std::ops::DerefMut;
 use std::path::{Path, PathBuf};
-#[cfg(feature = "legacy")]
-use std::sync::OnceLock;
 
-#[cfg(feature = "legacy")]
-type NativeSettings = std::result::Result<(PdfSettings, Option<Profile>), &'static str>;
-
-// Construct the legacy adapter only when a caller requests it.
-enum Output {
-    Native(
-        PdfSettings,
-        Option<Profile>,
-        #[cfg(feature = "legacy")] OnceLock<Box<SerializeSettings>>,
-    ),
-    #[cfg(feature = "legacy")]
-    Legacy(Box<SerializeSettings>, NativeSettings),
+struct Output {
+    pdf: PdfSettings,
+    required: Option<Profile>,
 }
-
-impl Output {
-    fn native(pdf: PdfSettings, required: Option<Profile>) -> Self {
-        Self::Native(
-            pdf,
-            required,
-            #[cfg(feature = "legacy")]
-            OnceLock::new(),
-        )
-    }
-}
-
-// Normalize ordinary options once at the builder boundary. Never discard
-// a validator, a custom color profile, or an application glyph callback.
-#[cfg(feature = "legacy")]
-fn native_settings(settings: &SerializeSettings) -> NativeSettings {
-    use krilla::configure::PdfVersion as Legacy;
-    if settings.cmyk_profile.is_some() {
-        return Err("checked output needs original CMYK profile bytes in AssetBundle.cmyk_profile");
-    }
-    if !std::ptr::fn_addr_eq(
-        settings.render_svg_glyph_fn,
-        SerializeSettings::default().render_svg_glyph_fn,
-    ) {
-        return Err("checked output requires a native SVG glyph callback");
-    }
-    let validator = settings.configuration.validator();
-    // Never discard a requirement we cannot represent in native output.
-    let profile = match validator {
-        Validator::None => None,
-        other => Some(
-            other
-                .as_str()
-                .parse()
-                .map_err(|_| "unknown PDF validation profile")?,
-        ),
-    };
-    Ok((
-        PdfSettings {
-            version: match settings.configuration.version() {
-                Legacy::Pdf14 => PdfVersion::V1_4,
-                Legacy::Pdf15 => PdfVersion::V1_5,
-                Legacy::Pdf16 => PdfVersion::V1_6,
-                Legacy::Pdf17 => PdfVersion::V1_7,
-                Legacy::Pdf20 => PdfVersion::V2_0,
-            },
-            ascii_compatible: settings.ascii_compatible,
-            compress_content_streams: settings.compress_content_streams,
-            no_device_cs: settings.no_device_cs,
-            xmp_metadata: settings.xmp_metadata,
-            enable_tagging: settings.enable_tagging,
-        },
-        profile,
-    ))
-}
-
-#[cfg(feature = "legacy")]
-fn blitz_settings(pdf: PdfSettings) -> SerializeSettings {
-    use krilla::configure::{Configuration, PdfVersion as Legacy};
-    let version = match pdf.version {
-        PdfVersion::V1_4 => Legacy::Pdf14,
-        PdfVersion::V1_5 => Legacy::Pdf15,
-        PdfVersion::V1_6 => Legacy::Pdf16,
-        PdfVersion::V1_7 => Legacy::Pdf17,
-        PdfVersion::V2_0 => Legacy::Pdf20,
-    };
-    SerializeSettings {
-        configuration: Configuration::new_with_version(version),
-        ascii_compatible: pdf.ascii_compatible,
-        compress_content_streams: pdf.compress_content_streams,
-        no_device_cs: pdf.no_device_cs,
-        xmp_metadata: pdf.xmp_metadata,
-        enable_tagging: pdf.enable_tagging,
-        ..Default::default()
-    }
-}
-
 /// Reusable PDF generation engine.
 pub struct Engine {
     config: Config,
@@ -178,7 +86,10 @@ impl Engine {
             base_path: None,
             template: None,
             data: None,
-            output: Output::native(Default::default(), None),
+            output: Output {
+                pdf: Default::default(),
+                required: None,
+            },
             system_fonts: true,
             glyph_renderer: None,
             verification: None,
@@ -212,13 +123,9 @@ impl Engine {
         self.template.as_ref().map(|(name, _)| name.as_str())
     }
 
-    /// The selected PDF settings, or `None` when a legacy serializer was supplied.
+    /// The selected PDF settings, including any that require verification.
     pub fn pdf_settings(&self) -> Option<PdfSettings> {
-        match &self.output {
-            Output::Native(pdf, ..) => Some(*pdf),
-            #[cfg(feature = "legacy")]
-            Output::Legacy(..) => None,
-        }
+        Some(self.output.pdf)
     }
 
     /// The configured OpenType SVG glyph callback for native PDF output.
@@ -237,52 +144,21 @@ impl Engine {
 
     /// Return the PDF options that can be passed directly to a native backend.
     ///
-    /// Unlike [Self::pdf_settings], this includes options normalized by
-    /// `EngineBuilder::serialize_settings`. A serializer-specific validator,
-    /// CMYK profile or glyph callback requires additional information and
-    /// returns `None`. Settings with a required profile also return `None`.
+    /// Returns `None` if the settings require a profile.
     /// Use [Self::pdf_settings_for_validation] for checked output.
     /// Document configuration, assets and [Self::verification]
     /// still apply separately.
     pub fn native_pdf_settings(&self) -> Option<PdfSettings> {
-        match &self.output {
-            Output::Native(pdf, None, ..) => Some(*pdf),
-            Output::Native(_, Some(_), ..) => None,
-            #[cfg(feature = "legacy")]
-            Output::Legacy(_, Ok((pdf, None))) => Some(*pdf),
-            #[cfg(feature = "legacy")]
-            Output::Legacy(..) => None,
-        }
+        self.output.required.is_none().then_some(self.output.pdf)
     }
 
     /// Return the native settings and the profile a checked backend must
     /// inherit. The verifier's own requested profile is resolved separately.
     ///
     /// # Errors
-    /// Returns an error for serializer-specific options that cannot be
-    /// represented by the native backend.
+    /// All current settings have a native representation.
     pub fn pdf_settings_for_validation(&self) -> Result<(PdfSettings, Option<Profile>)> {
-        match &self.output {
-            Output::Native(pdf, required, ..) => Ok((*pdf, *required)),
-            #[cfg(feature = "legacy")]
-            Output::Legacy(_, pair) => pair.map_err(|reason| crate::Error::Other(reason.into())),
-        }
-    }
-
-    /// Serialization options in the legacy format. Native profile requirements
-    /// are separate. Use [Self::pdf_settings_for_validation] to read them.
-    #[cfg(feature = "legacy")]
-    pub fn serialize_settings(&self) -> &SerializeSettings {
-        match &self.output {
-            Output::Native(pdf, _, cache) => cache.get_or_init(|| Box::new(blitz_settings(*pdf))),
-            Output::Legacy(settings, _) => settings,
-        }
-    }
-
-    /// Whether `EngineBuilder::serialize_settings` is the active selection.
-    #[cfg(feature = "legacy")]
-    pub fn has_custom_serialize_settings(&self) -> bool {
-        self.pdf_settings().is_none()
+        Ok((self.output.pdf, self.output.required))
     }
 
     /// Font byte-blobs registered on the [`AssetBundle`], or an empty slice
@@ -293,14 +169,6 @@ impl Engine {
             .as_ref()
             .map(|a| a.fonts.as_slice())
             .unwrap_or(&[])
-    }
-
-    #[cfg(any(feature = "legacy", not(target_arch = "wasm32")))]
-    fn uses_writer(&self) -> bool {
-        cfg!(not(feature = "legacy"))
-            || self.verification.is_some()
-            || matches!(self.output, Output::Native(_, Some(_), ..))
-            || (!self.config.pdf_ua && self.native_pdf_settings().is_some())
     }
 
     /// Render HTML string to PDF bytes.
@@ -318,46 +186,6 @@ impl Engine {
     /// fixed-width placeholders.
     pub fn render(&self, html: &str) -> Result<Vec<u8>> {
         let mut bytes = Vec::new();
-        #[cfg(feature = "legacy")]
-        if !self.uses_writer() {
-            // The old serializer has a single validator slot. Selecting
-            // UA there would silently replace an archival requirement.
-            if let Output::Legacy(settings, _) = &self.output {
-                match settings.configuration.validator() {
-                    Validator::None => {}
-                    Validator::UA1 if !self.config.pdf_ua => {
-                        return Err(crate::Error::Other(
-                            "the PDF/UA validator requires pdf_ua(true)".into(),
-                        ));
-                    }
-                    Validator::UA1 => {}
-                    _ if self.config.pdf_ua => {
-                        return Err(crate::Error::Other(
-                            "combining PDF/UA with PDF/A requires a verifier".into(),
-                        ));
-                    }
-                    _ => {}
-                }
-            }
-            if self.glyph_renderer.is_some() {
-                return Err(crate::Error::Other(
-                    "custom SVG glyphs require native PDF output or checked validation".into(),
-                ));
-            }
-            if self.cmyk_profile().is_some() {
-                return Err(crate::Error::Other(
-                    "CMYK profiles require native PDF output or checked validation".into(),
-                ));
-            }
-            self.render_into(
-                html,
-                crate::render::Output::<&mut dyn std::io::Write>::Legacy(
-                    self.serialize_settings(),
-                    &mut bytes,
-                ),
-            )?;
-            return Ok(bytes);
-        }
         self.render_to(html, &mut bytes)?;
         Ok(bytes)
     }
@@ -380,14 +208,12 @@ impl Engine {
                 )
                 .map(drop);
         }
-        if matches!(self.output, Output::Native(_, Some(_), ..)) {
+        if self.output.required.is_some() {
             return Err(crate::Error::Other(
                 "profiled PDF output requires a verifier".into(),
             ));
         }
-        let pdf = self.native_pdf_settings().ok_or_else(|| {
-            crate::Error::Other("custom legacy settings cannot be streamed".into())
-        })?;
+        let pdf = self.output.pdf;
         if self.config.pdf_ua {
             pdf.check_ua_options()?;
             return Err(crate::Error::Other(
@@ -396,7 +222,7 @@ impl Engine {
         }
         self.render_into(
             html,
-            crate::render::Output::Native(pdf, output, self.cmyk_profile(), self.glyph_renderer),
+            crate::render::Output(pdf, output, self.cmyk_profile(), self.glyph_renderer),
         )
     }
 
@@ -435,12 +261,7 @@ impl Engine {
         };
         self.render_into(
             html,
-            crate::render::Output::Native(
-                settings,
-                target,
-                self.cmyk_profile(),
-                self.glyph_renderer,
-            ),
+            crate::render::Output(settings, target, self.cmyk_profile(), self.glyph_renderer),
         )?;
         Ok(diagnostics)
     }
@@ -1114,8 +935,7 @@ impl Engine {
         } = artifacts;
 
         // The document language comes from the configuration, falling back
-        // to the root `<html lang>`. PDF/UA-1 requires one, and Krilla's
-        // validator does not check for it, so reject the render here.
+        // to the root `<html lang>`. PDF/UA-1 requires one.
         // A blank configured language counts as unset.
         let lang = self
             .config
@@ -1141,20 +961,14 @@ impl Engine {
         // value `layout_to_drawables` used for parsing.
         let fonts = self.fonts();
 
-        let selected = match &output {
-            crate::render::Output::Native(pdf, ..) => Some(*pdf),
-            #[cfg(feature = "legacy")]
-            crate::render::Output::Legacy(..) => self.native_pdf_settings(),
-        };
-        if let Some(pdf) = selected {
-            if config.effective_tagging() && !pdf.enable_tagging {
-                return Err(crate::Error::Other(
-                    "PDF tagging is requested but PDF settings disable tagging".into(),
-                ));
-            }
-            if config.pdf_ua {
-                pdf.check_ua_options()?;
-            }
+        let pdf = output.0;
+        if config.effective_tagging() && !pdf.enable_tagging {
+            return Err(crate::Error::Other(
+                "PDF tagging is requested but PDF settings disable tagging".into(),
+            ));
+        }
+        if config.pdf_ua {
+            pdf.check_ua_options()?;
         }
         crate::render::render_document(
             &config,
@@ -1181,14 +995,14 @@ impl Engine {
     /// Propagates rendering, validation, temporary storage and output errors.
     pub fn render_file(&self, html: &str, path: impl AsRef<Path>) -> Result<()> {
         #[cfg(not(target_arch = "wasm32"))]
-        if self.uses_writer() {
-            return fulgur_pdf::output::layout_file_output(path.as_ref(), |out| {
-                self.render_to(html, out)
-            });
+        {
+            fulgur_pdf::output::layout_file_output(path.as_ref(), |out| self.render_to(html, out))
         }
-        let pdf = self.render(html)?;
-        std::fs::write(path, pdf)?;
-        Ok(())
+        #[cfg(target_arch = "wasm32")]
+        {
+            std::fs::write(path, self.render(html)?)?;
+            Ok(())
+        }
     }
 
     /// Lay out `html` and return the renderer-agnostic per-node draw payloads
@@ -1863,7 +1677,10 @@ impl EngineBuilder {
     /// Select PDF options for all backends, clearing any required profile
     /// set by [Self::profiled_pdf_settings]. A configured verifier still applies.
     pub fn pdf_settings(mut self, settings: PdfSettings) -> Self {
-        self.output = Output::native(settings, None);
+        self.output = Output {
+            pdf: settings,
+            required: None,
+        };
         self
     }
 
@@ -1873,7 +1690,10 @@ impl EngineBuilder {
     /// A conflicting PDF/A request fails before output. PDF/UA-1 requires
     /// [Self::pdf_ua] and PDF/A level A requires tagging.
     pub fn profiled_pdf_settings(mut self, settings: PdfSettings, profile: Profile) -> Self {
-        self.output = Output::native(settings, Some(profile));
+        self.output = Output {
+            pdf: settings,
+            required: Some(profile),
+        };
         self
     }
 
@@ -1909,14 +1729,6 @@ impl EngineBuilder {
     ) -> Self {
         let program = program.into();
         self.verifier(archive, move || crate::validation::VeraPdf::new(&program))
-    }
-
-    /// Select legacy output options, replacing any [Self::pdf_settings].
-    #[cfg(feature = "legacy")]
-    pub fn serialize_settings(mut self, settings: SerializeSettings) -> Self {
-        let pdf = native_settings(&settings);
-        self.output = Output::Legacy(Box::new(settings), pdf);
-        self
     }
 
     pub fn build(mut self) -> Engine {
@@ -2393,15 +2205,13 @@ mod tests {
         assert!(results.is_empty());
     }
 
-    // ── Builder: system_fonts and serialize_settings ──────────────────────
+    // ── Builder: system_fonts ──────────────────────
 
     #[test]
     fn accessors_report_builder_defaults() {
         let engine = Engine::builder().build();
         assert!(engine.system_fonts());
         assert!(!engine.has_template());
-        #[cfg(feature = "legacy")]
-        assert!(!engine.has_custom_serialize_settings());
     }
 
     #[test]
@@ -2446,91 +2256,12 @@ mod tests {
         assert_eq!(text.split_whitespace().collect::<Vec<_>>(), ["One", "Two"]);
     }
 
-    #[cfg(feature = "legacy")]
-    fn archive_settings(validator: krilla::configure::Validator) -> krilla::SerializeSettings {
-        krilla::SerializeSettings {
-            configuration: krilla::configure::Configuration::new_with_validator(validator),
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    #[cfg(feature = "legacy")]
-    fn inherited_profiles_are_native_before_backend_selection() {
-        use krilla::configure::Validator;
-        for validator in [
-            Validator::A1_A,
-            Validator::A1_B,
-            Validator::A2_A,
-            Validator::A2_B,
-            Validator::A2_U,
-            Validator::A3_A,
-            Validator::A3_B,
-            Validator::A3_U,
-            Validator::A4,
-            Validator::A4E,
-            Validator::A4F,
-            Validator::UA1,
-        ] {
-            let engine = Engine::builder()
-                .serialize_settings(archive_settings(validator))
-                .build();
-            let (_, profile) = engine.pdf_settings_for_validation().unwrap();
-            assert_eq!(profile, Some(validator.as_str().parse().unwrap()));
-            assert_eq!(engine.native_pdf_settings(), None);
-        }
-    }
-
-    #[test]
-    #[cfg(feature = "legacy")]
-    fn native_settings_only_initialize_the_legacy_adapter_on_request() {
-        let engine = Engine::builder().build();
-        let Output::Native(_, _, cache) = &engine.output else {
-            panic!("expected native settings")
-        };
-        assert_eq!(engine.pdf_settings(), Some(PdfSettings::default()));
-        assert!(cache.get().is_none());
-        assert_eq!(
-            engine.serialize_settings().configuration,
-            SerializeSettings::default().configuration
-        );
-        assert!(std::ptr::eq(
-            engine.serialize_settings(),
-            engine.serialize_settings()
-        ));
-    }
-
-    #[test]
-    #[cfg(feature = "legacy")]
-    fn accessors_report_builder_settings() {
-        let engine = Engine::builder()
-            .system_fonts(false)
-            .template("t.html", "<p>{{ x }}</p>")
-            .serialize_settings(SerializeSettings::default())
-            .build();
-        assert!(!engine.system_fonts());
-        assert!(engine.has_template());
-        assert!(engine.has_custom_serialize_settings());
-    }
-
     #[test]
     fn system_fonts_false_still_produces_pdf() {
         // system_fonts(false) disables Blitz system-font loading; a plain
         // document with no explicit fonts should still render to a valid PDF.
         let pdf = Engine::builder()
             .system_fonts(false)
-            .build()
-            .render("<html><body><p>test</p></body></html>")
-            .unwrap();
-        assert!(pdf.starts_with(b"%PDF"));
-    }
-
-    #[test]
-    #[cfg(feature = "legacy")]
-    fn serialize_settings_builder_produces_pdf() {
-        let settings = SerializeSettings::default();
-        let pdf = Engine::builder()
-            .serialize_settings(settings)
             .build()
             .render("<html><body><p>test</p></body></html>")
             .unwrap();

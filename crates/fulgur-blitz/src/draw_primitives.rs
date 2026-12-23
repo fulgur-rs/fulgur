@@ -107,7 +107,7 @@ pub struct Size {
 /// | 0  0  1 |     | 1 |     |       1       |
 /// ```
 ///
-/// This matches `krilla::geom::Transform::from_row(a, b, c, d, e, f)`.
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Affine2D {
     pub a: f32,
@@ -195,18 +195,6 @@ impl Affine2D {
         }
     }
 
-    #[cfg(feature = "legacy")]
-    pub fn to_krilla(&self) -> krilla::geom::Transform {
-        krilla::geom::Transform::from_row(
-            self.a,
-            self.b,
-            self.c,
-            self.d,
-            self.e.to_f32(),
-            self.f.to_f32(),
-        )
-    }
-
     /// Apply this affine transform to a 2D point.
     pub fn transform_point(&self, x: f32, y: f32) -> (f32, f32) {
         (
@@ -218,7 +206,7 @@ impl Affine2D {
     /// Transform a `Rect` into a `Quad` by applying this matrix to each corner.
     ///
     /// The four corners of the input rect (in Y-down page coordinates) are
-    /// transformed individually, preserving the krilla quad-point order:
+    /// transformed individually, preserving the quad-point order:
     /// bottom-left → bottom-right → top-right → top-left.
     pub fn transform_rect(&self, r: &Rect) -> Quad {
         let x0 = r.x.to_f32();
@@ -297,7 +285,7 @@ pub enum BreakInside {
 
 /// Axis-aligned rectangle used to describe PDF link activation areas.
 ///
-/// Coordinates are in PDF points in the Krilla surface coordinate space
+/// Coordinates are in PDF points in the page surface coordinate space
 /// (origin at top-left, y growing downward) — i.e. the same space the
 /// `draw()` methods use when talking to `Surface`. `x`, `y` mark the
 /// top-left corner.
@@ -311,7 +299,7 @@ pub struct Rect {
 
 /// Four-point quadrilateral for transformed link areas.
 ///
-/// Point order follows krilla convention:
+/// Point order is
 /// bottom-left → bottom-right → top-right → top-left (Y-down coordinates).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Quad {
@@ -373,7 +361,7 @@ impl Quad {
         });
 
         if is_axis_aligned {
-            // Survey all four points instead of the un-reflected krilla
+            // Survey all four points instead of the un-reflected
             // pairing (points[0]/[3] on the left, points[1]/[2] on the
             // right). `transform: scaleX(-1)` / `scaleY(-1)` mirrors
             // the rect, swapping the paired positions while still
@@ -409,17 +397,6 @@ impl Quad {
             }
         }
         Some(*self)
-    }
-
-    /// Convert to krilla's `Quadrilateral` for PDF annotation emission.
-    #[cfg(feature = "legacy")]
-    pub fn to_krilla(&self) -> krilla::geom::Quadrilateral {
-        krilla::geom::Quadrilateral([
-            krilla::geom::Point::from_xy(self.points[0][0], self.points[0][1]),
-            krilla::geom::Point::from_xy(self.points[1][0], self.points[1][1]),
-            krilla::geom::Point::from_xy(self.points[2][0], self.points[2][1]),
-            krilla::geom::Point::from_xy(self.points[3][0], self.points[3][1]),
-        ])
     }
 }
 
@@ -572,46 +549,11 @@ impl LinkCollector {
     }
 }
 
-/// Per-run tagged item for paragraphs drawn in per-run tagging mode.
-///
-/// Collected by `draw_shaped_lines` when `Canvas::link_run_node_id` is set.
-/// `build_struct_tree` assembles these into `P` children, grouping consecutive
-/// `LinkContent` items with the same `span_ptr` into `Link` TagGroups.
-#[derive(Debug)]
-#[cfg(feature = "legacy")]
-pub enum ParagraphRunItem {
-    /// Non-link content identifier (child of P/H/LBody directly).
-    Content(krilla::tagging::Identifier),
-    /// Link content identifier grouped by the `Arc<LinkSpan>` pointer.
-    LinkContent {
-        span_ptr: usize,
-        identifier: krilla::tagging::Identifier,
-    },
-}
-
-/// One entry recorded by [`TagCollector::record`] for whole-paragraph tagging:
-/// `(node_id, pdf_tag, content_identifier, heading_title)`.
-#[cfg(feature = "legacy")]
-pub type TagEntry = (
-    crate::drawables::NodeId,
-    crate::tagging::PdfTag,
-    krilla::tagging::Identifier,
-    Option<String>,
-);
-
 /// Per-render accumulator for tagged-content identifiers.
 ///
-/// `entries` stores one tuple per `surface.start_tagged` call made for
-/// whole-paragraph tagging. `run_entries` stores per-run identifiers for
-/// paragraphs that opened multiple regions (one per `<a>` link span). After
-/// all pages are rendered, `render_v2` consumes both via `into_parts`
-/// and builds a `krilla::tagging::TagTree`.
+/// Deferred page marks are joined to logical nodes when the document closes.
 pub struct TagCollector {
     pub(crate) native: crate::tagging::NativeTags,
-    #[cfg(feature = "legacy")]
-    entries: Vec<TagEntry>,
-    #[cfg(feature = "legacy")]
-    run_entries: BTreeMap<crate::drawables::NodeId, Vec<ParagraphRunItem>>,
 }
 
 impl TagCollector {
@@ -622,68 +564,12 @@ impl TagCollector {
         mark: crate::surface::Mark,
         title: Option<String>,
     ) {
-        match mark {
-            #[cfg(feature = "legacy")]
-            crate::surface::Mark::Legacy(id) => self.record(node, _tag, id, title),
-            crate::surface::Mark::Native(id) => self.native.record(node, title, None, id),
-        }
+        self.native.record(node, title, None, mark)
     }
     pub fn new() -> Self {
         Self {
             native: Default::default(),
-            #[cfg(feature = "legacy")]
-            entries: Vec::new(),
-            #[cfg(feature = "legacy")]
-            run_entries: BTreeMap::new(),
         }
-    }
-
-    #[cfg(feature = "legacy")]
-    pub fn record(
-        &mut self,
-        node_id: crate::drawables::NodeId,
-        tag: crate::tagging::PdfTag,
-        id: krilla::tagging::Identifier,
-        heading_title: Option<String>,
-    ) {
-        self.entries.push((node_id, tag, id, heading_title));
-    }
-
-    /// Consume `self` and return the whole-paragraph entries and per-run
-    /// entries as separate owned values. Both fields are needed independently
-    /// by `build_struct_tree`; returning them together avoids the partial-move
-    /// error that `tc.run_entries` followed by a `tc`-consuming call would
-    /// cause.
-    #[cfg(feature = "legacy")]
-    pub fn into_parts(
-        self,
-    ) -> (
-        Vec<TagEntry>,
-        BTreeMap<crate::drawables::NodeId, Vec<ParagraphRunItem>>,
-    ) {
-        (self.entries, self.run_entries)
-    }
-
-    /// Record a per-run item under `node_id` (paragraph NodeId).
-    #[cfg(feature = "legacy")]
-    pub fn record_run(&mut self, node_id: crate::drawables::NodeId, item: ParagraphRunItem) {
-        self.run_entries.entry(node_id).or_default().push(item);
-    }
-
-    /// Collect every `LinkContent::span_ptr` recorded across all paragraphs.
-    /// `emit_link_annotations` uses this set to decide whether a given link
-    /// occurrence is wired into the struct tree (and thus eligible for
-    /// `add_tagged_annotation`).
-    #[cfg(feature = "legacy")]
-    pub fn wired_link_span_ptrs(&self) -> std::collections::BTreeSet<usize> {
-        self.run_entries
-            .values()
-            .flatten()
-            .filter_map(|item| match item {
-                ParagraphRunItem::LinkContent { span_ptr, .. } => Some(*span_ptr),
-                ParagraphRunItem::Content(_) => None,
-            })
-            .collect()
     }
 }
 
@@ -704,21 +590,13 @@ pub struct Canvas<'a, 'b> {
     /// `Arc<LinkSpan>` identity gets its own `start_tagged/end_tagged` region
     /// recorded as a `ParagraphRunItem` under that paragraph's NodeId.
     pub link_run_node_id: Option<crate::drawables::NodeId>,
-    /// True while a Krilla marked-content sequence (opened via
-    /// `surface.start_tagged`) is currently open on `surface`. Krilla panics on
-    /// nested `start_tagged` calls (`can't start marked content twice`), so
-    /// every fulgur entry point that opens a sequence must consult and set this
-    /// flag: skip the open when the flag is set (defer to the outer tag as a
-    /// graceful degradation), and pair a successful open with a matching reset
-    /// in the same scope. The three current entry points are
-    /// `render::try_start_tagged`, `render::draw_list_item_marker_tagged`, and
-    /// `paragraph::RunRegionTracker::transition_to`.
+    /// While a sequence is open, descendants reuse the outer mark.
     pub in_marked_content: bool,
 }
 
 /// Run a draw closure wrapped in opacity guards.
 /// Skips drawing entirely if fully transparent (opacity == 0).
-/// Wraps in a Krilla transparency group if partially transparent.
+/// Wraps in a PDF transparency group if partially transparent.
 ///
 /// **Does NOT check visibility.** CSS `visibility: hidden` only hides
 /// the element's own content (background, border, text) but children
@@ -978,31 +856,15 @@ pub enum RadialGradientSize {
     },
 }
 
-/// Share the encoded buffer across block, inline and background painting.
-#[cfg(feature = "legacy")]
-pub(crate) fn decode_raster(
-    format: ImageFormat,
-    bytes: &Arc<Vec<u8>>,
-) -> Option<krilla::image::Image> {
-    use krilla::image::Image;
-    let data = Arc::clone(bytes).into();
-    match format {
-        ImageFormat::Png => Image::from_png(data, true),
-        ImageFormat::Jpeg => Image::from_jpeg(data, true),
-        ImageFormat::Gif => Image::from_gif(data, true),
-    }
-    .ok()
-}
-
 /// Content payload for a background-image layer.
 #[derive(Clone, Debug)]
 pub enum BgImageContent {
-    /// Raster image (PNG/JPEG/GIF) — rendered via krilla Image API.
+    /// Raster image (PNG/JPEG/GIF).
     Raster {
         data: Arc<Vec<u8>>,
         format: ImageFormat,
     },
-    /// SVG vector image — rendered via krilla-svg draw_svg.
+    /// SVG vector image.
     Svg { tree: Arc<usvg::Tree> },
     /// CSS `linear-gradient(...)` / `repeating-linear-gradient(...)`.
     /// `repeating=true` の場合、stops は draw 時に CSS Images 3 §3.6 の
@@ -1459,7 +1321,7 @@ pub(crate) fn stroke_line(
     }
 }
 
-/// Returns `None` for non-positive width or height (krilla rejects degenerate rects).
+/// Returns `None` for non-positive width or height.
 fn build_rect_path(x: f32, y: f32, w: f32, h: f32) -> Option<yuba::geom::Path> {
     let rect = yuba::geom::Rect::from_xywh(x, y, w, h)?;
     let mut pb = yuba::geom::PathBuilder::new();
@@ -1468,8 +1330,7 @@ fn build_rect_path(x: f32, y: f32, w: f32, h: f32) -> Option<yuba::geom::Path> {
 }
 
 /// Stroke the rectangle inset on all sides by `inset`.
-/// One `draw_path` call emits a single closed subpath (m+3l+h in krilla;
-/// future `re`), replacing 4 abutting `stroke_line` calls.
+/// Emit a single closed subpath to join the corners.
 fn stroke_inset_rect(
     canvas: &mut impl StrokeTarget,
     x: f32,
@@ -1488,11 +1349,6 @@ fn stroke_inset_rect(
     if let Some(path) = path {
         canvas.stroke(&path, stroke);
     }
-}
-
-#[cfg(feature = "legacy")]
-pub(crate) fn alpha_to_opacity(alpha: u8) -> krilla::num::NormalizedF32 {
-    krilla::num::NormalizedF32::new(alpha as f32 / 255.0).unwrap_or(krilla::num::NormalizedF32::ONE)
 }
 
 /// Draw a single border line with style, handling double and 3D effects.
@@ -1717,15 +1573,6 @@ mod dp_unit_tests {
     use super::*;
     use crate::units::F32Units;
     use std::sync::Arc;
-
-    #[test]
-    #[cfg(feature = "legacy")]
-    fn raster_decoder_rejects_malformed_data() {
-        let bytes = Arc::new(b"not an image".to_vec());
-        for format in [ImageFormat::Png, ImageFormat::Jpeg, ImageFormat::Gif] {
-            assert!(decode_raster(format, &bytes).is_none(), "{format:?}");
-        }
-    }
 
     // ── DestinationRegistry transform stack ─────────────────
 
@@ -2633,27 +2480,6 @@ mod dp_unit_tests {
 
     // ── alpha_to_opacity ─────────────────────────────────────
 
-    #[test]
-    #[cfg(feature = "legacy")]
-    fn alpha_to_opacity_255_is_one() {
-        let v = alpha_to_opacity(255);
-        assert!((v.get() - 1.0).abs() < 1e-3);
-    }
-
-    #[test]
-    #[cfg(feature = "legacy")]
-    fn alpha_to_opacity_0_is_zero() {
-        let v = alpha_to_opacity(0);
-        assert!(v.get() < 1e-3);
-    }
-
-    #[test]
-    #[cfg(feature = "legacy")]
-    fn alpha_to_opacity_128_is_near_half() {
-        let v = alpha_to_opacity(128);
-        assert!((v.get() - 128.0 / 255.0).abs() < 1e-3);
-    }
-
     // ── LinkCollector::take_page ─────────────────────────────
 
     #[test]
@@ -2857,7 +2683,7 @@ mod dp_unit_tests {
 
     // ── draw_block_border canvas smoke tests ─────────────────
     //
-    // These tests exercise draw paths that require a real Krilla surface.
+    // These tests exercise draw paths that require a real page surface.
     // They do not verify visual output — VRT handles that — but they do
     // drive coverage for the branches inside `draw_block_border` and
     // the helper functions it calls (`draw_border_line`, `stroke_line`,
@@ -3039,22 +2865,6 @@ mod dp_unit_tests {
 
     // ── TagCollector::default ─────────────────────────────────────────────
 
-    #[test]
-    #[cfg(feature = "legacy")]
-    fn tag_collector_default_matches_new() {
-        // Default impl calls Self::new(); verify the result is empty.
-        let tc = TagCollector::default();
-        let (entries, run_entries) = tc.into_parts();
-        assert!(
-            entries.is_empty(),
-            "default TagCollector must have no entries"
-        );
-        assert!(
-            run_entries.is_empty(),
-            "default TagCollector must have no run_entries"
-        );
-    }
-
     // ── LinkCollector::push_rect dedup ──────────────────
 
     #[test]
@@ -3160,83 +2970,6 @@ mod dp_unit_tests {
         with_canvas_smoke(|canvas| {
             draw_block_border(canvas, &style, 0.0, 0.0, 0.0, 80.0);
         });
-    }
-}
-
-#[cfg(test)]
-#[cfg(feature = "legacy")]
-pub(crate) mod run_tag_tests {
-    use super::*;
-    use krilla::tagging::{ContentTag, Identifier, SpanTag};
-
-    pub(crate) fn make_identifier() -> Identifier {
-        let mut doc = krilla::Document::new();
-        let settings = krilla::page::PageSettings::from_wh(100.0, 100.0).expect("valid page size");
-        let mut page = doc.start_page_with(settings);
-        let mut surface = page.surface();
-        let id = surface.start_tagged(ContentTag::Span(SpanTag::empty()));
-        surface.end_tagged();
-        id
-    }
-
-    #[test]
-    fn record_run_content_round_trips() {
-        let mut tc = TagCollector::new();
-        tc.record_run(42, ParagraphRunItem::Content(make_identifier()));
-        let runs = tc.run_entries.get(&42).expect("run entry recorded");
-        assert_eq!(runs.len(), 1);
-        assert!(matches!(runs[0], ParagraphRunItem::Content(_)));
-    }
-
-    #[test]
-    fn record_run_link_content_round_trips() {
-        let mut tc = TagCollector::new();
-        tc.record_run(
-            7,
-            ParagraphRunItem::LinkContent {
-                span_ptr: 0xdeadbeef,
-                identifier: make_identifier(),
-            },
-        );
-        let runs = tc.run_entries.get(&7).expect("run entry recorded");
-        assert_eq!(runs.len(), 1);
-        assert!(matches!(
-            runs[0],
-            ParagraphRunItem::LinkContent {
-                span_ptr: 0xdeadbeef,
-                ..
-            }
-        ));
-    }
-
-    #[test]
-    fn run_entries_empty_by_default() {
-        let tc = TagCollector::new();
-        assert!(tc.run_entries.is_empty());
-    }
-
-    #[test]
-    fn wired_link_span_ptrs_collects_link_content_only() {
-        let mut tc = TagCollector::new();
-        tc.record_run(1, ParagraphRunItem::Content(make_identifier()));
-        tc.record_run(
-            1,
-            ParagraphRunItem::LinkContent {
-                span_ptr: 0x1234,
-                identifier: make_identifier(),
-            },
-        );
-        tc.record_run(
-            2,
-            ParagraphRunItem::LinkContent {
-                span_ptr: 0xabcd,
-                identifier: make_identifier(),
-            },
-        );
-        let wired = tc.wired_link_span_ptrs();
-        assert!(wired.contains(&0x1234));
-        assert!(wired.contains(&0xabcd));
-        assert_eq!(wired.len(), 2);
     }
 }
 
