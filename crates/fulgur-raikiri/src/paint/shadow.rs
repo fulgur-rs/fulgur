@@ -10,12 +10,11 @@
 //! Box shadows (`box_shadow`) draw their blurred shapes with the same raster.
 
 use super::surface::Surface;
-use super::text_clip::{PathSink, Pen, append_run};
+use super::text_clip::{Pen, append_run};
 use krilla::geom::{Size, Transform};
 use krilla::image::Image;
 use raikiri_html::computed::CssColor;
 use raikiri_html::{PositionedGlyphRun, TextShadow};
-use yuba::geom::PathBuilder;
 
 /// Raster pixels per CSS px of a blurred shadow (288 dpi on paper).
 pub(super) const RASTER_SCALE: f32 = 3.0;
@@ -62,30 +61,21 @@ pub(super) fn paint(
     if shadow.color.a == 0 || !finite {
         return;
     }
-    if shadow.blur_radius > 0.0 {
-        let mut pen = Pen::new(SkiaPath(tiny_skia::PathBuilder::new()));
-        append_runs(&mut pen, runs);
-        if let Some(path) = pen.builder.0.finish() {
-            paint_blurred(surface, &path, shadow, budget);
-        }
-    } else {
-        let mut pen = Pen::new(PathBuilder::new());
-        append_runs(&mut pen, runs);
-        if let Some(path) = pen.builder.finish() {
-            surface.push_transform(&Transform::from_translate(shadow.offset.0, shadow.offset.1));
-            surface.fill_path(path, yuba::paint::FillRule::NonZero, shadow.color);
-            surface.pop();
-        }
-    }
-}
-
-/// Append the glyph outlines of `runs`. The glyphs are drawn without
-/// synthetic oblique, so their shadow is too.
-fn append_runs<B: PathSink>(pen: &mut Pen<B>, runs: &[&PositionedGlyphRun<'_>]) {
+    let mut pen = Pen::new();
     for run in runs {
         if !run.glyphs.is_empty() && run.font_size > 0.0 {
-            append_run(pen, run, false);
+            append_run(&mut pen, run, false);
         }
+    }
+    let Some(path) = pen.builder.finish() else {
+        return;
+    };
+    if shadow.blur_radius > 0.0 {
+        paint_blurred(surface, &path, shadow, budget);
+    } else {
+        surface.push_transform(&Transform::from_translate(shadow.offset.0, shadow.offset.1));
+        surface.fill_path(path, yuba::paint::FillRule::NonZero, shadow.color);
+        surface.pop();
     }
 }
 
@@ -326,31 +316,6 @@ fn box_blur(input: &[f32], output: &mut [f32], stride: usize, radius: usize) {
         if let Some(leave) = index.checked_sub(radius) {
             sum -= at(leave);
         }
-    }
-}
-
-/// Collects outlines into a tiny-skia path for rasterizing.
-pub(super) struct SkiaPath(pub(super) tiny_skia::PathBuilder);
-
-impl PathSink for SkiaPath {
-    fn move_to(&mut self, x: f32, y: f32) {
-        self.0.move_to(x, y);
-    }
-
-    fn line_to(&mut self, x: f32, y: f32) {
-        self.0.line_to(x, y);
-    }
-
-    fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
-        self.0.quad_to(x1, y1, x, y);
-    }
-
-    fn cubic_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
-        self.0.cubic_to(x1, y1, x2, y2, x, y);
-    }
-
-    fn close(&mut self) {
-        self.0.close();
     }
 }
 

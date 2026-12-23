@@ -818,9 +818,9 @@ fn vertical_outlines_follow_the_downward_pen() {
         .collect();
     assert!(inked.iter().any(|run| run.glyph_transform.is_some()));
     for run in inked {
-        let mut pen = text_clip::Pen::new(shadow::SkiaPath(tiny_skia::PathBuilder::new()));
+        let mut pen = text_clip::Pen::new();
         text_clip::append_run(&mut pen, run, false);
-        let bounds = pen.builder.0.finish().unwrap().bounds();
+        let bounds = pen.builder.finish().unwrap().bounds();
         // Each outline lies within one em of its glyph origin, and those
         // origins step down the page rather than across it.
         let em = run.font_size;
@@ -861,9 +861,9 @@ fn sideways_outlines_turn_about_their_origin() {
     run.glyphs.truncate(1);
     let glyph = &run.glyphs[0];
     let origin = (run.origin.0 + glyph.x_offset, run.origin.1 + glyph.y_offset);
-    let mut pen = text_clip::Pen::new(shadow::SkiaPath(tiny_skia::PathBuilder::new()));
+    let mut pen = text_clip::Pen::new();
     text_clip::append_run(&mut pen, &run, false);
-    let bounds = pen.builder.0.finish().unwrap().bounds();
+    let bounds = pen.builder.finish().unwrap().bounds();
     assert!(bounds.left() >= origin.0 - 0.5, "{bounds:?} {origin:?}");
     assert!(bounds.top() >= origin.1 - 0.5, "{bounds:?} {origin:?}");
     // The cap height lies across the column and the glyph's width down it.

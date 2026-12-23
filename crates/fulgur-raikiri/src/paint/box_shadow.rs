@@ -11,10 +11,9 @@
 //! A sharp shadow is a filled path. PDF has no blur, so a blurred shadow is
 //! rasterized the way blurred text shadows are.
 
-use super::shadow::{self, Budget, RASTER_SCALE, ShadowParams, SkiaPath};
+use super::shadow::{self, Budget, RASTER_SCALE, ShadowParams};
 use super::shape::{RoundedRect, Slice};
 use super::surface::Surface;
-use super::text_clip::PathSink;
 use raikiri_html::computed::{ComputedBoxShadowItem, ComputedValues, CssColor, TextShadowColor};
 use yuba::{geom::PathBuilder, paint::FillRule};
 
@@ -173,12 +172,13 @@ fn draw(
     surface: &mut Surface<'_>,
     shadow: &Used,
     rule: FillRule,
-    append: impl Fn(&mut dyn PathSink),
+    append: impl FnOnce(&mut PathBuilder),
     budget: &mut Budget,
 ) {
+    let mut path = PathBuilder::new();
+    append(&mut path);
+    let Some(path) = path.finish() else { return };
     if shadow.blur > 0.0 {
-        let mut path = SkiaPath(tiny_skia::PathBuilder::new());
-        append(&mut path);
         let rule = match rule {
             FillRule::EvenOdd => tiny_skia::FillRule::EvenOdd,
             FillRule::NonZero => tiny_skia::FillRule::Winding,
@@ -189,19 +189,11 @@ fn draw(
             color: shadow.color,
             scale: raster_scale(shadow.blur),
         };
-        if let Some(image) = path
-            .0
-            .finish()
-            .and_then(|path| shadow::blurred_raster(&path, rule, params, budget))
-        {
+        if let Some(image) = shadow::blurred_raster(&path, rule, params, budget) {
             shadow::draw(surface, image);
         }
     } else {
-        let mut path = PathBuilder::new();
-        append(&mut path);
-        if let Some(path) = path.finish() {
-            surface.fill_path(path, rule, shadow.color);
-        }
+        surface.fill_path(path, rule, shadow.color);
     }
 }
 

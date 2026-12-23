@@ -29,7 +29,7 @@ pub(super) fn outlines<'r, 'p: 'r>(
     runs: impl IntoIterator<Item = &'r PositionedGlyphRun<'p>>,
     space: PaintTransform,
 ) -> Option<Path> {
-    let mut pen = Pen::new(yuba::geom::PathBuilder::new());
+    let mut pen = Pen::new();
     for run in runs {
         let mut node = run_element(dom, run);
         let inside = loop {
@@ -52,7 +52,7 @@ pub(super) fn generated_outlines(
     piece: &GeneratedBox<'_>,
     runs: &[PositionedGlyphRun<'_>],
 ) -> Option<Path> {
-    let mut pen = Pen::new(yuba::geom::PathBuilder::new());
+    let mut pen = Pen::new();
     for run in runs {
         if run.line == piece.line && run.source == RunSource::Generated(piece.owner, piece.kind) {
             append_run(&mut pen, run, true);
@@ -63,11 +63,7 @@ pub(super) fn generated_outlines(
 
 /// Append the outlines of one run, placed as `paint_text_run` draws it.
 /// Synthetic oblique is applied when `oblique` is set; synthetic bold is not.
-pub(super) fn append_run<B: PathSink>(
-    pen: &mut Pen<B>,
-    run: &PositionedGlyphRun<'_>,
-    oblique: bool,
-) {
+pub(super) fn append_run(pen: &mut Pen, run: &PositionedGlyphRun<'_>, oblique: bool) {
     let Ok(font) = FontRef::from_index(run.font.data.as_bytes(), run.font.index) else {
         return;
     };
@@ -143,8 +139,8 @@ path_sink!(yuba::geom::PathBuilder);
 /// Collects outlines in px: the font's y-up coordinates are flipped and
 /// offset to the glyph origin `(x, y)`, slanted by `skew` and turned by
 /// `glyph` about that origin.
-pub(super) struct Pen<B> {
-    pub(super) builder: B,
+pub(super) struct Pen {
+    pub(super) builder: yuba::geom::PathBuilder,
     x: f32,
     y: f32,
     skew: f32,
@@ -155,10 +151,10 @@ pub(super) struct Pen<B> {
     transform: Option<PaintTransform>,
 }
 
-impl<B> Pen<B> {
-    pub(super) fn new(builder: B) -> Self {
+impl Pen {
+    pub(super) fn new() -> Self {
         Self {
-            builder,
+            builder: yuba::geom::PathBuilder::new(),
             x: 0.0,
             y: 0.0,
             skew: 0.0,
@@ -181,7 +177,7 @@ impl<B> Pen<B> {
     }
 }
 
-impl<B: PathSink> OutlinePen for Pen<B> {
+impl OutlinePen for Pen {
     fn move_to(&mut self, x: f32, y: f32) {
         let (x, y) = self.point(x, y);
         self.builder.move_to(x, y);

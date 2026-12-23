@@ -107,18 +107,18 @@ fn fitting_scale_bounds_the_rounded_area() {
 /// path sinks take every segment kind.
 #[test]
 fn path_sinks_take_every_segment_kind() {
-    fn draw<B: PathSink>(sink: &mut B) {
+    fn draw<B: crate::paint::text_clip::PathSink>(sink: &mut B) {
         sink.move_to(0.0, 0.0);
         sink.line_to(10.0, 0.0);
         sink.quad_to(10.0, 10.0, 0.0, 10.0);
         sink.cubic_to(-5.0, 7.0, -5.0, 3.0, 0.0, 0.0);
         sink.close();
     }
-    let mut skia = SkiaPath(tiny_skia::PathBuilder::new());
+    let mut skia = yuba::geom::PathBuilder::new();
     draw(&mut skia);
-    let path = skia.0.finish().expect("a path");
+    let path: tiny_skia::Path = skia.finish().expect("a path");
     assert_eq!(path.verbs().len(), 5);
-    let mut krilla = PathBuilder::new();
+    let mut krilla = krilla::geom::PathBuilder::new();
     draw(&mut krilla);
     assert!(krilla.finish().is_some());
 }
