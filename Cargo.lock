@@ -1271,6 +1271,7 @@ dependencies = [
  "clap",
  "fulgur-blitz",
  "fulgur-core",
+ "fulgur-pdf",
  "fulgur-raikiri",
  "image",
  "libc",

@@ -137,3 +137,18 @@ fi
 cargo build "${bindings[@]}"
 cargo test "${args[@]}" --lib -- "$@"
 '''
+
+[tasks.check-dev-native]
+description = "Check development CLI PDF output with both layout engines and only Yuba"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+args=(-p fulgur-dev --no-default-features)
+deps=$(cargo tree "${args[@]}" --edges normal,build --prefix none)
+if grep -E '^(krilla(-svg)?|flpdf) v' <<< "$deps"; then
+  echo "Unexpected dependency in development CLI output" >&2
+  exit 1
+fi
+cargo clippy "${args[@]}" --all-targets -- -D warnings
+cargo test "${args[@]}" -- "$@"
+'''

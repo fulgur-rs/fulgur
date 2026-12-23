@@ -19,17 +19,25 @@ fulgur-dev render invoice.html --engine raikiri -d - -o - < data.json > invoice.
 fulgur-dev render --stdin --engine raikiri -o - < report.html > report.pdf
 ```
 
-Streaming still requires a file and does not accept template data.
-On Unix the two CLIs share the same stdout guard to keep diagnostics
-out of PDF streams.
+Both engines write finished pages to Yuba. With Raikiri, `--stream`
+also reads the input incrementally. This mode requires a file or named
+pipe and does not accept template data. Only use styles available before
+the affected pages are delivered.
 
-Blitz uses the existing Fulgur PDF renderer. Relative resources are resolved
-against the input file's parent directory.
+```sh
+fulgur-dev render report.html --engine raikiri --stream -o - > report.pdf
+fulgur-dev render report.html --engine raikiri --stream --pdf-ua --verapdf /opt/verapdf/verapdf -o report.pdf
+```
 
-Raikiri lays out the document with Raikiri and draws the PDF with Fulgur's
-Krilla painter for that backend. Default page settings yield to author CSS.
-Relative resources are resolved against the input file's parent directory, and
-files outside it are not read. The output file is written only on success.
+Standard output and pipes can contain partial PDF data on failure. Check
+the exit status before using the result. On Unix the two CLIs share a
+stdout guard to keep diagnostics out of PDF streams. Regular file output
+is published after rendering succeeds. Streaming replaces the destination
+by rename and rejects symbolic links.
+
+Relative resources resolve against the input file's parent directory.
+Raikiri restricts local files to that directory. Both engines honor author
+CSS when page settings are omitted.
 
 This CLI is separate from the published `fulgur` CLI and bindings. It does not
 add a shared backend trait or change the published facade.
@@ -88,13 +96,19 @@ An omitted creation date does not insert the current time.
 PDF/UA-1 (implying `--tagged` and `--bookmarks`), for both engines. See the
 `fulgur-raikiri` README for what the Raikiri backend tags.
 
+For strict verification, pass `--pdf-ua --verapdf PATH` with a trusted
+executable chosen independently of the document. This is required for
+PDF/UA with `--stream` and in builds made with `--no-default-features`.
+With the default features, omitting the verifier for non-streaming
+`--pdf-ua` uses the existing in-memory serializer.
+
 Raikiri PDF links retain all quads supplied by the page API in one annotation
 per link per page. Fragment links use
 rendered anchors (including percent-encoded names and the first duplicate
 anchor); missing targets are omitted. File-name and absolute URL links to the same document use internal
 destinations too; links resolve against the effective document base URL,
 including HTML `base`, then compare against the original input URL. Destinations and link rectangles convert CSS px to pt,
-with the PDF coordinate transform applied once by Krilla.
+with the PDF coordinate transform applied once during output.
 
 `--bookmarks` enables heading outlines. Raikiri receives resolved level and
 label values through render-local consumer callbacks, then builds destinations
@@ -102,18 +116,15 @@ and hierarchy only after layout completes. Author CSS overrides the heading
 defaults; supported labels are literal strings, `attr(...)`, and
 `content(text)`. Invalid levels, empty labels, and non-rendered headings are
 omitted. Empty or missing drawable boxes use the first rendered descendant.
-Krilla 0.7's default outline state collapses child levels. A heading with
+A heading with
 `display: contents` has no box and links to its first rendered descendant. CSS
 bookmark-state and counter/string labels are not implemented in this backend.
-Aborted layout or callback errors return no PDF.
+Discard any partial output after a layout or callback error.
 
 Raikiri follows `Page::paint_order_for_text_runs()` when its events cover all
 page text lines, including generated text, anonymous text and ellipses. Each
 line is emitted once, and opacity is composited as groups. The backend retains
-its rounded and per-axis overflow geometry. Pages with incomplete line events
-or unknown run sources use the legacy painter for the whole page to preserve
-text. Replaced content, SVG, background images and margin boxes remain outside
-this development backend's supported API.
+its rounded and per-axis overflow geometry.
 
 ## Development validation
 
@@ -130,7 +141,8 @@ runs these tests through the workspace test suite. They fail if the rasterizer
 is missing. Run the focused checks with:
 
 ```sh
-cargo test -p fulgur-dev --test paint_order_raster --test determinism
+mise run check-dev-native
+VERAPDF=/opt/verapdf/verapdf mise run check-dev-native -- --include-ignored
 python3 -m unittest discover -s scripts -p compare_raikiri_dev_tests.py
 ```
 

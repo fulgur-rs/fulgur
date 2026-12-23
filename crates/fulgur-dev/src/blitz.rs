@@ -4,24 +4,36 @@ use std::path::Path;
 pub(super) fn render(
     input: &Path,
     config: &Config,
-    assets: Option<&AssetBundle>,
+    assets: AssetBundle,
     system_fonts: bool,
-) -> Result<Vec<u8>> {
+    verifier: Option<&Path>,
+    out: &mut dyn std::io::Write,
+) -> Result<()> {
     let html = std::fs::read_to_string(input)?;
     let base_path = input
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    render_html(&html, base_path, config, assets, system_fonts)
+    render_html(
+        &html,
+        base_path,
+        config,
+        assets,
+        system_fonts,
+        verifier,
+        out,
+    )
 }
 
 pub(super) fn render_html(
     html: &str,
     base_path: &Path,
     config: &Config,
-    assets: Option<&AssetBundle>,
+    assets: AssetBundle,
     system_fonts: bool,
-) -> Result<Vec<u8>> {
+    verifier: Option<&Path>,
+    out: &mut dyn std::io::Write,
+) -> Result<()> {
     let mut builder = fulgur_blitz::Engine::builder()
         .base_path(base_path)
         .system_fonts(system_fonts);
@@ -34,8 +46,9 @@ pub(super) fn render_html(
     if config.overrides.landscape {
         builder = builder.landscape(config.landscape);
     }
-    if let Some(assets) = assets {
-        builder = builder.assets(assets.clone());
+    builder = builder.assets(assets);
+    if let Some(program) = verifier {
+        builder = builder.verapdf(program, None);
     }
     if let Some(value) = &config.title {
         builder = builder.title(value);
@@ -58,12 +71,16 @@ pub(super) fn render_html(
     builder = builder
         .authors(config.authors.iter())
         .keywords(config.keywords.iter());
-    builder
+    let engine = builder
         .bookmarks(config.bookmarks)
         .tagged(config.enable_tagging)
         .pdf_ua(config.pdf_ua)
-        .build()
-        .render(html)
+        .build();
+    #[cfg(feature = "legacy")]
+    if config.pdf_ua && verifier.is_none() {
+        return Ok(out.write_all(&engine.render(html)?)?);
+    }
+    engine.render_to(html, out)
 }
 
 #[cfg(test)]
