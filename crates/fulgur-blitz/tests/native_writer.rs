@@ -487,3 +487,27 @@ fn unsupported_serializer_options_fail_before_starting_the_writer() {
         assert!(output.is_empty());
     }
 }
+
+#[test]
+fn plain_text_shares_the_color_and_baseline_graphics_state() {
+    let bytes = Engine::builder()
+        .build()
+        .render("<p style='color:blue'>Text</p>")
+        .unwrap();
+    let doc = lopdf::Document::load_mem(&bytes).unwrap();
+    let page = doc.get_pages()[&1];
+    let content = doc.get_and_decode_page_content(page).unwrap();
+    let mut depth = 0;
+    let mut text_depth = None;
+    for op in content.operations {
+        match op.operator.as_str() {
+            "q" => depth += 1,
+            "Q" => depth -= 1,
+            "BT" => text_depth = Some(depth),
+            _ => {}
+        }
+    }
+    assert_eq!(depth, 0);
+    // One page transform and one run-local state.
+    assert_eq!(text_depth, Some(2));
+}

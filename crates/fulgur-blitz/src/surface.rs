@@ -476,13 +476,7 @@ impl<'doc, W: Write> Surface<'doc> for Native<'_, '_, W> {
             if !(2. * y).is_finite() {
                 return Err(io::Error::other("invalid glyph baseline"));
             }
-            s.page
-                .content()
-                .save_state()
-                .transform([1., 0., 0., -1., 0., 2. * y]);
-            let result = run.draw_on_page(s.page, [x, y]);
-            s.page.content().restore_state();
-            result
+            run.draw_with_transform(s.page, [x, y], Some([1., 0., 0., -1., 0., 2. * y]))
         });
     }
     fn images(

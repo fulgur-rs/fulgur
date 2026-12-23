@@ -111,6 +111,15 @@ impl ShapedGlyphRun {
         page: &mut fulgur_pdf::Page<'_, W>,
         baseline: [f32; 2],
     ) -> std::io::Result<()> {
+        self.draw_with_transform(page, baseline, None)
+    }
+
+    pub(crate) fn draw_with_transform<W: std::io::Write>(
+        &self,
+        page: &mut fulgur_pdf::Page<'_, W>,
+        baseline: [f32; 2],
+        transform: Option<[f32; 6]>,
+    ) -> std::io::Result<()> {
         let size = self.font_size.to_f32();
         if self.glyphs.is_empty() || size == 0. {
             return Ok(());
@@ -126,7 +135,7 @@ impl ShapedGlyphRun {
             size,
             count.into(),
         )?;
-        run.draw(page, font, self.color, None)
+        run.draw(page, font, self.color, transform)
     }
 }
 
