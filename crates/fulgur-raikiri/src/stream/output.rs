@@ -209,10 +209,8 @@ impl<'a, W: Write> Sink<'a, '_, W> {
         for page in layout.pages() {
             self.paint_page(&page, layout.base_url(), None)?;
         }
-        if let Some(outline) = &mut self.outline
-            && let Some(first) = layout.page(0)
-        {
-            outline.add_headings(&first, std::mem::take(collector));
+        if let Some(outline) = &mut self.outline {
+            outline.add_layout(layout, std::mem::take(collector));
         }
         Ok(())
     }
@@ -260,15 +258,8 @@ impl<'a, W: Write> Sink<'a, '_, W> {
         let links = painter.page(page, if deferred { &[] } else { &boxes }, &targets)?;
         self.tags = painter.tags.native.take();
         let rotation = crate::orientation::degrees(page.page_style().page_orientation());
-        if let Some(outline) = &mut self.outline {
-            outline.add_page(page);
-            if let Some(events) = events {
-                let mut collector = BookmarkCollector::default();
-                for event in events {
-                    collector.observe_event(event)?;
-                }
-                outline.add_headings(page, collector);
-            }
+        if let (Some(outline), Some(events)) = (&mut self.outline, events) {
+            outline.add_stream_page(page, events)?;
         }
         let margin = if deferred {
             Some((self.doc.reserve_form()?, margin_group(&boxes)))

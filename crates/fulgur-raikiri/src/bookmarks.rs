@@ -94,12 +94,7 @@ pub(super) struct BookmarkOutline {
 /// The document outline of a laid-out document.
 pub(super) fn outline(document: &DocumentLayout, collector: BookmarkCollector) -> BookmarkOutline {
     let mut builder = OutlineBuilder::default();
-    for page in document.pages() {
-        builder.add_page(&page);
-    }
-    if let Some(first_page) = document.page(0) {
-        builder.add_headings(&first_page, collector);
-    }
+    builder.add_layout(document, collector);
     builder.finish()
 }
 
@@ -113,20 +108,34 @@ pub(crate) struct Entry {
     pub(crate) closed: bool,
 }
 
-/// Builds the outline from pages that arrive in order.
-///
-/// Each heading takes the position of its first box fragment, or else of
-/// the first fragment of its descendants, among the pages added so far.
+/// Only placed headings survive a streaming page callback. The final
+/// source order may differ from page order, for example in columns.
 #[derive(Default)]
 pub(super) struct OutlineBuilder {
-    positions: HashMap<NodeId, Position>,
-    boxes: HashMap<NodeId, Position>,
     entries: Vec<Entry>,
 }
 
-impl OutlineBuilder {
+#[derive(Default)]
+struct Positions {
+    positions: HashMap<NodeId, Position>,
+    boxes: HashMap<NodeId, Position>,
+}
+
+#[cfg(test)]
+pub(crate) fn indexed_pages() -> usize {
+    INDEXED_PAGES.get()
+}
+
+#[cfg(test)]
+thread_local! {
+    static INDEXED_PAGES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+impl Positions {
     /// Record the positions of the visible fragments of `page`.
-    pub(super) fn add_page(&mut self, page: &Page<'_>) {
+    fn add_page(&mut self, page: &Page<'_>) {
+        #[cfg(test)]
+        INDEXED_PAGES.set(INDEXED_PAGES.get() + 1);
         let dom = page.dom();
         let space = RootSpace::of_page(page);
         for fragment in page.fragments() {
@@ -167,9 +176,45 @@ impl OutlineBuilder {
             }
         }
     }
+}
 
-    /// Place the headings of `collector`, using the DOM and styles of `page`.
-    pub(super) fn add_headings(&mut self, page: &Page<'_>, collector: BookmarkCollector) {
+impl OutlineBuilder {
+    pub(super) fn add_layout(&mut self, layout: &DocumentLayout, collector: BookmarkCollector) {
+        if let Some(first) = layout.page(0) {
+            self.add_headings(&first, collector, |index| {
+                for page in layout.pages() {
+                    index.add_page(&page);
+                }
+            });
+        }
+    }
+
+    /// PageSink supplies all properties with the element's first fragment.
+    /// Positions from previous pages cannot belong to these new headings.
+    pub(super) fn add_stream_page(
+        &mut self,
+        page: &Page<'_>,
+        events: Vec<ConsumerPropertyEvent>,
+    ) -> std::io::Result<()> {
+        let mut collector = BookmarkCollector::default();
+        for event in events {
+            collector.observe_event(event)?;
+        }
+        self.add_headings(page, collector, |index| index.add_page(page));
+        Ok(())
+    }
+
+    fn add_headings(
+        &mut self,
+        page: &Page<'_>,
+        collector: BookmarkCollector,
+        build: impl FnOnce(&mut Positions),
+    ) {
+        let index = std::cell::LazyCell::new(|| {
+            let mut index = Positions::default();
+            build(&mut index);
+            index
+        });
         let dom = page.dom();
         for (node, heading) in collector.headings {
             let Some(level) = heading.level.filter(|level| *level > 0) else {
@@ -182,11 +227,11 @@ impl OutlineBuilder {
             if label.is_empty() || !visible(page, node) {
                 continue;
             }
-            let Some(position) = self
+            let Some(position) = index
                 .boxes
                 .get(&node)
                 .cloned()
-                .or_else(|| first_descendant(dom, node, &self.positions))
+                .or_else(|| first_descendant(dom, node, &index.positions))
             else {
                 continue;
             };
@@ -208,9 +253,7 @@ impl OutlineBuilder {
     }
 
     /// Nest the placed headings by level, in source order.
-    pub(super) fn finish(mut self) -> BookmarkOutline {
-        self.entries
-            .sort_by_key(|entry| (entry.source_order, entry.node));
+    pub(super) fn finish(self) -> BookmarkOutline {
         let mut outline = Outline::new();
         let mut open = Vec::new();
         let mut pending: Vec<(i32, OutlineNode)> = Vec::new();
@@ -223,7 +266,7 @@ impl OutlineBuilder {
                 }
             }
         };
-        for entry in self.entries {
+        for entry in self.into_entries() {
             while pending
                 .last()
                 .is_some_and(|(parent_level, _)| *parent_level >= entry.level)

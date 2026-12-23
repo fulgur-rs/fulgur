@@ -340,6 +340,26 @@ fn early_links_follow_the_root_transform_of_their_destination_page() {
 }
 
 #[test]
+fn streamed_bookmarks_index_only_pages_with_headings() {
+    let config = Config::builder().bookmarks(true).build();
+    let html = "<style>@page{size:240px 200px;margin:10px}section{break-before:page}</style><p>Start</p><section><h1>One</h1></section><section>Body</section><section><h2>Two</h2></section><section>End</section>";
+    let before = crate::bookmarks::indexed_pages();
+    let bytes = via_writer(html, &config, Default::default());
+    let indexed = crate::bookmarks::indexed_pages() - before;
+    let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+    assert_eq!(pdf.get_pages().len(), 5);
+    let entries = outline_entries(&pdf);
+    assert_eq!(
+        entries
+            .iter()
+            .map(|e| (e.1.as_str(), e.2))
+            .collect::<Vec<_>>(),
+        [("One", 2), ("Two", 4)]
+    );
+    assert_eq!(indexed, 2);
+}
+
+#[test]
 fn streamed_bookmarks_match_the_batch_outline() {
     let html = long_input(PAGE_CSS, 4, |index| {
         format!(

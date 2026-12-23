@@ -20,7 +20,7 @@ use raikiri_html::{
     LayoutConfig, MarginBox, PageSink, PaintRect, RenderResources, StreamPage, StreamStatus,
     StreamSummary, StreamingLayout,
 };
-use raikiri_traits::{ConsumerPropertyEvent, ConsumerPropertyObserver};
+use raikiri_traits::ConsumerPropertyEvent;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -305,12 +305,7 @@ impl<'a> ValidatedSink<'a, '_> {
         };
         let internal_links = painter.page(&page, shown, &targets)?;
         if let Some(outline) = &mut self.outline {
-            outline.add_page(&page);
-            let mut collector = BookmarkCollector::default();
-            for event in events {
-                collector.observe_event(event)?;
-            }
-            outline.add_headings(&page, collector);
+            outline.add_stream_page(&page, events)?;
         }
         debug_assert_eq!(self.pages.len(), index as usize);
         self.pages.push(PendingPage {
