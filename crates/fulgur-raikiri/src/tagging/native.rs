@@ -27,6 +27,15 @@ fn closing_position(dom: super::DomView<'_>, mut node: NodeId) -> (u64, usize) {
     (node.0, depth)
 }
 
+fn visible(page: &Page<'_>, node: NodeId) -> bool {
+    page.computed(node).is_none_or(|style| {
+        matches!(
+            style.visibility,
+            raikiri_html::computed::ComputedVisibility::Visible
+        )
+    })
+}
+
 enum Item {
     Element(usize),
     Content(yuba::ContentId),
@@ -103,16 +112,22 @@ impl Native {
             if fragment.repeat().is_some() {
                 self.repeats.insert(node);
             }
-            // An empty cell has no paint mark to create its logical row.
-            // Capture it while the layout window still owns the DOM.
+            // Empty cells and headings named by attributes may have no
+            // paint marks. Capture them before the layout window expires.
             if fragment.kind() == raikiri_html::FragmentKind::Box
-                && matches!(dom.local_name(node), Some("td" | "th"))
-                && page.computed(node).is_some_and(|s| {
-                    matches!(
-                        s.visibility,
-                        raikiri_html::computed::ComputedVisibility::Visible
-                    )
-                })
+                && match dom.local_name(node) {
+                    Some("td" | "th") => true,
+                    Some("h1" | "h2" | "h3" | "h4" | "h5" | "h6") => {
+                        ["aria-label", "aria-labelledby", "title"]
+                            .iter()
+                            .any(|attr| {
+                                dom.attr(node, attr)
+                                    .is_some_and(|value| !value.trim().is_empty())
+                            })
+                    }
+                    _ => false,
+                }
+                && visible(page, node)
             {
                 self.container(page, node);
             }
@@ -152,6 +167,7 @@ impl Native {
         for node in path.into_iter().rev() {
             if let Some(name) = dom.local_name(node)
                 && let Some(kind) = classify(page, dom, node, name, &self.ids)
+                && (!matches!(kind, PdfTag::Figure | PdfTag::H { .. }) || visible(page, node))
             {
                 let note = fulgur_pdf::is_document_note(&kind, dom.attr(node, "role"));
                 let mut element = if note && kind != PdfTag::Li {
@@ -252,7 +268,9 @@ impl Native {
                 }
                 _ => return decoration(),
             },
-            Target::Replaced(node) if is_decorative_image(dom, node, &self.ids) => {
+            Target::Replaced(node)
+                if !visible(page, node) || is_decorative_image(dom, node, &self.ids) =>
+            {
                 return decoration();
             }
             Target::Replaced(node) => (node, None, (0, 0)),

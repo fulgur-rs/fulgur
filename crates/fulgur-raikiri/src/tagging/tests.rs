@@ -1359,3 +1359,20 @@ fn streamed_notes_keep_links_and_list_structure() {
         outline(&pdf)
     );
 }
+
+#[test]
+fn visible_named_headings_survive_without_text_runs() {
+    let html = "<p id=title>Overview</p><h1 aria-labelledby=title></h1>
+        <h2 aria-label='Details' style='break-before:page'></h2>
+        <h3 style='visibility:hidden'>Hidden</h3>
+        <img style='visibility:hidden' alt='Hidden' src='missing.png' width=10 height=10>";
+    for pdf in [tagged_pdf(html, &tagged()), stream_pdf(html)] {
+        assert_eq!(pdf.get_pages().len(), 2);
+        assert_eq!(elements(&pdf, b"H1").len(), 1);
+        assert_eq!(text(elements(&pdf, b"H1")[0], b"T"), "Overview");
+        assert_eq!(elements(&pdf, b"H2").len(), 1);
+        assert_eq!(text(elements(&pdf, b"H2")[0], b"T"), "Details");
+        assert!(elements(&pdf, b"H3").is_empty());
+        assert!(elements(&pdf, b"Figure").is_empty());
+    }
+}
