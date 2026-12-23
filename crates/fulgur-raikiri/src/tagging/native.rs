@@ -161,7 +161,8 @@ impl Native {
         let (source, generated, place) = match target {
             Target::Artifact(kind) => {
                 return Op::Artifact(match kind {
-                    ArtifactType::Header | ArtifactType::Footer => Artifact::Pagination,
+                    ArtifactType::Header => return Op::Pagination(yuba::ArtifactSubtype::Header),
+                    ArtifactType::Footer => return Op::Pagination(yuba::ArtifactSubtype::Footer),
                     ArtifactType::Page => Artifact::Page,
                     ArtifactType::Other => Artifact::Layout,
                 });

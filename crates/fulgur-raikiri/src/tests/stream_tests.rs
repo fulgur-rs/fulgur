@@ -828,7 +828,7 @@ fn serialization_survives_rotation_and_streamed_margin_boxes() {
 }
 
 #[test]
-fn ascii_output_rejects_only_documents_requiring_binary_rewrites() {
+fn ascii_output_supports_rotation_and_deferred_margins() {
     let renderer = Renderer::new(RenderOptions::default())
         .unwrap()
         .with_serialize_settings(krilla::SerializeSettings {
@@ -861,11 +861,10 @@ fn ascii_output_rejects_only_documents_requiring_binary_rewrites() {
     let pdf = lopdf::Document::load_mem(&bytes).unwrap();
     assert_eq!(margin_text(&pdf, 1).trim(), "5");
     assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
-    assert!(
-        renderer
-            .render(&rotated, &config)
-            .is_err_and(|e| e.to_string().contains("ascii_compatible"))
-    );
+    let batch = renderer.render(&rotated, &config).unwrap();
+    assert!(batch.is_ascii());
+    assert_eq!(rotations(&batch), [90]);
+    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
 }
 
 #[test]
@@ -1578,7 +1577,26 @@ fn shading_rasters_with_options(
 ) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
     let (dir, path) = input(html);
     let config = Config::default();
-    let old = render_with_options(&path, &config, &options).unwrap();
+    // Keep an independent raster reference when batch and streaming
+    // rendering share the same native PDF writer.
+    let renderer = Renderer::new(options).unwrap();
+    let old = with_layout(
+        Source::File(&path),
+        &config,
+        &renderer,
+        LayoutConfig::default(),
+        |status, resources, collector, url| {
+            draw_compatibility(
+                &super::super::completed(status)?,
+                resources,
+                &config,
+                collector,
+                url,
+                renderer.pdf_settings(&config)?,
+            )
+        },
+    )
+    .unwrap();
     let before = crate::paint::COMPAT_DOCUMENTS.get();
     let mut new = Vec::new();
     Renderer::new(options)
@@ -3311,9 +3329,7 @@ fn writer_stream_mixed_cbdt() {
     check_stream_color_font(data);
 }
 
-#[test]
-#[ignore = "requires qpdf and Poppler"]
-fn writer_stream_svg_glyphs() {
+fn svg_font_assets() -> fulgur_core::AssetBundle {
     use skrifa::MetadataProvider;
     let mut data = std::fs::read(
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/.fonts/NotoSans-Regular.ttf"),
@@ -3347,6 +3363,36 @@ fn writer_stream_svg_glyphs() {
     data.extend(table);
     let mut assets = fulgur_core::AssetBundle::new();
     assets.add_font_bytes(data).unwrap();
+    assets
+}
+
+#[test]
+fn completed_layout_preserves_custom_svg_glyph_renderer() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static CALLED: AtomicBool = AtomicBool::new(false);
+    let assets = svg_font_assets();
+    let renderer = Renderer::new(RenderOptions {
+        assets: Some(&assets),
+        system_fonts: false,
+        ..Default::default()
+    })
+    .unwrap()
+    .with_serialize_settings(krilla::SerializeSettings {
+        render_svg_glyph_fn: |_, _, _, _, _| {
+            CALLED.store(true, Ordering::Relaxed);
+            None
+        },
+        ..Default::default()
+    });
+    let (_dir, path) = input(r#"<p style="font-family:'Noto Sans'">A</p>"#);
+    renderer.render(&path, &Config::default()).unwrap();
+    assert!(CALLED.load(Ordering::Relaxed));
+}
+
+#[test]
+#[ignore = "requires qpdf and Poppler"]
+fn writer_stream_svg_glyphs() {
+    let assets = svg_font_assets();
     let options = RenderOptions {
         assets: Some(&assets),
         system_fonts: false,
@@ -3417,4 +3463,46 @@ fn writer_stream_colr_v1_foreground_and_opacity() {
             > 250
     );
     assert!(String::from_utf8_lossy(&pdf).contains("/Luminosity"));
+}
+
+#[test]
+fn completed_html_layout_uses_native_pages_and_preserves_late_css() {
+    let html = r##"<html lang="ja"><head><title>Native</title></head><body>
+        <h1>Start</h1><a href="#target">Jump</a>
+        <h2 id="target">Destination</h2><style>
+        @page{size:300px 240px;margin:24px;@bottom-center{content:counter(page) '/' counter(pages)}}
+        h2 {break-before:page}
+        </style></body></html>"##;
+    let (_dir, path) = input(html);
+    let config = Config::builder().tagged(true).bookmarks(true).build();
+    let before = crate::paint::COMPAT_DOCUMENTS.get();
+    for pdf in [
+        render_html(html, None, &config).unwrap(),
+        render(&path, &config).unwrap(),
+    ] {
+        let pdf = lopdf::Document::load_mem(&pdf).unwrap();
+        assert_eq!(pdf.get_pages().len(), 2);
+        let root = pdf.catalog().unwrap();
+        for key in [b"StructTreeRoot".as_slice(), b"Outlines"] {
+            assert!(root.has(key));
+        }
+        let first = pdf.get_dictionary(pdf.get_pages()[&1]).unwrap();
+        assert!(first.has(b"Annots"));
+        assert!(page_text(&pdf, 1).replace(' ', "").contains("1/2"));
+        assert!(page_text(&pdf, 2).replace(' ', "").contains("2/2"));
+    }
+    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+}
+
+#[test]
+fn completed_tagged_layout_preserves_structure_on_unsupported_drawing() {
+    let html = format!("<h1>Intro</h1><p style='break-before:page'>Later{REPLAY_MARK}</p>");
+    let config = Config::builder().tagged(true).bookmarks(true).build();
+    let bytes = render_html(&html, None, &config).unwrap();
+    let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+    assert_eq!(pdf.get_pages().len(), 2);
+    assert!(pdf.catalog().unwrap().has(b"StructTreeRoot"));
+    assert!(pdf.catalog().unwrap().has(b"Outlines"));
+    assert_eq!(page_text(&pdf, 1).trim(), "Intro");
+    assert_eq!(page_text(&pdf, 2).trim(), "Later");
 }

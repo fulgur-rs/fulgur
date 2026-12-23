@@ -5,9 +5,14 @@ Raikiri backend for Fulgur, under development.
 The backend accepts an HTML file path, or an HTML string with an optional base
 directory, and a `fulgur_core::Config`, and returns
 `Result<Vec<u8>>` with the PDF bytes. It reads, parses, and lays out the
-document with Raikiri, then draws the pages with Krilla: page geometry, box
+document with Raikiri, then uses Yuba to draw page geometry, box
 backgrounds and borders (including `url()` background images), text, text
-decorations, PNG/JPEG images, and inline SVG. It does not fall back to Blitz.
+decorations, PNG/JPEG images, and inline SVG. The completed layout includes styles
+at the end of the document and already knows the final page count.
+Validators and custom SVG glyph callbacks still select Krilla. If a tagged
+completed layout requires a compatibility operation, the renderer releases
+the partial PDF and draws the layout with Krilla to preserve the structure
+tree. This is possible only before returning the completed byte vector.
 
 The config's page size and margins act as defaults that the document's own
 `@page` rules override; fields the caller set explicitly (`Config::overrides`)
@@ -48,11 +53,9 @@ let pdf = fulgur_raikiri::render_html(
 ```
 
 `render_streaming` takes the same arguments and paints each page as soon as
-Raikiri finalizes it, while the input file is still being read. In untagged Vec output, pages that
-are painted before the end of the input cannot show `counter(pages)` or link
-to anchors that come later, so their margin boxes and internal links are
-drawn on an extra page once the layout ends; the extra page is then merged
-under the original page and removed. Delivered pages never change, so
+Raikiri finalizes it, while the input file is still being read.
+Without validation, both Vec and writer output defer final page counts and
+link destinations through forward references. Delivered pages never change, so
 `<style>` elements inside `<body>` are ignored, as is a `position: fixed`
 element that starts after the first page was painted. A heading without its
 own fragment gets no bookmark. Running elements in margin boxes on pages
@@ -90,9 +93,9 @@ directly. SVG scenes can embed raster images. When Raikiri rasterizes a
 masked SVG, the writer shares those pixels with its image pipeline.
 Linear and radial SVG fills and strokes share the CSS shading pipeline.
 Repeat and reflect use a PDF calculator function for the visible range,
-including stroke caps and joins. Repeating radial gradients require a
-strictly nested pair of circles. Other repeating radial geometries
-still use the compatibility path. The writer combines the shapes of a clip
+including stroke caps and joins. Repeating radial gradients with increasing
+radii support both interior and exterior foci. Internal tangency still
+requires the compatibility path. The writer combines the shapes of a clip
 with an alpha mask. Nested masks intersect through isolated groups.
 Sharp shadows use filled outlines. Blurred shadows reuse the raster image
 pipeline with interpolation disabled. The writer borrows RGBA samples from the decoded image
@@ -152,6 +155,8 @@ language, creator, producer, and creation date. The development CLI exposes
 Raikiri validates dates in `YYYY`, `YYYY-MM`, `YYYY-MM-DD`, or
 `YYYY-MM-DDThh:mm:ss` (optional `Z`) form, including calendar validity.
 An omitted creation date does not insert the current time.
+Yuba derives XMP instance and document IDs incrementally from the serialized
+objects and metadata. Buffer flushes do not affect the IDs.
 
 Tagged PDF (`Config::enable_tagging`) builds the structure tree from the DOM with the
 same HTML mapping as the Blitz backend (`fulgur_core::tagging`): headings with

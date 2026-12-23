@@ -70,8 +70,7 @@ impl<'a> Renderer<'a> {
 
     /// Set the PDF serialization options for each document.
     /// Rendering rejects settings incompatible with tagging or PDF/UA.
-    /// Native streaming supports ASCII output with rotated pages and deferred
-    /// margins. Batch rendering rejects ASCII output requiring a binary rewrite.
+    /// Native output supports ASCII encoding with rotated pages and deferred margins.
     #[must_use]
     pub fn with_serialize_settings(mut self, settings: krilla::SerializeSettings) -> Self {
         self.settings = settings;
@@ -405,22 +404,49 @@ fn draw(
     settings: krilla::SerializeSettings,
 ) -> Result<Vec<u8>> {
     let document = completed(status)?;
+    if settings.configuration.validator() == krilla::configure::Validator::None
+        && std::ptr::fn_addr_eq(
+            settings.render_svg_glyph_fn,
+            krilla::SerializeSettings::default().render_svg_glyph_fn,
+        )
+    {
+        return stream::output::render_layout(
+            &document,
+            resources,
+            config,
+            collector,
+            document_url,
+            settings,
+        );
+    }
+    draw_compatibility(
+        &document,
+        resources,
+        config,
+        collector,
+        document_url,
+        settings,
+    )
+}
+
+fn draw_compatibility(
+    document: &DocumentLayout,
+    resources: &RenderResources<'_>,
+    config: &Config,
+    collector: bookmarks::BookmarkCollector,
+    document_url: &url::Url,
+    settings: krilla::SerializeSettings,
+) -> Result<Vec<u8>> {
     let want_bookmarks = config.effective_bookmarks();
     let bookmarks = if want_bookmarks {
-        bookmarks::outline(&document, collector)
+        bookmarks::outline(document, collector)
     } else {
         bookmarks::BookmarkOutline::default()
     };
     let outline = want_bookmarks.then_some(bookmarks.outline);
     let ascii_compatible = settings.ascii_compatible;
-    let (pdf, rotations) = paint::paint_document(
-        &document,
-        resources,
-        config,
-        outline,
-        document_url,
-        settings,
-    )?;
+    let (pdf, rotations) =
+        paint::paint_document(document, resources, config, outline, document_url, settings)?;
     rotations.apply(
         bookmarks::apply_open_state(pdf, &bookmarks.open)?,
         ascii_compatible,

@@ -42,6 +42,11 @@ impl Attributes {
 }
 use crate::paint::surface::Op;
 use yuba::geom::Transform as Matrix;
+enum PageOutput {
+    Written,
+    RequiresTaggedReplay,
+}
+
 enum Frame {
     Clip,
     Transform(Matrix, Matrix),
@@ -99,6 +104,48 @@ pub(super) fn render_vec(
     })
 }
 
+/// Completed layouts already know all page counts and running elements.
+/// Retain the full HTML/CSS layout semantics while sharing the page writer.
+pub(crate) fn render_layout(
+    layout: &raikiri_html::DocumentLayout,
+    resources: &RenderResources<'_>,
+    config: &Config,
+    collector: BookmarkCollector,
+    document_url: &url::Url,
+    settings: krilla::SerializeSettings,
+) -> Result<Vec<u8>> {
+    let mut sink = Sink::new(
+        resources,
+        document_url,
+        config,
+        settings,
+        Vec::new(),
+        Default::default(),
+    )?;
+    for page in layout.pages() {
+        if let PageOutput::RequiresTaggedReplay = sink.paint_page(&page, layout.base_url(), None)? {
+            // Only completed layouts can restart before publishing any bytes.
+            // Release the partial Vec and document resources before repainting.
+            let settings = sink.settings.clone();
+            drop(sink);
+            return crate::draw_compatibility(
+                layout,
+                resources,
+                config,
+                collector,
+                document_url,
+                settings,
+            );
+        }
+    }
+    if let Some(outline) = &mut sink.outline
+        && let Some(first) = layout.page(0)
+    {
+        outline.add_headings(&first, collector);
+    }
+    sink.finish_document(layout.anchors(), BTreeMap::new())
+}
+
 fn document<W: Write>(out: W, settings: &krilla::SerializeSettings) -> Result<Doc<W>> {
     let version = match settings.configuration.version() {
         PdfVersion::Pdf14 => (1, 4),
@@ -112,6 +159,9 @@ fn document<W: Write>(out: W, settings: &krilla::SerializeSettings) -> Result<Do
     } else {
         yuba::Document::with_header(out, version, false)?
     };
+    if settings.xmp_metadata {
+        doc.enable_content_ids()?;
+    }
     if settings.no_device_cs {
         doc.use_srgb()?;
     }
@@ -196,13 +246,25 @@ impl<'a, W: Write> Sink<'a, '_, W> {
         delivered: StreamPage<'_>,
         events: Vec<ConsumerPropertyEvent>,
     ) -> Result<()> {
-        let page = delivered.page();
-        if self.pages.is_empty() {
-            self.lang = document_lang(self.config, Some(&page));
-            self.title = html_title(&page);
-            self.margin_base = delivered.base_url().cloned();
+        match self.paint_page(&delivered.page(), delivered.base_url(), Some(events))? {
+            PageOutput::Written => Ok(()),
+            PageOutput::RequiresTaggedReplay => Err(Error::PdfGeneration(
+                "tagged output requires native page drawing".into(),
+            )),
         }
-        let base_url = delivered.base_url();
+    }
+
+    fn paint_page(
+        &mut self,
+        page: &raikiri_html::Page<'_>,
+        base_url: Option<&url::Url>,
+        events: Option<Vec<ConsumerPropertyEvent>>,
+    ) -> Result<PageOutput> {
+        if self.pages.is_empty() {
+            self.lang = document_lang(self.config, Some(page));
+            self.title = html_title(page);
+            self.margin_base = base_url.cloned();
+        }
         let mut painter = self.painter(base_url);
         painter.tags.native = self.tags.take();
         let targets = LinkTargets {
@@ -210,21 +272,28 @@ impl<'a, W: Write> Sink<'a, '_, W> {
             document_url: self.document_url,
             anchors: None,
         };
-        let boxes = margin_boxes(&page);
-        let deferred = boxes.iter().any(|b| !b.deferred.is_empty());
-        let links = painter.page(&page, if deferred { &[] } else { &boxes }, &targets)?;
+        let boxes = margin_boxes(page);
+        let deferred = events.is_some() && boxes.iter().any(|b| !b.deferred.is_empty());
+        let links = painter.page(page, if deferred { &[] } else { &boxes }, &targets)?;
         self.tags = painter.tags.native.take();
+        if self.tags.is_some() && painter.capture.is_none() {
+            painter.check_fonts()?;
+            return Ok(PageOutput::RequiresTaggedReplay);
+        }
         let rotation = crate::orientation::degrees(page.page_style().page_orientation());
         if let Some(outline) = &mut self.outline {
-            outline.add_page(&page);
-            let mut collector = BookmarkCollector::default();
-            for event in events {
-                collector.observe_event(event)?;
+            outline.add_page(page);
+            if let Some(events) = events {
+                let mut collector = BookmarkCollector::default();
+                for event in events {
+                    collector.observe_event(event)?;
+                }
+                outline.add_headings(page, collector);
             }
-            outline.add_headings(&page, collector);
         }
         let margin = deferred.then(|| self.doc.reserve()).transpose()?;
-        self.emit_page(&page, painter, links, rotation, margin)
+        self.emit_page(page, painter, links, rotation, margin)?;
+        Ok(PageOutput::Written)
     }
 
     fn emit_page(
@@ -256,7 +325,18 @@ impl<'a, W: Write> Sink<'a, '_, W> {
         Ok(())
     }
 
-    fn complete(mut self, summary: StreamSummary) -> Result<W> {
+    fn complete(self, summary: StreamSummary) -> Result<W> {
+        self.finish_document(
+            &summary.anchors,
+            summary.page_count_margin_boxes.into_iter().collect(),
+        )
+    }
+
+    fn finish_document(
+        mut self,
+        anchors: &raikiri_html::AnchorIndex,
+        mut margins: BTreeMap<u32, Vec<MarginBox>>,
+    ) -> Result<W> {
         let link_tags = self
             .tags
             .take()
@@ -265,10 +345,9 @@ impl<'a, W: Write> Sink<'a, '_, W> {
             .unwrap_or_default();
         let spaces: Vec<_> = self.pages.iter().map(|r| r.space).collect();
         let destinations = Destinations {
-            anchors: &summary.anchors,
+            anchors,
             spaces: &spaces,
         };
-        let mut margins: BTreeMap<_, _> = summary.page_count_margin_boxes.into_iter().collect();
         for index in 0..self.pages.len() {
             let pending = self.pages[index].pending.take();
             let page = &self.pages[index];
@@ -298,10 +377,6 @@ impl<'a, W: Write> Sink<'a, '_, W> {
             navigation::outline(&mut self.doc, &self.pages, outline.into_entries())?;
         }
         let config = self.config;
-        let instance = self
-            .settings
-            .xmp_metadata
-            .then(|| uuid::Uuid::new_v4().urn().to_string());
         let metadata = yuba::Metadata {
             title: config.title.as_deref().or(self.title.as_deref()),
             description: config.description.as_deref(),
@@ -315,7 +390,6 @@ impl<'a, W: Write> Sink<'a, '_, W> {
                 .as_deref()
                 .map(metadata::timestamp)
                 .transpose()?,
-            instance_id: instance.as_deref(),
             ..Default::default()
         };
         self.doc
@@ -347,11 +421,6 @@ impl<'a, W: Write> Sink<'a, '_, W> {
     ) -> Result<(Ref, Option<yuba::DeferredAnnotations>)> {
         painter.check_fonts()?;
         let Some(ops) = painter.capture.take() else {
-            if self.tags.is_some() {
-                return Err(Error::PdfGeneration(
-                    "tagged output requires native page drawing".into(),
-                ));
-            }
             return import::page(
                 &mut self.doc,
                 painter.finish(None)?,
@@ -431,6 +500,12 @@ impl<'a, W: Write> Sink<'a, '_, W> {
                     tags.record(index, order, page.begin_deferred_tag()?);
                 }
                 Op::Artifact(kind) => page.begin_artifact(kind)?,
+                Op::Pagination(kind)
+                    if self.settings.configuration.version() >= PdfVersion::Pdf17 =>
+                {
+                    page.begin_pagination_artifact(kind)?
+                }
+                Op::Pagination(_) => page.begin_artifact(yuba::ArtifactType::Pagination)?,
                 Op::EndMark => page.end_mark()?,
                 Op::Border(border) => {
                     border.emit(&mut page, pattern_ctm, &mut gradients, |pixels| {

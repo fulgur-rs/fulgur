@@ -150,10 +150,12 @@ fn an_svg_source_drawn_at_another_size_gets_its_own_scene() {
     );
     // The scene maps its 10 unit viewBox to the box, then the page maps CSS
     // pixels to points: 3 * 0.75 for the first two and 1.5 * 0.75 for the last.
-    let scales: Vec<f32> = crate::tests::operations_of(&pdf)
+    let ops = crate::tests::operations_of(&pdf);
+    let scales: Vec<f32> = ops
         .iter()
-        .filter(|operation| operation.operator == "cm")
-        .filter_map(|operation| operation.operands.first()?.as_float().ok())
+        .zip(crate::tests::transforms(&ops))
+        .filter(|(op, _)| op.operator == "f")
+        .map(|(_, matrix)| matrix[0])
         .collect();
     assert_eq!(scales, [2.25, 2.25, 1.125]);
 }

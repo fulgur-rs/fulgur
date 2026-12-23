@@ -3,12 +3,20 @@ use super::*;
 const SHADOW_CSS: &str = "<style>@page {size:200px 150px;margin:0} body {margin:0;font-size:20px;color:black} p {margin:0}</style>";
 
 fn text_shows(operations: &[lopdf::content::Operation]) -> Vec<usize> {
-    operations
-        .iter()
-        .enumerate()
-        .filter(|(_, op)| matches!(op.operator.as_str(), "Tj" | "TJ"))
-        .map(|(index, _)| index)
-        .collect()
+    // One positioned run may show its glyphs individually.
+    let mut first = false;
+    let mut shows = Vec::new();
+    for (index, op) in operations.iter().enumerate() {
+        match op.operator.as_str() {
+            "BT" => first = true,
+            "Tj" | "TJ" if first => {
+                shows.push(index);
+                first = false;
+            }
+            _ => {}
+        }
+    }
+    shows
 }
 
 /// The fill colors set before each text show, in order.
@@ -25,7 +33,8 @@ fn text_colors(operations: &[lopdf::content::Operation]) -> Vec<[u8; 3]> {
 
 #[test]
 fn text_without_shadow_is_drawn_once() {
-    let (_, ops) = operations(&format!("{SHADOW_CSS}<p>Plain</p>"));
+    let (pdf, ops) = operations(&format!("{SHADOW_CSS}<p>Plain</p>"));
+    assert_eq!(pdf.extract_text(&[1]).unwrap().trim(), "Plain");
     assert_eq!(text_shows(&ops).len(), 1);
     assert_eq!(count(&ops, "Do"), 0);
 }

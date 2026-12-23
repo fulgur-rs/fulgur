@@ -56,7 +56,9 @@ fn element(pdf: &Document, dict: &Dictionary, out: &mut String) {
         _ => {}
     }
     out.push_str(std::str::from_utf8(dict.get(b"S").unwrap().as_name().unwrap()).unwrap());
-    if let Ok(k) = dict.get(b"K") {
+    if let Ok(k) = dict.get(b"K")
+        && !matches!(resolve(pdf,k), Object::Array(a) if a.is_empty())
+    {
         out.push('[');
         kids(pdf, k, out);
         out.push(']');
@@ -206,9 +208,12 @@ fn links_hold_their_content_and_annotation() {
     );
     assert_eq!(outline(&pdf), "Document[P[# Link[# @] #]]");
     let page = pdf.get_dictionary(pdf.get_pages()[&1]).unwrap();
-    let annotation = resolve(&pdf, &page.get(b"Annots").unwrap().as_array().unwrap()[0])
-        .as_dict()
-        .unwrap();
+    let annotation = resolve(
+        &pdf,
+        &page.get_deref(b"Annots", &pdf).unwrap().as_array().unwrap()[0],
+    )
+    .as_dict()
+    .unwrap();
     assert!(annotation.has(b"StructParent"));
     assert_eq!(text(annotation, b"Contents"), "the site");
 }
@@ -351,9 +356,12 @@ fn image_links_are_named_by_their_alt_text() {
         &config,
     );
     let page = pdf.get_dictionary(pdf.get_pages()[&1]).unwrap();
-    let annotation = resolve(&pdf, &page.get(b"Annots").unwrap().as_array().unwrap()[0])
-        .as_dict()
-        .unwrap();
+    let annotation = resolve(
+        &pdf,
+        &page.get_deref(b"Annots", &pdf).unwrap().as_array().unwrap()[0],
+    )
+    .as_dict()
+    .unwrap();
     assert_eq!(text(annotation, b"Contents"), "Home");
 }
 
@@ -369,7 +377,7 @@ fn repeated_links_stay_in_the_structure_tree() {
     assert!(pages.len() > 1);
     for page in pages.values() {
         let page = pdf.get_dictionary(*page).unwrap();
-        for annotation in page.get(b"Annots").unwrap().as_array().unwrap() {
+        for annotation in page.get_deref(b"Annots", &pdf).unwrap().as_array().unwrap() {
             assert!(
                 resolve(&pdf, annotation)
                     .as_dict()
@@ -542,9 +550,12 @@ fn aria_labelledby_names_links_and_headings() {
     );
     assert_eq!(text(elements(&pdf, b"H1")[0], b"T"), "Chapter One");
     let page = pdf.get_dictionary(pdf.get_pages()[&1]).unwrap();
-    let annotation = resolve(&pdf, &page.get(b"Annots").unwrap().as_array().unwrap()[0])
-        .as_dict()
-        .unwrap();
+    let annotation = resolve(
+        &pdf,
+        &page.get_deref(b"Annots", &pdf).unwrap().as_array().unwrap()[0],
+    )
+    .as_dict()
+    .unwrap();
     assert_eq!(text(annotation, b"Contents"), "One");
 }
 
@@ -591,9 +602,12 @@ fn running_elements_are_footer_and_header_artifacts() {
     let content = String::from_utf8_lossy(&pdf.get_page_content(pdf.get_pages()[&1])).into_owned();
     assert!(content.contains("/Header"), "{content}");
     let page = pdf.get_dictionary(pdf.get_pages()[&1]).unwrap();
-    let annotation = resolve(&pdf, &page.get(b"Annots").unwrap().as_array().unwrap()[0])
-        .as_dict()
-        .unwrap();
+    let annotation = resolve(
+        &pdf,
+        &page.get_deref(b"Annots", &pdf).unwrap().as_array().unwrap()[0],
+    )
+    .as_dict()
+    .unwrap();
     assert_eq!(text(annotation, b"Contents"), "Home");
 }
 
@@ -775,7 +789,7 @@ fn decorative_markers_are_artifacts() {
         "<style>li::marker{content:'* ' / ''}</style><ul><li>First</li></ul>",
         &tagged(),
     );
-    assert_eq!(outline(&pdf), "Document[L[LI[Lbl[] LBody[#]]]]");
+    assert_eq!(outline(&pdf), "Document[L[LI[Lbl LBody[#]]]]");
 }
 
 #[test]
@@ -799,9 +813,12 @@ fn links_are_named_by_nested_image_alt_text() {
         &tagged(),
     );
     let page = pdf.get_dictionary(pdf.get_pages()[&1]).unwrap();
-    let annotation = resolve(&pdf, &page.get(b"Annots").unwrap().as_array().unwrap()[0])
-        .as_dict()
-        .unwrap();
+    let annotation = resolve(
+        &pdf,
+        &page.get_deref(b"Annots", &pdf).unwrap().as_array().unwrap()[0],
+    )
+    .as_dict()
+    .unwrap();
     assert_eq!(text(annotation, b"Contents"), "Home");
 }
 
