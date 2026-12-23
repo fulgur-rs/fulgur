@@ -148,19 +148,37 @@ fn invalid_ink_profile_is_not_silently_ignored() {
 #[test]
 #[ignore = "requires Ghostscript CMYK profile"]
 fn embedded_icc_is_preserved_in_both_backends() {
-    let icc = std::fs::read("/usr/share/ghostscript/iccprofiles/ps_cmyk.icc").unwrap();
+    for name in ["ps_cmyk", "default_cmyk"] {
+        check_embedded_cmyk(
+            &std::fs::read(format!("/usr/share/ghostscript/iccprofiles/{name}.icc")).unwrap(),
+        );
+    }
+}
+
+#[cfg(feature = "raikiri")]
+fn check_embedded_cmyk(icc: &[u8]) {
+    use std::fmt::Write;
     let mut jpeg = JPEG.to_vec();
-    for (i, part) in icc.chunks(icc.len().div_ceil(2)).enumerate() {
+    let chunks = icc.chunks(32_000.min(icc.len().div_ceil(2)));
+    let count = chunks.len() as u8;
+    for (i, part) in chunks.enumerate() {
         let mut marker = vec![0xff, 0xe2];
         marker.extend(((part.len() + 16) as u16).to_be_bytes());
         marker.extend(b"ICC_PROFILE\0");
-        marker.extend([i as u8 + 1, 2]);
+        marker.extend([i as u8 + 1, count]);
         marker.extend(part);
         jpeg.splice(2..2, marker);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("local.jpg"), &jpeg).unwrap();
+    let mut inline = String::from("data:image/jpeg,");
+    for b in &jpeg {
+        write!(&mut inline, "%{b:02x}").unwrap();
     }
     let mut assets = AssetBundle::new();
     assets.add_image("https://example.org/inks.jpg", jpeg.clone());
     let engine = Engine::builder()
+        .base_path(dir.path())
         .assets(assets)
         .pdf_settings(fulgur::PdfSettings {
             no_device_cs: true,
@@ -194,18 +212,20 @@ fn embedded_icc_is_preserved_in_both_backends() {
         assert_eq!(profile.dict.get(b"N").unwrap().as_i64().unwrap(), 4);
         assert!(profile.get_plain_content().unwrap() == icc);
     };
-    for backend in [Backend::Blitz, Backend::Raikiri] {
-        check(engine.render_html_with(backend, HTML).unwrap());
+    check(engine.render_html_with(Backend::Blitz, HTML).unwrap());
+    let renderer = fulgur::raikiri_renderer(&engine).unwrap();
+    for url in ["https://example.org/inks.jpg", "local.jpg", &inline] {
+        let html = HTML.replace("https://example.org/inks.jpg", url);
+        check(engine.render_html_with(Backend::Raikiri, &html).unwrap());
+        let mut out = Vec::new();
+        renderer
+            .render_generated_streaming_to(Some(dir.path()), engine.config(), &mut out, |dst| {
+                dst.write_all(html.as_bytes())?;
+                Ok(())
+            })
+            .unwrap();
+        check(out);
     }
-    let mut out = Vec::new();
-    fulgur::raikiri_renderer(&engine)
-        .unwrap()
-        .render_generated_streaming_to(None, engine.config(), &mut out, |dst| {
-            dst.write_all(HTML.as_bytes())?;
-            Ok(())
-        })
-        .unwrap();
-    check(out);
 }
 
 #[cfg(feature = "raikiri")]
@@ -217,18 +237,18 @@ fn rgb_profiles_survive_raikiri_layout_and_streaming() {
         codecs::{png::PngEncoder, webp::WebPEncoder},
     };
     let icc = std::fs::read("/usr/share/ghostscript/iccprofiles/a98.icc").unwrap();
-    let samples = [128, 64, 192].repeat(64 * 64);
+    let samples = [128, 64, 192].repeat(8 * 8);
     for webp in [false, true] {
         let mut bytes = Vec::new();
         if webp {
             let mut enc = WebPEncoder::new_lossless(&mut bytes);
             enc.set_icc_profile(icc.clone()).unwrap();
-            enc.write_image(&samples, 64, 64, ExtendedColorType::Rgb8)
+            enc.write_image(&samples, 8, 8, ExtendedColorType::Rgb8)
                 .unwrap();
         } else {
             let mut enc = PngEncoder::new(&mut bytes);
             enc.set_icc_profile(icc.clone()).unwrap();
-            enc.write_image(&samples, 64, 64, ExtendedColorType::Rgb8)
+            enc.write_image(&samples, 8, 8, ExtendedColorType::Rgb8)
                 .unwrap();
         }
         use std::fmt::Write;

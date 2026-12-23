@@ -422,7 +422,7 @@ impl<'a, W: Write> Sink<'a, '_, W> {
                     if let Some(id) = self.original_ids.get(&key) {
                         return Ok(*e.insert(*id));
                     }
-                    if let Some(bytes) = self.resources.originals.get(pixels) {
+                    if let Some(bytes) = self.resources.originals.get(pixels)? {
                         // Layout may have converted tagged pixels to sRGB. Pair
                         // the source profile only with the original samples.
                         let original = if bytes.starts_with(&[0xff, 0xd8]) {

@@ -12,6 +12,7 @@ use raikiri_traits::{
 };
 use std::{
     collections::HashMap,
+    io::{self, Read, Seek, SeekFrom, Write},
     sync::{Arc, Mutex, Weak},
     thread::{self, ThreadId},
 };
@@ -30,19 +31,29 @@ impl<'a> std::ops::Deref for Resources<'a> {
 
 // Only the image resolver uses this provider. Never re-open a path after
 // the sandbox and resource policy have authorized and decoded its contents.
+struct Fetched {
+    url: url::Url,
+    bytes: Bytes,
+    shared: bool,
+}
+
 #[derive(Default)]
-pub(crate) struct Pending(Mutex<HashMap<ThreadId, (url::Url, Bytes)>>);
+pub(crate) struct Pending(Mutex<HashMap<ThreadId, Fetched>>);
 
 pub(crate) struct Capture<'a>(pub &'a crate::bundle::Sandbox, pub &'a Pending);
 impl NetworkProvider for Capture<'_> {
     fn fetch_one_hop(&self, request: Request) -> Result<FetchOutcome, NetworkError> {
-        let response = self.0.fetch_one_hop(request)?;
+        let (response, shared) = self.0.fetch_with_origin(request)?;
         if let FetchOutcome::Body(body) = &response
             && original_candidate(&body.bytes)
         {
             self.1.0.lock().unwrap().insert(
                 thread::current().id(),
-                (body.final_url.clone(), body.bytes.clone()),
+                Fetched {
+                    url: body.final_url.clone(),
+                    bytes: body.bytes.clone(),
+                    shared,
+                },
             );
         }
         Ok(response)
@@ -58,10 +69,12 @@ fn original_candidate(data: &[u8]) -> bool {
 // Only reuse still images whose stored orientation matches the layout.
 // Check actual chunks, since their compressed bodies can contain marker
 // strings. Leave ordinary untagged PNG/WebP pixels in the layout cache.
-fn keep_original(data: &[u8]) -> bool {
+fn keep_original(data: &[u8], oversized: bool) -> bool {
     if data.starts_with(&[0xff, 0xd8]) {
         return data.ends_with(&[0xff, 0xd9])
-            && yuba::jpeg_metadata(data).is_ok_and(|meta| !meta.has_app1 && !meta.has_other_app2);
+            && yuba::jpeg_metadata(data).is_ok_and(|meta| {
+                !meta.has_app1 && !meta.has_other_app2 && (!oversized || meta.icc_bytes != 0)
+            });
     }
     let png = data.starts_with(b"\x89PNG\r\n\x1a\n");
     if !original_candidate(data) {
@@ -97,25 +110,75 @@ struct Original {
     _identity: Weak<DecodedImage>,
     // Cache negative results too for inline images. Otherwise every repeated
     // placement decodes the same data URL just to check for a profile.
-    bytes: Option<Bytes>,
+    bytes: Option<Payload>,
 }
+
+enum Payload {
+    Shared(Bytes),
+    Stored { offset: u64, len: usize },
+    Failed(Arc<io::Error>),
+}
+
 #[derive(Default)]
-pub(crate) struct Originals(Mutex<HashMap<usize, Original>>);
-impl Originals {
-    pub fn get(&self, image: &Arc<DecodedImage>) -> Option<Bytes> {
-        self.0
-            .lock()
-            .unwrap()
-            .get(&(Arc::as_ptr(image) as usize))
-            .and_then(|r| r.bytes.clone())
+struct Cache {
+    entries: HashMap<usize, Original>,
+    // One private handle per document, opened only for oversized local
+    // images. The PDF writer never seeks. A table replay may read again.
+    spill: Option<std::fs::File>,
+}
+
+impl Cache {
+    // Resolver errors can be treated as missing optional images. Preserve
+    // the actual I/O failure for the writer when an image is used.
+    fn store(&mut self, bytes: &[u8]) -> Payload {
+        self.append(bytes)
+            .unwrap_or_else(|e| Payload::Failed(Arc::new(e)))
     }
 
-    fn remember(
-        &self,
-        source: &dyn ImagePixelSource,
-        url: &url::Url,
-        fetched: Option<(url::Url, Bytes)>,
-    ) {
+    fn append(&mut self, bytes: &[u8]) -> io::Result<Payload> {
+        if self.spill.is_none() {
+            self.spill = Some(tempfile::tempfile()?);
+        }
+        let file = self.spill.as_mut().unwrap();
+        let offset = file.seek(SeekFrom::End(0))?;
+        file.write_all(bytes)?;
+        Ok(Payload::Stored {
+            offset,
+            len: bytes.len(),
+        })
+    }
+
+    fn load(&mut self, identity: usize) -> io::Result<Option<Bytes>> {
+        match self
+            .entries
+            .get(&identity)
+            .and_then(|entry| entry.bytes.as_ref())
+        {
+            None => Ok(None),
+            Some(Payload::Shared(bytes)) => Ok(Some(bytes.clone())),
+            Some(Payload::Failed(err)) => Err(io::Error::new(err.kind(), err.clone())),
+            Some(Payload::Stored { offset, len }) => {
+                let file = self
+                    .spill
+                    .as_mut()
+                    .expect("stored image has a backing file");
+                file.seek(SeekFrom::Start(*offset))?;
+                let mut bytes = vec![0; *len];
+                file.read_exact(&mut bytes)?;
+                Ok(Some(bytes.into()))
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Originals(Mutex<Cache>);
+impl Originals {
+    pub fn get(&self, image: &Arc<DecodedImage>) -> io::Result<Option<Bytes>> {
+        self.0.lock().unwrap().load(Arc::as_ptr(image) as usize)
+    }
+
+    fn remember(&self, source: &dyn ImagePixelSource, url: &url::Url, fetched: Option<Fetched>) {
         // The vector source can rasterize on demand. Only inspect pixels
         // the resolver has already decoded under its resource budget.
         if fetched.is_none() && url.scheme() != "data" {
@@ -129,11 +192,11 @@ impl Originals {
         };
         let identity = Arc::as_ptr(&image) as usize;
         let inline = fetched.is_none();
-        let bytes = if let Some((key, bytes)) = fetched {
-            if &key != url {
+        let (bytes, shared) = if let Some(fetched) = fetched {
+            if &fetched.url != url {
                 return;
             }
-            bytes
+            (fetched.bytes, fetched.shared)
         } else if url.scheme() == "data"
             && ["image/jpeg", "image/png", "image/webp"]
                 .iter()
@@ -143,36 +206,35 @@ impl Originals {
                         .is_some_and(|s| s.eq_ignore_ascii_case(mime))
                 })
         {
-            if self.0.lock().unwrap().contains_key(&identity) {
+            if self.0.lock().unwrap().entries.contains_key(&identity) {
                 return;
             }
             let Ok(data) = data_url::DataUrl::process(url.as_str()) else {
                 return;
             };
-            // Stop at the decoded cache charge even for a tiny image with
-            // very large metadata. Cache the decision on repeated placements.
-            let mut bytes = Vec::new();
-            let decoded = data.decode(|chunk| {
-                if chunk.len() > image.rgba.len() - bytes.len() {
-                    return Err(());
-                }
-                bytes.extend_from_slice(chunk);
-                Ok(())
-            });
-            if decoded.is_ok() {
-                bytes.into()
-            } else {
-                Bytes::new()
-            }
+            // The resolver already charged the full data URL to its cache.
+            // Decoding its body cannot produce more bytes than that key.
+            let Ok((bytes, _)) = data.decode_to_vec() else {
+                return;
+            };
+            (bytes.into(), false)
         } else {
             return;
         };
-        // Never retain more source bytes than the decoded cache charge.
-        let bytes = (bytes.len() <= image.rgba.len() && keep_original(&bytes)).then_some(bytes);
-        if !inline && bytes.is_none() {
+        let oversized = bytes.len() > image.rgba.len();
+        let keep = keep_original(&bytes, oversized);
+        if !inline && !keep {
             return;
         }
-        self.0.lock().unwrap().insert(
+        let mut cache = self.0.lock().unwrap();
+        let bytes = keep.then(|| {
+            if oversized && !inline && !shared {
+                cache.store(&bytes)
+            } else {
+                Payload::Shared(bytes)
+            }
+        });
+        cache.entries.insert(
             identity,
             Original {
                 _identity: Arc::downgrade(&image),
@@ -257,4 +319,42 @@ pub(crate) fn check_limits(warnings: &[raikiri_html::RenderWarning]) -> fulgur_c
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stored_originals_survive_out_of_order_replay_and_report_io_errors() -> io::Result<()> {
+        let mut cache = Cache::default();
+        let insert = |cache: &mut Cache, id, bytes: &[u8]| {
+            let payload = cache.store(bytes);
+            cache.entries.insert(
+                id,
+                Original {
+                    _identity: Weak::new(),
+                    bytes: Some(payload),
+                },
+            );
+        };
+        insert(&mut cache, 1, b"first");
+        insert(&mut cache, 2, b"second");
+        assert_eq!(cache.load(1)?.unwrap().as_ref(), b"first");
+        // Appending after a read must not overwrite another image.
+        insert(&mut cache, 3, b"third");
+        for (id, expected) in [(3, b"third".as_slice()), (2, b"second"), (1, b"first")] {
+            assert_eq!(cache.load(id)?.unwrap().as_ref(), expected);
+        }
+        cache.spill.as_mut().unwrap().set_len(5)?;
+        assert_eq!(
+            cache.load(2).unwrap_err().kind(),
+            io::ErrorKind::UnexpectedEof
+        );
+        let file = tempfile::NamedTempFile::new()?;
+        cache.spill = Some(std::fs::File::open(file.path())?);
+        insert(&mut cache, 4, b"read only");
+        assert!(cache.load(4).is_err());
+        Ok(())
+    }
 }

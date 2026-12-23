@@ -3,6 +3,11 @@
 //! The input is a file path or an HTML string and the output is PDF bytes. Drawing covers page
 //! geometry, box backgrounds and borders, text, and resolved images. No other backend is used
 //! as a fallback.
+//!
+//! For an ICC-tagged local image whose encoded source is larger than its
+//! decoded RGBA buffer, the renderer may retain the original in an anonymous
+//! temporary file until the document is finished. Bundled images share the
+//! caller's buffer. The PDF output itself remains forward-only.
 
 use fulgur_core::units::F32Units;
 use fulgur_core::{AssetBundle, Config, Error, Margin, PageGeometry, PageLayout, PageSize, Result};

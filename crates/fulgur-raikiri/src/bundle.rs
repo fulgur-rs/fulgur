@@ -93,15 +93,30 @@ fn key(mut url: Url) -> Url {
 
 impl NetworkProvider for Sandbox {
     fn fetch_one_hop(&self, request: Request) -> std::result::Result<FetchOutcome, NetworkError> {
+        self.fetch_with_origin(request).map(|(outcome, _)| outcome)
+    }
+}
+
+impl Sandbox {
+    /// The flag is true only for a caller-owned buffer shared by this bundle.
+    pub(crate) fn fetch_with_origin(
+        &self,
+        request: Request,
+    ) -> std::result::Result<(FetchOutcome, bool), NetworkError> {
         if let Some(file) = self.images.get(&key(request.url.clone())) {
-            return Ok(FetchOutcome::Body(
-                FetchedResource::new(
-                    bytes::Bytes::from_owner(SharedImage(file.data.clone())),
-                    request.url,
-                )
-                .content_type(file.content_type.map(str::to_string)),
+            return Ok((
+                FetchOutcome::Body(
+                    FetchedResource::new(
+                        bytes::Bytes::from_owner(SharedImage(file.data.clone())),
+                        request.url,
+                    )
+                    .content_type(file.content_type.map(str::to_string)),
+                ),
+                true,
             ));
         }
-        self.files.fetch_one_hop(request)
+        self.files
+            .fetch_one_hop(request)
+            .map(|result| (result, false))
     }
 }
