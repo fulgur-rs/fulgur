@@ -183,30 +183,18 @@ fn checked_stream_delivers_text_before_eof() {
 }
 
 #[test]
-#[cfg(feature = "legacy")]
 fn archive_validator_stream_delivers_text_before_eof() {
     use PdfA::*;
-    use krilla::configure::{Configuration, Validator};
-    for (validator, archive) in [
-        (Validator::A1_A, A1a),
-        (Validator::A1_B, A1b),
-        (Validator::A2_A, A2a),
-        (Validator::A2_B, A2b),
-        (Validator::A2_U, A2u),
-        (Validator::A3_A, A3a),
-        (Validator::A3_B, A3b),
-        (Validator::A3_U, A3u),
-        (Validator::A4, A4),
-        (Validator::A4E, A4e),
-        (Validator::A4F, A4f),
-    ] {
+    for archive in [A1a, A1b, A2a, A2b, A2u, A3a, A3b, A3u, A4, A4e, A4f] {
         let renderer = Renderer::new(RenderOptions::default())
             .unwrap()
-            .with_serialize_settings(krilla::SerializeSettings {
-                configuration: Configuration::new_with_validator(validator),
-                compress_content_streams: false,
-                ..Default::default()
-            });
+            .with_profiled_pdf_settings(
+                PdfSettings {
+                    compress_content_streams: false,
+                    ..Default::default()
+                },
+                Profile::Archive(archive),
+            );
         check_early_delivery(renderer, Some(archive));
     }
 }
@@ -492,23 +480,22 @@ fn checked_layout_pdfa_with_ua_and_attachments() {
 #[cfg(feature = "verapdf")]
 #[test]
 #[ignore = "requires veraPDF"]
-#[cfg(feature = "legacy")]
 fn archive_validator_stream_uses_the_final_page_tree() {
-    use krilla::configure::{Configuration, Validator};
     let html = r##"<html lang="en"><head><title>Validation</title>
     <style>@page{size:320px 220px;margin:30px;page-orientation:rotate-right;@bottom-center{content:counter(page) '/' counter(pages)}}h2{break-before:page}</style>
     </head><body><h1>First</h1><a href="#end">Jump</a><h2 id="end">Last</h2></body></html>"##;
     let (_dir, path) = input(html);
     let renderer = Renderer::new(RenderOptions::default())
         .unwrap()
-        .with_serialize_settings(krilla::SerializeSettings {
-            configuration: Configuration::new_with_validator(Validator::A2_B),
-            ..Default::default()
-        });
+        .with_profiled_pdf_settings(PdfSettings::default(), Profile::Archive(PdfA::A2b));
     let config = Config::builder()
         .creation_date("2026-10-07T01:02:03Z")
         .bookmarks(true)
         .build();
+    let renderer = renderer.with_verapdf(
+        std::env::var_os("VERAPDF").unwrap_or_else(|| "verapdf".into()),
+        None,
+    );
     let data = renderer.render_streaming(&path, &config).unwrap();
     let mut verifier =
         validation::VeraPdf::new(std::env::var_os("VERAPDF").unwrap_or_else(|| "verapdf".into()))
@@ -561,16 +548,11 @@ fn archive_validator_stream_uses_the_final_page_tree() {
 }
 
 #[test]
-#[cfg(feature = "legacy")]
 fn archive_validator_stream_rejects_conflicting_profiles_before_writing() {
-    use krilla::configure::{Configuration, Validator};
     let (_dir, path) = input(HTML);
     let renderer = Renderer::new(RenderOptions::default())
         .unwrap()
-        .with_serialize_settings(krilla::SerializeSettings {
-            configuration: Configuration::new_with_validator(Validator::A2_B),
-            ..Default::default()
-        });
+        .with_profiled_pdf_settings(PdfSettings::default(), Profile::Archive(PdfA::A2b));
     let mut out = Vec::new();
     let check = Validation {
         archive: Some(PdfA::A3b),
@@ -661,9 +643,7 @@ fn strict_renderer_never_retries_when_verification_fails() {
 #[cfg(feature = "verapdf")]
 #[test]
 #[ignore = "requires veraPDF"]
-#[cfg(feature = "legacy")]
 fn checked_profiles_inherit_archive_with_ua() {
-    use krilla::configure::{Configuration, Validator};
     let before = crate::paint::COMPAT_DOCUMENTS.get();
     let config = Config::builder().pdf_ua(true).build();
     let html = HTML
@@ -676,13 +656,10 @@ fn checked_profiles_inherit_archive_with_ua() {
             &format!("End</p><!--{}-->", "x".repeat(70 * 1024)),
         );
     let (_dir, path) = input(&html);
-    for validator in [Validator::A2_A, Validator::A3_U] {
+    for profile in [Profile::Archive(PdfA::A2a), Profile::Archive(PdfA::A3u)] {
         let renderer = Renderer::new(RenderOptions::default())
             .unwrap()
-            .with_serialize_settings(krilla::SerializeSettings {
-                configuration: Configuration::new_with_validator(validator),
-                ..Default::default()
-            });
+            .with_profiled_pdf_settings(PdfSettings::default(), profile);
         assert!(renderer.render(&path, &config).is_err());
         let renderer = renderer.with_verapdf(
             std::env::var_os("VERAPDF").unwrap_or_else(|| "verapdf".into()),
@@ -729,21 +706,16 @@ fn checked_profiles_override_ordinary_version() {
 }
 
 #[test]
-#[cfg(feature = "legacy")]
 fn checked_profiles_reject_incompatible_inherited_targets_before_input() {
-    use krilla::configure::{Configuration, Validator};
-    for (validator, ua) in [
-        (Validator::A1_B, true),
-        (Validator::A4, true),
-        (Validator::A3_A, false),
-        (Validator::UA1, false),
+    for (profile, ua) in [
+        (Profile::Archive(PdfA::A1b), true),
+        (Profile::Archive(PdfA::A4), true),
+        (Profile::Archive(PdfA::A3a), false),
+        (Profile::Ua1, false),
     ] {
         let renderer = Renderer::new(RenderOptions::default())
             .unwrap()
-            .with_serialize_settings(krilla::SerializeSettings {
-                configuration: Configuration::new_with_validator(validator),
-                ..Default::default()
-            });
+            .with_profiled_pdf_settings(PdfSettings::default(), profile);
         let mut bytes = Vec::new();
         let result = renderer.render_generated_checked_streaming_to(
             None,
@@ -757,7 +729,7 @@ fn checked_profiles_reject_incompatible_inherited_targets_before_input() {
             },
             |_| panic!("incompatible targets must fail before consuming input"),
         );
-        assert!(result.is_err(), "{validator:?}");
+        assert!(result.is_err(), "{profile:?}");
         assert!(bytes.is_empty());
     }
 }
@@ -986,19 +958,14 @@ fn checked_opaque_sweep_verapdf() {
 }
 
 #[test]
-#[cfg(feature = "legacy")]
 fn stream_writer_settings_are_checked_before_opening_a_file() {
-    use krilla::configure::{Configuration, Validator};
     let dir = tempfile::tempdir().unwrap();
     let missing = dir.path().join("absent");
     let config = Config::default();
     let mut out = Vec::new();
     let renderer = Renderer::new(RenderOptions::default())
         .unwrap()
-        .with_serialize_settings(krilla::SerializeSettings {
-            configuration: Configuration::new_with_validator(Validator::A2_B),
-            ..Default::default()
-        });
+        .with_profiled_pdf_settings(PdfSettings::default(), Profile::Archive(PdfA::A2b));
     let error = renderer
         .render_checked_streaming_to(
             &missing,
@@ -1017,16 +984,6 @@ fn stream_writer_settings_are_checked_before_opening_a_file() {
         .render_streaming_to(&missing, &config, &mut out)
         .unwrap_err();
     assert!(error.to_string().contains("verifier"), "{error}");
-    let callbacks = Renderer::new(Default::default())
-        .unwrap()
-        .with_serialize_settings(krilla::SerializeSettings {
-            render_svg_glyph_fn: |_, _, _, _, _| Some(()),
-            ..Default::default()
-        });
-    let error = callbacks
-        .render_streaming_to(&missing, &config, &mut out)
-        .unwrap_err();
-    assert!(error.to_string().contains("SVG"), "{error}");
     let error = Renderer::new(Default::default())
         .unwrap()
         .render_streaming_to(&missing, &config, &mut out)

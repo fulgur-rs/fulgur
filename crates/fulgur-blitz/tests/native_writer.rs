@@ -543,7 +543,6 @@ fn rejected_candidate_never_publishes_a_claim() {
 }
 
 #[test]
-#[cfg(feature = "legacy")]
 fn ordinary_serializer_options_use_the_same_writer_and_vec_path() {
     use fulgur_blitz::{PdfSettings, PdfVersion};
     let settings = PdfSettings {
@@ -553,13 +552,9 @@ fn ordinary_serializer_options_use_the_same_writer_and_vec_path() {
         compress_content_streams: false,
         ..Default::default()
     };
-    let native = Engine::builder()
-        .tagged(true)
-        .pdf_settings(settings)
-        .build();
     let engine = Engine::builder()
         .tagged(true)
-        .serialize_settings(native.serialize_settings().clone())
+        .pdf_settings(settings)
         .build();
     let html = "<p>Report</p>";
     let mut pipe = Vec::new();
@@ -567,31 +562,26 @@ fn ordinary_serializer_options_use_the_same_writer_and_vec_path() {
     assert!(pipe.starts_with(b"%PDF-1.6"));
     assert!(pipe.is_ascii());
     assert_eq!(pipe, engine.render(html).unwrap());
-    assert_eq!(pipe, native.render(html).unwrap());
 }
 
 #[test]
-#[cfg(feature = "legacy")]
 fn unsupported_serializer_options_fail_before_starting_the_writer() {
-    use krilla::configure::{Configuration, Validator};
-    for settings in [
-        krilla::SerializeSettings {
-            render_svg_glyph_fn: |_, _, _, _, _| Some(()),
-            ..Default::default()
-        },
-        krilla::SerializeSettings {
-            configuration: Configuration::new_with_validator(Validator::A2_B),
-            ..Default::default()
-        },
-        krilla::SerializeSettings {
-            enable_tagging: false,
-            ..Default::default()
-        },
-    ] {
-        let engine = Engine::builder()
+    use fulgur_blitz::{
+        PdfSettings,
+        validation::{PdfA, Profile},
+    };
+    for engine in [
+        Engine::builder()
+            .profiled_pdf_settings(PdfSettings::default(), Profile::Archive(PdfA::A2b))
+            .build(),
+        Engine::builder()
             .tagged(true)
-            .serialize_settings(settings)
-            .build();
+            .pdf_settings(PdfSettings {
+                enable_tagging: false,
+                ..Default::default()
+            })
+            .build(),
+    ] {
         let mut output = Vec::new();
         assert!(engine.render_to("<p>Title</p>", &mut output).is_err());
         assert!(output.is_empty());

@@ -96,10 +96,9 @@ mod raikiri {
     }
 
     #[test]
-    #[cfg(feature = "legacy")]
-    fn raikiri_accepts_explicit_default_serialize_settings() {
+    fn raikiri_accepts_explicit_default_pdf_settings() {
         let plain = pinned().build();
-        let explicit = pinned().serialize_settings(Default::default()).build();
+        let explicit = pinned().pdf_settings(Default::default()).build();
         assert_eq!(
             explicit.render_html_with(Backend::Raikiri, HTML).unwrap(),
             plain.render_html_with(Backend::Raikiri, HTML).unwrap()
@@ -451,19 +450,16 @@ mod raikiri {
     }
 
     #[test]
-    #[cfg(feature = "legacy")]
     fn native_pdf_settings_replace_previous_options_and_preserve_tagged_versions() {
         let settings = fulgur::raikiri::PdfSettings {
             version: fulgur::PdfVersion::V1_6,
             ..Default::default()
         };
-        let previous = with_custom_settings(pinned()).build();
         let engine = pinned()
             .tagged(true)
-            .serialize_settings(previous.serialize_settings().clone())
+            .pdf_settings(custom_settings())
             .pdf_settings(settings)
             .build();
-        assert!(!engine.has_custom_serialize_settings());
         assert_eq!(engine.pdf_settings(), Some(settings));
         for backend in [Backend::Raikiri, Backend::Blitz] {
             let bytes = engine.render_html_with(backend, HTML).unwrap();
@@ -474,10 +470,9 @@ mod raikiri {
         }
         let engine = pinned()
             .pdf_settings(Default::default())
-            .serialize_settings(previous.serialize_settings().clone())
+            .pdf_settings(custom_settings())
             .build();
-        assert!(engine.has_custom_serialize_settings());
-        assert_eq!(engine.pdf_settings(), None);
+        assert_eq!(engine.pdf_settings(), Some(custom_settings()));
         assert_eq!(
             engine.native_pdf_settings(),
             Some(fulgur::PdfSettings {
