@@ -4749,3 +4749,40 @@ fn native_pdf_settings_reject_disabled_tagging_before_input() {
     assert!(error.to_string().contains("tagging"));
     assert!(bytes.is_empty());
 }
+
+#[test]
+fn unbounded_colr_rejects_without_replaying_the_page() {
+    let mut data = colr_fixture(true);
+    let offset = u32::from_be_bytes(data[20..24].try_into().unwrap()) as usize;
+    data.copy_within(offset + 44..offset + 55, offset + 52);
+    data[offset + 44..offset + 52].copy_from_slice(&[32, 0, 0, 8, 11, 0, 0, 14]);
+    data[24..28].copy_from_slice(&63u32.to_be_bytes());
+    let mut assets = fulgur_core::AssetBundle::new();
+    assets.add_font_bytes(data).unwrap();
+    let renderer = Renderer::new(RenderOptions {
+        assets: Some(&assets),
+        system_fonts: false,
+        ..Default::default()
+    })
+    .unwrap();
+    for content in [
+        "<span style=\"font-family:'Noto Sans'\">A</span>",
+        r#"<svg width="160" height="80"><text x="10" y="60" font-family="Noto Sans" font-size="48">A</text></svg>"#,
+    ] {
+        let html = format!("<span style=\"font-family:'Noto Sans'\">BBB</span>{content}");
+        let (_dir, path) = input(&html);
+        for tagged in [false, true] {
+            let before = crate::paint::COMPAT_DOCUMENTS.get();
+            let config = Config::builder().tagged(tagged).build();
+            let mut out = Vec::new();
+            let err = renderer
+                .render_streaming_to(&path, &config, &mut out)
+                .unwrap_err();
+            assert!(err.to_string().contains("explicit COLR clip"), "{err}");
+            assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+            assert!(!out.windows(9).any(|s| s == b"startxref"));
+            assert!(renderer.render_html(&html, None, &config).is_err());
+            assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+        }
+    }
+}

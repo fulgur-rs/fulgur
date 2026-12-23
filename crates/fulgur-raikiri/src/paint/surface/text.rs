@@ -191,14 +191,23 @@ impl Surface<'_> {
                     &run.glyphs,
                     run.foreground(),
                 ) {
-                    if error.kind() != std::io::ErrorKind::Unsupported {
-                        self.replay_error.get_or_insert_with(|| {
-                            fulgur_core::Error::PdfGeneration(error.to_string())
-                        });
-                        return None;
-                    }
-                    self.complex();
-                    return Some(run);
+                    // Check the run before materializing a page. An unbounded
+                    // paint cannot be replayed, even after a long native prefix.
+                    let error = if error.kind() == std::io::ErrorKind::Unsupported {
+                        match fonts.check_replay_clips(&run.data, run.index, &run.glyphs) {
+                            Ok(()) => {
+                                self.complex();
+                                return Some(run);
+                            }
+                            Err(error) => error,
+                        }
+                    } else {
+                        error
+                    };
+                    self.replay_error.get_or_insert_with(|| {
+                        fulgur_core::Error::PdfGeneration(error.to_string())
+                    });
+                    return None;
                 }
             }
             Some(_) => unreachable!("COLR version checked before recording"),
