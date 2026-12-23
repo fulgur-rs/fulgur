@@ -1352,8 +1352,8 @@ fn writer_stream_plain_pages_skip_compatibility_document() {
 }
 
 // Force replay after the native operations already recorded on the page.
-// The focal point is outside the repeating radial gradient's outer circle.
-const REPLAY_MARK: &str = "<svg width='4' height='4'><defs><radialGradient id='probe' fx='200%' spreadMethod='repeat'><stop stop-color='red'/><stop offset='1' stop-color='blue'/></radialGradient></defs><rect width='4' height='4' fill='url(#probe)'/></svg>";
+// The focal point is on the repeating radial gradient's outer circle.
+const REPLAY_MARK: &str = "<svg width='4' height='4'><defs><radialGradient id='probe' fx='100%' spreadMethod='repeat'><stop stop-color='red'/><stop offset='1' stop-color='blue'/></radialGradient></defs><rect width='4' height='4' fill='url(#probe)'/></svg>";
 
 #[test]
 fn ascii_replay_preserves_filters_on_deferred_margins() {
@@ -3048,4 +3048,13 @@ fn writer_stream_notdef_stays_native() {
         assert!(text.contains("first") && text.contains("last"), "{text}");
         assert_eq!(pdf.catalog().unwrap().has(b"StructTreeRoot"), tagged);
     }
+}
+
+#[test]
+fn exterior_radial_focus_stays_native() {
+    let svg = REPLAY_MARK.replace("fx='100%'", "fx='200%'");
+    let before = crate::paint::COMPAT_DOCUMENTS.get();
+    let bytes = via_writer(&svg, &Config::default(), Default::default());
+    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+    assert!(String::from_utf8_lossy(&bytes).contains("/ShadingType 3"));
 }
