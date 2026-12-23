@@ -120,3 +120,20 @@ tests=(--test backend_selection --test render_smoke --test verification --test s
 cargo clippy "${args[@]}" --lib --bins "${tests[@]}" -- -D warnings
 cargo test "${args[@]}" "${tests[@]}" -- "$@"
 '''
+
+[tasks.check-pdf-consumers]
+description = "Check PDF dependencies of the language bindings and rendering harnesses"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+bindings=(-p pyfulgur -p fulgur-ruby --features pyfulgur/extension-module,fulgur-ruby/ruby-api)
+args=(-p fulgur-wasm -p fulgur-vrt -p fulgur-wpt
+      --features fulgur-vrt/raikiri,fulgur-wpt/raikiri)
+deps=$(cargo tree "${bindings[@]}" "${args[@]}" --edges normal,build --prefix none)
+if grep -E '^(krilla(-svg)?|flpdf) v' <<< "$deps"; then
+  echo "Unexpected PDF dependency in bindings or test harnesses" >&2
+  exit 1
+fi
+cargo build "${bindings[@]}"
+cargo test "${args[@]}" --lib -- "$@"
+'''

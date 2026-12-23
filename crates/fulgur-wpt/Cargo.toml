@@ -14,8 +14,8 @@ description = "W3C web-platform-tests runner for fulgur (dev-only, not published
 raikiri = ["dep:fulgur-raikiri"]
 
 [dependencies]
-fulgur = { path = "../fulgur" }
-fulgur-raikiri = { path = "../fulgur-raikiri", optional = true }
+fulgur = { path = "../fulgur", default-features = false }
+fulgur-raikiri = { path = "../fulgur-raikiri", default-features = false, features = ["fontconfig-dlopen"], optional = true }
 fulgur-vrt = { path = "../fulgur-vrt" }
 image = { version = "0.25", default-features = false, features = ["png"] }
 anyhow = "1"

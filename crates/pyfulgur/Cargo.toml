@@ -20,7 +20,7 @@ crate-type = ["cdylib", "rlib"]
 extension-module = ["dep:pyo3", "pyo3/extension-module"]
 
 [dependencies]
-fulgur = { path = "../fulgur" }
+fulgur = { path = "../fulgur", default-features = false }
 pyo3 = { version = "0.29", optional = true, features = ["abi3-py311"] }
 
 [dev-dependencies]

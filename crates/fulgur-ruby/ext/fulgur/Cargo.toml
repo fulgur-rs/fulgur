@@ -22,7 +22,7 @@ ruby-api = ["dep:magnus", "dep:rb-sys"]
 # を参照する (release 時は release.yml → release: published → release-ruby.yml の順で
 # 発火するため、この時点で fulgur のバージョンは crates.io に存在する)。
 # release-prepare.yml が sed でこの行のバージョンを同期する。
-fulgur = "0.45.0"
+fulgur = { version = "0.45.0", default-features = false }
 base64 = "0.23"
 magnus = { version = "0.9", optional = true }
 rb-sys = { version = "0.9", optional = true }
