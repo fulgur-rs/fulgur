@@ -95,7 +95,7 @@ run = '''
 #!/usr/bin/env bash
 set -euo pipefail
 args=(-p fulgur-raikiri --no-default-features --features verapdf)
-deps=$(cargo tree "${args[@]}" --edges normal,build --prefix none)
+deps=$(cargo tree "${args[@]}" --edges normal,build,dev --prefix none)
 if grep -E '^krilla(-svg)? v' <<< "$deps"; then
   echo "Unexpected dependency in native PDF output" >&2
   exit 1
@@ -110,7 +110,7 @@ run = '''
 #!/usr/bin/env bash
 set -euo pipefail
 args=(-p fulgur -p fulgur-cli --no-default-features --features fulgur/verapdf,fulgur-cli/raikiri)
-deps=$(cargo tree "${args[@]}" --edges normal,build --prefix none)
+deps=$(cargo tree "${args[@]}" --edges normal,build,dev --prefix none)
 if grep -E '^krilla(-svg)? v' <<< "$deps"; then
   echo "Unexpected dependency in native PDF output" >&2
   exit 1
@@ -129,7 +129,7 @@ set -euo pipefail
 bindings=(-p pyfulgur -p fulgur-ruby --features pyfulgur/extension-module,fulgur-ruby/ruby-api)
 args=(-p fulgur-wasm -p fulgur-vrt -p fulgur-wpt
       --features fulgur-vrt/raikiri,fulgur-wpt/raikiri)
-deps=$(cargo tree "${bindings[@]}" "${args[@]}" --edges normal,build --prefix none)
+deps=$(cargo tree "${bindings[@]}" "${args[@]}" --edges normal,build,dev --prefix none)
 if grep -E '^krilla(-svg)? v' <<< "$deps"; then
   echo "Unexpected PDF dependency in bindings or test harnesses" >&2
   exit 1
@@ -144,7 +144,7 @@ run = '''
 #!/usr/bin/env bash
 set -euo pipefail
 args=(-p fulgur-dev --no-default-features)
-deps=$(cargo tree "${args[@]}" --edges normal,build --prefix none)
+deps=$(cargo tree "${args[@]}" --edges normal,build,dev --prefix none)
 if grep -E '^krilla(-svg)? v' <<< "$deps"; then
   echo "Unexpected dependency in development CLI output" >&2
   exit 1

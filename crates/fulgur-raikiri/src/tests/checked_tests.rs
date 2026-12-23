@@ -1067,3 +1067,59 @@ fn native_profiles_require_verification_and_stream_before_eof() {
         check_early_delivery(renderer, archive);
     }
 }
+
+#[test]
+#[ignore = "requires Ghostscript CMYK profile"]
+#[cfg(feature = "legacy")]
+fn legacy_cmyk_is_never_silently_dropped_by_native_output() {
+    let data = std::fs::read("/usr/share/ghostscript/iccprofiles/default_cmyk.icc").unwrap();
+    let profile = krilla::icc::ICCProfile::new(&data).unwrap();
+    for verified in [false, true] {
+        let mut builder = Renderer::new(RenderOptions::default())
+            .unwrap()
+            .with_serialize_settings(krilla::SerializeSettings {
+                cmyk_profile: Some(profile.clone()),
+                ..Default::default()
+            });
+        if verified {
+            builder = builder.with_verifier(Some(PdfA::A2b), || -> io::Result<Reject> {
+                panic!("profile must be checked before verifier creation")
+            });
+        }
+
+        let mut out = Vec::new();
+        let err = builder
+            .render_html_to(HTML, None, &Config::default(), &mut out)
+            .unwrap_err();
+        assert!(err.to_string().contains("AssetBundle"), "{err}");
+        assert!(out.is_empty());
+    }
+}
+
+#[test]
+#[cfg(feature = "legacy")]
+fn legacy_validator_conflicts_fail_before_ordinary_rendering() {
+    use krilla::configure::{Configuration, Validator};
+    for (validator, ua, reason) in [
+        (Validator::UA1, false, "requires pdf_ua"),
+        (Validator::A2_A, false, "requires tagging"),
+        (Validator::A2_B, true, "PDF/UA"),
+    ] {
+        let renderer = Renderer::new(RenderOptions::default())
+            .unwrap()
+            .with_serialize_settings(krilla::SerializeSettings {
+                configuration: Configuration::new_with_validator(validator),
+                ..Default::default()
+            });
+        let config = Config::builder().tagged(false).pdf_ua(ua).build();
+        let err = renderer.render_html(HTML, None, &config).unwrap_err();
+        assert!(err.to_string().contains(reason), "{validator:?} {err}");
+        let mut out = Vec::new();
+        assert!(
+            renderer
+                .render_html_to(HTML, None, &config, &mut out)
+                .is_err()
+        );
+        assert!(out.is_empty());
+    }
+}

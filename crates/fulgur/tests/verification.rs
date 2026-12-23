@@ -184,33 +184,6 @@ fn incompatible_settings_do_not_start_verification() {
     }
 }
 
-#[cfg(feature = "raikiri")]
-#[test]
-#[ignore = "requires Ghostscript CMYK profile"]
-#[cfg(feature = "legacy")]
-fn legacy_cmyk_is_never_silently_dropped_by_native_output() {
-    let data = std::fs::read("/usr/share/ghostscript/iccprofiles/default_cmyk.icc").unwrap();
-    let profile = krilla::icc::ICCProfile::new(&data).unwrap();
-    for verified in [false, true] {
-        let mut builder = Engine::builder().serialize_settings(krilla::SerializeSettings {
-            cmyk_profile: Some(profile.clone()),
-            ..Default::default()
-        });
-        if verified {
-            builder = builder.verifier(Some(PdfA::A2b), || -> io::Result<Reject> {
-                panic!("profile must be checked before verifier creation")
-            });
-        }
-        let engine = builder.build();
-        let mut out = Vec::new();
-        let err = engine
-            .render_html_to_with(Backend::Raikiri, HTML, &mut out)
-            .unwrap_err();
-        assert!(err.to_string().contains("AssetBundle"), "{err}");
-        assert!(out.is_empty());
-    }
-}
-
 #[cfg(feature = "blitz-verapdf")]
 #[test]
 #[ignore = "requires veraPDF"]
@@ -357,35 +330,6 @@ fn checked_links_and_figures_use_accessible_names() {
     }
 }
 
-#[cfg(feature = "legacy")]
-fn archive_settings(validator: krilla::configure::Validator) -> krilla::SerializeSettings {
-    krilla::SerializeSettings {
-        configuration: krilla::configure::Configuration::new_with_validator(validator),
-        ..Default::default()
-    }
-}
-
-fn profile_builders(profile: Profile) -> impl Iterator<Item = fulgur::EngineBuilder> {
-    #[cfg(feature = "legacy")]
-    let legacy = {
-        use krilla::configure::Validator;
-        let validator = match profile {
-            Profile::Archive(PdfA::A2b) => Validator::A2_B,
-            Profile::Archive(PdfA::A2a) => Validator::A2_A,
-            Profile::Archive(PdfA::A1b) => Validator::A1_B,
-            Profile::Ua1 => Validator::UA1,
-            _ => unreachable!(),
-        };
-        Engine::builder().serialize_settings(archive_settings(validator))
-    };
-    [
-        Engine::builder().profiled_pdf_settings(PdfSettings::default(), profile),
-        #[cfg(feature = "legacy")]
-        legacy,
-    ]
-    .into_iter()
-}
-
 #[test]
 fn inherited_profile_conflicts_precede_verifier_creation() {
     for (profile, archive, ua, reason) in [
@@ -399,42 +343,40 @@ fn inherited_profile_conflicts_precede_verifier_creation() {
         (Profile::Archive(PdfA::A2a), None, false, "tagging"),
         (Profile::Archive(PdfA::A1b), None, true, "incompatible"),
     ] {
-        for builder in profile_builders(profile) {
-            let engine = builder
-                .pdf_ua(ua)
-                .verifier(archive, || -> io::Result<Reject> {
-                    panic!("invalid settings")
-                })
-                .build();
-            for &backend in BACKENDS {
-                let mut out = Vec::new();
-                let error = engine
-                    .render_html_to_with(backend, HTML, &mut out)
-                    .unwrap_err();
-                assert!(error.to_string().contains(reason), "{backend:?} {error}");
-                assert!(out.is_empty());
-            }
-        }
-    }
-}
-
-#[test]
-fn inherited_archive_is_validated_alongside_ua() {
-    for builder in profile_builders(Profile::Archive(PdfA::A2a)) {
-        let engine = builder
-            .pdf_ua(true)
-            .verifier(None, || Ok(Reject::default()))
+        let engine = Engine::builder()
+            .profiled_pdf_settings(PdfSettings::default(), profile)
+            .pdf_ua(ua)
+            .verifier(archive, || -> io::Result<Reject> {
+                panic!("invalid settings")
+            })
             .build();
         for &backend in BACKENDS {
             let mut out = Vec::new();
             let error = engine
                 .render_html_to_with(backend, HTML, &mut out)
                 .unwrap_err();
-            assert!(
-                out.starts_with(b"%PDF-1.7") && !out.windows(9).any(|b| b == b"startxref"),
-                "{backend:?} {error}"
-            );
+            assert!(error.to_string().contains(reason), "{backend:?} {error}");
+            assert!(out.is_empty());
         }
+    }
+}
+
+#[test]
+fn inherited_archive_is_validated_alongside_ua() {
+    let engine = Engine::builder()
+        .profiled_pdf_settings(PdfSettings::default(), Profile::Archive(PdfA::A2a))
+        .pdf_ua(true)
+        .verifier(None, || Ok(Reject::default()))
+        .build();
+    for &backend in BACKENDS {
+        let mut out = Vec::new();
+        let error = engine
+            .render_html_to_with(backend, HTML, &mut out)
+            .unwrap_err();
+        assert!(
+            out.starts_with(b"%PDF-1.7") && !out.windows(9).any(|b| b == b"startxref"),
+            "{backend:?} {error}"
+        );
     }
 }
 
@@ -442,43 +384,41 @@ fn inherited_archive_is_validated_alongside_ua() {
 #[test]
 #[ignore = "requires veraPDF"]
 fn inherited_archive_verifies_native_vec_writer_and_template() {
-    for builder in profile_builders(Profile::Archive(PdfA::A2a)) {
-        let engine = builder
-            .pdf_ua(true)
-            .template("report", HTML)
-            .verapdf(
-                std::env::var_os("VERAPDF").unwrap_or_else(|| "verapdf".into()),
-                None,
-            )
-            .build();
-        let check = |pdf: &[u8]| {
-            let text = String::from_utf8_lossy(pdf);
-            assert!(text.contains("pdfuaid:part") && text.contains("pdfaid:part"));
-            lopdf::Document::load_mem(pdf).unwrap();
-        };
-        for &backend in BACKENDS {
-            check(&engine.render_html_with(backend, HTML).unwrap());
-            let mut out = Vec::new();
-            engine.render_template_to_with(backend, &mut out).unwrap();
-            check(&out);
-        }
-        #[cfg(feature = "raikiri")]
-        {
-            let mut out = Vec::new();
-            engine
-                .render_template_streaming_to_with(Backend::Raikiri, &mut out)
-                .unwrap();
-            check(&out);
-        }
+    let engine = Engine::builder()
+        .profiled_pdf_settings(PdfSettings::default(), Profile::Archive(PdfA::A2a))
+        .pdf_ua(true)
+        .template("report", HTML)
+        .verapdf(
+            std::env::var_os("VERAPDF").unwrap_or_else(|| "verapdf".into()),
+            None,
+        )
+        .build();
+    let check = |pdf: &[u8]| {
+        let text = String::from_utf8_lossy(pdf);
+        assert!(text.contains("pdfuaid:part") && text.contains("pdfaid:part"));
+        lopdf::Document::load_mem(pdf).unwrap();
+    };
+    for &backend in BACKENDS {
+        check(&engine.render_html_with(backend, HTML).unwrap());
+        let mut out = Vec::new();
+        engine.render_template_to_with(backend, &mut out).unwrap();
+        check(&out);
+    }
+    #[cfg(feature = "raikiri")]
+    {
+        let mut out = Vec::new();
+        engine
+            .render_template_streaming_to_with(Backend::Raikiri, &mut out)
+            .unwrap();
+        check(&out);
     }
 }
 
 #[test]
-#[cfg(feature = "legacy")]
 fn unchecked_ua_never_overwrites_an_archive_request() {
     let engine = Engine::builder()
         .pdf_ua(true)
-        .serialize_settings(archive_settings(krilla::configure::Validator::A2_A))
+        .profiled_pdf_settings(PdfSettings::default(), Profile::Archive(PdfA::A2a))
         .build();
     for &backend in BACKENDS {
         let result = engine.render_html_with(backend, HTML);
@@ -610,29 +550,35 @@ fn ordinary_file_output_follows_dangling_and_existing_symlinks() {
 }
 
 #[test]
-#[cfg(feature = "legacy")]
-fn inherited_profiles_are_native_before_backend_selection() {
-    use krilla::configure::Validator;
-    for validator in [
-        Validator::A1_A,
-        Validator::A1_B,
-        Validator::A2_A,
-        Validator::A2_B,
-        Validator::A2_U,
-        Validator::A3_A,
-        Validator::A3_B,
-        Validator::A3_U,
-        Validator::A4,
-        Validator::A4E,
-        Validator::A4F,
-        Validator::UA1,
-    ] {
+fn required_profiles_survive_backend_selection_and_reject_unverified_output() {
+    use PdfA::*;
+    for profile in [A1a, A1b, A2a, A2b, A2u, A3a, A3b, A3u, A4, A4e, A4f]
+        .into_iter()
+        .map(Profile::Archive)
+        .chain([Profile::Ua1])
+    {
         let engine = Engine::builder()
-            .serialize_settings(archive_settings(validator))
+            .tagged(true)
+            .pdf_ua(profile == Profile::Ua1)
+            .profiled_pdf_settings(PdfSettings::default(), profile)
             .build();
-        let (_, profile) = engine.pdf_settings_for_validation().unwrap();
-        assert_eq!(profile, Some(validator.as_str().parse().unwrap()));
+        assert_eq!(
+            engine.pdf_settings_for_validation().unwrap().1,
+            Some(profile)
+        );
         assert_eq!(engine.native_pdf_settings(), None);
+        for &backend in BACKENDS {
+            let mut out = Vec::new();
+            let err = engine
+                .render_html_to_with(backend, HTML, &mut out)
+                .unwrap_err();
+            assert!(
+                err.to_string().contains("verifier"),
+                "{backend:?} {profile} {err}"
+            );
+            assert!(out.is_empty());
+            assert!(engine.render_html_with(backend, HTML).is_err());
+        }
     }
 }
 

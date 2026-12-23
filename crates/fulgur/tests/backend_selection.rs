@@ -106,19 +106,6 @@ mod raikiri {
         );
     }
 
-    #[cfg(feature = "legacy")]
-    fn custom_settings() -> krilla::SerializeSettings {
-        krilla::SerializeSettings {
-            configuration: krilla::configure::Configuration::new_with_version(
-                krilla::configure::PdfVersion::Pdf16,
-            ),
-            compress_content_streams: false,
-            xmp_metadata: false,
-            ..Default::default()
-        }
-    }
-
-    #[cfg(not(feature = "legacy"))]
     fn custom_settings() -> fulgur::PdfSettings {
         fulgur::PdfSettings {
             version: fulgur::PdfVersion::V1_6,
@@ -129,9 +116,6 @@ mod raikiri {
     }
 
     fn with_custom_settings(builder: fulgur::EngineBuilder) -> fulgur::EngineBuilder {
-        #[cfg(feature = "legacy")]
-        return builder.serialize_settings(custom_settings());
-        #[cfg(not(feature = "legacy"))]
         builder.pdf_settings(custom_settings())
     }
 
@@ -473,9 +457,10 @@ mod raikiri {
             version: fulgur::PdfVersion::V1_6,
             ..Default::default()
         };
+        let previous = with_custom_settings(pinned()).build();
         let engine = pinned()
             .tagged(true)
-            .serialize_settings(custom_settings())
+            .serialize_settings(previous.serialize_settings().clone())
             .pdf_settings(settings)
             .build();
         assert!(!engine.has_custom_serialize_settings());
@@ -489,7 +474,7 @@ mod raikiri {
         }
         let engine = pinned()
             .pdf_settings(Default::default())
-            .serialize_settings(custom_settings())
+            .serialize_settings(previous.serialize_settings().clone())
             .build();
         assert!(engine.has_custom_serialize_settings());
         assert_eq!(engine.pdf_settings(), None);
@@ -661,52 +646,30 @@ mod raikiri {
     }
 
     #[test]
-    #[cfg(feature = "legacy")]
     fn raikiri_rejects_settings_that_conflict_with_tagging_or_pdf_ua() {
-        use krilla::configure::{Configuration, PdfVersion, Validator};
-        for validator in [Validator::UA1, Validator::A2_A] {
-            let engine = pinned()
-                .serialize_settings(krilla::SerializeSettings {
-                    configuration: Configuration::new_with_validator(validator),
-                    ..Default::default()
-                })
-                .build();
-            assert_eq!(engine.native_pdf_settings(), None);
-            let error = engine
-                .render_html_with(Backend::Raikiri, HTML)
-                .unwrap_err()
-                .to_string();
-            assert!(error.contains("requires"), "{error}");
-        }
+        use fulgur::{PdfSettings, PdfVersion};
         for (settings, reason) in [
             (custom_settings(), "XMP"),
             (
-                krilla::SerializeSettings {
+                PdfSettings {
                     enable_tagging: false,
                     ..Default::default()
                 },
                 "tagging",
             ),
             (
-                krilla::SerializeSettings {
-                    configuration: Configuration::new_with_version(PdfVersion::Pdf20),
+                PdfSettings {
+                    version: PdfVersion::V2_0,
                     ..Default::default()
                 },
-                "PDF/UA",
-            ),
-            (
-                krilla::SerializeSettings {
-                    configuration: Configuration::new_with_validator(Validator::A2_B),
-                    ..Default::default()
-                },
-                "PDF/UA",
+                "1.7",
             ),
         ] {
             let engine = pinned()
                 .title("Report")
                 .lang("en")
                 .pdf_ua(true)
-                .serialize_settings(settings)
+                .pdf_settings(settings)
                 .build();
             let results = engine.render_batch_with(Backend::Raikiri, &[HTML, HTML]);
             assert_eq!(results.len(), 2);
@@ -718,13 +681,20 @@ mod raikiri {
     }
 
     #[test]
-    #[cfg(feature = "legacy")]
+    #[cfg(any(feature = "legacy", feature = "verapdf"))]
+    #[cfg_attr(feature = "verapdf", ignore = "requires veraPDF")]
     fn raikiri_accepts_compatible_pdf_ua_settings() {
-        let engine = pinned()
+        let builder = pinned();
+        #[cfg(feature = "verapdf")]
+        let builder = builder.verapdf(
+            std::env::var_os("VERAPDF").unwrap_or_else(|| "verapdf".into()),
+            None,
+        );
+        let engine = builder
             .title("Report")
             .lang("en")
             .pdf_ua(true)
-            .serialize_settings(krilla::SerializeSettings {
+            .pdf_settings(fulgur::PdfSettings {
                 compress_content_streams: false,
                 ..Default::default()
             })
