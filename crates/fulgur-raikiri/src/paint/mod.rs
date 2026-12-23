@@ -1624,7 +1624,7 @@ struct FontCache {
     bundled_only: bool,
     missing_face: bool,
     instances: PdfFonts,
-    fonts: HashMap<FontKey, Option<krilla::text::Font>>,
+    fonts: HashMap<FontKey, (Option<krilla::text::Font>, bool)>,
     shadows: shadow::Budget,
 }
 
@@ -1632,28 +1632,51 @@ struct FontCache {
 type FontKey = (FontId, Vec<([u8; 4], u32)>);
 
 impl FontCache {
-    fn font(&mut self, run: &PositionedGlyphRun<'_>) -> Option<krilla::text::Font> {
+    fn font(
+        &mut self,
+        run: &PositionedGlyphRun<'_>,
+        glyphs: &[PlacedGlyph],
+    ) -> std::io::Result<Option<krilla::text::Font>> {
         let variations: Vec<([u8; 4], u32)> = run
             .variations
             .iter()
             .map(|variation| (variation.tag.0, variation.value.to_bits()))
             .collect();
-        self.fonts
+        let (font, colr_v1) = self
+            .fonts
             .entry((run.font.id, variations))
             .or_insert_with(|| {
-                self.instances.resolve(
-                    run.font.data.to_arc(),
+                use skrifa::raw::TableProvider;
+                let data = run.font.data.to_arc();
+                let v1 = skrifa::FontRef::from_index(data.as_ref().as_ref(), run.font.index)
+                    .is_ok_and(|face| face.colr().is_ok_and(|table| table.version() == 1));
+                let font = self.instances.resolve(
+                    data,
                     run.font.index,
                     run.variations.iter().map(|v| (v.tag.0, v.value)),
-                )
-            })
-            .clone()
+                );
+                (font, v1)
+            });
+        // A page can already be in compatibility mode before its first text.
+        if *colr_v1
+            && let Err(error) =
+                self.instances
+                    .check_colr(&run.font.data.to_arc(), run.font.index, glyphs)
+            && error.kind() != std::io::ErrorKind::Unsupported
+        {
+            return Err(error);
+        }
+        Ok(font.clone())
     }
 }
 
 type FontStorage = std::sync::Arc<dyn AsRef<[u8]> + Send + Sync>;
 type InstanceKey = (usize, u32, Vec<([u8; 4], u32)>);
-type Instances = HashMap<InstanceKey, (FontStorage, Option<krilla::text::Font>)>;
+#[derive(Default)]
+struct Instances {
+    faces: HashMap<InstanceKey, (FontStorage, Option<krilla::text::Font>)>,
+    checked: HashMap<(usize, u32), (FontStorage, std::collections::HashSet<u16>)>,
+}
 
 /// One instance per PDF across HTML and both SVG painters. The HTML
 /// run cache above avoids locking for repeated uses of a registered face.
@@ -1661,6 +1684,43 @@ type Instances = HashMap<InstanceKey, (FontStorage, Option<krilla::text::Font>)>
 pub(crate) struct PdfFonts(std::sync::Arc<std::sync::Mutex<Instances>>);
 
 impl PdfFonts {
+    // The supported paints are static and use palette zero. Keep the Arc so
+    // another allocation cannot reuse this identity within the document.
+    fn check_colr(
+        &self,
+        data: &FontStorage,
+        index: u32,
+        glyphs: &[surface::PlacedGlyph],
+    ) -> std::io::Result<()> {
+        if glyphs.iter().any(|g| g.id > u32::from(u16::MAX)) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "invalid COLR glyph id",
+            ));
+        }
+        let mut instances = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let key = (std::sync::Arc::as_ptr(data).cast::<()>() as usize, index);
+        let (_, checked) = instances
+            .checked
+            .entry(key)
+            .or_insert_with(|| (data.clone(), Default::default()));
+        let mut pending = glyphs
+            .iter()
+            .map(|g| g.id as u16)
+            .filter(|gid| !checked.contains(gid))
+            .peekable();
+        if pending.peek().is_some() {
+            yuba::check_colr_v1(data.as_ref().as_ref(), index, 0, pending, None)?;
+            for g in glyphs {
+                checked.insert(g.id as u16);
+            }
+        }
+        Ok(())
+    }
+
     fn resolve(
         &self,
         bytes: FontStorage,
@@ -1676,6 +1736,7 @@ impl PdfFonts {
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .faces
             .entry(key)
             .or_insert_with_key(|key| {
                 let coords: Vec<_> = key
@@ -1692,7 +1753,7 @@ impl PdfFonts {
 
     #[cfg(test)]
     fn len(&self) -> usize {
-        self.0.lock().unwrap().len()
+        self.0.lock().unwrap().faces.len()
     }
 }
 
@@ -1873,7 +1934,16 @@ fn draw_glyphs_at(
     };
     // A fontless layout can still produce a run of missing glyphs.
     // Report it after closing the PDF surfaces, including streamed pages.
-    let Some(font) = fonts.font(run) else {
+    let font = match fonts.font(run, &glyphs) {
+        Ok(font) => font,
+        Err(e) => {
+            surface
+                .replay_error
+                .get_or_insert_with(|| Error::PdfGeneration(e.to_string()));
+            return;
+        }
+    };
+    let Some(font) = font else {
         if fonts.bundled_only && run.glyphs.iter().all(|glyph| glyph.id == 0) {
             fonts.missing_face = true;
         }

@@ -3077,6 +3077,48 @@ fn exterior_radial_focus_stays_native() {
 #[test]
 #[ignore = "requires qpdf and Poppler"]
 fn writer_stream_colr_layers() {
+    check_stream_color_font(colr_fixture(false));
+}
+
+#[test]
+#[ignore = "requires qpdf and Poppler"]
+fn writer_stream_colr_v1_layers() {
+    check_stream_color_font(colr_fixture(true));
+}
+
+#[test]
+fn writer_stream_invalid_colr_v1_does_not_retry() {
+    let mut data = colr_fixture(true);
+    let offset = u32::from_be_bytes(data[20..24].try_into().unwrap()) as usize;
+    let gid = u16::from_be_bytes(data[offset + 38..offset + 40].try_into().unwrap());
+    // PaintColrGlyph refers to its own base glyph.
+    data[offset + 44] = 11;
+    data[offset + 45..offset + 47].copy_from_slice(&gid.to_be_bytes());
+    let mut assets = fulgur_core::AssetBundle::new();
+    assets.add_font_bytes(data).unwrap();
+    let options = RenderOptions {
+        assets: Some(&assets),
+        system_fonts: false,
+        ..Default::default()
+    };
+    for (prefix, suffix) in [("", ""), ("", REPLAY_MARK), (REPLAY_MARK, "")] {
+        let (_dir, path) = input(&format!(
+            "<style>body{{font:32px 'Noto Sans'}}</style>{prefix}<p>ABA</p>{suffix}"
+        ));
+        let before = crate::paint::COMPAT_DOCUMENTS.get();
+        let result = Renderer::new(options).unwrap().render_streaming_to(
+            &path,
+            &Config::default(),
+            &mut Vec::new(),
+        );
+        assert!(result.is_err(), "{prefix} / {suffix}");
+        if prefix.is_empty() && suffix.is_empty() {
+            assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+        }
+    }
+}
+
+fn colr_fixture(v1: bool) -> Vec<u8> {
     use skrifa::MetadataProvider;
     // Reuse the first two table slots of the local fixture for COLR and
     // CPAL, painting the A outline red while leaving B monochrome.
@@ -3095,7 +3137,15 @@ fn writer_stream_colr_layers() {
             12,
             b"GDEF",
             b"COLR",
-            vec![0, 1, 0, 14, 0, 20, 1, a, 0, 1, a, 0],
+            if v1 {
+                // BaseGlyphList at 34, PaintGlyph at 44, PaintSolid at 50.
+                vec![
+                    1, 0, 0, 0, 0, 0, 0, 0, 34, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, a, 0, 10, 0x0a00, 6,
+                    a, 0x0200, 0x0040, 0,
+                ]
+            } else {
+                vec![0, 1, 0, 14, 0, 20, 1, a, 0, 1, a, 0]
+            },
         ),
         (28, b"GPOS", b"CPAL", vec![0, 1, 1, 1, 0, 14, 0, 0, 0xffff]),
     ] {
@@ -3110,7 +3160,7 @@ fn writer_stream_colr_layers() {
         record[12..].copy_from_slice(&(bytes.len() as u32).to_be_bytes());
         data[start..start + bytes.len()].copy_from_slice(&bytes);
     }
-    check_stream_color_font(data);
+    data
 }
 
 #[test]

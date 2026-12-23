@@ -103,36 +103,50 @@ impl Surface<'_> {
         let Some(Some(ops)) = &mut self.capture else {
             return Some(run);
         };
-        use skrifa::raw::TableProvider;
-        let color_font = skrifa::FontRef::from_index(run.data.as_ref().as_ref(), run.index)
-            .is_ok_and(|face| {
-                let styled = run.stroke.is_some() || run.gradient.is_some();
-                if (face.svg().is_ok() || face.sbix().is_ok()) && styled {
-                    return true;
-                }
-                if face
-                    .colr()
-                    .is_ok_and(|colr| colr.version() != 0 || face.cpal().is_err() || styled)
-                {
-                    return true;
-                }
-                if face.cbdt().is_err() {
-                    return false;
-                }
-                // Only bitmap-only Type 3 banks reserve code zero.
-                let bitmap_only =
-                    face.glyf().is_err() && face.cff().is_err() && face.cff2().is_err();
-                face.cblc().is_err()
-                    || styled
-                    || (bitmap_only && run.glyphs.iter().any(|g| g.id == 0))
-            });
-        if color_font
-            || run.glyphs.iter().any(|g| {
-                u16::try_from(g.id).is_err() || run.text.get(g.text_range.clone()).is_none()
-            })
+        if run
+            .glyphs
+            .iter()
+            .any(|g| u16::try_from(g.id).is_err() || run.text.get(g.text_range.clone()).is_none())
         {
             self.complex();
             return Some(run);
+        }
+        use skrifa::raw::TableProvider;
+        if let Ok(face) = skrifa::FontRef::from_index(run.data.as_ref().as_ref(), run.index) {
+            let styled = run.stroke.is_some() || run.gradient.is_some();
+            let mut compatibility = styled && (face.svg().is_ok() || face.sbix().is_ok());
+            if let Ok(colr) = face.colr() {
+                compatibility |= styled;
+                match colr.version() {
+                    0 => compatibility |= face.cpal().is_err(),
+                    1 => {
+                        let (_, fonts) = self.fallback.as_ref().expect("active capture");
+                        if let Err(e) = fonts.check_colr(&run.data, run.index, &run.glyphs) {
+                            if e.kind() != std::io::ErrorKind::Unsupported {
+                                // Never replay a rejected run on a later switch.
+                                self.replay_error.get_or_insert_with(|| {
+                                    fulgur_core::Error::PdfGeneration(e.to_string())
+                                });
+                                return None;
+                            }
+                            compatibility = true;
+                        }
+                    }
+                    _ => compatibility = true,
+                }
+            }
+            if face.cbdt().is_ok() {
+                // Only bitmap-only Type 3 banks reserve code zero.
+                let bitmap_only =
+                    face.glyf().is_err() && face.cff().is_err() && face.cff2().is_err();
+                compatibility |= face.cblc().is_err()
+                    || styled
+                    || (bitmap_only && run.glyphs.iter().any(|g| g.id == 0));
+            }
+            if compatibility {
+                self.complex();
+                return Some(run);
+            }
         }
         ops.push(Op::Text(run));
         None
