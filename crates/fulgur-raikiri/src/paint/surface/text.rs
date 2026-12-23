@@ -121,7 +121,7 @@ impl Surface<'_> {
                             || run.glyphs.iter().any(|g| g.id == 0)
                             || run.stroke.is_some()
                             || run.gradient.is_some()))
-                    || face.sbix().is_ok()
+                    || (face.sbix().is_ok() && (run.stroke.is_some() || run.gradient.is_some()))
                     || face.svg().is_ok()
             });
         if color_font

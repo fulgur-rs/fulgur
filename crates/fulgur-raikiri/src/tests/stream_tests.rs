@@ -3110,6 +3110,48 @@ fn writer_stream_colr_layers() {
         record[12..].copy_from_slice(&(bytes.len() as u32).to_be_bytes());
         data[start..start + bytes.len()].copy_from_slice(&bytes);
     }
+    check_stream_color_font(data);
+}
+
+#[test]
+#[ignore = "requires qpdf and Poppler"]
+fn writer_stream_sbix() {
+    use skrifa::{MetadataProvider, raw::TableProvider};
+    let mut data = std::fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/.fonts/NotoSans-Regular.ttf"),
+    )
+    .unwrap();
+    let face = skrifa::FontRef::new(&data).unwrap();
+    let a = face.charmap().map('A').unwrap().to_u32();
+    let count = u32::from(face.maxp().unwrap().num_glyphs());
+    let mut pixmap = tiny_skia::Pixmap::new(8, 8).unwrap();
+    pixmap.fill(tiny_skia::Color::from_rgba8(255, 0, 0, 255));
+    let png = pixmap.encode_png().unwrap();
+    let mut table: Vec<_> = [1u16, 1, 0, 1, 0, 12, 16, 72]
+        .into_iter()
+        .flat_map(u16::to_be_bytes)
+        .collect();
+    let start = 4 + 4 * (count + 1);
+    let end = start + 8 + png.len() as u32;
+    for i in 0..=count {
+        table.extend(if i <= a { start } else { end }.to_be_bytes());
+    }
+    table.extend(b"\0\0\0\0png ");
+    table.extend(png);
+    // Replace the optional last table with a single PNG strike.
+    let offset = data.len().next_multiple_of(4);
+    let slot = 12 + 16 * (usize::from(u16::from_be_bytes([data[4], data[5]])) - 1);
+    let record = &mut data[slot..slot + 16];
+    assert_eq!(&record[..4], b"post");
+    record[..4].copy_from_slice(b"sbix");
+    record[8..12].copy_from_slice(&(offset as u32).to_be_bytes());
+    record[12..].copy_from_slice(&(table.len() as u32).to_be_bytes());
+    data.resize(offset, 0);
+    data.extend(table);
+    check_stream_color_font(data);
+}
+
+fn check_stream_color_font(data: Vec<u8>) {
     let mut assets = fulgur_core::AssetBundle::new();
     assets.add_font_bytes(data).unwrap();
     let options = RenderOptions {
@@ -3135,6 +3177,17 @@ fn writer_stream_colr_layers() {
             count(&old, color)
         );
     }
+    // A and B both have yMin = 0. With zero origin offsets the sbix
+    // image should sit on the B baseline, without a platform-specific shift.
+    let bottom = |color: [u8; 3]| {
+        new.as_chunks::<3>()
+            .0
+            .iter()
+            .rposition(|p| *p == color)
+            .unwrap()
+            / 240
+    };
+    assert!(bottom([255, 0, 0]).abs_diff(bottom([0, 0, 255])) <= 1);
     // lopdf appends a newline at every ET, even between adjacent glyphs.
     // Check the actual reading order with a layout-aware extractor.
     let (dir, _) = input(html);
