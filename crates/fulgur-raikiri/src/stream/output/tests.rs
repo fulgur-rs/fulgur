@@ -33,7 +33,10 @@ fn discarding_staged_pages_allows_repainting_from_page_zero() {
         }
     }
 
-    let resources = RenderResources::new();
+    let resources = crate::images::Resources {
+        inner: RenderResources::new(),
+        originals: &Default::default(),
+    };
     let config = Config::default();
     let url = url::Url::parse("file:///table.html").unwrap();
     let sink = PdfSink::new(

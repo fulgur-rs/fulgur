@@ -1292,6 +1292,8 @@ name = "fulgur-raikiri"
 version = "0.45.0"
 dependencies = [
  "bytemuck",
+ "bytes",
+ "data-url",
  "flpdf",
  "fontique 0.11.1",
  "fulgur-core",

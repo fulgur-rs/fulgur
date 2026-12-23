@@ -22,6 +22,8 @@ streaming-diagnostics = ["raikiri-html/streaming-diagnostics"]
 fontique = { version = "0.11.1", default-features = false, features = ["fontconfig-dlopen"], optional = true }
 
 [dependencies]
+bytes = "1"
+data-url = "0.3"
 bytemuck = { version = "1", features = ["derive"] }
 fulgur-pdf = { path = "../fulgur-pdf" }
 yuba = { path = "../../../yuba", default-features = false, features = ["svg"] }

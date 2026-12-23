@@ -242,7 +242,10 @@ fn bookmark_collection_is_discarded_on_abort_or_observer_error() {
             .and_then(|status| {
                 draw(
                     status,
-                    &resources,
+                    &crate::images::Resources {
+                        inner: resources,
+                        originals: &Default::default(),
+                    },
                     &Config::builder().bookmarks(true).build(),
                     collector,
                     &url::Url::parse("file:///input.html").unwrap(),

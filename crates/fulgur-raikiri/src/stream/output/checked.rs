@@ -266,7 +266,7 @@ struct Checked<'a, 'u, 'w, 'f, V: Verifier> {
 }
 impl<'a, 'u, 'w, 'f, V: Verifier> Checked<'a, 'u, 'w, 'f, V> {
     fn new(
-        resources: &'a RenderResources<'a>,
+        resources: &'a crate::images::Resources<'a>,
         document_url: &'u url::Url,
         config: &'u Config,
         renderer: &crate::Renderer<'_>,

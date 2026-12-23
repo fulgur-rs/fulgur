@@ -179,7 +179,10 @@ fn already_aborted_layout_returns_aborted() {
     assert!(matches!(
         draw(
             status,
-            &RenderResources::new(),
+            &crate::images::Resources {
+                inner: RenderResources::new(),
+                originals: &Default::default()
+            },
             &Config::default(),
             bookmarks::BookmarkCollector::default(),
             &url::Url::from_file_path(path.canonicalize().unwrap()).unwrap(),

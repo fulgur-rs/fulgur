@@ -522,7 +522,7 @@ impl<'a> Source<'a> {
 /// Draw a layout result as PDF bytes.
 fn draw(
     status: LayoutStatus,
-    resources: &RenderResources<'_>,
+    resources: &images::Resources<'_>,
     config: &Config,
     collector: bookmarks::BookmarkCollector,
     document_url: &url::Url,
@@ -600,7 +600,7 @@ fn with_layout<T>(
     layout_config: LayoutConfig,
     consume: impl FnOnce(
         LayoutStatus,
-        &RenderResources<'_>,
+        &images::Resources<'_>,
         bookmarks::BookmarkCollector,
         &url::Url,
     ) -> Result<T>,
@@ -637,7 +637,7 @@ fn with_resources<T>(
     source: Source<'_>,
     config: &Config,
     renderer: &Renderer<'_>,
-    consume: impl FnOnce(&RenderResources<'_>, &url::Url) -> Result<T>,
+    consume: impl FnOnce(&images::Resources<'_>, &url::Url) -> Result<T>,
 ) -> Result<T> {
     let options = &renderer.options;
     let fonts = renderer.fonts.clone();
@@ -667,15 +667,23 @@ fn with_resources<T>(
     if let Some(fonts) = fonts {
         resources = resources.fonts(fonts);
     }
+    let originals = images::Originals::default();
+    let pending = images::Pending::default();
     let images = raikiri_net::ImageResolver::new_with_svg_fonts(
-        network.clone(),
+        images::Capture(&network, &pending),
         std::sync::Arc::new(resources.svg_fonts()),
     );
-    let resolver = images::OptionalImages(&images);
+    let resolver = images::OptionalImages(&images, &pending, &originals);
     let resources = resources
         .replaced_resolver(&resolver)
         .image_pixel_source(&images);
-    consume(&resources, &document_url)
+    consume(
+        &images::Resources {
+            inner: resources,
+            originals: &originals,
+        },
+        &document_url,
+    )
 }
 
 /// Fulgur's default typeface, the generic `sans-serif` family, as a

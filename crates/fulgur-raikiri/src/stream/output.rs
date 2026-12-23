@@ -118,7 +118,7 @@ impl<W: Write> LayoutWriter<W> {
     pub(crate) fn paint(
         self,
         layout: &raikiri_html::DocumentLayout,
-        resources: &RenderResources<'_>,
+        resources: &crate::images::Resources<'_>,
         config: &Config,
         mut collector: BookmarkCollector,
         document_url: &url::Url,
@@ -148,7 +148,7 @@ fn check_glyph_renderer(settings: &Settings) -> Result<()> {
 
 impl<'a, 'u, W: Write> Sink<'a, 'u, W> {
     fn new(
-        resources: &'a RenderResources<'a>,
+        resources: &'a crate::images::Resources<'a>,
         document_url: &'u url::Url,
         config: &'u Config,
         settings: Settings,
@@ -171,7 +171,7 @@ impl<'a, 'u, W: Write> Sink<'a, 'u, W> {
     }
 
     fn with_document(
-        resources: &'a RenderResources<'a>,
+        resources: &'a crate::images::Resources<'a>,
         document_url: &'u url::Url,
         config: &'u Config,
         settings: PdfSettings,
@@ -192,6 +192,7 @@ impl<'a, 'u, W: Write> Sink<'a, 'u, W> {
             glyph_renderer,
             doc,
             failure,
+            jpeg_ids: Default::default(),
             pages: Vec::new(),
             margin_base: None,
             fonts: Default::default(),
@@ -204,12 +205,13 @@ impl<'a, 'u, W: Write> Sink<'a, 'u, W> {
 }
 pub(super) struct Sink<'a, 'u, W: Write> {
     tags: Option<Box<Native>>,
-    pub(super) resources: &'a RenderResources<'a>,
+    pub(super) resources: &'a crate::images::Resources<'a>,
     document_url: &'u url::Url,
     settings: PdfSettings,
     glyph_renderer: Option<crate::SvgGlyphRenderer>,
     doc: Doc<W>,
     failure: Rc<RefCell<Option<Error>>>,
+    jpeg_ids: std::collections::HashMap<(usize, bool), yuba::ImageId>,
     pages: Vec<Record>,
     margin_base: Option<url::Url>,
     fonts: crate::paint::PdfFonts,
@@ -459,15 +461,32 @@ impl<'a, W: Write> Sink<'a, '_, W> {
             Ok(match entry {
                 std::collections::hash_map::Entry::Occupied(e) => *e.get(),
                 std::collections::hash_map::Entry::Vacant(e) => {
+                    let options = yuba::ImageOptions {
+                        interpolate,
+                        ..Default::default()
+                    };
+                    // Only original JPEGs have allocation identities pinned
+                    // by the resolver for the entire document.
+                    let key = (std::sync::Arc::as_ptr(pixels) as usize, interpolate);
+                    if let Some(id) = self.jpeg_ids.get(&key) {
+                        return Ok(*e.insert(*id));
+                    }
+                    if let Some(bytes) = self.resources.originals.get(pixels)
+                        && let Some((id, w, h)) =
+                            page.register_direct_jpeg(&bytes, Default::default(), options)?
+                    {
+                        if (w, h) != (pixels.width, pixels.height) {
+                            return Err(std::io::Error::other("inconsistent JPEG dimensions"));
+                        }
+                        self.jpeg_ids.insert(key, id);
+                        return Ok(*e.insert(id));
+                    }
                     *e.insert(page.register_pixels_with_options(
                         pixels.width,
                         pixels.height,
                         yuba::PixelFormat::Rgba,
                         &pixels.rgba,
-                        yuba::ImageOptions {
-                            interpolate,
-                            ..Default::default()
-                        },
+                        options,
                     )?)
                 }
             })
