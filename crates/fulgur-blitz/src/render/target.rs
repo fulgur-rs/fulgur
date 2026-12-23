@@ -42,11 +42,7 @@ pub(crate) struct Checked<'w, 'f, V> {
 impl<'w, V: Verifier> Target for Checked<'w, '_, V> {
     type Writer = CheckedWriter<&'w mut dyn Write, V>;
     fn start(self, settings: PdfSettings) -> Started<Self::Writer, impl Finalize<Self::Writer>> {
-        let mut doc = Document::new_checked(self.out, self.targets, self.check.verifier)?;
-        doc.compress_content(settings.compress_content_streams);
-        if settings.no_device_cs && self.targets.archive.is_none() {
-            doc.use_srgb()?;
-        }
+        let doc = settings.start_checked(self.out, self.targets, self.check.verifier)?;
         Ok((
             doc,
             move |mut doc: Document<Self::Writer>, metadata: &Metadata<'_>| {

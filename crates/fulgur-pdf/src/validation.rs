@@ -1,12 +1,80 @@
+use crate::PdfSettings;
+use fulgur_core::{Config, Error, Result};
 use std::io::Write;
-use yuba::validation::{Diagnostic, Mode, PdfA, Targets, Verifier};
+use yuba::validation::{CheckedWriter, Diagnostic, Mode, PdfA, Profile, Targets, Verifier};
+
+impl PdfSettings {
+    /// Resolve both requested and inherited profiles before creating a verifier.
+    ///
+    /// # Errors
+    /// Reject conflicting profiles, disabled metadata, ASCII output and
+    /// incompatible tagging options before publishing any document bytes.
+    pub fn checked(
+        mut self,
+        config: &Config,
+        inherited: Option<Profile>,
+        requested: Option<PdfA>,
+    ) -> Result<(Self, Targets)> {
+        let mut targets = Targets {
+            archive: requested,
+            ua1: config.pdf_ua,
+        };
+        match inherited {
+            Some(Profile::Archive(profile)) => {
+                if requested.is_some_and(|other| other != profile) {
+                    return Err(Error::Other("conflicting PDF/A profiles".into()));
+                }
+                targets.archive = Some(profile);
+            }
+            Some(Profile::Ua1) if !targets.ua1 => {
+                return Err(Error::Other(
+                    "the PDF/UA validator requires pdf_ua(true)".into(),
+                ));
+            }
+            _ => {}
+        }
+        self.version = targets.pdf_version()?;
+        if !self.xmp_metadata || self.ascii_compatible {
+            return Err(Error::Other(
+                "checked output requires XMP and binary PDF".into(),
+            ));
+        }
+        if targets.requires_tagging() && !config.effective_tagging() {
+            return Err(Error::Other("PDF/A level A requires tagging".into()));
+        }
+        if config.effective_tagging() && !self.enable_tagging {
+            return Err(Error::Other(
+                "PDF tagging is requested but PDF settings disable tagging".into(),
+            ));
+        }
+        Ok((self, targets))
+    }
+
+    /// Start the candidate using settings resolved by [Self::checked].
+    ///
+    /// # Errors
+    /// Propagates output, verifier and color profile errors.
+    pub fn start_checked<W: Write, V: Verifier>(
+        self,
+        out: W,
+        targets: Targets,
+        verifier: V,
+    ) -> std::io::Result<yuba::Document<CheckedWriter<W, V>>> {
+        let mut doc = yuba::Document::new_checked(out, targets, verifier)?;
+        doc.compress_content(self.compress_content_streams);
+        if self.no_device_cs && targets.archive.is_none() {
+            doc.use_srgb()?;
+        }
+        Ok(doc)
+    }
+}
 
 /// Validation for one document. The profiles determine the PDF version.
 /// Enable PDF/UA-1 through `Config::pdf_ua`. Use a trusted verifier that
 /// checks all requested profiles. Human accessibility checks still apply.
 pub struct Validation<'f, V> {
     /// Optional PDF/A profile. Level A requires tagging.
-    /// Raikiri inherits an existing renderer PDF/A profile when omitted.
+    /// Both backends inherit an existing PDF/A profile when omitted.
     /// Conflicting profiles fail before writing any bytes.
     pub archive: Option<PdfA>,
     /// Reject invalid output or complete it without conformance claims.

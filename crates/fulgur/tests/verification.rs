@@ -355,3 +355,105 @@ fn checked_links_and_figures_use_accessible_names() {
         check(&out, Backend::Raikiri);
     }
 }
+
+fn archive_settings(validator: krilla::configure::Validator) -> krilla::SerializeSettings {
+    krilla::SerializeSettings {
+        configuration: krilla::configure::Configuration::new_with_validator(validator),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn inherited_profile_conflicts_precede_verifier_creation() {
+    use krilla::configure::Validator;
+    for (validator, archive, ua, reason) in [
+        (Validator::A2_B, Some(PdfA::A3b), false, "conflicting PDF/A"),
+        (Validator::UA1, Some(PdfA::A2b), false, "pdf_ua"),
+        (Validator::A2_A, None, false, "tagging"),
+        (Validator::A1_B, None, true, "incompatible"),
+    ] {
+        let engine = Engine::builder()
+            .serialize_settings(archive_settings(validator))
+            .pdf_ua(ua)
+            .verifier(archive, || -> io::Result<Reject> {
+                panic!("invalid settings")
+            })
+            .build();
+        for &backend in BACKENDS {
+            let mut out = Vec::new();
+            let error = engine
+                .render_html_to_with(backend, HTML, &mut out)
+                .unwrap_err();
+            assert!(error.to_string().contains(reason), "{backend:?} {error}");
+            assert!(out.is_empty());
+        }
+    }
+}
+
+#[test]
+fn inherited_archive_is_validated_alongside_ua() {
+    let engine = Engine::builder()
+        .pdf_ua(true)
+        .serialize_settings(archive_settings(krilla::configure::Validator::A2_A))
+        .verifier(None, || Ok(Reject::default()))
+        .build();
+    for &backend in BACKENDS {
+        let mut out = Vec::new();
+        let error = engine
+            .render_html_to_with(backend, HTML, &mut out)
+            .unwrap_err();
+        assert!(
+            out.starts_with(b"%PDF-1.7") && !out.windows(9).any(|b| b == b"startxref"),
+            "{backend:?} {error}"
+        );
+    }
+}
+
+#[cfg(feature = "blitz-verapdf")]
+#[test]
+#[ignore = "requires veraPDF"]
+fn inherited_archive_verifies_native_vec_writer_and_template() {
+    let engine = Engine::builder()
+        .pdf_ua(true)
+        .serialize_settings(archive_settings(krilla::configure::Validator::A2_A))
+        .template("report", HTML)
+        .verapdf(
+            std::env::var_os("VERAPDF").unwrap_or_else(|| "verapdf".into()),
+            None,
+        )
+        .build();
+    let check = |pdf: &[u8]| {
+        let text = String::from_utf8_lossy(pdf);
+        assert!(text.contains("pdfuaid:part") && text.contains("pdfaid:part"));
+        lopdf::Document::load_mem(pdf).unwrap();
+    };
+    for &backend in BACKENDS {
+        check(&engine.render_html_with(backend, HTML).unwrap());
+        let mut out = Vec::new();
+        engine.render_template_to_with(backend, &mut out).unwrap();
+        check(&out);
+    }
+    #[cfg(feature = "raikiri")]
+    {
+        let mut out = Vec::new();
+        engine
+            .render_template_streaming_to_with(Backend::Raikiri, &mut out)
+            .unwrap();
+        check(&out);
+    }
+}
+
+#[test]
+fn unchecked_ua_never_overwrites_an_archive_request() {
+    let engine = Engine::builder()
+        .pdf_ua(true)
+        .serialize_settings(archive_settings(krilla::configure::Validator::A2_A))
+        .build();
+    for &backend in BACKENDS {
+        let result = engine.render_html_with(backend, HTML);
+        assert!(result.is_err(), "{backend:?} silently dropped PDF/A");
+        let mut out = Vec::new();
+        assert!(engine.render_html_to_with(backend, HTML, &mut out).is_err());
+        assert!(out.is_empty());
+    }
+}

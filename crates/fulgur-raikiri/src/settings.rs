@@ -1,7 +1,7 @@
 //! Document options shared by completed layouts and streaming output.
 use crate::{Config, Error, PdfSettings, PdfVersion, Renderer, Result};
 use krilla::configure::{Configuration, PdfVersion as LegacyVersion, Validator};
-use yuba::validation::{PdfA, Targets};
+use yuba::validation::{Profile, Targets};
 
 #[derive(Clone, Default)]
 pub(crate) struct Settings {
@@ -104,7 +104,10 @@ impl Renderer<'_> {
             ));
         }
         let targets = Targets {
-            archive: settings.archive(),
+            archive: match settings.profile()? {
+                Some(Profile::Archive(a)) => Some(a),
+                _ => None,
+            },
             ua1: config.pdf_ua,
         };
         if config.pdf_ua {
@@ -166,21 +169,11 @@ impl Settings {
         self.legacy.as_deref().is_some_and(custom_callback)
     }
 
-    pub fn archive(&self) -> Option<PdfA> {
-        Some(match self.validator() {
-            Validator::None | Validator::UA1 => return None,
-            Validator::A1_A => PdfA::A1a,
-            Validator::A1_B => PdfA::A1b,
-            Validator::A2_A => PdfA::A2a,
-            Validator::A2_B => PdfA::A2b,
-            Validator::A2_U => PdfA::A2u,
-            Validator::A3_A => PdfA::A3a,
-            Validator::A3_B => PdfA::A3b,
-            Validator::A3_U => PdfA::A3u,
-            Validator::A4 => PdfA::A4,
-            Validator::A4E => PdfA::A4e,
-            Validator::A4F => PdfA::A4f,
-        })
+    pub fn profile(&self) -> Result<Option<Profile>> {
+        let validator = self.validator();
+        Ok((validator != Validator::None)
+            .then(|| validator.as_str().parse())
+            .transpose()?)
     }
 
     pub fn with_ua_validator(self) -> Result<Self> {

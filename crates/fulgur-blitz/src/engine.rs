@@ -4,7 +4,7 @@ use crate::convert::ConvertContext;
 use crate::error::Result;
 use crate::units::F32Units;
 use crate::{PdfSettings, PdfVersion};
-use krilla::SerializeSettings;
+use krilla::{SerializeSettings, configure::Validator};
 use std::collections::{BTreeMap, HashMap};
 use std::ops::DerefMut;
 use std::path::{Path, PathBuf};
@@ -20,9 +20,8 @@ enum Output {
 // Normalize ordinary options once at the builder boundary. Never discard
 // a validator, a custom color profile, or an application glyph callback.
 fn native_settings(settings: &SerializeSettings) -> Option<PdfSettings> {
-    use krilla::configure::{PdfVersion as Legacy, Validator};
-    if settings.configuration.validator() != Validator::None
-        || settings.cmyk_profile.is_some()
+    use krilla::configure::PdfVersion as Legacy;
+    if settings.cmyk_profile.is_some()
         || !std::ptr::fn_addr_eq(
             settings.render_svg_glyph_fn,
             SerializeSettings::default().render_svg_glyph_fn,
@@ -194,7 +193,12 @@ impl Engine {
     fn writer_settings(&self) -> Option<PdfSettings> {
         match &self.output {
             Output::Native(pdf, _) => Some(*pdf),
-            Output::Legacy(_, pdf) => *pdf,
+            Output::Legacy(settings, pdf)
+                if settings.configuration.validator() == Validator::None =>
+            {
+                *pdf
+            }
+            Output::Legacy(..) => None,
         }
     }
 
@@ -240,6 +244,25 @@ impl Engine {
         {
             self.render_to(html, &mut bytes)?;
         } else {
+            // The old serializer has a single validator slot. Selecting
+            // UA there would silently replace an archival requirement.
+            if let Output::Legacy(settings, _) = &self.output {
+                match settings.configuration.validator() {
+                    Validator::None => {}
+                    Validator::UA1 if !self.config.pdf_ua => {
+                        return Err(crate::Error::Other(
+                            "the PDF/UA validator requires pdf_ua(true)".into(),
+                        ));
+                    }
+                    Validator::UA1 => {}
+                    _ if self.config.pdf_ua => {
+                        return Err(crate::Error::Other(
+                            "combining PDF/UA with PDF/A requires a verifier".into(),
+                        ));
+                    }
+                    _ => {}
+                }
+            }
             if self.glyph_renderer.is_some() {
                 return Err(crate::Error::Other(
                     "custom SVG glyphs require native PDF output or checked validation".into(),
@@ -264,14 +287,19 @@ impl Engine {
     /// Lay out the complete HTML input and write each finished page to a
     /// forward-only sink. The sink may contain a partial PDF on error.
     /// For PDF/UA configure [EngineBuilder::verifier] or use
-    /// [Self::render_html_checked_to]. Legacy validators, CMYK profiles and
-    /// custom legacy glyph callbacks cannot be streamed.
+    /// [Self::render_html_checked_to]. Inherited validation profiles require
+    /// a verifier. Supply CMYK data and SVG callbacks via the native APIs.
     pub fn render_to(&self, html: &str, output: &mut dyn std::io::Write) -> Result<()> {
         if let Some(factory) = &self.verification {
-            let archive = factory.archive();
-            let (settings, targets) = self.checked_settings(archive)?;
+            let (settings, targets) = self.checked_settings(factory.archive())?;
             return self
-                .write_checked(html, output, factory.strict(archive)?, settings, targets)
+                .write_checked(
+                    html,
+                    output,
+                    factory.strict(targets.archive)?,
+                    settings,
+                    targets,
+                )
                 .map(drop);
         }
         let pdf = self.writer_settings().ok_or_else(|| {
@@ -337,28 +365,22 @@ impl Engine {
         &self,
         archive: Option<crate::validation::PdfA>,
     ) -> Result<(PdfSettings, crate::validation::Targets)> {
-        let mut settings = self
-            .writer_settings()
-            .ok_or_else(|| crate::Error::Other("checked output requires native settings".into()))?;
-        let targets = crate::validation::Targets {
-            archive,
-            ua1: self.config.pdf_ua,
+        let (pdf, inherited) = match &self.output {
+            Output::Native(pdf, _) => (*pdf, None),
+            Output::Legacy(settings, Some(pdf)) => {
+                let validator = settings.configuration.validator();
+                let profile = (validator != Validator::None)
+                    .then(|| validator.as_str().parse())
+                    .transpose()?;
+                (*pdf, profile)
+            }
+            Output::Legacy(_, None) => {
+                return Err(crate::Error::Other(
+                    "checked output requires native CMYK and SVG glyph settings".into(),
+                ));
+            }
         };
-        settings.version = targets.pdf_version()?;
-        if !settings.xmp_metadata || settings.ascii_compatible {
-            return Err(crate::Error::Other(
-                "checked output requires XMP and binary PDF".into(),
-            ));
-        }
-        if targets.requires_tagging() && !self.config.effective_tagging() {
-            return Err(crate::Error::Other("PDF/A level A requires tagging".into()));
-        }
-        if self.config.effective_tagging() && !settings.enable_tagging {
-            return Err(crate::Error::Other(
-                "PDF tagging is requested but PDF settings disable tagging".into(),
-            ));
-        }
-        Ok((settings, targets))
+        pdf.checked(&self.config, inherited, archive)
     }
 
     fn render_into(
@@ -1777,7 +1799,8 @@ impl EngineBuilder {
 
     /// Require strict validation on ordinary Vec, writer, template and batch
     /// output. Each document gets a fresh trusted verifier. Select PDF/A here
-    /// or enable [Self::pdf_ua]. Failures never retry without validation.
+    /// or inherit it from the serializer. Enable [Self::pdf_ua] for PDF/UA.
+    /// Conflicting profiles fail before verification. Failures never retry without validation.
     /// Explicit checked methods use their own [crate::Validation] instead.
     pub fn verifier<V: crate::validation::Verifier + 'static>(
         mut self,

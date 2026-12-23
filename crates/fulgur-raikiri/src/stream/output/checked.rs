@@ -204,32 +204,13 @@ impl crate::Renderer<'_> {
     ) -> Result<PdfSettings> {
         crate::validate_render(config)?;
         let settings = self.render_settings(config)?;
-        if let Some(profile) = settings.archive() {
-            if requested.is_some_and(|explicit| explicit != profile) {
-                return Err(Error::Other("conflicting PDF/A profiles".into()));
-            }
-            *requested = Some(profile);
-        }
-        let archive = *requested;
-        let targets = Targets {
-            archive,
-            ua1: config.pdf_ua,
-        };
-        let version = targets.pdf_version()?;
-        if !settings.pdf.xmp_metadata || settings.pdf.ascii_compatible {
-            return Err(Error::Other(
-                "checked output requires XMP and binary PDF".into(),
-            ));
-        }
         check_glyph_renderer(settings)?;
         settings.check_native_profile()?;
-        if targets.requires_tagging() && !config.effective_tagging() {
-            return Err(Error::Other("PDF/A level A requires tagging".into()));
-        }
-        Ok(PdfSettings {
-            version,
-            ..settings.pdf
-        })
+        let (pdf, targets) = settings
+            .pdf
+            .checked(config, settings.profile()?, *requested)?;
+        *requested = targets.archive;
+        Ok(pdf)
     }
 }
 
@@ -252,11 +233,7 @@ impl<'a, 'u, 'w, 'f, V: Verifier> Checked<'a, 'u, 'w, 'f, V> {
             archive: check.archive,
             ua1: config.pdf_ua,
         };
-        let mut doc = yuba::Document::new_checked(out, targets, check.verifier)?;
-        doc.compress_content(settings.compress_content_streams);
-        if settings.no_device_cs && targets.archive.is_none() {
-            doc.use_srgb()?;
-        }
+        let doc = settings.start_checked(out, targets, check.verifier)?;
         let sink = Sink::with_document(
             resources,
             document_url,
