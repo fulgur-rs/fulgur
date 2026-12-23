@@ -1519,6 +1519,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "gif"
+version = "0.14.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ee8cfcc411d9adbbaba82fb72661cc1bcca13e8bba98b364e62b2dba8f960159"
+dependencies = [
+ "color_quant",
+ "weezl 0.1.12",
+]
+
+[[package]]
 name = "glob"
 version = "0.3.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1953,7 +1963,7 @@ dependencies = [
  "bytemuck",
  "byteorder-lite",
  "color_quant",
- "gif",
+ "gif 0.13.3",
  "image-webp",
  "num-traits",
  "png 0.17.16",
@@ -2088,7 +2098,7 @@ dependencies = [
  "bumpalo",
  "flate2",
  "float-cmp 0.10.0",
- "gif",
+ "gif 0.13.3",
  "image-webp",
  "imagesize 0.14.0",
  "indexmap",
@@ -3357,7 +3367,7 @@ version = "0.45.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a8928798c0a55e03c9ca6c4c6846f76377427d2c1e1f7e6de3c06ae57942df43"
 dependencies = [
- "gif",
+ "gif 0.13.3",
  "image-webp",
  "log",
  "pico-args",
@@ -3375,12 +3385,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "67e3803f97b999e80cbf7c6ecdd07a8102204d92e1633cf48783720c521196bd"
 dependencies = [
  "bytemuck",
+ "gif 0.14.2",
+ "image-webp",
  "log",
  "pico-args",
  "rgb",
  "svgtypes 0.16.1",
  "tiny-skia 0.12.0",
  "usvg 0.48.1",
+ "zune-jpeg 0.5.17",
 ]
 
 [[package]]
@@ -5332,14 +5345,14 @@ dependencies = [
  "pdf-writer",
  "png 0.18.1",
  "read-fonts 0.39.2",
- "resvg 0.45.1",
+ "resvg 0.48.1",
  "roxmltree 0.21.1",
  "subsetter",
- "svgtypes 0.15.3",
+ "svgtypes 0.16.1",
  "tempfile",
- "tiny-skia-path 0.11.4",
+ "tiny-skia-path 0.12.0",
  "ttf-parser",
- "usvg 0.45.1",
+ "usvg 0.48.1",
  "xmp-writer",
  "zune-jpeg 0.5.17",
 ]
