@@ -207,3 +207,88 @@ fn embedded_icc_is_preserved_in_both_backends() {
         .unwrap();
     check(out);
 }
+
+#[cfg(feature = "raikiri")]
+#[test]
+#[ignore = "requires Ghostscript A98 profile"]
+fn rgb_profiles_survive_raikiri_layout_and_streaming() {
+    use image::{
+        ExtendedColorType, ImageEncoder,
+        codecs::{png::PngEncoder, webp::WebPEncoder},
+    };
+    let icc = std::fs::read("/usr/share/ghostscript/iccprofiles/a98.icc").unwrap();
+    let samples = [128, 64, 192].repeat(64 * 64);
+    for webp in [false, true] {
+        let mut bytes = Vec::new();
+        if webp {
+            let mut enc = WebPEncoder::new_lossless(&mut bytes);
+            enc.set_icc_profile(icc.clone()).unwrap();
+            enc.write_image(&samples, 64, 64, ExtendedColorType::Rgb8)
+                .unwrap();
+        } else {
+            let mut enc = PngEncoder::new(&mut bytes);
+            enc.set_icc_profile(icc.clone()).unwrap();
+            enc.write_image(&samples, 64, 64, ExtendedColorType::Rgb8)
+                .unwrap();
+        }
+        use std::fmt::Write;
+        let mut inline = if webp {
+            String::from("data:image/webp,")
+        } else {
+            String::from("data:image/png,")
+        };
+        for b in &bytes {
+            write!(&mut inline, "%{b:02x}").unwrap();
+        }
+        let mut assets = AssetBundle::new();
+        assets.add_image("https://example.org/picture", bytes);
+        let engine = Engine::builder().assets(assets).build();
+        let html = "<img src='https://example.org/picture'><img style='display:block;break-before:page' src='https://example.org/picture'>";
+        let mut out = Vec::new();
+        fulgur::raikiri_renderer(&engine)
+            .unwrap()
+            .render_generated_streaming_to(None, engine.config(), &mut out, |dst| {
+                dst.write_all(html.as_bytes())?;
+                Ok(())
+            })
+            .unwrap();
+        for bytes in [
+            engine.render_html_with(Backend::Raikiri, html).unwrap(),
+            engine
+                .render_html_with(
+                    Backend::Raikiri,
+                    &html.replace("https://example.org/picture", &inline),
+                )
+                .unwrap(),
+            out,
+        ] {
+            let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+            let images: Vec<_> = pdf
+                .objects
+                .values()
+                .filter_map(|o| o.as_stream().ok())
+                .filter(|s| {
+                    s.dict.get(b"Subtype").and_then(lopdf::Object::as_name).ok() == Some(b"Image")
+                })
+                .collect();
+            assert_eq!(images.len(), 1);
+            let space = images[0]
+                .dict
+                .get(b"ColorSpace")
+                .unwrap()
+                .as_array()
+                .unwrap();
+            assert_eq!(space[0].as_name().unwrap(), b"ICCBased");
+            let profile = pdf
+                .get_object(space[1].as_reference().unwrap())
+                .unwrap()
+                .as_stream()
+                .unwrap();
+            assert!(profile.get_plain_content().unwrap() == icc);
+            assert!(
+                images[0].get_plain_content().unwrap() == samples,
+                "source pixels, webp={webp}"
+            );
+        }
+    }
+}

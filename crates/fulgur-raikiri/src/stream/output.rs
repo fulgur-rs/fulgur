@@ -159,7 +159,7 @@ impl<'a, 'u, W: Write> Sink<'a, 'u, W> {
             glyph_renderer,
             doc,
             failure,
-            jpeg_ids: Default::default(),
+            original_ids: Default::default(),
             pages: Vec::new(),
             targets: Default::default(),
             margin_base: None,
@@ -179,7 +179,7 @@ pub(crate) struct Sink<'a, 'u, W: Write> {
     glyph_renderer: Option<crate::SvgGlyphRenderer>,
     doc: Doc<W>,
     failure: Rc<RefCell<Option<Error>>>,
-    jpeg_ids: std::collections::HashMap<(usize, bool), yuba::ImageId>,
+    original_ids: std::collections::HashMap<(usize, bool), yuba::ImageId>,
     pages: Vec<Record>,
     targets: navigation::Targets,
     margin_base: Option<url::Url>,
@@ -416,21 +416,27 @@ impl<'a, W: Write> Sink<'a, '_, W> {
                         interpolate,
                         ..Default::default()
                     };
-                    // Only original JPEGs have allocation identities pinned
+                    // Only original images have allocation identities pinned
                     // by the resolver for the entire document.
                     let key = (std::sync::Arc::as_ptr(pixels) as usize, interpolate);
-                    if let Some(id) = self.jpeg_ids.get(&key) {
+                    if let Some(id) = self.original_ids.get(&key) {
                         return Ok(*e.insert(*id));
                     }
-                    if let Some(bytes) = self.resources.originals.get(pixels)
-                        && let Some((id, w, h)) =
+                    if let Some(bytes) = self.resources.originals.get(pixels) {
+                        // Layout may have converted tagged pixels to sRGB. Pair
+                        // the source profile only with the original samples.
+                        let original = if bytes.starts_with(&[0xff, 0xd8]) {
                             page.register_direct_jpeg(&bytes, Default::default(), options)?
-                    {
-                        if (w, h) != (pixels.width, pixels.height) {
-                            return Err(std::io::Error::other("inconsistent JPEG dimensions"));
+                        } else {
+                            Some(page.register_sized_image(&bytes, Default::default(), options)?)
+                        };
+                        if let Some((id, w, h)) = original {
+                            if (w, h) != (pixels.width, pixels.height) {
+                                return Err(std::io::Error::other("inconsistent image dimensions"));
+                            }
+                            self.original_ids.insert(key, id);
+                            return Ok(*e.insert(id));
                         }
-                        self.jpeg_ids.insert(key, id);
-                        return Ok(*e.insert(id));
                     }
                     *e.insert(page.register_pixels_with_options(
                         pixels.width,

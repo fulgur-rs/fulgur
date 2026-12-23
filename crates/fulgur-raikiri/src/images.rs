@@ -38,7 +38,7 @@ impl NetworkProvider for Capture<'_> {
     fn fetch_one_hop(&self, request: Request) -> Result<FetchOutcome, NetworkError> {
         let response = self.0.fetch_one_hop(request)?;
         if let FetchOutcome::Body(body) = &response
-            && body.bytes.starts_with(&[0xff, 0xd8])
+            && original_candidate(&body.bytes)
         {
             self.1.0.lock().unwrap().insert(
                 thread::current().id(),
@@ -49,10 +49,55 @@ impl NetworkProvider for Capture<'_> {
     }
 }
 
+fn original_candidate(data: &[u8]) -> bool {
+    data.starts_with(&[0xff, 0xd8])
+        || data.starts_with(b"\x89PNG\r\n\x1a\n")
+        || (data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WEBP"))
+}
+
+// Only reuse still images whose stored orientation matches the layout.
+// Check actual chunks, since their compressed bodies can contain marker
+// strings. Leave ordinary untagged PNG/WebP pixels in the layout cache.
+fn keep_original(data: &[u8]) -> bool {
+    if data.starts_with(&[0xff, 0xd8]) {
+        return data.ends_with(&[0xff, 0xd9])
+            && yuba::jpeg_metadata(data).is_ok_and(|meta| !meta.has_app1 && !meta.has_other_app2);
+    }
+    let png = data.starts_with(b"\x89PNG\r\n\x1a\n");
+    if !original_candidate(data) {
+        return false;
+    }
+    let mut rest = &data[if png { 8 } else { 12 }..];
+    let mut tagged = false;
+    while let Some(header) = rest.first_chunk::<8>() {
+        let (kind, size) = if png {
+            let n = u32::from_be_bytes(header[..4].try_into().unwrap()) as usize;
+            (&header[4..], n.saturating_add(4))
+        } else {
+            let n = u32::from_le_bytes(header[4..].try_into().unwrap()) as usize;
+            (&header[..4], n.saturating_add(n % 2))
+        };
+        let Some(next) = rest[8..].get(size..) else {
+            return false;
+        };
+        match kind {
+            b"eXIf" | b"EXIF" | b"ANIM" | b"ANMF" | b"acTL" | b"fcTL" => return false,
+            b"IHDR" if rest.get(16) != Some(&8) => return false,
+            b"iCCP" if png => tagged = true,
+            b"ICCP" if !png => tagged = true,
+            _ => {}
+        }
+        rest = next;
+    }
+    tagged && rest.is_empty()
+}
+
 struct Original {
     // Pin the allocation address, not the decoded buffer.
     _identity: Weak<DecodedImage>,
-    jpeg: Bytes,
+    // Cache negative results too for inline images. Otherwise every repeated
+    // placement decodes the same data URL just to check for a profile.
+    bytes: Option<Bytes>,
 }
 #[derive(Default)]
 pub(crate) struct Originals(Mutex<HashMap<usize, Original>>);
@@ -62,7 +107,7 @@ impl Originals {
             .lock()
             .unwrap()
             .get(&(Arc::as_ptr(image) as usize))
-            .map(|r| r.jpeg.clone())
+            .and_then(|r| r.bytes.clone())
     }
 
     fn remember(
@@ -79,53 +124,59 @@ impl Originals {
         if source.decoded_byte_len(url).is_none() {
             return;
         }
-        let jpeg = if let Some((key, bytes)) = fetched {
+        let Some(image) = source.get_decoded(url) else {
+            return;
+        };
+        let identity = Arc::as_ptr(&image) as usize;
+        let inline = fetched.is_none();
+        let bytes = if let Some((key, bytes)) = fetched {
             if &key != url {
                 return;
             }
             bytes
         } else if url.scheme() == "data"
-            && url
-                .path()
-                .get(..10)
-                .is_some_and(|s| s.eq_ignore_ascii_case("image/jpeg"))
+            && ["image/jpeg", "image/png", "image/webp"]
+                .iter()
+                .any(|mime| {
+                    url.path()
+                        .get(..mime.len())
+                        .is_some_and(|s| s.eq_ignore_ascii_case(mime))
+                })
         {
-            let Some(image) = source.get_decoded(url) else {
-                return;
-            };
-            if self.get(&image).is_some() {
+            if self.0.lock().unwrap().contains_key(&identity) {
                 return;
             }
             let Ok(data) = data_url::DataUrl::process(url.as_str()) else {
                 return;
             };
-            let Ok((bytes, _)) = data.decode_to_vec() else {
-                return;
-            };
-            bytes.into()
+            // Stop at the decoded cache charge even for a tiny image with
+            // very large metadata. Cache the decision on repeated placements.
+            let mut bytes = Vec::new();
+            let decoded = data.decode(|chunk| {
+                if chunk.len() > image.rgba.len() - bytes.len() {
+                    return Err(());
+                }
+                bytes.extend_from_slice(chunk);
+                Ok(())
+            });
+            if decoded.is_ok() {
+                bytes.into()
+            } else {
+                Bytes::new()
+            }
         } else {
             return;
         };
-        // Yuba preserves ICC segments. Leave orientation and other APP2
-        // metadata (e.g. auxiliary images) to the layout decoder.
-        let Ok(metadata) = yuba::jpeg_metadata(&jpeg) else {
-            return;
-        };
-        if !jpeg.ends_with(&[0xff, 0xd9]) || metadata.has_app1 || metadata.has_other_app2 {
-            return;
-        }
-        let Some(image) = source.get_decoded(url) else {
-            return;
-        };
         // Never retain more source bytes than the decoded cache charge.
-        if jpeg.len() > image.rgba.len() {
+        let bytes = (bytes.len() <= image.rgba.len() && keep_original(&bytes)).then_some(bytes);
+        if !inline && bytes.is_none() {
             return;
         }
         self.0.lock().unwrap().insert(
-            Arc::as_ptr(&image) as usize,
+            identity,
             Original {
                 _identity: Arc::downgrade(&image),
-                jpeg,
+                bytes,
             },
         );
     }

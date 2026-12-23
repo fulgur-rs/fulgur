@@ -245,7 +245,7 @@ impl PageSink for PdfSink<'_, '_> {
         self.lang = None;
         self.pages.clear();
         self.targets = Default::default();
-        self.jpeg_ids.clear();
+        self.original_ids.clear();
         self.outline = self
             .config
             .effective_bookmarks()
