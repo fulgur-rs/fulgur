@@ -861,10 +861,7 @@ fn main() {
                 iso
             };
 
-            let native_layout = !stream
-                && verapdf.is_none()
-                && !pdf_ua
-                && (engine_choice == EngineChoice::Raikiri || !engine.config().effective_tagging());
+            let native_layout = !stream && verapdf.is_none() && !pdf_ua;
             if stream || verapdf.is_some() || native_layout {
                 let render = |out: &mut dyn std::io::Write| {
                     #[cfg(feature = "raikiri")]

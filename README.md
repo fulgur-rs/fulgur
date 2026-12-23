@@ -126,8 +126,8 @@ Put styles in the document head. Streaming
 ignores body style elements and fixed elements introduced after the first
 page is delivered. See the [streaming limitations](crates/fulgur-raikiri/README.md).
 Omit `--stream` for the default whole-document layout. Ordinary Blitz
-and Raikiri output goes to a writer after layout. Blitz tagging and
-legacy validation without an external verifier still collect PDF bytes in memory. When overwriting an
+and Raikiri output goes to a writer after layout. Tagged documents use this path too.
+PDF/UA without an external verifier still collects PDF bytes in memory. When overwriting an
 existing regular file in ordinary mode, the CLI stages output on disk before
 copying into the original file to preserve permissions and links. New files
 are published by rename. Check the exit status before using stdout.
