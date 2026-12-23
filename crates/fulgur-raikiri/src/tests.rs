@@ -654,22 +654,31 @@ fn gradients_produce_axial_and_radial_shadings() {
         "{CSS}<p style=\"background-image: radial-gradient(circle, red, blue)\"></p>"
     ));
     assert!(has_shading(&pdf, 3));
-    // A repeating gradient expands to an ordinary shading, without a
-    // PostScript function (type 4).
+    // A single calculator function repeats the authored stops.
     let (pdf, _) = operations(&format!(
         "{CSS}<p style=\"background-image: \
          repeating-linear-gradient(red 0px, red 5px, blue 5px, blue 10px)\"></p>"
     ));
     assert!(has_shading(&pdf, 2));
-    let has_postscript = pdf.objects.values().any(|object| {
-        object.as_stream().is_ok_and(|stream| {
-            stream
-                .dict
-                .get(b"FunctionType")
-                .is_ok_and(|kind| kind.as_i64().is_ok_and(|kind| kind == 4))
-        })
-    });
-    assert!(!has_postscript);
+    assert_one_period(&pdf);
+}
+
+fn assert_one_period(pdf: &lopdf::Document) {
+    let shading = shadings(pdf);
+    assert_eq!(shading.len(), 1);
+    let id = shading[0].get(b"Function").unwrap().as_reference().unwrap();
+    let function = pdf.get_object(id).unwrap().as_stream().unwrap();
+    assert_eq!(
+        function
+            .dict
+            .get(b"FunctionType")
+            .unwrap()
+            .as_i64()
+            .unwrap(),
+        4
+    );
+    let bytes = function.get_plain_content().unwrap();
+    assert_eq!(String::from_utf8_lossy(&bytes).matches("floor").count(), 1);
 }
 
 #[test]
@@ -1174,8 +1183,7 @@ fn repeating_radial_gradient_repeats_to_the_farthest_corner() {
     // The farthest corner is hypot(130, 15) px from the center; the stops
     // repeat every 10px up to it.
     assert!(coords[5] >= 130f32.hypot(15.0), "{coords:?}");
-    let colors = stop_colors(&pdf, shadings(&pdf)[0]);
-    assert!(colors.len() >= 2 * 14, "{}", colors.len());
+    assert_one_period(&pdf);
 }
 
 #[test]
@@ -1250,21 +1258,10 @@ fn conic_gradients_sweep_from_the_start_angle_around_the_center() {
         check(corners[0], 0., start);
         check(*corners.last().unwrap(), 360., end);
     }
-    let corners = sweep(
-        "repeating-conic-gradient(red 0deg, blue 30deg)",
-        [150., 35.],
-    );
-    let starts: Vec<_> = corners
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .filter(|pair| pair[0].1 == 0 && pair[1].1 > 0)
-        .map(|pair| &pair[0])
-        .collect();
-    assert_eq!(starts.len(), 12);
-    for (i, corner) in starts.into_iter().enumerate() {
-        check(*corner, i as f32 * 30., 0);
-    }
+    let (pdf, _, _) =
+        gradient_box("background-image: repeating-conic-gradient(red 0deg, blue 30deg)");
+    assert!(has_shading(&pdf, 1));
+    assert_one_period(&pdf);
 }
 
 #[test]

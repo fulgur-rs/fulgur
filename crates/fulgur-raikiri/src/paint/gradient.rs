@@ -170,8 +170,8 @@ pub(super) fn resolve(
         return None;
     }
     match gradient {
-        ComputedGradient::Linear(linear) => linear_paint(linear, area, current),
-        ComputedGradient::Radial(radial) => radial_paint(radial, area, current),
+        ComputedGradient::Linear(linear) => linear_paint(linear, area, current, recording),
+        ComputedGradient::Radial(radial) => radial_paint(radial, area, current, recording),
         ComputedGradient::Conic(conic) => conic_paint(conic, area, current, recording),
         _ => None,
     }
@@ -184,6 +184,7 @@ fn linear_paint(
     gradient: &LinearGradient,
     area: &RoundedRect,
     current: CssColor,
+    recording: bool,
 ) -> Option<Resolved> {
     let (w, h) = (area.width, area.height);
     // Unit direction of the line in y-down space.
@@ -232,7 +233,11 @@ fn linear_paint(
     // The line runs from corner to corner, so one repetition of it covers
     // the box.
     let repeat = gradient.repeating.then_some((0.0, 1.0));
-    let line = ColorLine::new(&stops, repeat, ALL)?;
+    let line = if recording && gradient.repeating {
+        ColorLine::periodic(&stops, 1.)?
+    } else {
+        ColorLine::new(&stops, repeat, ALL)?
+    };
     let at = |t: f32| (start.0 + dx * length * t, start.1 + dy * length * t);
     let (x1, y1) = at(line.start);
     let (x2, y2) = at(line.end);
@@ -251,6 +256,7 @@ fn radial_paint(
     gradient: &RadialGradient,
     area: &RoundedRect,
     current: CssColor,
+    recording: bool,
 ) -> Option<Resolved> {
     let (w, h) = (area.width, area.height);
     let (px, py) = resolve_position(gradient.position, w, h);
@@ -279,13 +285,17 @@ fn radial_paint(
         .map(|(x, y)| ((x - px) / rx).hypot((y - py) / ry))
         .fold(0.0, f32::max);
     let repeat = gradient.repeating.then_some((0.0, reach));
-    let line = ColorLine::resolve(
-        &stops,
-        repeat,
-        (0.0, f32::INFINITY),
-        usize::MAX,
-        Extent::Pad(reach),
-    )?;
+    let line = if recording && gradient.repeating {
+        ColorLine::periodic(&stops, reach)?
+    } else {
+        ColorLine::resolve(
+            &stops,
+            repeat,
+            (0.0, f32::INFINITY),
+            usize::MAX,
+            Extent::Pad(reach),
+        )?
+    };
     let (cx, cy) = (area.x + px, area.y + py);
     // Scale y by `ry / rx` about the center.
     let scale = ry / rx;
@@ -401,13 +411,11 @@ fn sweep_paint(
             stops: line.stops,
         });
     }
-    let line = ColorLine::resolve(
-        stops,
-        repeating.then_some(turn),
-        turn,
-        usize::MAX,
-        Extent::Turn,
-    )?;
+    let line = if repeating {
+        ColorLine::periodic(stops, 1.)?
+    } else {
+        ColorLine::resolve(stops, None, turn, usize::MAX, Extent::Turn)?
+    };
     Some(Resolved {
         shape,
         spread: yuba::GradientSpread::Pad,
@@ -615,13 +623,48 @@ enum Extent {
 }
 
 impl ColorLine {
+    /// Retain just one CSS period. Reduce the phase in f64 and normalize
+    /// before sampling alpha so distant stops preserve their relative offsets.
+    fn periodic(stops: &[ColorStop], reach: f32) -> Option<Self> {
+        if stops.len() < 2 || !reach.is_finite() || reach <= 0. {
+            return None;
+        }
+        let (mut fixed, colors) = fixed_stops(stops, None, usize::MAX);
+        let first = f64::from(fixed[0]);
+        let period = f64::from(*fixed.last()?) - first;
+        if !period.is_finite() || period <= 0. || !((f64::from(reach) / period) as f32).is_finite()
+        {
+            return Some(Self::flat(*colors.last()?));
+        }
+        let phase = first.rem_euclid(period);
+        let extent = f64::from(reach);
+        let interval = (phase / extent) as f32..((phase + period) / extent) as f32;
+        if !interval.end.is_finite() {
+            // The entire visible range is inside a fraction of one period.
+            return Self::resolve(
+                stops,
+                Some((0., reach)),
+                (0., reach),
+                usize::MAX,
+                Extent::Pad(reach),
+            );
+        }
+        for p in &mut fixed {
+            *p = ((f64::from(*p) - first) / period) as f32;
+        }
+        let mut line = Self::from_fixed(fixed, colors, ALL, usize::MAX, Extent::Period)?;
+        line.start = 0.;
+        line.end = reach;
+        line.interval = Some(interval);
+        Some(line)
+    }
+
     /// CSS Images 3 §3.4.3 stop fix-up, then a remap of the stops to the
     /// span between the first and the last one, since PDF stop offsets
     /// cannot leave [0, 1].
     ///
     /// `repeat` holds the part of the gradient line a repeating gradient
-    /// must cover. Expand short runs (§3.4.4) and keep a single period
-    /// for a calculator function when expansion would exceed the budget.
+    /// must cover on the compatibility surface, which needs explicit stops.
     ///
     /// `visible` is the part of the line that can be seen; the stops are
     /// cut to it, keeping the colors the line has at its ends. A radial
@@ -654,18 +697,6 @@ impl ColorLine {
             let last_repeat = ((to - first) / period).ceil();
             let repeats = last_repeat - first_repeat;
             let over_budget = repeats * fixed.len() as f64 > MAX_REPEATED_STOPS as f64;
-            if over_budget && period.is_finite() && period > 0. && to > from {
-                // Preserve one period including hints and alpha samples.
-                // Reduce the phase before converting to f32 so distant
-                // authored stops do not round to identical offsets.
-                let mut line = Self::resolve(stops, None, ALL, limit, Extent::Period)?;
-                let phase = (first - from).rem_euclid(period);
-                let extent = to - from;
-                line.interval = Some((phase / extent) as f32..((phase + period) / extent) as f32);
-                line.start = from as f32;
-                line.end = to as f32;
-                return Some(line);
-            }
             if !period.is_finite()
                 || repeats <= 0.0
                 || period <= f64::from(f32::EPSILON)
@@ -691,6 +722,16 @@ impl ColorLine {
             fixed = expanded;
             colors = expanded_colors;
         }
+        Self::from_fixed(fixed, colors, visible, limit, extent)
+    }
+
+    fn from_fixed(
+        mut fixed: Vec<f32>,
+        mut colors: Vec<CssColor>,
+        visible: (f32, f32),
+        limit: usize,
+        extent: Extent,
+    ) -> Option<Self> {
         if fixed[0] < visible.0 {
             (fixed, colors) = trim_below(&fixed, &colors, visible.0);
         }
@@ -976,7 +1017,8 @@ mod tests {
         );
         stops[1].color.r = 0;
         let mesh = sweep_paint(&stops, true, [10., 20., 45.], true).unwrap();
-        assert_eq!(mesh.stops.len(), 8);
+        assert_eq!(mesh.stops.len(), 2);
+        assert!(matches!(mesh.domain, Domain::Period(ref r) if *r == (0.0..0.25)));
         assert_eq!(mesh.transform, Transform::identity());
         assert_eq!(mesh.spread, yuba::GradientSpread::Pad);
         let period = sweep_paint(&stops, true, [10., 20., 45.], false).unwrap();
@@ -1038,6 +1080,9 @@ mod tests {
         stops[1].color.r = 255;
         stops[1].hint = Some(0.25 / 1024.);
         let line = ColorLine::new(&stops, Some((0., 1.)), ALL).unwrap();
+        let native = ColorLine::periodic(&stops, 1.).unwrap();
+        assert_eq!(native.stops.len(), 17);
+        assert_eq!(native.interval, Some(0.0..1. / 1024.));
         assert!(line.stops.len() > 2048);
         assert!(line.stops.len() <= MAX_REPEATED_STOPS);
     }
@@ -1095,6 +1140,9 @@ mod tests {
             a: 255,
         };
         let stops = solid_stops([-16777216., -16777215.], red);
+        let native = ColorLine::periodic(&stops, 4.).unwrap();
+        assert_eq!(native.interval, Some(0.0..0.25));
+        assert_eq!(native.stops.len(), 2);
         let line = ColorLine::new(&stops, Some((0., 4.)), ALL).unwrap();
         assert_eq!((line.start, line.end), (0., 4.));
         for (index, pair) in line.stops.as_chunks::<2>().0.iter().enumerate() {

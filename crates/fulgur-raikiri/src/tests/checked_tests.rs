@@ -937,7 +937,7 @@ fn checked_opaque_sweep_verapdf() {
         (PdfA::A1b, "transparent"),
     ] {
         let (_dir, path) = input(&format!(
-            "<html lang='en'><title>Wheel</title><div style='height:100px;background:conic-gradient(from 45deg,{color},blue)'>Body</div></html>"
+            "<html lang='en'><title>Wheel</title><div style='height:100px;background:conic-gradient(from 45deg,{color},blue)'>Body</div><div style='height:60px;background:repeating-linear-gradient(red -10px,blue 10px)'></div><div style='height:60px;background:repeating-radial-gradient(circle 30px,red 0%,blue 50%)'></div><div style='height:60px;background:repeating-conic-gradient(red 0deg,blue 90deg)'></div></html>"
         ));
         let verifier = validation::VeraPdf::new(
             std::env::var_os("VERAPDF").unwrap_or_else(|| "verapdf".into()),
@@ -957,7 +957,13 @@ fn checked_opaque_sweep_verapdf() {
                 },
             )
             .unwrap();
-        assert!(contains(&out, b"/ShadingType 6"));
+        for kind in [1, 2, 3, 6] {
+            assert!(
+                contains(&out, format!("/ShadingType {kind}").as_bytes()),
+                "missing shading {kind}"
+            );
+        }
+        assert!(contains(&out, b"/FunctionType 4"));
         if color == "transparent" {
             assert!(
                 errors.iter().any(|e| e.rule == "yuba.graphics-soft-mask"),

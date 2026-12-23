@@ -1740,6 +1740,27 @@ fn checked_rasters(
     (render(old), render(&new), new)
 }
 
+fn gs_raster(native: &[u8], width: usize, height: usize) -> Vec<u8> {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("tile.pdf"), native).unwrap();
+    let gs = std::process::Command::new("gs")
+        .current_dir(dir.path())
+        .args([
+            "-q",
+            "-dSAFER",
+            "-dBATCH",
+            "-dNOPAUSE",
+            "-sDEVICE=ppmraw",
+            "-r96",
+            "-sOutputFile=-",
+            "tile.pdf",
+        ])
+        .output()
+        .unwrap();
+    assert!(gs.status.success());
+    gs.stdout[gs.stdout.len() - width * height * 3..].to_vec()
+}
+
 fn raster_pdf(dir: &Path, bytes: &[u8], width: usize, height: usize) -> Vec<u8> {
     std::fs::write(dir.join("shading.pdf"), bytes).unwrap();
     let checked = std::process::Command::new("qpdf")
@@ -1838,30 +1859,13 @@ fn writer_stream_tiled_gradients() {
 #[ignore = "requires pdftoppm, qpdf and Ghostscript"]
 fn writer_stream_tiled_pixels() {
     let (a, b, native) = shading_rasters(TILED_GRADIENTS, 240, 200);
-    let (dir, _) = input(TILED_GRADIENTS);
-    std::fs::write(dir.path().join("tile.pdf"), native).unwrap();
-    let gs = std::process::Command::new("gs")
-        .current_dir(dir.path())
-        .args([
-            "-q",
-            "-dSAFER",
-            "-dBATCH",
-            "-dNOPAUSE",
-            "-sDEVICE=ppmraw",
-            "-r96",
-            "-sOutputFile=-",
-            "tile.pdf",
-        ])
-        .output()
-        .unwrap();
-    assert!(gs.status.success());
-    let gs = &gs.stdout[gs.stdout.len() - 240 * 200 * 3..];
+    let gs = gs_raster(&native, 240, 200);
     // The two manually positioned tiles should match the original rendering.
     assert!(a[120 * 240 * 3..] == b[120 * 240 * 3..]);
     // Compare the pattern cells to CSS coordinates. The older PDF nests
     // a shading pattern inside a tile, producing different color positions
     // in Poppler. Renderers sample up to half a device pixel apart.
-    for (name, rgb) in [("Poppler", b.as_slice()), ("Ghostscript", gs)] {
+    for (name, rgb) in [("Poppler", b.as_slice()), ("Ghostscript", gs.as_slice())] {
         let check = |x: usize, y: usize, expected: [u8; 3], tolerance: u8| {
             let at = (y * 240 + x) * 3;
             let pixel = &rgb[at..at + 3];
@@ -1923,7 +1927,13 @@ fn writer_stream_conic_ranges() {
                 .and_then(lopdf::Object::as_i64)
                 .is_ok_and(|n| n == 6))
             .count(),
-        2
+        1
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&bytes)
+            .matches("/FunctionType 4")
+            .count(),
+        1
     );
 }
 
@@ -1975,6 +1985,93 @@ fn writer_stream_dense_conic_keeps_the_period() {
         lopdf::Document::load_mem(&bytes).unwrap().get_pages().len(),
         1
     );
+}
+
+#[test]
+#[ignore = "requires pdftoppm, qpdf and Ghostscript"]
+fn repeated_sweep_and_radial_cycles_match_css_angles_and_distances() {
+    let html = r#"<style>@page{size:300px 340px;margin:0}body{margin:0}
+    #wheel{height:300px;background:repeating-conic-gradient(red 0deg,blue 30deg)}
+    #rings{height:40px;background:repeating-radial-gradient(circle,red 0px,blue 10px)}
+    </style><div id=wheel></div><div id=rings></div>"#;
+    let bytes = via_writer(html, &Config::default(), Default::default());
+    let dir = tempfile::tempdir().unwrap();
+    for (name, pixels) in [
+        ("Poppler", raster_pdf(dir.path(), &bytes, 300, 340)),
+        ("Ghostscript", gs_raster(&bytes, 300, 340)),
+    ] {
+        let check = |x: usize, y: usize, blue: u8, tolerance: u8| {
+            let c = pixels.as_chunks::<3>().0[300 * y + x];
+            assert!(
+                c[0].abs_diff(255 - blue) <= tolerance
+                    && c[2].abs_diff(blue) <= tolerance
+                    && c[1] == 0,
+                "{name} ({x},{y}) {c:?} expected blue {blue}"
+            );
+        };
+        // Each 30-degree sector starts red and ends blue.
+        for i in 0..12 {
+            for (degrees, blue) in [(6., 51), (24., 204)] {
+                let a = (i as f32 * 30. + degrees).to_radians();
+                check(
+                    (150. + 130. * a.sin()).round() as usize,
+                    (150. - 130. * a.cos()).round() as usize,
+                    blue,
+                    12,
+                );
+            }
+        }
+        // Allow for the renderers' half-pixel sampling difference.
+        for i in 0..15 {
+            check(152 + i * 10, 320, 51, 18);
+            check(158 + i * 10, 320, 204, 18);
+        }
+    }
+}
+
+const REPEATED_AXES: &str = r#"<style>
+@page{size:240px 100px;margin:0}body{margin:0}div{height:50px}
+#a{background:repeating-linear-gradient(to right,red -5px,red 5px,blue 5px,blue 15px)}
+#b{background:repeating-radial-gradient(ellipse 40px 20px at 100px 25px,red 0%,red 25%,rgba(0,0,255,.5) 25%,rgba(0,0,255,.5) 50%)}
+</style><div id=a></div><div id=b></div>"#;
+
+#[test]
+fn writer_stream_repeated_axes_store_one_period() {
+    let bytes = via_writer(REPEATED_AXES, &Config::default(), Default::default());
+    let raw = String::from_utf8_lossy(&bytes);
+    assert_eq!(raw.matches("/FunctionType 4").count(), 3);
+    assert!(raw.contains("/SMask"));
+}
+
+#[test]
+#[ignore = "requires pdftoppm, qpdf and Ghostscript"]
+fn writer_stream_repeated_axes_preserve_phase_and_cover_the_ellipse() {
+    let bytes = via_writer(REPEATED_AXES, &Config::default(), Default::default());
+    let dir = tempfile::tempdir().unwrap();
+    for (renderer, pixels) in [
+        ("Poppler", raster_pdf(dir.path(), &bytes, 240, 100)),
+        ("Ghostscript", gs_raster(&bytes, 240, 100)),
+    ] {
+        for (x, y, expected) in [
+            (20, 25, [255, 0, 0]),
+            (30, 25, [0, 0, 255]),
+            (220, 25, [255, 0, 0]),
+            (230, 25, [0, 0, 255]),
+            (105, 75, [255, 0, 0]),
+            (115, 75, [127, 127, 255]),
+            (225, 75, [255, 0, 0]),
+            (235, 75, [127, 127, 255]),
+        ] {
+            let actual = pixels.as_chunks::<3>().0[y * 240 + x];
+            assert!(
+                actual
+                    .into_iter()
+                    .zip(expected)
+                    .all(|(a, b)| a.abs_diff(b) < 5),
+                "{renderer} {x},{y}: {actual:?}"
+            );
+        }
+    }
 }
 
 const DENSE_GRADIENTS: &str = "<style>@page{size:200px 200px;margin:0}body{margin:0}div{height:100px;background:repeating-linear-gradient(to right,red -0.01px,blue 0.02px)}#b{background:repeating-radial-gradient(circle,red 0px,rgba(0,0,255,.5) 0.02px)}</style><div></div><div id=b></div>";
