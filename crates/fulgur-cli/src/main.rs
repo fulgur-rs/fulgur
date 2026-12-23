@@ -6,7 +6,11 @@ use fulgur::{Backend, EngineExt};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+#[cfg(feature = "raikiri")]
+mod attachment;
 mod plugin;
+#[cfg(feature = "raikiri")]
+use fulgur::raikiri::validation::{PdfA, Targets};
 
 /// Layout engine selectable with `fulgur render --engine`.
 ///
@@ -23,6 +27,8 @@ fn checked_stream(
     engine: &Engine,
     source: &RenderInput<'_>,
     program: &Path,
+    archive: Option<PdfA>,
+    paths: &[PathBuf],
     out: &mut dyn std::io::Write,
 ) -> fulgur::Result<()> {
     use fulgur::raikiri::{
@@ -30,11 +36,26 @@ fn checked_stream(
         validation::{Mode, VeraPdf},
     };
     let renderer = fulgur::raikiri_renderer(engine)?;
+    let mut files = Vec::new();
+    let mut names = std::collections::HashSet::new();
+    for path in paths {
+        let (file, reader) = attachment::open(path)?;
+        if !names.insert(file.name) {
+            return Err(fulgur::Error::Other(format!(
+                "duplicate attachment filename {}",
+                file.name
+            )));
+        }
+        files.push((file, reader));
+    }
     let check = Validation {
-        archive: None,
+        archive,
         mode: Mode::Strict,
         verifier: VeraPdf::new(program)?,
-        attachments: Vec::new(),
+        attachments: files
+            .iter_mut()
+            .map(|(file, input)| (*file, input as &mut dyn std::io::Read))
+            .collect(),
     };
     match source {
         RenderInput::Stream(path) => {
@@ -227,9 +248,19 @@ enum Commands {
         #[arg(long, requires = "input", conflicts_with = "stdin")]
         stream: bool,
 
-        /// Trusted veraPDF executable for strict streaming PDF/UA-1 validation.
-        #[arg(long, requires_all = ["stream","pdf_ua"])]
+        /// Trusted veraPDF executable for strict streaming PDF/A and PDF/UA-1 validation.
+        #[arg(long, requires = "stream")]
         verapdf: Option<PathBuf>,
+
+        /// PDF/A profile (1a, 1b, 2a, 2b, 2u, 3a, 3b, 3u, 4, 4e, 4f). Level A implies tagging.
+        #[cfg(feature = "raikiri")]
+        #[arg(long, requires_all = ["stream", "verapdf"])]
+        pdf_a: Option<PdfA>,
+
+        /// Embed a data file in PDF/A-3 or PDF/A-4f. Repeat for multiple files.
+        #[cfg(feature = "raikiri")]
+        #[arg(long, requires = "pdf_a", value_name = "FILE")]
+        attach: Vec<PathBuf>,
 
         /// Generate PDF bookmarks (outline) from h1-h6 headings.
         #[arg(long)]
@@ -508,6 +539,10 @@ fn main() {
             engine: engine_choice,
             stream,
             verapdf,
+            #[cfg(feature = "raikiri")]
+            pdf_a,
+            #[cfg(feature = "raikiri")]
+            attach,
             bookmarks,
             tagged,
             pdf_ua,
@@ -535,6 +570,36 @@ fn main() {
                 eprintln!("Error: --stream requires --engine raikiri");
                 std::process::exit(1);
             }
+
+            #[cfg(feature = "raikiri")]
+            let tagged = {
+                if verapdf.is_some() {
+                    if pdf_a.is_none() && !pdf_ua {
+                        eprintln!("Error: --verapdf requires --pdf-a or --pdf-ua");
+                        std::process::exit(1);
+                    }
+                    if let Err(error) = (Targets {
+                        archive: pdf_a,
+                        ua1: pdf_ua,
+                    })
+                    .version()
+                    {
+                        eprintln!("Error: {error}");
+                        std::process::exit(1);
+                    }
+                    if pdf_a == Some(PdfA::A4f) && attach.is_empty() {
+                        eprintln!("Error: --pdf-a 4f requires --attach FILE");
+                        std::process::exit(1);
+                    }
+                    if !attach.is_empty()
+                        && !matches!(pdf_a, Some(PdfA::A3a | PdfA::A3b | PdfA::A3u | PdfA::A4f))
+                    {
+                        eprintln!("Error: --attach requires PDF/A-3 or PDF/A-4f");
+                        std::process::exit(1);
+                    }
+                }
+                tagged || matches!(pdf_a, Some(PdfA::A1a | PdfA::A2a | PdfA::A3a))
+            };
 
             if stdin && data.as_ref().is_some_and(|p| p.as_os_str() == "-") {
                 eprintln!("Error: cannot use --stdin and --data - together (both read stdin)");
@@ -728,7 +793,7 @@ fn main() {
                 let render = |out: &mut dyn std::io::Write| {
                     #[cfg(feature = "raikiri")]
                     if let Some(program) = verapdf.as_ref() {
-                        return checked_stream(&engine, &source, program, out);
+                        return checked_stream(&engine, &source, program, pdf_a, &attach, out);
                     }
                     match source {
                         RenderInput::Stream(path) => {
@@ -757,7 +822,10 @@ fn main() {
                         })
                     {
                         for diagnostic in &rejected.0 {
-                            eprintln!("PDF/UA-1 rule {}: {}", diagnostic.rule, diagnostic.message);
+                            eprintln!(
+                                "{} rule {}: {}",
+                                diagnostic.profile, diagnostic.rule, diagnostic.message
+                            );
                         }
                     }
                     eprintln!("Error: {e}");

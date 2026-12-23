@@ -16,9 +16,10 @@ name = "fulgur"
 path = "src/main.rs"
 
 [features]
-raikiri = ["fulgur/verapdf"]
+raikiri = ["fulgur/verapdf", "dep:chrono"]
 
 [dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std"], optional = true }
 fulgur = { version = "0.45.0", path = "../fulgur" }
 clap = { version = "4", features = ["derive"] }
 log = "0.4"

@@ -11,18 +11,30 @@ use std::{
 /// Keep a named pipe open until an entire page has passed through stdout.
 #[test]
 fn page_before_input_eof() {
-    live_page(false, false);
+    live_page(false, false, None);
 }
 #[test]
 fn tagged_page_before_input_eof() {
-    live_page(true, false);
+    live_page(true, false, None);
 }
 #[test]
 #[ignore = "requires veraPDF"]
 fn checked_page_before_input_eof() {
-    live_page(true, true);
+    live_page(true, true, None);
 }
-fn live_page(tagged: bool, checked: bool) {
+#[test]
+#[ignore = "requires veraPDF"]
+fn archive_page_before_input_eof() {
+    for profile in [
+        "1a", "1b", "2a", "2b", "2u", "3a", "3b", "3u", "4", "4e", "4f",
+    ] {
+        live_page(profile.ends_with('a'), false, Some(profile));
+        if profile.starts_with(['2', '3']) {
+            live_page(true, true, Some(profile));
+        }
+    }
+}
+fn live_page(tagged: bool, checked: bool, archive: Option<&str>) {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("live.html");
     assert!(
@@ -35,17 +47,29 @@ fn live_page(tagged: bool, checked: bool) {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_fulgur"));
     cmd.arg("render").arg(&input);
     if checked {
-        cmd.args(["--pdf-ua", "--verapdf"])
+        cmd.arg("--pdf-ua");
+    }
+    if let Some(profile) = archive {
+        cmd.args(["--pdf-a", profile]);
+        if profile == "4f" {
+            let data = dir.path().join("data.txt");
+            fs::write(&data, "Evidence").unwrap();
+            cmd.arg("--attach").arg(data);
+        }
+    }
+    if checked || archive.is_some() {
+        cmd.arg("--verapdf")
             .arg(std::env::var_os("VERAPDF").unwrap_or_else(|| "verapdf".into()));
     }
     let mut child = cmd
-        .args((tagged && !checked).then_some("--tagged"))
+        .args((tagged && !checked && archive.is_none()).then_some("--tagged"))
         .args(["--engine", "raikiri", "--stream", "-o", "-"])
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
     let (tx, rx) = mpsc::channel();
     let (release, wait) = mpsc::channel();
+    let opaque_only = matches!(archive, Some("1a" | "1b"));
     let producer = thread::spawn(move || {
         let mut file = fs::OpenOptions::new().write(true).open(input).unwrap();
         let head = format!(
@@ -53,6 +77,15 @@ fn live_page(tagged: bool, checked: bool) {
             "<p>live</p>".repeat(8),
             "x".repeat(70000)
         );
+        // The shadow uses transparency, which is forbidden in PDF/A-1.
+        let head = if opaque_only {
+            head.replace(
+                "background:linear-gradient(red,blue);box-shadow:1px 2px 3px gray",
+                "background:white",
+            )
+        } else {
+            head
+        };
         file.write_all(head.as_bytes()).unwrap();
         wait.recv_timeout(Duration::from_secs(30)).unwrap();
         file.write_all(b"--><p>tail</p></body>").unwrap();
@@ -90,8 +123,12 @@ fn live_page(tagged: bool, checked: bool) {
     assert!(!early.windows(5).any(|w| w == b"%%EOF"));
     producer.join().unwrap();
     let pdf = consumer.join().unwrap();
-    assert!(status.success());
+    assert!(status.success(), "archive {archive:?}, UA {checked}");
     assert_eq!(pdf.windows(12).any(|w| w == b"pdfuaid:part"), checked);
+    assert_eq!(
+        pdf.windows(11).any(|w| w == b"pdfaid:part"),
+        archive.is_some()
+    );
     assert!(pdf.ends_with(b"%%EOF\n"));
     let document = lopdf::Document::load_mem(&pdf).unwrap();
     assert_eq!(document.get_pages().len(), 9);
@@ -247,4 +284,195 @@ fn checked_rejection_reports_rule_and_preserves_destination() {
     assert!(!result.status.success(), "{stderr}");
     assert_eq!(fs::read(dest).unwrap(), b"previous");
     assert!(stderr.contains("PDF/UA-1 rule"), "{stderr}");
+}
+
+#[test]
+#[ignore = "requires veraPDF"]
+fn archive_templates() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("report.html");
+    let data = dir.path().join("report.json");
+    fs::write(
+        &input,
+        "<html lang=en><title>Report</title><p>{{ value }}</p></html>",
+    )
+    .unwrap();
+    fs::write(&data, br#"{"value":"Archive"}"#).unwrap();
+    for profile in [
+        "1a", "1b", "2a", "2b", "2u", "3a", "3b", "3u", "4", "4e", "4f",
+    ] {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_fulgur"));
+        cmd.arg("render")
+            .arg(&input)
+            .arg("--data")
+            .arg(&data)
+            .args([
+                "--engine",
+                "raikiri",
+                "--stream",
+                "--pdf-a",
+                profile,
+                "--verapdf",
+            ])
+            .arg(std::env::var_os("VERAPDF").unwrap_or_else(|| "verapdf".into()));
+        let attached = matches!(profile, "3b" | "4f");
+        if attached {
+            cmd.arg("--attach").arg(&data).arg("--attach").arg(&input);
+        }
+        let output = cmd.args(["-o", "-"]).output().unwrap();
+        assert!(
+            output.status.success(),
+            "{profile} {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let bytes = &output.stdout;
+        assert!(bytes.windows(11).any(|w| w == b"pdfaid:part"));
+        let doc = lopdf::Document::load_mem(bytes).unwrap();
+        assert_eq!(
+            doc.version,
+            match profile.as_bytes()[0] {
+                b'1' => "1.4",
+                b'4' => "2.0",
+                _ => "1.7",
+            }
+        );
+        assert!(doc.extract_text(&[1]).unwrap().contains("Archive"));
+        assert_eq!(
+            doc.catalog().unwrap().has(b"StructTreeRoot"),
+            profile.ends_with('a')
+        );
+        assert_eq!(doc.catalog().unwrap().has(b"AF"), attached);
+        if attached {
+            assert_eq!(
+                doc.catalog()
+                    .unwrap()
+                    .get(b"AF")
+                    .unwrap()
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                2
+            );
+            assert!(bytes.windows(19).any(|w| w == br#"{"value":"Archive"}"#));
+        }
+    }
+}
+
+#[test]
+fn archive_rejects_bad_options_before_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("kept.pdf");
+    fs::write(&dest, b"keep").unwrap();
+    for (args, message) in [
+        (vec!["--pdf-a", "2b"], "--verapdf"),
+        (vec!["--verapdf", "missing"], "--pdf-a"),
+        (vec!["--pdf-a", "4f", "--verapdf", "missing"], "--attach"),
+        (
+            vec!["--pdf-a", "1b", "--pdf-ua", "--verapdf", "missing"],
+            "incompatible",
+        ),
+        (
+            vec![
+                "--pdf-a",
+                "2b",
+                "--attach",
+                "missing",
+                "--verapdf",
+                "missing",
+            ],
+            "--attach",
+        ),
+        (
+            vec!["--pdf-a", "4", "--pdf-ua", "--verapdf", "missing"],
+            "incompatible",
+        ),
+        (vec!["--pdf-a", "2z", "--verapdf", "missing"], "profile"),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_fulgur"))
+            .arg("render")
+            .arg(dir.path().join("missing.html"))
+            .args(["--engine", "raikiri", "--stream"])
+            .args(&args)
+            .arg("-o")
+            .arg(&dest)
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success() && err.contains(message),
+            "{args:?} {err}"
+        );
+        assert!(output.stdout.is_empty());
+        assert_eq!(fs::read(&dest).unwrap(), b"keep");
+    }
+}
+
+#[test]
+fn archive_rejects_duplicate_or_non_file_attachments() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("test.html");
+    fs::write(&input, "<p>Report</p>").unwrap();
+    for (other, reason) in [
+        (&*input, "duplicate attachment"),
+        (dir.path(), "regular file"),
+    ] {
+        let result = Command::new(env!("CARGO_BIN_EXE_fulgur"))
+            .arg("render")
+            .arg(&input)
+            .args([
+                "--engine",
+                "raikiri",
+                "--stream",
+                "--pdf-a",
+                "4f",
+                "--verapdf",
+                "missing",
+                "--attach",
+            ])
+            .arg(&input)
+            .arg("--attach")
+            .arg(other)
+            .args(["-o", "-"])
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&result.stderr);
+        assert!(!result.status.success() && err.contains(reason), "{err}");
+        assert!(result.stdout.is_empty());
+    }
+}
+
+#[test]
+#[ignore = "requires veraPDF"]
+fn archive_rejection_names_profile_and_preserves_destination() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("test.html");
+    let output = dir.path().join("kept.pdf");
+    fs::write(
+        &input,
+        "<html lang=en><title>Report</title><p style='opacity:0.5'>Transparent</p></html>",
+    )
+    .unwrap();
+    fs::write(&output, "keep").unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_fulgur"))
+        .arg("render")
+        .arg(&input)
+        .args([
+            "--engine",
+            "raikiri",
+            "--stream",
+            "--pdf-a",
+            "1b",
+            "--verapdf",
+        ])
+        .arg(std::env::var_os("VERAPDF").unwrap_or_else(|| "verapdf".into()))
+        .arg("-o")
+        .arg(&output)
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        !result.status.success() && err.contains("PDF/A-1b rule"),
+        "{err}"
+    );
+    assert_eq!(fs::read(output).unwrap(), b"keep");
 }

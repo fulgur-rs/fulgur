@@ -1234,6 +1234,7 @@ dependencies = [
 name = "fulgur-cli"
 version = "0.45.0"
 dependencies = [
+ "chrono",
  "clap",
  "fulgur",
  "libc",

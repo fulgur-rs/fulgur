@@ -100,7 +100,22 @@ checkout at `../yuba` relative to the workspace root.
 Add `--tagged` for a logical structure tree with reading order and link
 annotations. Streaming requires a file and rejects `--stdin`.
 For strict PDF/UA-1 validation, add `--pdf-ua --verapdf /path/to/verapdf`.
-The executable must be trusted. It reads a temporary copy of the candidate
+For PDF/A, use `--pdf-a` with `1a`, `1b`, `2a`, `2b`, `2u`, `3a`, `3b`, `3u`,
+`4`, `4e`, or `4f`. Level A enables tagging. PDF/A-2 and PDF/A-3 can also
+be checked against PDF/UA-1 in the same run.
+
+```sh
+fulgur render report.html --engine raikiri --stream --pdf-a 3a --pdf-ua \
+  --verapdf /path/to/verapdf --attach data.json -o report.pdf
+```
+
+Use one `--attach` per data file with PDF/A-3 or PDF/A-4f. PDF/A-4f needs
+at least one file. Each regular file must have a unique UTF-8 basename
+and fit in 2,147,483,647 bytes. The CLI opens the files before rendering
+and streams their contents after the last page. Keep them unchanged during
+generation. Files are associated as data with MIME type `application/octet-stream`.
+
+The veraPDF executable must be trusted. It reads a temporary copy of the candidate
 PDF at completion. Only successful validation publishes the conformance
 declaration and final index. With stdout, check the exit status before
 using the PDF. Authors must also check the reading order and descriptions.
@@ -217,7 +232,9 @@ fulgur render --pdf-ua --language en -o report.pdf report.html
 | `--pdf-ua` | Enable PDF/UA-1 conformance (implies `--tagged` and `--bookmarks`) | false |
 | `--stdin` | Read HTML from stdin | false |
 | `--engine <ENGINE>` | Layout engine (`blitz` or experimental `raikiri`) | blitz |
-| `--verapdf` | Trusted veraPDF executable required with `--stream --pdf-ua` | unset |
+| `--pdf-a <PROFILE>` | Strict PDF/A validation with Raikiri streaming | unset |
+| `--attach <FILE>` | Embed a data file with PDF/A-3 or PDF/A-4f (repeatable) | unset |
+| `--verapdf` | Trusted veraPDF executable required for streaming PDF/A or PDF/UA | unset |
 | `--stream` | Incrementally lay out HTML or MiniJinja output (Raikiri only) | false |
 
 ## Library Usage

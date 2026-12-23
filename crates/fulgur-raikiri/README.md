@@ -144,7 +144,10 @@ to send MiniJinja output directly to layout. Other HTML producers can use
 `Renderer::render_generated_streaming` with a writer callback.
 Add `--tagged` to include the structure tree. The CLI requires a file and
 rejects `--stdin` in this mode. To validate the stream against PDF/UA-1,
-add `--pdf-ua --verapdf /path/to/verapdf`. Validation is strict. A failed
+add `--pdf-ua --verapdf /path/to/verapdf`. To validate against PDF/A,
+use `--pdf-a 2u --verapdf /path/to/verapdf` or another supported profile.
+PDF/A-2 and PDF/A-3 allow both flags. Use `--attach FILE` to associate
+data files with PDF/A-3 or PDF/A-4f. Validation is strict. A failed
 check reports the rule on stderr and preserves the previous output file.
 When streaming to stdout, discard partial output on any failure.
 
