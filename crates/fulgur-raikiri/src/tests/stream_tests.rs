@@ -976,7 +976,7 @@ fn native_pdf_settings_deliver_complete_page_content_before_eof() {
                     no_device_cs: flags & 4 != 0,
                     compress_content_streams: flags & 8 != 0,
                     xmp_metadata: flags & 16 != 0,
-                    enable_tagging: true,
+                    ..Default::default()
                 },
             );
         }

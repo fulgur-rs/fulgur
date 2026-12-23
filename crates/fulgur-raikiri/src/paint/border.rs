@@ -177,7 +177,7 @@ fn paint_collapsed(
             let Some(clip) = strip.path() else {
                 continue;
             };
-            surface.push_clip_path(&clip, &FillRule::NonZero);
+            surface.clip(clip, FillRule::NonZero);
         }
         paint_side(surface, &strip, &strip.inset(edges), edges, position, side);
         if dotted {
