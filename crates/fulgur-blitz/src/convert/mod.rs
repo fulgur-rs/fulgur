@@ -42,6 +42,30 @@ mod table;
 
 use self::style::{absolute_to_rgba, extract_block_style, extract_opacity_visible};
 
+// Parley places all glyphs on the first component of a ligature or
+// combining sequence. Include the following glyphless components in
+// logical order, including when visual traversal runs right to left.
+fn cluster_source_range(
+    cluster: &parley::Cluster<'_, impl parley::Brush>,
+) -> std::ops::Range<usize> {
+    let mut range = cluster.text_range();
+    if cluster.is_ligature_start() {
+        let mut next = cluster.next_logical();
+        while let Some(component) = next {
+            let part = component.text_range();
+            if !component.is_ligature_continuation()
+                || part.start != range.end
+                || part.end <= range.end
+            {
+                break;
+            }
+            range.end = part.end;
+            next = component.next_logical();
+        }
+    }
+    range
+}
+
 /// Convert a Taffy `Layout` (CSS px) to PDF pt as `(x, y, width, height)`.
 #[inline]
 fn layout_in_pt(layout: &taffy::Layout) -> (Pt, Pt, Pt, Pt) {
@@ -994,7 +1018,7 @@ fn shape_paragraph_glyph_runs(
                 let mut annotated = run
                     .visual_clusters()
                     .flat_map(|cluster| {
-                        let r = cluster.text_range();
+                        let r = cluster_source_range(&cluster);
                         cluster.glyphs().map(move |g| (r.clone(), g))
                     })
                     .skip(glyph_start);

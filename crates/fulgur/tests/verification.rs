@@ -247,3 +247,58 @@ fn skipped_heading_on_a_later_page_prevents_ua_publication() {
         assert!(!text.contains("pdfuaid:part") && !text.contains("startxref"));
     }
 }
+
+#[cfg(feature = "blitz-verapdf")]
+#[test]
+#[ignore = "requires veraPDF, pdftotext and Noto Sans"]
+fn verified_combining_mark_is_extracted_once() {
+    use std::process::{Command, Stdio};
+    let mut assets = fulgur::AssetBundle::new();
+    assets
+        .add_font_file(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../examples/.fonts/NotoSans-Regular.ttf"
+        ))
+        .unwrap();
+    // No precomposed letter exists and neither glyph appears on its own.
+    let html = "<!doctype html><html lang=en><title>Marks</title><style>body{font-family:'Noto Sans'}</style><body><p>x\u{301} ffi</p></body></html>";
+    let engine = Engine::builder()
+        .assets(assets)
+        .template("marks", html)
+        .system_fonts(false)
+        .pdf_ua(true)
+        .verapdf(
+            std::env::var_os("VERAPDF").unwrap_or_else(|| "verapdf".into()),
+            Some(PdfA::A2a),
+        )
+        .build();
+    let check = |pdf: &[u8], backend: Backend| {
+        let mut child = Command::new("pdftotext")
+            .args(["-raw", "-", "-"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(pdf).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success());
+        assert_eq!(
+            String::from_utf8(out.stdout).unwrap().trim(),
+            "x\u{301} ffi",
+            "{backend:?}"
+        );
+    };
+    for &backend in BACKENDS {
+        let mut pdf = Vec::new();
+        engine.render_html_to_with(backend, html, &mut pdf).unwrap();
+        check(&pdf, backend);
+    }
+    #[cfg(feature = "raikiri")]
+    {
+        let mut pdf = Vec::new();
+        engine
+            .render_template_streaming_to_with(Backend::Raikiri, &mut pdf)
+            .unwrap();
+        check(&pdf, Backend::Raikiri);
+    }
+}
