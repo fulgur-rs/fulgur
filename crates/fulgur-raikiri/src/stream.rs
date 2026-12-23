@@ -322,12 +322,11 @@ impl<'a> ValidatedSink<'a, '_> {
         let pdf = bookmarks::apply_open_state(pdf, &open)?;
         // The extra pages come after the delivered ones, so merging them
         // leaves the page indices of the rotations as they are.
-        let pdf = if extra_pages.is_empty() {
-            pdf
+        if extra_pages.is_empty() {
+            rotations.apply(pdf, self.settings.pdf.ascii_compatible)
         } else {
-            crate::merge::merge_extra_pages(pdf, &extra_pages, &self.settings.pdf)?
-        };
-        rotations.apply(pdf, self.settings.pdf.ascii_compatible)
+            crate::merge::merge_extra_pages(pdf, &extra_pages, &self.settings.pdf, rotations)
+        }
     }
 }
 

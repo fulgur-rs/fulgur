@@ -39,16 +39,24 @@ impl Rotations {
             let error =
                 |error: flpdf::Error| Error::PdfGeneration(format!("rotating pages: {error}"));
             let pages = flpdf::pages::page_refs(document).map_err(error)?;
-            for (index, degrees) in self.turned {
-                if let Some(&page) = pages.get(index) {
-                    document
-                        .get_object_handle(page)
-                        .replace_key(b"/Rotate", ObjectHandle::integer(degrees))
-                        .map_err(error)?;
-                }
-            }
-            Ok(())
+            self.apply_to(document, &pages)
         })
+    }
+
+    pub(crate) fn apply_to(
+        self,
+        document: &mut crate::merge::Document,
+        pages: &[flpdf::ObjectRef],
+    ) -> Result<()> {
+        for (index, degrees) in self.turned {
+            if let Some(&page) = pages.get(index) {
+                document
+                    .get_object_handle(page)
+                    .replace_key(b"/Rotate", ObjectHandle::integer(degrees))
+                    .map_err(|error| Error::PdfGeneration(format!("rotating pages: {error}")))?;
+            }
+        }
+        Ok(())
     }
 }
 

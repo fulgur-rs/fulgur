@@ -24,6 +24,7 @@ pub(crate) fn merge_extra_pages(
     pdf: Vec<u8>,
     targets: &[u32],
     settings: &crate::PdfSettings,
+    rotations: crate::orientation::Rotations,
 ) -> Result<Vec<u8>> {
     rewrite(
         pdf,
@@ -43,6 +44,7 @@ pub(crate) fn merge_extra_pages(
                     .ok_or_else(|| Error::PdfGeneration("extra page target out of range".into()))?;
                 merge_page(document, pages[first_extra + offset], target).map_err(pdf_error)?;
             }
+            rotations.apply_to(document, &pages[..first_extra])?;
             let mut helper = PageDocumentHelper::new(document);
             for &extra in &pages[first_extra..] {
                 helper.remove_page(extra).map_err(pdf_error)?;
@@ -77,13 +79,22 @@ pub(crate) fn rewrite(
     file.write_all(&pdf)?;
     drop(pdf);
     file.rewind()?;
-    let mut document = Pdf::open(BufReader::new(file)).map_err(error)?;
+    let mut document = Pdf::open_with_options(
+        BufReader::new(file),
+        flpdf::PdfOpenOptions {
+            repair: false,
+            ..Default::default()
+        },
+    )
+    .map_err(error)?;
     edit(&mut document)?;
     // The writer only keeps objects reachable from the trailer, so removed
     // pages and their content streams are dropped.
     let mut writer = flpdf::PdfWriter::new(&mut document);
     writer.set_output_memory().map_err(error)?;
     writer.set_deterministic_id(true);
+    // PDF/A requires an EOL between the encoded payload and endstream.
+    writer.set_newline_before_endstream(true);
     // Leave encoded streams intact and compress new drawing streams on request.
     writer.set_decode_level(flpdf::DecodeLevel::None);
     writer.set_compress_streams(compress_content_streams);

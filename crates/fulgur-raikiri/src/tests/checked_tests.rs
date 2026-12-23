@@ -391,3 +391,55 @@ fn checked_layout_pdfa_with_ua_and_attachments() {
     }
     assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
 }
+
+#[cfg(feature = "verapdf")]
+#[test]
+#[ignore = "requires veraPDF"]
+fn archive_validator_stream_uses_the_final_page_tree() {
+    use krilla::configure::{Configuration, Validator};
+    let html = r##"<html lang="en"><head><title>Validation</title>
+    <style>@page{size:320px 220px;margin:30px;page-orientation:rotate-right;@bottom-center{content:counter(page) '/' counter(pages)}}h2{break-before:page}</style>
+    </head><body><h1>First</h1><a href="#end">Jump</a><h2 id="end">Last</h2></body></html>"##;
+    let (_dir, path) = input(html);
+    let renderer = Renderer::new(RenderOptions::default())
+        .unwrap()
+        .with_serialize_settings(krilla::SerializeSettings {
+            configuration: Configuration::new_with_validator(Validator::A2_B),
+            ..Default::default()
+        });
+    let config = Config::builder()
+        .creation_date("2026-10-07T01:02:03Z")
+        .bookmarks(true)
+        .build();
+    let data = renderer.render_streaming(&path, &config).unwrap();
+    let mut verifier =
+        validation::VeraPdf::new(std::env::var_os("VERAPDF").unwrap_or_else(|| "verapdf".into()))
+            .unwrap();
+    verifier.write_all(&data).unwrap();
+    let errors = verifier
+        .verify(Targets {
+            archive: Some(PdfA::A2b),
+            ua1: false,
+        })
+        .unwrap();
+    assert!(errors.is_empty(), "{errors:?}");
+    let doc = lopdf::Document::load_mem(&data).unwrap();
+    assert_eq!(doc.get_pages().len(), 2);
+    assert!(doc.catalog().unwrap().has(b"Outlines"));
+    assert!(
+        doc.get_dictionary(doc.get_pages()[&1])
+            .unwrap()
+            .has(b"Annots")
+    );
+    for page in doc.get_pages().values() {
+        assert_eq!(
+            doc.get_dictionary(*page)
+                .unwrap()
+                .get(b"Rotate")
+                .unwrap()
+                .as_i64()
+                .unwrap(),
+            90
+        );
+    }
+}
