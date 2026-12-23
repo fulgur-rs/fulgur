@@ -110,6 +110,7 @@ impl crate::Renderer<'_> {
                 document_url,
                 config,
                 settings,
+                self.glyph_renderer,
                 doc,
                 failure.clone(),
             )?;

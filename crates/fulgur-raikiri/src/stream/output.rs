@@ -72,6 +72,7 @@ pub(crate) fn render(
             document_url,
             config,
             settings,
+            renderer.glyph_renderer,
             out,
             failure.clone(),
         )?;
@@ -92,6 +93,7 @@ pub(super) fn render_vec(
             document_url,
             config,
             settings,
+            renderer.glyph_renderer,
             Vec::new(),
             failure.clone(),
         )?;
@@ -108,12 +110,14 @@ pub(crate) fn render_layout(
     collector: BookmarkCollector,
     document_url: &url::Url,
     settings: krilla::SerializeSettings,
+    glyph_renderer: Option<crate::SvgGlyphRenderer>,
 ) -> Result<Vec<u8>> {
     let mut sink = Sink::new(
         resources,
         document_url,
         config,
         settings,
+        glyph_renderer,
         Vec::new(),
         Default::default(),
     )?;
@@ -180,11 +184,20 @@ impl<'a, 'u, W: Write> Sink<'a, 'u, W> {
         document_url: &'u url::Url,
         config: &'u Config,
         settings: krilla::SerializeSettings,
+        glyph_renderer: Option<crate::SvgGlyphRenderer>,
         out: W,
         failure: Rc<RefCell<Option<Error>>>,
     ) -> Result<Self> {
         let doc = document(out, &settings)?;
-        Self::with_document(resources, document_url, config, settings, doc, failure)
+        Self::with_document(
+            resources,
+            document_url,
+            config,
+            settings,
+            glyph_renderer,
+            doc,
+            failure,
+        )
     }
 
     fn with_document(
@@ -192,9 +205,11 @@ impl<'a, 'u, W: Write> Sink<'a, 'u, W> {
         document_url: &'u url::Url,
         config: &'u Config,
         settings: krilla::SerializeSettings,
+        glyph_renderer: Option<crate::SvgGlyphRenderer>,
         mut doc: Doc<W>,
         failure: Rc<RefCell<Option<Error>>>,
     ) -> Result<Self> {
+        doc.set_svg_glyph_renderer(glyph_renderer);
         let tags = config
             .effective_tagging()
             .then(|| Native::new(&mut doc).map(Box::new))
@@ -204,6 +219,7 @@ impl<'a, 'u, W: Write> Sink<'a, 'u, W> {
             resources,
             document_url,
             settings,
+            glyph_renderer,
             doc,
             failure,
             pages: Vec::new(),
@@ -221,6 +237,7 @@ pub(super) struct Sink<'a, 'u, W: Write> {
     pub(super) resources: &'a RenderResources<'a>,
     document_url: &'u url::Url,
     settings: krilla::SerializeSettings,
+    glyph_renderer: Option<crate::SvgGlyphRenderer>,
     doc: Doc<W>,
     failure: Rc<RefCell<Option<Error>>>,
     pages: Vec<Record>,
@@ -292,7 +309,7 @@ impl<'a, W: Write> Sink<'a, '_, W> {
         let deferred = events.is_some() && boxes.iter().any(|b| !b.deferred.is_empty());
         let links = painter.page(page, if deferred { &[] } else { &boxes }, &targets)?;
         self.tags = painter.tags.native.take();
-        if self.tags.is_some() && painter.capture.is_none() {
+        if self.tags.is_some() && self.glyph_renderer.is_none() && painter.capture.is_none() {
             painter.check_fonts()?;
             return Ok(PageOutput::RequiresTaggedReplay);
         }
@@ -446,6 +463,11 @@ impl<'a, W: Write> Sink<'a, '_, W> {
     ) -> Result<(Ref, Option<yuba::DeferredAnnotations>)> {
         painter.check_fonts()?;
         let Some(ops) = painter.capture.take() else {
+            if self.glyph_renderer.is_some() {
+                return Err(Error::PdfGeneration(
+                    "native SVG glyph callback cannot be replayed on a compatibility page".into(),
+                ));
+            }
             return import::page(
                 &mut self.doc,
                 painter.finish(None)?,

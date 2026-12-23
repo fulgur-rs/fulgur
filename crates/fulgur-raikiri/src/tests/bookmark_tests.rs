@@ -247,6 +247,7 @@ fn bookmark_collection_is_discarded_on_abort_or_observer_error() {
                     collector,
                     &url::Url::parse("file:///input.html").unwrap(),
                     Default::default(),
+                    None,
                 )
             });
         assert!(matches!(result, Err(Error::Layout(_))));
@@ -274,6 +275,7 @@ fn bookmark_with_layout_discards_already_aborted_result() {
                 collector,
                 document_url,
                 Default::default(),
+                None,
             )
         },
     );

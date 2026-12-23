@@ -3691,6 +3691,31 @@ fn custom_svg_callbacks_are_not_silently_ignored_by_streaming() {
 }
 
 #[test]
+fn conflicting_svg_glyph_callbacks_fail_before_input_or_output() {
+    let renderer = Renderer::new(RenderOptions::default())
+        .unwrap()
+        .with_svg_glyph_renderer(|_, _| Ok(None))
+        .with_serialize_settings(krilla::SerializeSettings {
+            render_svg_glyph_fn: |_, _, _, _, _| Some(()),
+            ..Default::default()
+        });
+    let mut bytes = Vec::new();
+    let produce = |_: &mut dyn std::io::Write| panic!("unexpected input request");
+    let config = Config::default();
+    for err in [
+        renderer
+            .render_generated_streaming_to(None, &config, &mut bytes, produce)
+            .unwrap_err(),
+        renderer
+            .render_generated_streaming(None, &config, produce)
+            .unwrap_err(),
+    ] {
+        assert!(err.to_string().contains("cannot combine"), "{err}");
+    }
+    assert!(bytes.is_empty());
+}
+
+#[test]
 fn native_navigation_and_pagination_follow_pdf_header() {
     use krilla::configure::{Configuration, PdfVersion::*};
     let html = "<style>@page{size:300px 200px;margin:40px;@top-center{content:'Title'}}</style><p><a href='https://example.org'>One<br>Two</a></p>";
@@ -4150,4 +4175,153 @@ fn writer_stream_missing_face_keeps_asset_error_after_switch() {
             "{prefix}: {err}"
         );
     }
+}
+
+#[test]
+#[ignore = "requires qpdf and Poppler"]
+fn native_svg_glyph_callback_reaches_all_page_writers() {
+    let assets = svg_font_assets();
+    let renderer = Renderer::new(RenderOptions {
+        assets: Some(&assets),
+        system_fonts: false,
+        ..Default::default()
+    })
+    .unwrap()
+    .with_svg_glyph_renderer(|glyph, surface| {
+        assert!(glyph.xml.contains("currentColor"));
+        assert_eq!(glyph.foreground, [0, 0, 255]);
+        let rect = yuba::geom::Rect::from_xywh(0., -600., 500., 600.).unwrap();
+        surface.set_fill(Some(yuba::paint::Color::Rgb(0, 255, 0).into()));
+        surface.draw_path(&yuba::geom::PathBuilder::from_rect(rect));
+        Ok(Some(rect))
+    });
+    let (dir, path) = input(
+        "<html lang=en><title>Color</title><style>@page{size:240px 120px;margin:0}body{margin:0;font:72px/1.5 'Noto Sans';color:blue}</style><body>ABA</body></html>",
+    );
+    let before = crate::paint::COMPAT_DOCUMENTS.get();
+    for tagged in [false, true] {
+        let config = Config::builder().tagged(tagged).build();
+        let mut stream = Vec::new();
+        renderer
+            .render_streaming_to(&path, &config, &mut stream)
+            .unwrap();
+        for bytes in [
+            stream,
+            renderer.render_streaming(&path, &config).unwrap(),
+            renderer.render(&path, &config).unwrap(),
+        ] {
+            let parsed = lopdf::Document::load_mem(&bytes).unwrap();
+            assert_eq!(parsed.catalog().unwrap().has(b"StructTreeRoot"), tagged);
+            assert_eq!(
+                page_text(&parsed, 1).split_whitespace().collect::<String>(),
+                "ABA"
+            );
+            let pdf = dir.path().join("native-glyph.pdf");
+            std::fs::write(&pdf, bytes).unwrap();
+            assert!(
+                std::process::Command::new("qpdf")
+                    .args(["--suppress-recovery", "--check"])
+                    .arg(&pdf)
+                    .output()
+                    .unwrap()
+                    .status
+                    .success()
+            );
+            let out = std::process::Command::new("pdftoppm")
+                .args(["-singlefile", "-r", "96"])
+                .arg(&pdf)
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+            let pixels = out
+                .stdout
+                .strip_prefix(b"P6\n240 120\n255\n")
+                .unwrap()
+                .as_chunks::<3>()
+                .0;
+            assert_eq!(pixels[60 * 240 + 8], [0, 255, 0]);
+            assert_eq!(pixels[60 * 240 + 25], [0, 255, 0]);
+        }
+    }
+    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+}
+
+#[test]
+fn native_svg_glyph_errors_cannot_fall_back_to_page_replay() {
+    let assets = svg_font_assets();
+    let renderer = Renderer::new(RenderOptions {
+        assets: Some(&assets),
+        system_fonts: false,
+        ..Default::default()
+    })
+    .unwrap()
+    .with_svg_glyph_renderer(|_, _| Err(std::io::Error::other("custom glyph failed")));
+    for suffix in ["", REPLAY_MARK] {
+        let (_dir, path) = input(&format!(
+            "<p style=\"font-family:'Noto Sans'\">A{suffix}</p>"
+        ));
+        for tagged in [false, true] {
+            let config = Config::builder().tagged(tagged).build();
+            for error in [
+                renderer.render(&path, &config).unwrap_err(),
+                renderer.render_streaming(&path, &config).unwrap_err(),
+            ] {
+                let message = error.to_string();
+                assert!(
+                    message.contains(if suffix.is_empty() {
+                        "custom glyph failed"
+                    } else {
+                        "SVG glyph"
+                    }),
+                    "{message}"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(feature = "verapdf")]
+#[test]
+#[ignore = "requires veraPDF"]
+fn native_svg_glyph_checked_output() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    let assets = svg_font_assets();
+    let renderer = Renderer::new(RenderOptions {
+        assets: Some(&assets),
+        system_fonts: false,
+        ..Default::default()
+    })
+    .unwrap()
+    .with_svg_glyph_renderer(|_, surface| {
+        CALLS.fetch_add(1, Ordering::Relaxed);
+        let rect = yuba::geom::Rect::from_xywh(0., -700., 600., 700.).unwrap();
+        surface.set_fill(Some(yuba::paint::Color::Rgb(0, 0, 255).into()));
+        surface.draw_path(&yuba::geom::PathBuilder::from_rect(rect));
+        Ok(Some(rect))
+    });
+    let (_dir, path) = input(
+        "<html lang=en><title>Glyph</title><style>body{font:32px 'Noto Sans'}</style><body><p>ABA</p></body></html>",
+    );
+    let verifier =
+        validation::VeraPdf::new(std::env::var_os("VERAPDF").unwrap_or_else(|| "verapdf".into()))
+            .unwrap();
+    let mut bytes = Vec::new();
+    let diagnostics = renderer
+        .render_checked_streaming_to(
+            &path,
+            &Config::builder().pdf_ua(true).tagged(true).build(),
+            &mut bytes,
+            Validation {
+                archive: Some(validation::PdfA::A2a),
+                mode: validation::Mode::Report,
+                verifier,
+                attachments: vec![],
+            },
+        )
+        .unwrap();
+    assert_eq!(CALLS.load(Ordering::Relaxed), 1);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let raw = String::from_utf8_lossy(&bytes);
+    assert!(raw.contains("pdfuaid:part") && raw.contains("pdfaid:part"));
 }

@@ -234,6 +234,7 @@ impl PageSink for PdfSink<'_, '_> {
     fn discard_staged_table_pages(&mut self) {
         self.doc = document(Vec::new(), &self.settings)
             .expect("validated version and infallible Vec writer");
+        self.doc.set_svg_glyph_renderer(self.glyph_renderer);
         self.fonts = Default::default();
         self.title = None;
         self.margin_base = None;

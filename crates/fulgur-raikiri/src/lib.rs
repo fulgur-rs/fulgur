@@ -15,7 +15,12 @@ use raikiri_traits::PageBox;
 use std::borrow::Cow;
 use std::path::Path;
 pub use stream::output::Validation;
-pub use yuba::{AssociationKind, Attachment, validation};
+pub use yuba::{AssociationKind, Attachment, svg::GlyphRenderer as SvgGlyphRenderer, validation};
+
+/// Drawing types for [Renderer::with_svg_glyph_renderer].
+pub mod svg_glyph {
+    pub use yuba::{geom, paint, svg::Glyph};
+}
 
 /// Rendering resources for the Raikiri development backend.
 ///
@@ -55,6 +60,7 @@ pub struct Renderer<'a> {
     options: RenderOptions<'a>,
     fonts: Option<raikiri_html::RenderFonts>,
     settings: krilla::SerializeSettings,
+    glyph_renderer: Option<SvgGlyphRenderer>,
 }
 
 impl<'a> Renderer<'a> {
@@ -66,14 +72,39 @@ impl<'a> Renderer<'a> {
         Ok(Self {
             fonts: assets::fonts(&options)?,
             settings: Default::default(),
+            glyph_renderer: None,
             options,
         })
+    }
+
+    /// Override OpenType SVG glyphs in native batch and streaming output.
+    /// Returning `None` selects the built-in renderer for that glyph.
+    /// Use the checked streaming APIs for conformance validation. Pages
+    /// requiring a legacy drawing surface cannot use a native callback.
+    ///
+    /// ```
+    /// use fulgur_raikiri::{RenderOptions, Renderer, svg_glyph::{geom, paint}};
+    /// let renderer = Renderer::new(RenderOptions::default())?
+    ///     .with_svg_glyph_renderer(|glyph, surface| {
+    ///         if glyph.id != 42 { return Ok(None); }
+    ///         let em = f32::from(glyph.units_per_em);
+    ///         let bounds = geom::Rect::from_xywh(0., -em, em, em).unwrap();
+    ///         surface.set_fill(Some(paint::Color::Rgb(0, 0, 255).into()));
+    ///         surface.draw_path(&geom::PathBuilder::from_rect(bounds));
+    ///         Ok(Some(bounds))
+    ///     });
+    /// # Ok::<(), fulgur_core::Error>(())
+    /// ```
+    #[must_use]
+    pub fn with_svg_glyph_renderer(mut self, renderer: SvgGlyphRenderer) -> Self {
+        self.glyph_renderer = Some(renderer);
+        self
     }
 
     /// Set the PDF serialization options for each document.
     /// Rendering rejects settings incompatible with tagging or PDF/UA.
     /// Native output supports ASCII encoding with rotated pages and deferred margins.
-    /// A custom SVG glyph callback requires the legacy drawing surface. Native
+    /// A custom SVG glyph callback in these settings requires the legacy drawing surface. Native
     /// streaming rejects it before consuming generated HTML or writing PDF bytes.
     #[must_use]
     pub fn with_serialize_settings(mut self, settings: krilla::SerializeSettings) -> Self {
@@ -84,6 +115,11 @@ impl<'a> Renderer<'a> {
     fn pdf_settings(&self, config: &Config) -> Result<krilla::SerializeSettings> {
         use krilla::configure::{Configuration, Validator};
         let mut settings = self.settings.clone();
+        if self.glyph_renderer.is_some() && !uses_default_svg_glyphs(&settings) {
+            return Err(Error::Other(
+                "cannot combine native and legacy SVG glyph callbacks".into(),
+            ));
+        }
         let requested = settings.configuration;
         if config.effective_tagging() && !settings.enable_tagging {
             return Err(Error::Other(
@@ -352,7 +388,15 @@ fn render_source(source: Source<'_>, config: &Config, renderer: &Renderer<'_>) -
         renderer,
         LayoutConfig::default(),
         |status, resources, collector, document_url| {
-            draw(status, resources, config, collector, document_url, settings)
+            draw(
+                status,
+                resources,
+                config,
+                collector,
+                document_url,
+                settings,
+                renderer.glyph_renderer,
+            )
         },
     )
 }
@@ -413,6 +457,7 @@ fn draw(
     collector: bookmarks::BookmarkCollector,
     document_url: &url::Url,
     settings: krilla::SerializeSettings,
+    glyph_renderer: Option<SvgGlyphRenderer>,
 ) -> Result<Vec<u8>> {
     let document = completed(status)?;
     if settings.configuration.validator() == krilla::configure::Validator::None
@@ -425,7 +470,13 @@ fn draw(
             collector,
             document_url,
             settings,
+            glyph_renderer,
         );
+    }
+    if glyph_renderer.is_some() {
+        return Err(Error::Other(
+            "native SVG glyph callbacks require checked streaming for validation".into(),
+        ));
     }
     draw_compatibility(
         &document,

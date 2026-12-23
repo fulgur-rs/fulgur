@@ -95,6 +95,11 @@ pub(super) fn render_generated(
     if settings.configuration.validator() == krilla::configure::Validator::None {
         return output::render_vec(source, config, renderer, settings, produce);
     }
+    if renderer.glyph_renderer.is_some() {
+        return Err(Error::Other(
+            "native SVG glyph callbacks require checked streaming for validation".into(),
+        ));
+    }
     // Preserve document-wide validation.
     let options = &renderer.options;
     with_resources(source, config, renderer, |resources, document_url| {

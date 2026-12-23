@@ -184,6 +184,7 @@ fn already_aborted_layout_returns_aborted() {
             bookmarks::BookmarkCollector::default(),
             &url::Url::from_file_path(path.canonicalize().unwrap()).unwrap(),
             Default::default(),
+            None,
         ),
         Err(Error::Layout(_))
     ));
