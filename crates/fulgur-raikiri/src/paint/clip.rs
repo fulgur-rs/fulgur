@@ -118,9 +118,19 @@ impl Clip {
     }
     pub(crate) fn emit(self, content: &mut pdf_writer::Content) {
         content.save_state();
-        let mut builder = yuba::geom::PathBuilder::new();
-        self.shape.append_to(&mut builder);
-        if let Some(path) = builder.finish() {
+        let r = self.shape;
+        if r.radii == [[0.; 2]; 4] {
+            // Straight clips need neither a path buffer nor corner curves.
+            if yuba::geom::Rect::from_xywh(r.x, r.y, r.width, r.height)
+                .and_then(|rect| rect.to_non_zero_rect())
+                .is_some()
+            {
+                content.rect(r.x, r.y, r.width, r.height);
+            } else {
+                content.rect(0., 0., 0., 0.);
+            }
+            content.clip_nonzero().end_path();
+        } else if let Some(path) = r.native_path() {
             yuba::paint::clip_path(content, &path, yuba::paint::FillRule::NonZero);
         } else {
             content.rect(0., 0., 0., 0.).clip_nonzero().end_path();

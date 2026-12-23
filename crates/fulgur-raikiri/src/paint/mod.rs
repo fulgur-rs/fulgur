@@ -574,8 +574,8 @@ fn in_page_area(
     if area.bounds() == page.geometry().page_box {
         return draw(surface);
     }
-    if let Some(path) = area.path() {
-        surface.page_clip(path, area.bounds());
+    if !area.is_empty() {
+        surface.push_box_clip(&clip::Clip { shape: area });
         draw(surface)?;
         surface.pop();
     }

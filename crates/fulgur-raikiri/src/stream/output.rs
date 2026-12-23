@@ -607,14 +607,6 @@ impl<'a, W: Write> Sink<'a, '_, W> {
                     stack.push(Frame::Clip);
                     yuba::paint::clip_path(page.content().save_state(), path.as_ref(), rule);
                 }
-                Op::Clip(r, _) => {
-                    stack.push(Frame::Clip);
-                    page.content()
-                        .save_state()
-                        .rect(r.x, r.y, r.width, r.height)
-                        .clip_nonzero()
-                        .end_path();
-                }
                 Op::BoxClip(clip) => {
                     stack.push(Frame::Clip);
                     clip.emit(page.content())

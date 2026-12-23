@@ -124,7 +124,6 @@ impl<'a> Surface<'a> {
                     }
                     Err(e) => self.replay_error = Some(e),
                 },
-                Op::Clip(_, path) => surface.push_clip_path(&path, &FillRule::NonZero),
                 Op::Transform(t) => surface.push_transform(&compat_transform(t)),
                 Op::Pop => surface.pop(),
                 Op::Solid(shape) => shape.replay(surface),
@@ -202,15 +201,6 @@ impl<'a> Surface<'a> {
         true
     }
 
-    pub(super) fn page_clip(&mut self, path: Path, bounds: raikiri_html::PaintRect) {
-        if let Some(Some(ops)) = &mut self.capture {
-            ops.push(Op::Clip(bounds, path));
-        } else {
-            self.compatibility()
-                .push_clip_path(&path, &FillRule::NonZero);
-        }
-        self.open += 1;
-    }
     pub(crate) fn push_transform(&mut self, transform: &Transform) {
         if let Some(Some(ops)) = &mut self.capture {
             ops.push(Op::Transform(*transform));
@@ -402,7 +392,6 @@ pub(crate) enum Op {
     },
     Solid(SolidBox),
     Transform(Transform),
-    Clip(raikiri_html::PaintRect, Path),
     Pop,
     Text(text::Text),
 }
