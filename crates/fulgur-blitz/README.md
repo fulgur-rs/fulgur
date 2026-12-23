@@ -43,10 +43,10 @@ then writes finished pages to a non-seekable destination. Discard the
 partial PDF if the call fails. Use `EngineBuilder::pdf_settings` to configure
 output. `Engine::render` collects the same output in a byte vector.
 
-To use Yuba as the only PDF writer, build with `--no-default-features`.
-In this configuration, PDF/UA requires a verifier even for vector output.
+Yuba is the default PDF writer. Ordinary and tagged output run without a validator.
+PDF/UA requires a verifier even for vector output.
 Use `AssetBundle::cmyk_profile` for CMYK and
-`EngineBuilder::svg_glyph_renderer` for custom SVG glyphs. The default
+`EngineBuilder::svg_glyph_renderer` for custom SVG glyphs. The optional
 `legacy` feature keeps the earlier serializer API and fallback for callers
 that still rely on them.
 

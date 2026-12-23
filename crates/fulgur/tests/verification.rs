@@ -911,3 +911,24 @@ fn native_profile_cannot_fall_back_to_unchecked_output() {
         (settings, None)
     );
 }
+
+#[cfg(not(feature = "legacy"))]
+#[test]
+fn ua_without_verification_never_emits_a_claim() {
+    let engine = Engine::builder().pdf_ua(true).template("ua", HTML).build();
+    for &backend in BACKENDS {
+        for result in [
+            engine.render_html_with(backend, HTML),
+            engine.render_template_with(backend),
+        ] {
+            let error = result.unwrap_err();
+            assert!(
+                error.to_string().contains("verifier"),
+                "{backend:?} {error}"
+            );
+        }
+        let mut out = Vec::new();
+        assert!(engine.render_html_to_with(backend, HTML, &mut out).is_err());
+        assert!(out.is_empty());
+    }
+}

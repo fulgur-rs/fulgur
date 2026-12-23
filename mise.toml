@@ -94,7 +94,7 @@ description = "Check standalone Raikiri rendering with only Yuba"
 run = '''
 #!/usr/bin/env bash
 set -euo pipefail
-args=(-p fulgur-raikiri --no-default-features --features verapdf)
+args=(-p fulgur-raikiri --features verapdf)
 deps=$(cargo tree "${args[@]}" --edges normal,build,dev --prefix none)
 if grep -E '^krilla(-svg)? v' <<< "$deps"; then
   echo "Unexpected dependency in native PDF output" >&2
@@ -109,11 +109,11 @@ description = "Check both backends through the Rust API and CLI with only Yuba"
 run = '''
 #!/usr/bin/env bash
 set -euo pipefail
-args=(-p fulgur -p fulgur-cli --no-default-features --features fulgur/verapdf,fulgur-cli/raikiri)
-# Check default CLI features separately so a new default cannot bypass the audit.
-deps=$(cargo tree -p fulgur-cli --features raikiri --edges normal,build,dev --prefix none)
+args=(-p fulgur -p fulgur-cli --features fulgur/verapdf,fulgur-cli/raikiri)
+# Include every default consumer, even those outside the selected tests.
+deps=$(cargo tree --workspace --locked --edges normal,build,dev --prefix none)
 if grep -E '^krilla(-svg)? v' <<< "$deps"; then
-  echo "Unexpected dependency in default CLI output" >&2
+  echo "Unexpected dependency in default workspace" >&2
   exit 1
 fi
 deps=$(cargo tree "${args[@]}" --edges normal,build,dev --prefix none)

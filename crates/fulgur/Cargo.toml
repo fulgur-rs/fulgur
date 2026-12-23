@@ -12,7 +12,7 @@ keywords = ["pdf", "html", "css", "converter"]
 categories = ["text-processing", "command-line-utilities"]
 
 [features]
-default = ["legacy"]
+## Opt in to the previous serializer settings and implicit validation.
 legacy = ["fulgur-blitz/legacy", "fulgur-raikiri?/legacy"]
 ## Enable rayon-based thread parallelism in `Engine::render_batch`.
 parallel = ["fulgur-blitz/parallel", "dep:rayon"]

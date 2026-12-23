@@ -12,7 +12,7 @@ keywords = ["pdf", "html", "css", "converter"]
 categories = ["text-processing"]
 
 [features]
-default = ["legacy"]
+## Opt in to the previous serializer settings and implicit validation.
 legacy = ["dep:krilla", "dep:krilla-svg"]
 verapdf = ["yuba/verapdf"]
 ## Enable rayon-based thread parallelism in `Engine::render_batch`.

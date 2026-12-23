@@ -12,7 +12,8 @@ keywords = ["pdf", "html", "css", "converter"]
 categories = ["text-processing"]
 
 [features]
-default = ["fontconfig-dlopen", "legacy"]
+default = ["fontconfig-dlopen"]
+## Opt in to the previous serializer settings and implicit validation.
 legacy = ["dep:krilla", "dep:flpdf"]
 fontconfig-dlopen = ["dep:fontique"]
 verapdf = ["yuba/verapdf"]

@@ -149,7 +149,7 @@ copying into the original file to preserve permissions and links. New files
 are published by rename. Check the exit status before using stdout.
 
 For Rust, enable the `raikiri` feature on `fulgur` and import `EngineExt`.
-For a Yuba-only build, also set `default-features = false` on `fulgur`.
+Both Rust backends use Yuba by default.
 Use `EngineBuilder::pdf_settings` to configure output and enable `verapdf`
 to use the external verifier on both backends.
 Use `engine.render_streaming_with(Backend::Raikiri, path)` with a `&Path`
@@ -196,7 +196,7 @@ let engine = Engine::builder()
     .build();
 ```
 
-The existing `serialize_settings` method is also supported. The last settings
+The optional `legacy` feature restores `serialize_settings`. The last settings
 method called replaces the previous selection. Keep tagging enabled in
 the settings for tagged output.
 PDF/UA-1 also requires XMP metadata and a compatible PDF version. Select
@@ -318,7 +318,7 @@ let pdf = engine.render_template()?;
 let engine = Engine::builder()
     .tagged(true)  // structure tree only
     .build();
-// or: .pdf_ua(true) for full PDF/UA-1 conformance (implies tagged + bookmarks)
+// For PDF/UA-1, configure a verifier as shown below.
 
 let pdf = engine.render(html)?;
 ```
@@ -425,28 +425,30 @@ fulgur render --pdf-ua --verapdf /path/to/verapdf --language en -o report.pdf re
 
 ## Architecture
 
-Fulgur integrates [Blitz](https://github.com/nickelpack/blitz) (HTML parsing, CSS style resolution, layout) with [Krilla](https://github.com/LaurenzV/krilla) (PDF generation) through a pagination-aware layout abstraction.
+Fulgur uses [Blitz](https://github.com/nickelpack/blitz) or Raikiri for HTML
+and CSS layout. Both backends pass finalized pages to Yuba. The Rust API
+accepts a forward-only writer or returns a byte vector.
 
 ```text
-HTML/CSS input
+HTML or template input
   ↓
-Blitz (HTML parse → DOM → style resolution → Taffy layout)
+Blitz (complete layout) or Raikiri (complete or incremental layout)
   ↓
-DOM → Pageable conversion (BlockPageable / ParagraphPageable / ImagePageable)
+Finalized pages, drawing resources and document structure
   ↓
-Pagination (split Pageable tree at page boundaries)
-  ↓
-Krilla rendering (Pageable.draw() per page → PDF Surface)
-  ↓
-PDF bytes
+Yuba → PDF writer
 ```
 
 ## Project Structure
 
 ```text
 crates/
-├── fulgur/        # Core library (conversion, layout, rendering)
-└── fulgur-cli/    # CLI tool
+├── fulgur/          # Rust API and backend selection
+├── fulgur-core/     # Shared configuration and assets
+├── fulgur-blitz/    # Blitz backend
+├── fulgur-raikiri/  # Raikiri backend
+├── fulgur-pdf/      # Shared PDF settings and output
+└── fulgur-cli/      # CLI tool
 ```
 
 ## Development
@@ -499,8 +501,7 @@ and PyPI / RubyGems Trusted Publisher setup.
 ## Determinism and fonts
 
 Fulgur aims for byte-identical PDF output from identical input. The core pipeline
-(Blitz → Taffy → Parley → Krilla) is deterministic, but there is **one known
-environment dependency** you should be aware of:
+(Blitz → Taffy → Parley → Yuba) depends on the available font set.
 
 - [Blitz `blitz-dom` 0.2.4](https://docs.rs/blitz-dom) uses a process-global
   `fontdb::Database::load_system_fonts()` call for parsing inline `<svg>`

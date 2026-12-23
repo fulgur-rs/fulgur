@@ -4,17 +4,10 @@ Raikiri backend for Fulgur, under development.
 
 On Linux and FreeBSD, the default `fontconfig-dlopen` feature loads Fontconfig
 at runtime so Raikiri and Blitz can share the same Fontconfig bindings.
-For standalone builds using only Yuba, disable default features. Add
-`fontconfig-dlopen` to keep runtime Fontconfig loading on Linux and FreeBSD.
-
-```sh
-cargo build -p fulgur-raikiri --no-default-features --features fontconfig-dlopen
-```
-
-The default `legacy` feature keeps the earlier serialization settings API,
-implicit validators and SVG callbacks available during migration. Without
-that feature, use `Renderer::with_pdf_settings` and
-`Renderer::with_svg_glyph_renderer`. PDF/A and PDF/UA require a verifier.
+By default the renderer writes with Yuba. Use `Renderer::with_pdf_settings`
+and `Renderer::with_svg_glyph_renderer`. Ordinary and tagged documents
+require no validator. PDF/A and PDF/UA require a verifier. The optional
+`legacy` feature provides previous serializer settings and callbacks.
 Enable `verapdf` to use `Renderer::with_verapdf` or supply a verifier factory
 with `Renderer::with_verifier`. The native build excludes Krilla and flpdf
 from runtime dependencies. Tests use flpdf to read the generated PDF.
