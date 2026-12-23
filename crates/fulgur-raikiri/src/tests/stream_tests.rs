@@ -3724,3 +3724,47 @@ fn native_navigation_and_pagination_follow_pdf_header() {
         assert_eq!(pdf.contains("/Subtype /Header"), header_tag, "{header}");
     }
 }
+
+#[test]
+#[ignore = "requires qpdf and Poppler"]
+fn writer_stream_colr_v1_composite() {
+    let mut data = colr_fixture(true);
+    let offset = u32::from_be_bytes(data[20..24].try_into().unwrap()) as usize;
+    let paint = data[offset + 44..offset + 55].to_vec();
+    // Both branches reference the red A. Multiply keeps it red.
+    data[offset + 44..offset + 52].copy_from_slice(&[32, 0, 0, 8, 23, 0, 0, 8]);
+    data[offset + 52..offset + 63].copy_from_slice(&paint);
+    data[24..28].copy_from_slice(&63u32.to_be_bytes());
+    check_stream_color_font(data);
+}
+
+#[test]
+fn writer_stream_rejects_deep_colr_without_compatibility_retry() {
+    let mut data = colr_fixture(true);
+    let offset = u32::from_be_bytes(data[20..24].try_into().unwrap()) as usize;
+    let glyph = data[offset + 44..offset + 55].to_vec();
+    let mut paint = Vec::new();
+    for _ in 0..33 {
+        paint.extend([32, 0, 0, 19, 23, 0, 0, 8]);
+        paint.extend(&glyph);
+    }
+    paint.extend(glyph);
+    let end = 44 + paint.len();
+    data[offset + 44..offset + end].copy_from_slice(&paint);
+    data[24..28].copy_from_slice(&(end as u32).to_be_bytes());
+    let mut assets = fulgur_core::AssetBundle::new();
+    assets.add_font_bytes(data).unwrap();
+    let options = RenderOptions {
+        assets: Some(&assets),
+        system_fonts: false,
+        ..Default::default()
+    };
+    let (_dir, path) = input("<style>body{font:32px 'Noto Sans'}</style><p>ABA</p>");
+    let before = crate::paint::COMPAT_DOCUMENTS.get();
+    let error = Renderer::new(options)
+        .unwrap()
+        .render_streaming_to(&path, &Config::default(), &mut Vec::new())
+        .unwrap_err();
+    assert!(error.to_string().contains("composite depth"), "{error}");
+    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+}
