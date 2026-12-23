@@ -172,6 +172,8 @@ impl Native {
                 let note = fulgur_pdf::is_document_note(&kind, dom.attr(node, "role"));
                 let mut element = if note && kind != PdfTag::Li {
                     Element::new(Role::Note)
+                } else if let Some(role) = fulgur_pdf::grouping_role(name) {
+                    Element::new(role)
                 } else {
                     convert(&kind)
                 };

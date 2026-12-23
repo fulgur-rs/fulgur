@@ -3175,8 +3175,8 @@ fn html_title_appears_in_untagged_pdf_metadata() {
 
 #[test]
 fn tagged_struct_tree_reflects_dom_nesting() {
-    // Smoke test: /Div appears in the PDF StructTree bytes (font-agnostic).
-    // Deep structural verification (that /Div nests /Hn and /P as children
+    // Smoke test: /Sect appears in the PDF StructTree bytes (font-agnostic).
+    // Deep structural verification (that /Sect nests /Hn and /P as children
     // rather than siblings) is tracked in fulgur-izp.5 follow-up.
     let html = r#"<!DOCTYPE html><html lang="en">
 <head><style>body{margin:0}</style></head>
@@ -3191,8 +3191,8 @@ fn tagged_struct_tree_reflects_dom_nesting() {
 
     let s = String::from_utf8_lossy(&pdf);
     assert!(
-        s.contains("/Div"),
-        "StructTree must contain /Div for <section>"
+        s.contains("/Sect"),
+        "StructTree must contain /Sect for <section>"
     );
 }
 

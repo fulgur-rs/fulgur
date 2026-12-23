@@ -113,6 +113,8 @@ impl NativeTags {
             let list_note = note && tag.role == Role::LBody;
             if note && !list_note {
                 tag = Tag::new(Role::Note);
+            } else if let Some(&role) = drawables.grouping_roles.get(&node) {
+                tag = Tag::new(role);
             }
             if matches!(tag.role, Role::TD | Role::TH) {
                 if let Some(&(cols, rows)) = drawables.cell_spans.get(&node) {

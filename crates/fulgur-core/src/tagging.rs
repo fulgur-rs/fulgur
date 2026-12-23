@@ -131,9 +131,8 @@ pub fn classify_element(local_name: &str) -> Option<PdfTag> {
         "h4" => Some(PdfTag::H { level: 4 }),
         "h5" => Some(PdfTag::H { level: 5 }),
         "h6" => Some(PdfTag::H { level: 6 }),
-        "div" | "section" | "article" | "main" | "aside" | "nav" | "header" | "footer" => {
-            Some(PdfTag::Div)
-        }
+        "div" | "blockquote" | "section" | "article" | "main" | "aside" | "nav" | "header"
+        | "footer" => Some(PdfTag::Div),
         "span" => Some(PdfTag::Span),
         "img" => Some(PdfTag::Figure),
         "ul" => Some(PdfTag::L {
@@ -182,7 +181,15 @@ mod tests {
     #[test]
     fn classify_element_recognises_generic_containers_as_div() {
         for tag in [
-            "div", "section", "article", "main", "aside", "nav", "header", "footer",
+            "div",
+            "blockquote",
+            "section",
+            "article",
+            "main",
+            "aside",
+            "nav",
+            "header",
+            "footer",
         ] {
             assert_eq!(classify_element(tag), Some(PdfTag::Div), "tag = {tag}");
         }

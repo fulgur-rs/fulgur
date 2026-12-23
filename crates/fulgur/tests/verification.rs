@@ -769,7 +769,7 @@ fn native_note_ids_and_reference_links() {
 #[cfg(feature = "blitz-verapdf")]
 #[test]
 #[ignore = "requires veraPDF"]
-fn checked_ua_notes_and_reference_links() {
+fn checked_ua_grouping_notes_and_reference_links() {
     let engine = Engine::builder()
         .pdf_ua(true)
         .verapdf(
@@ -778,6 +778,9 @@ fn checked_ua_notes_and_reference_links() {
         )
         .build();
     for &backend in BACKENDS {
+        engine
+            .render_html_to_with(backend, GROUPING_HTML, &mut io::sink())
+            .unwrap();
         let mut bytes = Vec::new();
         engine
             .render_html_to_with(backend, NOTES_HTML, &mut bytes)
@@ -811,9 +814,9 @@ fn native_language_overrides_follow_structure() {
         assert_eq!(
             overrides,
             [
-                (b"Div".as_slice(), b"fr".as_slice()),
-                (b"Note", b"de"),
-                (b"P", b"es-419")
+                (b"Note".as_slice(), b"de".as_slice()),
+                (b"P", b"es-419"),
+                (b"Sect", b"fr")
             ],
             "{backend:?}"
         );
@@ -930,4 +933,46 @@ fn ua_without_verification_never_emits_a_claim() {
         assert!(engine.render_html_to_with(backend, HTML, &mut out).is_err());
         assert!(out.is_empty());
     }
+}
+
+const GROUPING_HTML: &str = "<!doctype html><html lang=en><title>Essay</title><body>
+  <article><section><blockquote><p>Quotation</p><p style='break-before:page'>Continuation</p></blockquote>
+  <div><p>Comment</p></div></section><section role=doc-footnote><p>Footnote</p></section></article></body></html>";
+
+#[test]
+fn native_grouping_preserves_html_hierarchy() -> Result<(), Box<dyn std::error::Error>> {
+    fn child(
+        parent: &flpdf::ObjectHandle,
+        index: i64,
+        role: &[u8],
+    ) -> Result<flpdf::ObjectHandle, Box<dyn std::error::Error>> {
+        let node = parent.try_get_key(b"/K")?.try_get_array_item(index)?;
+        assert_eq!(node.try_get_key(b"/S")?.try_get_name()?, role);
+        assert!(node.try_get_key(b"/P")?.is_same_object_as(parent));
+        Ok(node)
+    }
+    let engine = Engine::builder().tagged(true).build();
+    for &backend in BACKENDS {
+        let bytes = engine.render_html_with(backend, GROUPING_HTML)?;
+        let mut pdf = flpdf::Pdf::open_with_options(
+            io::Cursor::new(bytes),
+            flpdf::PdfOpenOptions {
+                repair: false,
+                ..Default::default()
+            },
+        )?;
+        let document = pdf
+            .root_handle()?
+            .try_get_key(b"/StructTreeRoot")?
+            .try_get_key(b"/K")?;
+        let article = child(&document, 0, b"/Art")?;
+        let section = child(&article, 0, b"/Sect")?;
+        let quote = child(&section, 0, b"/BlockQuote")?;
+        child(&quote, 0, b"/P")?;
+        child(&quote, 1, b"/P")?;
+        child(&section, 1, b"/Div")?;
+        child(&article, 1, b"/Note")?;
+        assert!(!pdf.any_warnings(), "{backend:?}");
+    }
+    Ok(())
 }

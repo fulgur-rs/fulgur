@@ -452,6 +452,8 @@ pub struct Drawables {
     pub semantics: BTreeMap<NodeId, crate::tagging::SemanticEntry>,
     /// Explicit language changes. Descendants inherit through the structure tree.
     pub tag_languages: BTreeMap<NodeId, String>,
+    /// HTML groups with a more specific role than Div.
+    pub grouping_roles: BTreeMap<NodeId, yuba::Role>,
     /// Explicit footnotes and endnotes, keyed by their content owner.
     pub note_nodes: std::collections::BTreeSet<NodeId>,
     /// Non-default cell extents in columns and rows.
@@ -505,6 +507,7 @@ impl Default for Drawables {
             link_spans: Vec::new(),
             semantics: BTreeMap::new(),
             tag_languages: BTreeMap::new(),
+            grouping_roles: BTreeMap::new(),
             note_nodes: Default::default(),
             cell_spans: BTreeMap::new(),
             table_headers: Default::default(),

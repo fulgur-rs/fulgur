@@ -380,7 +380,7 @@ fn anonymous_paragraphs_keep_source_order_around_blocks() -> Result<(), Box<dyn 
         let mut children = tree.try_get_key(b"/K")?.try_get_key(b"/K")?;
         if container == "section" {
             let section = children.try_get_array_item(0)?;
-            assert_eq!(section.try_get_key(b"/S")?.try_get_name()?, b"/Div");
+            assert_eq!(section.try_get_key(b"/S")?.try_get_name()?, b"/Sect");
             children = section.try_get_key(b"/K")?;
         }
         // Read structure order, independent of the order text was painted.

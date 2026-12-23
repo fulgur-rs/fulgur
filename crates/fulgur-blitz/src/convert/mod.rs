@@ -578,6 +578,8 @@ fn walk_semantics(
             let note = fulgur_pdf::is_document_note(&tag, get_attr(elem, "role"));
             if note && !is_li {
                 out.note_nodes.insert(node_id);
+            } else if let Some(role) = fulgur_pdf::grouping_role(elem.name.local.as_ref()) {
+                out.grouping_roles.insert(node_id, role);
             }
 
             if matches!(tag, crate::tagging::PdfTag::Th { .. }) {

@@ -13,6 +13,17 @@ pub fn is_document_note(kind: &PdfTag, role: Option<&str>) -> bool {
             })
 }
 
+/// Preserve the specific HTML grouping role behind a generic division.
+/// Explicit document notes take precedence over this mapping.
+pub fn grouping_role(name: &str) -> Option<Role> {
+    match name {
+        "article" => Some(Role::Art),
+        "section" => Some(Role::Sect),
+        "blockquote" => Some(Role::BlockQuote),
+        _ => None,
+    }
+}
+
 /// Map HTML semantics to a standard PDF role and its structural attributes.
 pub fn structure_tag(kind: &PdfTag) -> Tag {
     let role = match kind {

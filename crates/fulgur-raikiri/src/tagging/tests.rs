@@ -113,7 +113,7 @@ fn headings_and_paragraphs_follow_document_order() {
     );
     assert_eq!(
         outline(&pdf),
-        "Document[Div[H1[#] P[# Span[#] #]] P[#]]",
+        "Document[Sect[H1[#] P[# Span[#] #]] P[#]]",
         "{}",
         outline(&pdf)
     );
@@ -1407,4 +1407,13 @@ fn visible_named_headings_survive_without_text_runs() {
         assert!(elements(&pdf, b"H3").is_empty());
         assert!(elements(&pdf, b"Figure").is_empty());
     }
+}
+
+#[test]
+fn streamed_grouping_spans_pages() {
+    let html = "<article><section><blockquote><p>Quote</p><p style='break-before:page'>More</p></blockquote></section></article>";
+    let pdf = stream_pdf(html);
+    assert_eq!(pdf.get_pages().len(), 2);
+    assert_eq!(outline(&pdf), "Document[Art[Sect[BlockQuote[P[#] P[#]]]]]");
+    assert_eq!(outline(&pdf), outline(&tagged_pdf(html, &tagged())));
 }
