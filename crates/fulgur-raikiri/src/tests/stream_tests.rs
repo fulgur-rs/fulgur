@@ -5354,3 +5354,20 @@ fn repeated_internal_targets_share_one_destination() {
         assert_eq!(dest[0].as_reference().unwrap(), pages[&3]);
     }
 }
+
+#[test]
+fn writer_stream_omits_outlines_beyond_fractional_page_clips() {
+    let html = format!(
+        "<style>body{{font:14px/1.4 sans-serif}}p{{margin:0}}p+p{{break-before:page}}</style>{}",
+        "<p>Outside</p>".repeat(600)
+    );
+    let bytes = via_writer(&html, &Config::default(), Default::default());
+    let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+    for (number, id) in pdf.get_pages() {
+        let content = pdf.get_page_content(id);
+        assert!(
+            !String::from_utf8_lossy(&content).contains(" c\n"),
+            "page {number}"
+        );
+    }
+}

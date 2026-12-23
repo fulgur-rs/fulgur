@@ -109,6 +109,12 @@ pub(crate) struct Clip {
     pub(super) shape: RoundedRect,
 }
 impl Clip {
+    /// Enclose the clip in the y-up coordinates used for glyph outlines.
+    pub(crate) fn glyph_bounds(self) -> Option<yuba::geom::Rect> {
+        let r = self.shape;
+        yuba::geom::Rect::from_ltrb(r.x, -(r.y + r.height), r.x + r.width, -r.y)
+    }
+
     pub(crate) fn emit(self, content: &mut pdf_writer::Content) {
         content.save_state();
         let r = self.shape;

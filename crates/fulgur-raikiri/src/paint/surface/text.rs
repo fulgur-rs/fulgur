@@ -203,6 +203,7 @@ impl CheckedText<'_> {
         self,
         page: &mut yuba::Page<'_, W>,
         ctm: yuba::geom::Transform,
+        clip: Option<yuba::geom::Rect>,
     ) -> Result<()> {
         let font = page.register_font(self.data.clone(), self.index, &self.axes)?;
         let fg = self.foreground();
@@ -229,7 +230,7 @@ impl CheckedText<'_> {
             .as_ref()
             .map_or(255, |stroke| stroke.line.color.a);
         if alpha == 255 && line_alpha == 255 {
-            self.draw(page, font)
+            self.draw(page, font, clip)
         } else {
             page.with_transparency(
                 yuba::Transparency {
@@ -237,7 +238,7 @@ impl CheckedText<'_> {
                     stroke: Some(f32::from(line_alpha) / 255.),
                     ..Default::default()
                 },
-                |p| self.draw(p, font),
+                |p| self.draw(p, font, clip),
             )
         }
     }
@@ -359,7 +360,12 @@ impl CheckedText<'_> {
         }
     }
 
-    fn draw<W: Write>(mut self, page: &mut yuba::Page<'_, W>, font: yuba::FontId) -> Result<()> {
+    fn draw<W: Write>(
+        mut self,
+        page: &mut yuba::Page<'_, W>,
+        font: yuba::FontId,
+        clip: Option<yuba::geom::Rect>,
+    ) -> Result<()> {
         let fg = self.foreground();
         let [r, g, b] = [fg.r, fg.g, fg.b].map(|v| f32::from(v) / 255.);
         page.content()
@@ -388,7 +394,11 @@ impl CheckedText<'_> {
                 self.run.paint(page, font, paint)?;
             }
         } else if self.outlined {
-            page.draw_glyph_outlines(font, self.run.size(), glyphs.map(|(_, g)| g))?;
+            let glyphs = glyphs.map(|(_, g)| g);
+            match clip {
+                Some(rect) => page.draw_glyph_outlines_in(font, self.run.size(), glyphs, rect)?,
+                None => page.draw_glyph_outlines(font, self.run.size(), glyphs)?,
+            }
         } else {
             self.run.paint(page, font, yuba::GlyphPaint::Fill)?;
         }

@@ -50,7 +50,7 @@ struct TileFrame {
 
 enum Frame {
     Tile(Box<TileFrame>),
-    Clip,
+    Clip(Option<yuba::geom::Rect>),
     Transform(Matrix, Matrix),
     MaskSource(Rect, Matrix),
     Group(yuba::Transparency, Matrix),
@@ -523,7 +523,7 @@ impl<'a, W: Write> Sink<'a, '_, W> {
                     groups += 1;
                 }
                 Op::Opacity(alpha) if alpha.get() == 1. => {
-                    stack.push(Frame::Clip);
+                    stack.push(Frame::Clip(None));
                     page.content().save_state();
                 }
                 Op::Opacity(_) | Op::BeginMask => {
@@ -597,11 +597,11 @@ impl<'a, W: Write> Sink<'a, '_, W> {
                 Op::FillStroke(path, style) => style.emit(&mut page, &path)?,
                 Op::Stroke(path, line) => line.emit(&mut page, path.as_ref())?,
                 Op::PathClip(path, rule) => {
-                    stack.push(Frame::Clip);
+                    stack.push(Frame::Clip(None));
                     yuba::paint::clip_path(page.content().save_state(), path.as_ref(), rule);
                 }
                 Op::BoxClip(clip) => {
-                    stack.push(Frame::Clip);
+                    stack.push(Frame::Clip(clip.glyph_bounds()));
                     clip.emit(page.content())
                 }
                 Op::Raster {
@@ -653,12 +653,20 @@ impl<'a, W: Write> Sink<'a, '_, W> {
                             ctm = previous;
                             page.content().restore_state();
                         }
-                        Frame::Clip => {
+                        Frame::Clip(_) => {
                             page.content().restore_state();
                         }
                     }
                 }
-                Op::Text(run) => run.emit(&mut page, pattern_ctm)?,
+                Op::Text(run) => {
+                    // Only an immediately enclosing clip is known to be in
+                    // this coordinate system. Never cross a transform or tile.
+                    let bounds = match stack.last() {
+                        Some(Frame::Clip(bounds)) => *bounds,
+                        _ => None,
+                    };
+                    run.emit(&mut page, pattern_ctm, bounds)?;
+                }
             }
         }
         if !stack.is_empty() {
