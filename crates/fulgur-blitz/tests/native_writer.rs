@@ -310,6 +310,45 @@ fn inline_body_owns_a_paragraph_without_wrapping_block_children()
     )
 }
 
+#[test]
+fn anonymous_paragraphs_keep_source_order_around_blocks() -> Result<(), Box<dyn std::error::Error>>
+{
+    let engine = Engine::builder().tagged(true).build();
+    for container in ["body", "section"] {
+        let html =
+            format!("<{container}>Intro<h1>Title</h1>Between<div>Block</div>After</{container}>");
+        let mut pdf = flpdf::Pdf::open_with_options(
+            io::Cursor::new(engine.render(&html)?),
+            flpdf::PdfOpenOptions {
+                repair: false,
+                ..Default::default()
+            },
+        )?;
+        let tree = pdf.root_handle()?.try_get_key(b"/StructTreeRoot")?;
+        let mut children = tree.try_get_key(b"/K")?.try_get_key(b"/K")?;
+        if container == "section" {
+            let section = children.try_get_array_item(0)?;
+            assert_eq!(section.try_get_key(b"/S")?.try_get_name()?, b"/Div");
+            children = section.try_get_key(b"/K")?;
+        }
+        // Read structure order, independent of the order text was painted.
+        let owners = tree
+            .try_get_key(b"/ParentTree")?
+            .try_get_key(b"/Nums")?
+            .try_get_array_item(1)?;
+        let expected: &[&[u8]] = &[b"/P", b"/H1", b"/P", b"/Div", b"/P"];
+        assert_eq!(children.try_get_array_n_items()?, expected.len());
+        assert_eq!(owners.try_get_array_n_items()?, expected.len());
+        for (child, role) in children.try_get_array_as_vector()?.iter().zip(expected) {
+            assert_eq!(child.try_get_key(b"/S")?.try_get_name()?, *role);
+            let mark = child.try_get_key(b"/K")?.try_get_array_item(0)?;
+            let mcid = mark.try_get_key(b"/MCID")?.try_get_int_value()?;
+            assert!(owners.try_get_array_item(mcid)?.is_same_object_as(child));
+        }
+    }
+    Ok(())
+}
+
 fn check_page_roles(
     bytes: Vec<u8>,
     expected: &[&[u8]],
@@ -527,4 +566,29 @@ fn plain_text_shares_the_color_and_baseline_graphics_state() {
     assert_eq!(depth, 0);
     // One page transform and one run-local state.
     assert_eq!(text_depth, Some(2));
+}
+
+#[cfg(feature = "verapdf")]
+#[test]
+#[ignore = "requires veraPDF"]
+fn checked_mixed_content_includes_links_and_lists() -> Result<(), Box<dyn std::error::Error>> {
+    use fulgur_blitz::{Validation, validation};
+    let engine = Engine::builder().pdf_ua(true).tagged(true).build();
+    let verifier =
+        validation::VeraPdf::new(std::env::var_os("VERAPDF").unwrap_or_else(|| "verapdf".into()))?;
+    let html = "<!doctype html><html lang=en><title>Mixed</title><body>Intro<h1>Title</h1>Before <a href='https://example.org/'>link</a> after<section>Start<p>Paragraph</p>End</section><ul><li>One<p>Two</p>Three</li></ul>End</body></html>";
+    let mut out = Vec::new();
+    let diagnostics = engine.render_html_checked_to(
+        html,
+        &mut out,
+        Validation {
+            archive: Some(validation::PdfA::A2a),
+            mode: validation::Mode::Strict,
+            verifier,
+            attachments: vec![],
+        },
+    )?;
+    assert!(diagnostics.is_empty());
+    assert!(String::from_utf8_lossy(&out).contains("/Type /OBJR"));
+    Ok(())
 }

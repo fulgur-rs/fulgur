@@ -448,14 +448,11 @@ pub struct Drawables {
     pub transforms: BTreeMap<NodeId, TransformEntry>,
     pub bookmark_anchors: BTreeMap<NodeId, BookmarkAnchorEntry>,
     pub link_spans: Vec<(NodeId, LinkSpanEntry)>,
-    /// Tagged-PDF semantic classification keyed by source NodeId
-    /// (fulgur-izp.3). Convert-side populates this from element local
-    /// names; render integration arrives in fulgur-izp.4 and tag-tree
-    /// assembly in fulgur-izp.5. Empty when tagging-related conversion
-    /// records nothing — for example a fixture with `<custom-tag>`
-    /// only — so byte-identical output is preserved while the data
-    /// layer lands in isolation.
+    /// Tagged PDF roles keyed by the node that owns the painted content.
     pub semantics: BTreeMap<NodeId, crate::tagging::SemanticEntry>,
+    /// Anonymous paragraphs are allocated after DOM parsing. Their first
+    /// source child determines their position among semantic siblings.
+    pub anonymous_starts: BTreeMap<NodeId, NodeId>,
     /// PR 8g: NodeIds the v2 dispatcher's main loop must skip because
     /// they belong to inline-box content (or its descendants) dispatched
     /// explicitly by `paragraph::draw_shaped_lines` under an offset
@@ -499,6 +496,7 @@ impl Default for Drawables {
             bookmark_anchors: BTreeMap::new(),
             link_spans: Vec::new(),
             semantics: BTreeMap::new(),
+            anonymous_starts: BTreeMap::new(),
             inline_box_subtree_skip: std::collections::BTreeSet::new(),
             inline_box_subtree_descendants: BTreeMap::new(),
             synthetic_id_counter: usize::MAX / 2,
@@ -509,6 +507,22 @@ impl Default for Drawables {
 }
 
 impl Drawables {
+    pub(crate) fn semantic_children(&self) -> BTreeMap<Option<NodeId>, Vec<NodeId>> {
+        let mut children = BTreeMap::new();
+        for (&id, entry) in &self.semantics {
+            children
+                .entry(entry.parent)
+                .or_insert_with(Vec::new)
+                .push(id);
+        }
+        if !self.anonymous_starts.is_empty() {
+            for siblings in children.values_mut() {
+                siblings.sort_by_key(|id| *self.anonymous_starts.get(id).unwrap_or(id));
+            }
+        }
+        children
+    }
+
     pub fn new() -> Self {
         Self::default()
     }

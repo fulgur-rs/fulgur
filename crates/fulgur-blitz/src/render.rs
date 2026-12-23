@@ -1100,7 +1100,7 @@ fn para_has_link_runs(entry: &crate::drawables::ParagraphEntry) -> bool {
 ///
 /// A semantic `<li>` remaps to its synthetic LBody id. Any other node must
 /// itself be present in `drawables.semantics`. A CSS list item or inline root
-/// whose element has no `SemanticEntry` — `<a>`, a custom element, `<body>`,
+/// whose element has no `SemanticEntry` — `<a>`, a custom element,
 /// etc., for which `classify_element` returns `None` — yields `None` here and
 /// keeps its link annotation untagged.
 fn run_tag_target(
@@ -4387,20 +4387,8 @@ fn build_struct_tree(
         }
     }
 
-    let mut children_map: BTreeMap<crate::drawables::NodeId, Vec<crate::drawables::NodeId>> =
-        BTreeMap::new();
-    for (&node_id, entry) in &drawables.semantics {
-        if let Some(parent_id) = entry.parent {
-            children_map.entry(parent_id).or_default().push(node_id);
-        }
-    }
-
-    let roots: Vec<crate::drawables::NodeId> = drawables
-        .semantics
-        .iter()
-        .filter(|(_, e)| e.parent.is_none())
-        .map(|(&id, _)| id)
-        .collect();
+    let mut children_map = drawables.semantic_children();
+    let roots = children_map.remove(&None).unwrap_or_default();
 
     for root_id in roots {
         let group = build_tag_group(
@@ -4421,7 +4409,7 @@ fn build_tag_group(
     drawables: &Drawables,
     identifiers: &BTreeMap<crate::drawables::NodeId, Vec<Identifier>>,
     heading_titles: &BTreeMap<crate::drawables::NodeId, String>,
-    children_map: &BTreeMap<crate::drawables::NodeId, Vec<crate::drawables::NodeId>>,
+    children_map: &BTreeMap<Option<crate::drawables::NodeId>, Vec<crate::drawables::NodeId>>,
     run_entries: &BTreeMap<crate::drawables::NodeId, Vec<crate::draw_primitives::ParagraphRunItem>>,
     link_annot_ids: &BTreeMap<usize, Vec<Identifier>>,
 ) -> TagGroup {
@@ -4478,7 +4466,7 @@ fn build_tag_group(
         }
     }
 
-    if let Some(children) = children_map.get(&node_id) {
+    if let Some(children) = children_map.get(&Some(node_id)) {
         for &child_id in children {
             let child = build_tag_group(
                 child_id,
@@ -4947,8 +4935,7 @@ mod tests {
         let drawables = drawables_with_para(node_id);
         let identifiers: BTreeMap<crate::drawables::NodeId, Vec<Identifier>> = BTreeMap::new();
         let heading_titles: BTreeMap<crate::drawables::NodeId, String> = BTreeMap::new();
-        let children_map: BTreeMap<crate::drawables::NodeId, Vec<crate::drawables::NodeId>> =
-            BTreeMap::new();
+        let children_map = BTreeMap::new();
 
         let group = build_tag_group(
             node_id,
@@ -4992,8 +4979,7 @@ mod tests {
         let drawables = drawables_with_para(node_id);
         let identifiers: BTreeMap<crate::drawables::NodeId, Vec<Identifier>> = BTreeMap::new();
         let heading_titles: BTreeMap<crate::drawables::NodeId, String> = BTreeMap::new();
-        let children_map: BTreeMap<crate::drawables::NodeId, Vec<crate::drawables::NodeId>> =
-            BTreeMap::new();
+        let children_map = BTreeMap::new();
 
         let group = build_tag_group(
             node_id,

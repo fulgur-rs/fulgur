@@ -430,6 +430,41 @@ fn record_semantics_pass(doc: &HtmlDocument, out: &mut crate::drawables::Drawabl
         return;
     };
     walk_semantics(base, body_id, 0, None, out);
+
+    // Blitz inserts anonymous blocks only into the layout tree. They own
+    // mixed inline content but their children remain in the original DOM.
+    for &id in out.paragraphs.keys() {
+        let Some(node) = base.get_node(id).filter(|node| node.is_anonymous()) else {
+            continue;
+        };
+        let Some(&first) = node.children.first() else {
+            continue;
+        };
+        let mut parent = node.parent;
+        while let Some(pid) = parent {
+            if out.semantics.contains_key(&pid) {
+                parent = Some(out.li_lbody_ids.get(&pid).copied().unwrap_or(pid));
+                break;
+            }
+            parent = base.get_node(pid).and_then(|n| n.parent);
+        }
+        out.anonymous_starts.insert(id, first);
+        out.semantics.insert(
+            id,
+            crate::tagging::SemanticEntry {
+                tag: crate::tagging::PdfTag::P,
+                parent,
+                alt_text: None,
+            },
+        );
+        for child in &node.children {
+            if let Some(entry) = out.semantics.get_mut(child)
+                && entry.parent == parent
+            {
+                entry.parent = Some(id);
+            }
+        }
+    }
 }
 
 fn walk_semantics(
@@ -1417,30 +1452,21 @@ mod semantics_tests {
 
     #[test]
     fn dom_to_drawables_skips_unrecognised_elements() {
-        // Fixture intentionally contains only one classifiable element
-        // (`<p>`). Everything else (`<script>`, `<a>`, `<custom-tag>`,
-        // `<body>`, `<html>`) must produce no `SemanticEntry`. The
-        // assertions below pin the *exact* contents of `semantics` so
-        // any future regression that synthesises an extra entry from
-        // an unrecognised element fails immediately, regardless of
-        // which tag variant it picks.
+        // The link and custom element share one anonymous paragraph.
+        // Neither element should create its own structure entry.
         let html = "<!DOCTYPE html><html><body><script>x=1</script><a href='#'>link</a><custom-tag>y</custom-tag><p>z</p></body></html>";
         let d = build_drawables(html);
 
-        let tags: Vec<&PdfTag> = d.semantics.values().map(|e| &e.tag).collect();
-        assert_eq!(
-            d.semantics.len(),
-            1,
-            "expected exactly one semantic entry for the <p>, got {} entries: {tags:?}",
-            d.semantics.len()
-        );
-        let only_entry = d.semantics.values().next().expect("one entry asserted");
-        assert_eq!(
-            only_entry.tag,
-            PdfTag::P,
-            "the single entry must be the <p>, got {:?}",
-            only_entry.tag
-        );
+        assert_eq!(d.semantics.len(), 2);
+        assert_eq!(d.anonymous_starts.len(), 1);
+        let roots = d.semantic_children().remove(&None).unwrap();
+        assert_eq!(roots.len(), 2);
+        assert!(d.anonymous_starts.contains_key(&roots[0]));
+        assert!(!d.anonymous_starts.contains_key(&roots[1]));
+        for id in roots {
+            assert_eq!(d.semantics[&id].tag, PdfTag::P);
+            assert!(d.paragraphs.contains_key(&id));
+        }
     }
 
     #[test]

@@ -58,10 +58,7 @@ impl NativeTags {
         drawables: &Drawables,
     ) -> io::Result<()> {
         // A heap stack keeps deep HTML from consuming the process stack.
-        let mut children: BTreeMap<Option<NodeId>, Vec<NodeId>> = BTreeMap::new();
-        for (&id, entry) in &drawables.semantics {
-            children.entry(entry.parent).or_default().push(id);
-        }
+        let mut children = drawables.semantic_children();
         let mut stack = vec![(root, children.remove(&None).unwrap_or_default().into_iter())];
         while let Some((parent, remaining)) = stack.last_mut() {
             let Some(node) = remaining.next() else {
