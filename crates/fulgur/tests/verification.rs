@@ -577,3 +577,29 @@ fn ordinary_file_output_follows_dangling_and_existing_symlinks() {
         );
     }
 }
+
+#[test]
+fn inherited_profiles_are_native_before_backend_selection() {
+    use krilla::configure::Validator;
+    for validator in [
+        Validator::A1_A,
+        Validator::A1_B,
+        Validator::A2_A,
+        Validator::A2_B,
+        Validator::A2_U,
+        Validator::A3_A,
+        Validator::A3_B,
+        Validator::A3_U,
+        Validator::A4,
+        Validator::A4E,
+        Validator::A4F,
+        Validator::UA1,
+    ] {
+        let engine = Engine::builder()
+            .serialize_settings(archive_settings(validator))
+            .build();
+        let (_, profile) = engine.pdf_settings_for_validation().unwrap();
+        assert_eq!(profile, Some(validator.as_str().parse().unwrap()));
+        assert_eq!(engine.native_pdf_settings(), None);
+    }
+}

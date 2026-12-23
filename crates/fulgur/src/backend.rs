@@ -175,17 +175,21 @@ fn raikiri_options(engine: &Engine) -> fulgur_raikiri::RenderOptions<'_> {
 /// Prepare the Raikiri renderer with this engine’s fonts, assets and PDF settings.
 ///
 /// # Errors
-/// Returns registration errors for invalid assets.
+/// Returns registration errors for invalid assets or incompatible checked PDF settings.
 pub fn raikiri_renderer(engine: &Engine) -> Result<fulgur_raikiri::Renderer<'_>> {
     let renderer = fulgur_raikiri::Renderer::new(raikiri_options(engine))?;
     let renderer = match engine.svg_glyph_renderer() {
         Some(callback) => renderer.with_svg_glyph_renderer(callback),
         None => renderer,
     };
-    let renderer = match engine.verification() {
-        Some(factory) => renderer.with_verification(factory.borrowed()),
-        None => renderer,
-    };
+    if let Some(factory) = engine.verification() {
+        let (settings, inherited) = engine.pdf_settings_for_validation()?;
+        let renderer = renderer.with_verification(factory.borrowed());
+        return Ok(match inherited {
+            Some(profile) => renderer.with_profiled_pdf_settings(settings, profile),
+            None => renderer.with_pdf_settings(settings),
+        });
+    }
     match engine.native_pdf_settings() {
         Some(settings) => Ok(renderer.with_pdf_settings(settings)),
         None => Ok(renderer.with_serialize_settings(engine.serialize_settings().clone())),

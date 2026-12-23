@@ -3,46 +3,62 @@ use crate::config::{Config, ConfigBuilder, Margin, PageSize};
 use crate::convert::ConvertContext;
 use crate::error::Result;
 use crate::units::F32Units;
-use crate::{PdfSettings, PdfVersion};
+use crate::{PdfSettings, PdfVersion, validation::Profile};
 use krilla::{SerializeSettings, configure::Validator};
 use std::collections::{BTreeMap, HashMap};
 use std::ops::DerefMut;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-// Native rendering never needs the legacy settings. Cache the adapter
-// only when Blitz or the existing reference-returning API asks for it.
+type NativeSettings = std::result::Result<(PdfSettings, Option<Profile>), &'static str>;
+
+// Construct the legacy adapter only when a caller requests it.
 enum Output {
     Native(PdfSettings, OnceLock<Box<SerializeSettings>>),
-    Legacy(Box<SerializeSettings>, Option<PdfSettings>),
+    Legacy(Box<SerializeSettings>, NativeSettings),
 }
 
 // Normalize ordinary options once at the builder boundary. Never discard
 // a validator, a custom color profile, or an application glyph callback.
-fn native_settings(settings: &SerializeSettings) -> Option<PdfSettings> {
+fn native_settings(settings: &SerializeSettings) -> NativeSettings {
     use krilla::configure::PdfVersion as Legacy;
-    if settings.cmyk_profile.is_some()
-        || !std::ptr::fn_addr_eq(
-            settings.render_svg_glyph_fn,
-            SerializeSettings::default().render_svg_glyph_fn,
-        )
-    {
-        return None;
+    if settings.cmyk_profile.is_some() {
+        return Err("checked output needs original CMYK profile bytes in AssetBundle.cmyk_profile");
     }
-    Some(PdfSettings {
-        version: match settings.configuration.version() {
-            Legacy::Pdf14 => PdfVersion::V1_4,
-            Legacy::Pdf15 => PdfVersion::V1_5,
-            Legacy::Pdf16 => PdfVersion::V1_6,
-            Legacy::Pdf17 => PdfVersion::V1_7,
-            Legacy::Pdf20 => PdfVersion::V2_0,
+    if !std::ptr::fn_addr_eq(
+        settings.render_svg_glyph_fn,
+        SerializeSettings::default().render_svg_glyph_fn,
+    ) {
+        return Err("checked output requires a native SVG glyph callback");
+    }
+    let validator = settings.configuration.validator();
+    // Never discard a requirement we cannot represent in native output.
+    let profile = match validator {
+        Validator::None => None,
+        other => Some(
+            other
+                .as_str()
+                .parse()
+                .map_err(|_| "unknown PDF validation profile")?,
+        ),
+    };
+    Ok((
+        PdfSettings {
+            version: match settings.configuration.version() {
+                Legacy::Pdf14 => PdfVersion::V1_4,
+                Legacy::Pdf15 => PdfVersion::V1_5,
+                Legacy::Pdf16 => PdfVersion::V1_6,
+                Legacy::Pdf17 => PdfVersion::V1_7,
+                Legacy::Pdf20 => PdfVersion::V2_0,
+            },
+            ascii_compatible: settings.ascii_compatible,
+            compress_content_streams: settings.compress_content_streams,
+            no_device_cs: settings.no_device_cs,
+            xmp_metadata: settings.xmp_metadata,
+            enable_tagging: settings.enable_tagging,
         },
-        ascii_compatible: settings.ascii_compatible,
-        compress_content_streams: settings.compress_content_streams,
-        no_device_cs: settings.no_device_cs,
-        xmp_metadata: settings.xmp_metadata,
-        enable_tagging: settings.enable_tagging,
-    })
+        profile,
+    ))
 }
 
 fn blitz_settings(pdf: PdfSettings) -> SerializeSettings {
@@ -204,13 +220,21 @@ impl Engine {
     /// still apply separately.
     pub fn native_pdf_settings(&self) -> Option<PdfSettings> {
         match &self.output {
-            Output::Native(pdf, _) => Some(*pdf),
-            Output::Legacy(settings, pdf)
-                if settings.configuration.validator() == Validator::None =>
-            {
-                *pdf
-            }
+            Output::Native(pdf, _) | Output::Legacy(_, Ok((pdf, None))) => Some(*pdf),
             Output::Legacy(..) => None,
+        }
+    }
+
+    /// Return the native settings and the profile a checked backend must
+    /// inherit. The verifier's own requested profile is resolved separately.
+    ///
+    /// # Errors
+    /// Returns an error for serializer-specific options that cannot be
+    /// represented by the native backend.
+    pub fn pdf_settings_for_validation(&self) -> Result<(PdfSettings, Option<Profile>)> {
+        match &self.output {
+            Output::Native(pdf, _) => Ok((*pdf, None)),
+            Output::Legacy(_, pair) => pair.map_err(|reason| crate::Error::Other(reason.into())),
         }
     }
 
@@ -380,21 +404,7 @@ impl Engine {
         &self,
         archive: Option<crate::validation::PdfA>,
     ) -> Result<(PdfSettings, crate::validation::Targets)> {
-        let (pdf, inherited) = match &self.output {
-            Output::Native(pdf, _) => (*pdf, None),
-            Output::Legacy(settings, Some(pdf)) => {
-                let validator = settings.configuration.validator();
-                let profile = (validator != Validator::None)
-                    .then(|| validator.as_str().parse())
-                    .transpose()?;
-                (*pdf, profile)
-            }
-            Output::Legacy(_, None) => {
-                return Err(crate::Error::Other(
-                    "checked output requires native CMYK and SVG glyph settings".into(),
-                ));
-            }
-        };
+        let (pdf, inherited) = self.pdf_settings_for_validation()?;
         pdf.checked(&self.config, inherited, archive)
     }
 

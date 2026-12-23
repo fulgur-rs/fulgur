@@ -6,6 +6,7 @@ use yuba::validation::{Profile, Targets};
 #[derive(Clone, Default)]
 pub(crate) struct Settings {
     pub pdf: PdfSettings,
+    required: Option<Profile>,
     // Only legacy validators, CMYK profiles and custom callbacks require
     // additional state. The native page path never constructs a legacy PDF.
     legacy: Option<Box<krilla::SerializeSettings>>,
@@ -26,7 +27,24 @@ impl Renderer<'_> {
     /// ```
     #[must_use]
     pub fn with_pdf_settings(mut self, pdf: PdfSettings) -> Self {
-        self.settings = Settings { pdf, legacy: None };
+        self.settings = Settings {
+            pdf,
+            ..Default::default()
+        };
+        self
+    }
+
+    /// Replace previous output settings and require a profile for every
+    /// document. Use [Self::with_verifier] or the explicit checked methods.
+    /// A conflicting PDF/A selection fails before any bytes are written.
+    /// PDF/UA-1 also requires enabling PDF/UA in the document configuration.
+    #[must_use]
+    pub fn with_profiled_pdf_settings(mut self, pdf: PdfSettings, profile: Profile) -> Self {
+        self.settings = Settings {
+            pdf,
+            required: Some(profile),
+            legacy: None,
+        };
         self
     }
 
@@ -60,6 +78,7 @@ impl Settings {
             || custom_callback(&settings);
         Settings {
             pdf,
+            required: None,
             legacy: retain.then(|| Box::new(settings)),
         }
     }
@@ -90,6 +109,11 @@ impl Renderer<'_> {
     // single validator. Checked rendering resolves both from Yuba targets.
     pub(crate) fn pdf_settings(&self, config: &Config) -> Result<Settings> {
         let settings = self.render_settings(config)?;
+        if settings.required.is_some() {
+            return Err(Error::Other(
+                "profiled PDF output requires a verifier".into(),
+            ));
+        }
         if !settings.custom_callback() && !settings.requires_validation(config) {
             settings.check_native_profile()?;
         }
@@ -191,6 +215,9 @@ impl Settings {
     }
 
     pub fn profile(&self) -> Result<Option<Profile>> {
+        if let Some(profile) = self.required {
+            return Ok(Some(profile));
+        }
         let validator = self.validator();
         Ok((validator != Validator::None)
             .then(|| validator.as_str().parse())

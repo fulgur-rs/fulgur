@@ -1026,3 +1026,36 @@ fn stream_writer_settings_are_checked_before_opening_a_file() {
     assert!(matches!(error,Error::Io(e) if e.kind()==io::ErrorKind::NotFound));
     assert!(out.is_empty());
 }
+
+#[test]
+fn native_profiles_require_verification_and_stream_before_eof() {
+    for profile in [Profile::Archive(PdfA::A2b), Profile::Ua1] {
+        let renderer = Renderer::new(Default::default())
+            .unwrap()
+            .with_profiled_pdf_settings(
+                PdfSettings {
+                    compress_content_streams: false,
+                    ..Default::default()
+                },
+                profile,
+            );
+        let config = Config::builder().pdf_ua(profile == Profile::Ua1).build();
+        let mut bytes = Vec::new();
+        let before = crate::paint::COMPAT_DOCUMENTS.get();
+        for err in [
+            renderer.render_html(HTML, None, &config).unwrap_err(),
+            renderer
+                .render_html_to(HTML, None, &config, &mut bytes)
+                .unwrap_err(),
+        ] {
+            assert!(err.to_string().contains("verifier"), "{err}");
+        }
+        assert!(bytes.is_empty());
+        assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+        let archive = match profile {
+            Profile::Archive(a) => Some(a),
+            Profile::Ua1 => None,
+        };
+        check_early_delivery(renderer, archive);
+    }
+}
