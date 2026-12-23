@@ -104,9 +104,9 @@ fn assert_example_deterministic(example_name: &str) {
     let root = repo_root();
     let example_dir = root.join("examples").join(example_name);
 
-    let tmp = tempdir();
-    let out_a = tmp.join(format!("{example_name}-a.pdf"));
-    let out_b = tmp.join(format!("{example_name}-b.pdf"));
+    let tmp = tempfile::tempdir().unwrap();
+    let out_a = tmp.path().join(format!("{example_name}-a.pdf"));
+    let out_b = tmp.path().join(format!("{example_name}-b.pdf"));
 
     render_example(&example_dir, &out_a);
     render_example(&example_dir, &out_b);
@@ -125,24 +125,6 @@ fn assert_example_deterministic(example_name: &str) {
         "{example_name}: PDFs differ byte-by-byte between runs — determinism broken"
     );
     assert!(a.starts_with(b"%PDF"), "{example_name}: not a valid PDF");
-}
-
-/// Minimal tempdir helper — we avoid pulling in a `tempfile` dev-dep
-/// just for this test. PID + nanoseconds is plenty for uniqueness
-/// across parallel cargo-test workers.
-fn tempdir() -> PathBuf {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let dir = std::env::temp_dir().join(format!(
-        "fulgur-examples-det-{}-{}",
-        std::process::id(),
-        nanos
-    ));
-    std::fs::create_dir_all(&dir).expect("mkdir tempdir");
-    dir
 }
 
 #[test]
@@ -227,8 +209,8 @@ fn committed_svg_matches_rendered() {
         committed.display()
     );
 
-    let tmp = tempdir();
-    let out = tmp.join("svg-rendered.pdf");
+    let tmp = tempfile::tempdir().unwrap();
+    let out = tmp.path().join("svg-rendered.pdf");
     render_example(&root.join("examples/svg"), &out);
 
     let rendered = std::fs::read(&out).expect("read rendered");
@@ -245,4 +227,24 @@ fn committed_svg_matches_rendered() {
         rendered == on_disk,
         "examples/svg/index.pdf is stale — run `mise run update-examples`"
     );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn inline_svg_chart_labels_are_selectable() {
+    let tmp = tempfile::tempdir().unwrap();
+    let out = tmp.path().join("chart-labels.pdf");
+    render_example(&repo_root().join("examples/svg"), &out);
+    // The chart lives inside a Form XObject. Use a reader that descends
+    // into placed forms when extracting text.
+    let result = Command::new("pdftotext")
+        .arg(&out)
+        .arg("-")
+        .output()
+        .unwrap();
+    assert!(result.status.success());
+    let text = String::from_utf8(result.stdout).unwrap();
+    for label in ["Q1", "Q2", "Q3", "Q4"] {
+        assert_eq!(text.matches(label).count(), 1, "{text}");
+    }
 }

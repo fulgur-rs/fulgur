@@ -1,5 +1,5 @@
 //! SvgRender — renders inline `<svg>` elements to PDF as vector graphics
-//! via krilla-svg's SurfaceExt::draw_svg.
+//! on the active PDF surface.
 
 use std::sync::Arc;
 
@@ -27,13 +27,106 @@ pub(crate) fn sandboxed_options() -> usvg::Options<'static> {
     }
 }
 
+/// Blitz and the PDF writer use different usvg trees. Keep SVG text selectable
+/// across the conversion without loading another system font database.
+pub(crate) fn pdf_tree(tree: &Tree) -> std::io::Result<yuba::svg::usvg::Tree> {
+    use yuba::svg::usvg as pdf;
+    let mut options = pdf::Options {
+        image_href_resolver: pdf::ImageHrefResolver {
+            resolve_string: Box::new(|_, _| None),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    if let Some(count) = copy_text_fonts(tree, options.fontdb_mut()) {
+        let source = tree.to_string(&usvg::WriteOptions {
+            preserve_text: true,
+            ..Default::default()
+        });
+        if let Ok(converted) = pdf::Tree::from_str(&source, &options)
+            && glyph_count(converted.root()) == count
+        {
+            return Ok(converted);
+        }
+    }
+    // If the resolved fonts became unavailable, retain the original outlines.
+    pdf::Tree::from_str(&tree.to_string(&Default::default()), &options)
+        .map_err(std::io::Error::other)
+}
+
+// A partial re-shape can silently drop a run. In that case draw the
+// original outlines, just as when the resolved font is unavailable.
+fn glyph_count(group: &yuba::svg::usvg::Group) -> usize {
+    use yuba::svg::usvg::Node;
+    group
+        .children()
+        .iter()
+        .map(|node| match node {
+            Node::Group(g) => glyph_count(g),
+            Node::Text(t) => t.layouted().iter().map(|s| s.positioned_glyphs.len()).sum(),
+            _ => 0,
+        })
+        .sum()
+}
+
+fn copy_text_fonts(tree: &Tree, db: &mut yuba::svg::usvg::fontdb::Database) -> Option<usize> {
+    use usvg::fontdb::{Family, Source};
+    let mut count = 0;
+    let mut faces = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut groups = vec![tree.root()];
+    while let Some(group) = groups.pop() {
+        for node in group.children() {
+            match node {
+                usvg::Node::Group(g) => groups.push(g),
+                usvg::Node::Text(text) => {
+                    for glyph in text
+                        .layouted()
+                        .iter()
+                        .flat_map(|span| &span.positioned_glyphs)
+                    {
+                        count += 1;
+                        if seen.insert(glyph.font) {
+                            faces.push(glyph.font);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    if count == 0 {
+        return None;
+    }
+    let fonts = tree.fontdb();
+    db.set_serif_family(fonts.family_name(&Family::Serif));
+    db.set_sans_serif_family(fonts.family_name(&Family::SansSerif));
+    db.set_monospace_family(fonts.family_name(&Family::Monospace));
+    db.set_cursive_family(fonts.family_name(&Family::Cursive));
+    db.set_fantasy_family(fonts.family_name(&Family::Fantasy));
+    for id in faces {
+        let (source, _) = fonts.face_source(id)?;
+        let bytes = match source {
+            Source::Binary(bytes) | Source::SharedFile(_, bytes) => bytes,
+            Source::File(_) => fonts.with_face_data(id, |data, _| Arc::new(data.to_vec()))?,
+        };
+        if db
+            .load_font_source(yuba::svg::usvg::fontdb::Source::Binary(bytes))
+            .is_empty()
+        {
+            return None;
+        }
+    }
+    Some(count)
+}
+
 /// An inline `<svg>` element rendered as vector graphics.
 #[derive(Clone)]
 pub struct SvgRender {
     /// Parsed SVG tree, shared via Arc for cheap cloning during pagination.
     pub tree: Arc<Tree>,
     /// Display width in PDF points — CSS-resolved by Blitz/Taffy, NOT the
-    /// SVG's intrinsic `viewBox` size. krilla-svg scales the tree to this
+    /// SVG's intrinsic `viewBox` size. The renderer scales the tree to this
     /// box on draw, so callers must pass the layout box, not `tree.size()`.
     pub width: f32,
     /// Display height in PDF points — see `width`.

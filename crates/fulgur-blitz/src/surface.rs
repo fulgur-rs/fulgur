@@ -561,18 +561,7 @@ impl<'doc, W: Write> Surface<'doc> for Native<'_, '_, W> {
             return;
         }
         self.paint(false, |s| {
-            // The legacy renderer pins a different usvg version. Only convert
-            // an already resolved tree, never open external resources here.
-            use yuba::svg::usvg as resolved;
-            let options = resolved::Options {
-                image_href_resolver: resolved::ImageHrefResolver {
-                    resolve_string: Box::new(|_, _| None),
-                    ..Default::default()
-                },
-                ..Default::default()
-            };
-            let tree = resolved::Tree::from_str(&tree.to_string(&Default::default()), &options)
-                .map_err(io::Error::other)?;
+            let tree = crate::svg::pdf_tree(tree)?;
             let shared = (tiles.len() > 1)
                 .then(|| s.page.register_svg(&tree, &Default::default()))
                 .transpose()?;
