@@ -9,31 +9,32 @@ pub(super) struct Stop {
 }
 
 type GradientIds = (GradientId, Option<GradientId>);
+pub(super) enum Domain {
+    Full,
+    Period(std::ops::Range<f32>),
+    Angles([f32; 2]),
+}
+
 pub(in crate::paint) struct Resolved {
     pub(super) shape: Gradient,
     pub(super) spread: GradientSpread,
     pub(super) transform: Transform,
     pub(super) stops: Vec<Stop>,
-    pub(super) sweep: Option<(Vec<ColorStop>, bool)>,
-    pub(super) interval: Option<std::ops::Range<f32>>,
+    pub(super) domain: Domain,
 }
 
 impl Resolved {
     pub(in crate::paint) fn compatibility(self) -> Paint {
         let transform = crate::paint::surface::compat_transform(self.transform);
-        // The compatibility renderer repeats the original angular range
-        // itself and has a smaller budget for interpolated samples.
-        let (mut source, start_angle, end_angle, repeat) = if let Some((raw, repeat)) = self.sweep {
-            let visible = if repeat { ALL } else { (0., 1.) };
-            let line = ColorLine::resolve(&raw, None, visible, MAX_SWEEP_STOPS, Extent::Period)
-                .expect("resolved sweep has at least two stops");
-            (line.stops, line.start * 360., line.end * 360., repeat)
-        } else if self.interval.is_some() {
-            // Preserve the previous flat fallback for restricted output.
-            let last = self.stops.last().expect("resolved gradient").color;
-            (ColorLine::flat(last).stops, 0., 360., false)
-        } else {
-            (self.stops, 0., 360., false)
+        let mut source = self.stops;
+        if matches!(self.domain, Domain::Period(_)) {
+            // Preserve the flat fallback for restricted output.
+            let last = source.last().expect("resolved gradient").color;
+            source = ColorLine::flat(last).stops;
+        }
+        let [start_angle, end_angle] = match self.domain {
+            Domain::Angles(angles) => angles,
+            _ => [0., 360.],
         };
         // Only the compatibility renderer needs positive-length
         // segments at CSS hard edges.
@@ -101,11 +102,7 @@ impl Resolved {
                 end_angle,
                 transform,
                 stops,
-                spread_method: if repeat {
-                    SpreadMethod::Repeat
-                } else {
-                    spread_method
-                },
+                spread_method,
                 anti_alias: false,
             }
             .into(),
@@ -188,8 +185,7 @@ impl Resolved {
             spread,
             transform,
             stops,
-            interval: None,
-            sweep: None,
+            domain: Domain::Full,
         };
         gradient.supported().then_some(gradient)
     }
@@ -301,12 +297,7 @@ impl Layer {
             }
             Area::Outline(path, rule) => (Cow::Borrowed(path.as_ref()), *rule),
         };
-        // The sweep mesh already contains its starting angle.
-        let t = if matches!(self.gradient.shape, Gradient::Sweep(_)) {
-            Transform::identity()
-        } else {
-            self.gradient.transform
-        };
+        let t = self.gradient.transform;
         let matrix = [t.sx, t.ky, t.kx, t.sy, t.tx, t.ty];
         // The gradient transform affects the shading only. Map the clip
         // back into shading space so the box stays fixed.
@@ -414,7 +405,7 @@ impl Resolved {
             )
         };
         let mut register = |colors: &[(f32, Color)]| {
-            if let Some(interval) = &g.interval {
+            if let Domain::Period(interval) = &g.domain {
                 return page.register_repeating_gradient(g.shape, interval.clone(), colors);
             }
             match bounds {

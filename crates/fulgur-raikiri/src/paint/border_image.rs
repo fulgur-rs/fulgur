@@ -85,7 +85,7 @@ pub(super) fn paint(
             };
             let (width, height) = geometry.image_size;
             let area = RoundedRect::rect(0.0, 0.0, width as f32, height as f32);
-            if let Some(g) = gradient::resolve(gradient, &area, style.color) {
+            if let Some(g) = gradient::resolve(gradient, &area, style.color, surface.recording()) {
                 if surface.recording() {
                     surface.capture_border(Border {
                         geometry,

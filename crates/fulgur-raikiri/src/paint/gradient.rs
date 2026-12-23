@@ -26,7 +26,7 @@ use raikiri_html::computed::{
 use raikiri_html::image_geometry::background_tiles;
 pub(crate) use resolved::Layer;
 pub(super) use resolved::Resolved;
-use resolved::Stop;
+use resolved::{Domain, Stop};
 use yuba::geom::{NormalizedF32, Transform};
 
 /// Draw the gradient `gradient` of the background layer `layer`.
@@ -89,7 +89,7 @@ pub(super) fn paint_layer(
     // without borders, the area is filled directly.
     if let ([x], [y]) = (tiles.x.as_slice(), tiles.y.as_slice()) {
         let tile = RoundedRect::rect(*x as f32, *y as f32, width, height);
-        let Some(resolved) = resolve(gradient, &tile, current) else {
+        let Some(resolved) = resolve(gradient, &tile, current, surface.recording()) else {
             return Ok(());
         };
         let covers = tile.x <= painting.x
@@ -115,7 +115,7 @@ pub(super) fn paint_layer(
     }
     // `round` rescales the tile, so the gradient is built for the used size.
     let tile = RoundedRect::rect(0.0, 0.0, width, height);
-    let Some(resolved) = resolve(gradient, &tile, current) else {
+    let Some(resolved) = resolve(gradient, &tile, current, surface.recording()) else {
         return Ok(());
     };
     let layer = Layer {
@@ -164,6 +164,7 @@ pub(super) fn resolve(
     gradient: &ComputedGradient,
     area: &RoundedRect,
     current: CssColor,
+    recording: bool,
 ) -> Option<Resolved> {
     if area.is_empty() {
         return None;
@@ -171,7 +172,7 @@ pub(super) fn resolve(
     match gradient {
         ComputedGradient::Linear(linear) => linear_paint(linear, area, current),
         ComputedGradient::Radial(radial) => radial_paint(radial, area, current),
-        ComputedGradient::Conic(conic) => conic_paint(conic, area, current),
+        ComputedGradient::Conic(conic) => conic_paint(conic, area, current, recording),
         _ => None,
     }
 }
@@ -239,9 +240,8 @@ fn linear_paint(
         spread: yuba::GradientSpread::Pad,
         shape: yuba::Gradient::Linear([x1, y1, x2, y2]),
         transform: Transform::identity(),
-        interval: line.interval,
+        domain: line.interval.map_or(Domain::Full, Domain::Period),
         stops: line.stops,
-        sweep: None,
     })
 }
 
@@ -267,9 +267,8 @@ fn radial_paint(
             spread: yuba::GradientSpread::Pad,
             shape: yuba::Gradient::Linear([area.x, area.y, area.x + w, area.y]),
             transform: Transform::identity(),
-            interval: None,
+            domain: Domain::Full,
             stops: ColorLine::flat(last).stops,
-            sweep: None,
         });
     }
     let stops = resolve_positions(&gradient.stops, rx, current);
@@ -295,9 +294,8 @@ fn radial_paint(
         spread: yuba::GradientSpread::Pad,
         shape: yuba::Gradient::Radial([cx, cy, (line.start * rx).max(0.), cx, cy, line.end * rx]),
         transform,
-        interval: line.interval,
+        domain: line.interval.map_or(Domain::Full, Domain::Period),
         stops: line.stops,
-        sweep: None,
     })
 }
 
@@ -360,37 +358,63 @@ fn radial_size(
 }
 
 /// CSS Images 4 §3.3 conic gradients: 0deg points up and angles grow
-/// clockwise. Krilla's sweep angles start at the positive x axis and grow
-/// towards the positive y axis, which in this y-down space is also
-/// clockwise, so the two differ by a quarter turn.
+/// clockwise. PDF sweep angles start on the positive x axis.
 fn conic_paint(
     gradient: &ConicGradient,
     area: &RoundedRect,
     current: CssColor,
+    recording: bool,
 ) -> Option<Resolved> {
     let (px, py) = resolve_position(gradient.position, area.width, area.height);
     let stops = resolve_angular_positions(&gradient.stops, current);
-    if stops.len() < 2 {
-        return None;
-    }
-    // A sweep mesh covers one turn. Extend the outer colors to its
-    // boundaries and expand repeating segments before building patches.
-    let turn = (0., 1.);
-    let line = ColorLine::resolve(
+    sweep_paint(
         &stops,
-        gradient.repeating.then_some(turn),
+        gradient.repeating,
+        [area.x + px, area.y + py, gradient.angle.0 - 90.],
+        recording,
+    )
+}
+
+// Resolve once, before the page retains the drawing command. Only the
+// mesh needs a full turn. The compatibility painter repeats a single period.
+fn sweep_paint(
+    stops: &[ColorStop],
+    repeating: bool,
+    geometry: [f32; 3],
+    recording: bool,
+) -> Option<Resolved> {
+    let turn = (0., 1.);
+    let shape = yuba::Gradient::Sweep(geometry);
+    if !recording {
+        let [cx, cy, angle] = geometry;
+        let visible = if repeating { ALL } else { turn };
+        let line = ColorLine::resolve(stops, None, visible, MAX_SWEEP_STOPS, Extent::Period)?;
+        return Some(Resolved {
+            shape,
+            spread: if repeating {
+                yuba::GradientSpread::Repeat
+            } else {
+                yuba::GradientSpread::Pad
+            },
+            transform: Transform::from_rotate_at(angle, cx, cy),
+            domain: Domain::Angles([line.start * 360., line.end * 360.]),
+            stops: line.stops,
+        });
+    }
+    let line = ColorLine::resolve(
+        stops,
+        repeating.then_some(turn),
         turn,
         usize::MAX,
         Extent::Turn,
     )?;
-    let (cx, cy) = (area.x + px, area.y + py);
     Some(Resolved {
+        shape,
         spread: yuba::GradientSpread::Pad,
-        shape: yuba::Gradient::Sweep([cx, cy, gradient.angle.0 - 90.0]),
-        transform: Transform::from_rotate_at(gradient.angle.0 - 90., cx, cy),
-        interval: line.interval,
+        // The mesh already includes the starting angle.
+        transform: Transform::identity(),
+        domain: line.interval.map_or(Domain::Full, Domain::Period),
         stops: line.stops,
-        sweep: Some((stops, gradient.repeating)),
     })
 }
 
@@ -937,6 +961,29 @@ mod tests {
             assert_eq!(colors[2], expected);
             assert_eq!(positions[2], hint.max(0.5));
         }
+    }
+
+    #[test]
+    fn sweep_resolves_only_the_range_used_by_the_target() {
+        let mut stops = solid_stops(
+            [0.25, 0.5],
+            CssColor {
+                r: 255,
+                g: 0,
+                b: 0,
+                a: 255,
+            },
+        );
+        stops[1].color.r = 0;
+        let mesh = sweep_paint(&stops, true, [10., 20., 45.], true).unwrap();
+        assert_eq!(mesh.stops.len(), 8);
+        assert_eq!(mesh.transform, Transform::identity());
+        assert_eq!(mesh.spread, yuba::GradientSpread::Pad);
+        let period = sweep_paint(&stops, true, [10., 20., 45.], false).unwrap();
+        assert_eq!(period.stops.len(), 2);
+        assert_eq!(period.transform, Transform::from_rotate_at(45., 10., 20.));
+        assert_eq!(period.spread, yuba::GradientSpread::Repeat);
+        assert!(matches!(period.domain, Domain::Angles([90., 180.])));
     }
 
     #[test]
