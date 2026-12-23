@@ -261,19 +261,39 @@ fn rgb_profiles_survive_raikiri_layout_and_streaming() {
         codecs::{png::PngEncoder, webp::WebPEncoder},
     };
     let icc = std::fs::read("/usr/share/ghostscript/iccprofiles/a98.icc").unwrap();
-    let samples = [128, 64, 192].repeat(8 * 8);
-    for webp in [false, true] {
+    let samples = [128, 64, 192].repeat(8 * 4);
+    for (webp, exif) in [(false, false), (true, false), (true, true), (false, true)] {
         let mut bytes = Vec::new();
         if webp {
             let mut enc = WebPEncoder::new_lossless(&mut bytes);
             enc.set_icc_profile(icc.clone()).unwrap();
-            enc.write_image(&samples, 8, 8, ExtendedColorType::Rgb8)
+            enc.write_image(&samples, 8, 4, ExtendedColorType::Rgb8)
                 .unwrap();
         } else {
             let mut enc = PngEncoder::new(&mut bytes);
             enc.set_icc_profile(icc.clone()).unwrap();
-            enc.write_image(&samples, 8, 8, ExtendedColorType::Rgb8)
+            enc.write_image(&samples, 8, 4, ExtendedColorType::Rgb8)
                 .unwrap();
+        }
+        if exif {
+            // Primary TIFF orientation 6 (90 degrees clockwise).
+            let tiff = b"II\x2a\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0";
+            if webp {
+                assert_eq!(&bytes[12..16], b"VP8X");
+                bytes[20] |= 8;
+                bytes.extend(b"EXIF");
+                bytes.extend((tiff.len() as u32).to_le_bytes());
+                bytes.extend(tiff);
+                let n = (bytes.len() - 8) as u32;
+                bytes[4..8].copy_from_slice(&n.to_le_bytes());
+            } else {
+                let mut chunk = (tiff.len() as u32).to_be_bytes().to_vec();
+                chunk.extend(b"eXIf");
+                chunk.extend(tiff);
+                // CRC32 of the eXIf tag and the fixture above.
+                chunk.extend(0xb7481129u32.to_be_bytes());
+                bytes.splice(33..33, chunk);
+            }
         }
         use std::fmt::Write;
         let mut inline = if webp {
@@ -316,6 +336,22 @@ fn rgb_profiles_survive_raikiri_layout_and_streaming() {
                 })
                 .collect();
             assert_eq!(images.len(), 1);
+            let stream = pdf.get_page_content(pdf.get_pages()[&1]);
+            let ops = lopdf::content::Content::decode(&stream).unwrap().operations;
+            let paint = ops.iter().position(|op| op.operator == "Do").unwrap();
+            let matrix = &ops[paint - 1];
+            assert_eq!(matrix.operator, "cm");
+            let values: Vec<_> = matrix
+                .operands
+                .iter()
+                .map(|v| v.as_float().unwrap())
+                .collect();
+            // image 0.25.6 uses WebP Exif but ignores PNG eXIf during layout.
+            if webp && exif {
+                assert_eq!(&values[..4], &[0., -8., 4., 0.]);
+            } else {
+                assert_eq!(&values[..4], &[8., 0., 0., 4.]);
+            }
             let space = images[0]
                 .dict
                 .get(b"ColorSpace")

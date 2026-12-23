@@ -100,15 +100,12 @@ fn original_orientation(data: &[u8], oversized: bool) -> Option<ImageOrientation
             Some(ImageOrientation::NoTransforms)
         };
     }
-    keep_tagged_raster(data).then_some(ImageOrientation::NoTransforms)
-}
-
-fn keep_tagged_raster(data: &[u8]) -> bool {
     let png = data.starts_with(b"\x89PNG\r\n\x1a\n");
     if !original_candidate(data) {
-        return false;
+        return None;
     }
     let mut rest = &data[if png { 8 } else { 12 }..];
+    let mut has_exif = false;
     let mut tagged = false;
     while let Some(header) = rest.first_chunk::<8>() {
         let (kind, size) = if png {
@@ -118,19 +115,27 @@ fn keep_tagged_raster(data: &[u8]) -> bool {
             let n = u32::from_le_bytes(header[4..].try_into().unwrap()) as usize;
             (&header[..4], n.saturating_add(n % 2))
         };
-        let Some(next) = rest[8..].get(size..) else {
-            return false;
-        };
+        let next = rest[8..].get(size..)?;
         match kind {
-            b"eXIf" | b"EXIF" | b"ANIM" | b"ANMF" | b"acTL" | b"fcTL" => return false,
-            b"IHDR" if rest.get(16) != Some(&8) => return false,
+            b"EXIF" if !png => has_exif = true,
+            b"eXIf" if png => {}
+            b"eXIf" | b"EXIF" | b"ANIM" | b"ANMF" | b"acTL" | b"fcTL" => return None,
+            b"IHDR" if rest.get(16) != Some(&8) => return None,
             b"iCCP" if png => tagged = true,
             b"ICCP" if !png => tagged = true,
             _ => {}
         }
         rest = next;
     }
-    tagged && rest.is_empty()
+    if !tagged || !rest.is_empty() {
+        return None;
+    }
+    // Layout uses image 0.25.6, which applies WebP Exif but ignores PNG eXIf.
+    if has_exif {
+        yuba::image_orientation(data).ok()?
+    } else {
+        Some(ImageOrientation::NoTransforms)
+    }
 }
 
 struct Original {
