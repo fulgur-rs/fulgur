@@ -19,6 +19,11 @@ callbacks still select Krilla before drawing starts. Native drawing errors
 propagate to the caller, including in tagged documents. The renderer
 never redraws earlier content to switch PDF writers.
 
+`Renderer::render_to` and `Renderer::render_html_to` preserve complete
+layout semantics and send PDF pages directly to a forward-only writer.
+Discard partial output on error. Conformance targets require a verifier
+and legacy SVG callbacks are unsupported on these paths.
+
 The config's page size and margins act as defaults that the document's own
 `@page` rules override; fields the caller set explicitly (`Config::overrides`)
 win over `@page`. Linked stylesheets, `@import`s, and other referenced files

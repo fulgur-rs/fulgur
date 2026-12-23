@@ -770,10 +770,18 @@ fn verifier_factory_gates_each_api_and_never_retries_rejected_documents() {
         out.write_all(HTML.as_bytes())?;
         Ok(())
     };
+    let mut full_file = vec![];
+    let mut full_html = vec![];
     let mut file = vec![];
     let mut generated = vec![];
     for err in [
         renderer.render(&path, &config).unwrap_err(),
+        renderer
+            .render_to(&path, &config, &mut full_file)
+            .unwrap_err(),
+        renderer
+            .render_html_to(HTML, None, &config, &mut full_html)
+            .unwrap_err(),
         renderer.render_html(HTML, None, &config).unwrap_err(),
         renderer.render_streaming(&path, &config).unwrap_err(),
         renderer
@@ -794,12 +802,12 @@ fn verifier_factory_gates_each_api_and_never_retries_rejected_documents() {
             .unwrap();
         assert_eq!(rejection.0[0].rule, "example");
     }
-    for prefix in [file, generated] {
+    for prefix in [full_file, full_html, file, generated] {
         assert!(contains(&prefix, b"/Type /Page"));
         assert!(!contains(&prefix, b"startxref"));
         assert!(!contains(&prefix, b"pdfuaid:part"));
     }
-    assert_eq!(calls.load(Ordering::Relaxed), 6);
+    assert_eq!(calls.load(Ordering::Relaxed), 8);
     let check = Validation {
         archive: None,
         attachments: vec![],
@@ -811,8 +819,27 @@ fn verifier_factory_gates_each_api_and_never_retries_rejected_documents() {
         .unwrap();
     assert_eq!(diagnostics.len(), 1);
     assert!(bytes.ends_with(b"%%EOF\n"));
-    assert_eq!(calls.load(Ordering::Relaxed), 6);
+    assert_eq!(calls.load(Ordering::Relaxed), 8);
     assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+}
+
+#[test]
+fn full_layout_writers_reject_unverified_ua_before_opening_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let renderer = Renderer::new(RenderOptions::default()).unwrap();
+    let config = Config::builder().pdf_ua(true).build();
+    let mut out = Vec::new();
+    for error in [
+        renderer
+            .render_to(&dir.path().join("missing"), &config, &mut out)
+            .unwrap_err(),
+        renderer
+            .render_html_to(HTML, None, &config, &mut out)
+            .unwrap_err(),
+    ] {
+        assert!(error.to_string().contains("verifier"), "{error}");
+    }
+    assert!(out.is_empty());
 }
 
 #[test]
