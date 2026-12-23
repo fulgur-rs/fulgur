@@ -108,27 +108,33 @@ pub(super) fn render_vec(
 
 /// Completed layouts already know all page counts and running elements.
 /// Retain the full HTML/CSS layout semantics while sharing the page writer.
-pub(crate) fn render_layout(
-    layout: &raikiri_html::DocumentLayout,
-    resources: &RenderResources<'_>,
-    config: &Config,
-    collector: BookmarkCollector,
-    document_url: &url::Url,
-    settings: Settings,
-    glyph_renderer: Option<crate::SvgGlyphRenderer>,
-) -> Result<Vec<u8>> {
-    let mut sink = Sink::new(
-        resources,
-        document_url,
-        config,
-        settings,
-        glyph_renderer,
-        Vec::new(),
-        Default::default(),
-    )?;
-    let mut collector = collector;
-    sink.paint_layout(layout, &mut collector)?;
-    sink.finish_document(layout.anchors(), BTreeMap::new())
+pub(crate) struct LayoutWriter<W> {
+    pub settings: Settings,
+    pub glyph_renderer: Option<crate::SvgGlyphRenderer>,
+    pub out: W,
+}
+
+impl<W: Write> LayoutWriter<W> {
+    pub(crate) fn paint(
+        self,
+        layout: &raikiri_html::DocumentLayout,
+        resources: &RenderResources<'_>,
+        config: &Config,
+        mut collector: BookmarkCollector,
+        document_url: &url::Url,
+    ) -> Result<W> {
+        let mut sink = Sink::new(
+            resources,
+            document_url,
+            config,
+            self.settings,
+            self.glyph_renderer,
+            self.out,
+            Default::default(),
+        )?;
+        sink.paint_layout(layout, &mut collector)?;
+        sink.finish_document(layout.anchors(), BTreeMap::new())
+    }
 }
 
 fn check_glyph_renderer(settings: &Settings) -> Result<()> {

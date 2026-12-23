@@ -41,6 +41,26 @@ pub trait EngineExt: sealed::Sealed {
     ///   but HTML text without a usable face produces an asset error.
     fn render_html_with(&self, backend: Backend, html: &str) -> Result<Vec<u8>>;
 
+    /// Lay out the full HTML input, then write finished pages without retaining
+    /// the complete PDF. This applies styles from the entire document.
+    ///
+    /// # Errors
+    /// Discard partial output on failure. Blitz rejects tagged output and
+    /// custom serializer settings. Validation requires a checked renderer.
+    fn render_html_to_with(
+        &self,
+        backend: Backend,
+        html: &str,
+        out: &mut dyn std::io::Write,
+    ) -> Result<()>;
+
+    /// Expand the template in memory and write the resulting PDF page by page.
+    ///
+    /// # Errors
+    /// Propagates expansion errors and [Self::render_html_to_with] errors.
+    fn render_template_to_with(&self, backend: Backend, out: &mut dyn std::io::Write)
+    -> Result<()>;
+
     /// Reads an HTML file incrementally and paints pages as they become final.
     /// Returns the complete PDF in memory. Relative resources resolve under
     /// the input file's directory, independently of the engine's base path.
@@ -164,6 +184,29 @@ impl EngineExt for Engine {
                 raikiri_renderer(self)?.render_html(html, self.base_path(), self.config())
             }
         }
+    }
+
+    fn render_html_to_with(
+        &self,
+        backend: Backend,
+        html: &str,
+        out: &mut dyn std::io::Write,
+    ) -> Result<()> {
+        match backend {
+            Backend::Blitz => self.render_to(html, out),
+            #[cfg(feature = "raikiri")]
+            Backend::Raikiri => {
+                raikiri_renderer(self)?.render_html_to(html, self.base_path(), self.config(), out)
+            }
+        }
+    }
+
+    fn render_template_to_with(
+        &self,
+        backend: Backend,
+        out: &mut dyn std::io::Write,
+    ) -> Result<()> {
+        self.render_html_to_with(backend, &self.expand_template()?, out)
     }
 
     fn render_streaming_with(&self, backend: Backend, input: &Path) -> Result<Vec<u8>> {

@@ -714,3 +714,68 @@ mod raikiri {
         );
     }
 }
+
+#[test]
+fn complete_layout_writers_preserve_late_styles_and_flush_before_eof() {
+    use std::io::{self, Write};
+    #[derive(Default)]
+    struct Sink {
+        bytes: Vec<u8>,
+        first_flush: Option<usize>,
+        fail: bool,
+    }
+    impl Write for Sink {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.bytes.write(buf)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            self.first_flush.get_or_insert(self.bytes.len());
+            if self.fail {
+                return Err(io::ErrorKind::BrokenPipe.into());
+            }
+            Ok(())
+        }
+    }
+    const HTML: &str = "<!doctype html><body><p>First</p><p>Second</p><style>p+p{break-before:page}</style></body>";
+    let engine = Engine::builder()
+        .creation_date("2020-01-01T00:00:00Z")
+        .template("test.html", HTML)
+        .build();
+    for backend in [
+        Backend::Blitz,
+        #[cfg(feature = "raikiri")]
+        Backend::Raikiri,
+    ] {
+        let expected = engine.render_html_with(backend, HTML).unwrap();
+        let mut sink = Sink::default();
+        engine
+            .render_html_to_with(backend, HTML, &mut sink)
+            .unwrap();
+        assert!(sink.bytes == expected);
+        let prefix = String::from_utf8_lossy(&sink.bytes[..sink.first_flush.unwrap()]);
+        assert!(prefix.contains("endstream") && !prefix.contains("%%EOF"));
+        assert_eq!(
+            String::from_utf8_lossy(&sink.bytes)
+                .matches("/Type /Page\n")
+                .count(),
+            2
+        );
+        let mut template = Vec::new();
+        engine
+            .render_template_to_with(backend, &mut template)
+            .unwrap();
+        assert!(template == expected);
+        let mut broken = Sink {
+            fail: true,
+            ..Default::default()
+        };
+        let error = engine
+            .render_html_to_with(backend, HTML, &mut broken)
+            .unwrap_err();
+        assert!(
+            matches!(error, fulgur::Error::Io(ref err) if err.kind()==io::ErrorKind::BrokenPipe),
+            "{error:?}"
+        );
+        assert!(!String::from_utf8_lossy(&broken.bytes).contains("%%EOF"));
+    }
+}

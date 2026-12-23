@@ -157,6 +157,81 @@ impl<'a> Renderer<'a> {
         render_source(Source::Html { html, base_dir }, config, self)
     }
 
+    /// Lay out the complete file, then paint pages to a forward-only writer.
+    /// Unlike streaming input, this applies styles from the entire document.
+    ///
+    /// # Errors
+    /// Discard partial output on layout, validation or I/O errors. Conformance
+    /// targets require a configured verifier. Legacy callbacks are unsupported.
+    pub fn render_to(
+        &self,
+        input: &Path,
+        config: &Config,
+        out: &mut dyn std::io::Write,
+    ) -> Result<()> {
+        if let Some(check) = self.strict_validation(config)? {
+            return self.render_checked_to(input, config, out, check).map(drop);
+        }
+        self.write_source(Source::File(input), config, out)
+    }
+
+    /// Paint a complete HTML string to a forward-only writer. Relative URLs
+    /// resolve under the same base directory as in [Self::render_html].
+    ///
+    /// # Errors
+    /// See [Self::render_to]. Discard partial output on error.
+    pub fn render_html_to(
+        &self,
+        html: &str,
+        base_dir: Option<&Path>,
+        config: &Config,
+        out: &mut dyn std::io::Write,
+    ) -> Result<()> {
+        if let Some(check) = self.strict_validation(config)? {
+            return self
+                .render_html_checked_to(html, base_dir, config, out, check)
+                .map(drop);
+        }
+        self.write_source(Source::Html { html, base_dir }, config, out)
+    }
+
+    fn write_source(
+        &self,
+        source: Source<'_>,
+        config: &Config,
+        out: &mut dyn std::io::Write,
+    ) -> Result<()> {
+        validate_render(config)?;
+        let settings = self.pdf_settings(config)?;
+        if settings.requires_validation(config) {
+            return Err(Error::Other(
+                "validated writer output requires a verifier".into(),
+            ));
+        }
+        if settings.custom_callback() {
+            return Err(Error::Other(
+                "writer output cannot use legacy SVG glyph callbacks".into(),
+            ));
+        }
+        let writer = stream::output::LayoutWriter {
+            settings,
+            glyph_renderer: self.glyph_renderer,
+            out,
+        };
+        with_layout(
+            source,
+            config,
+            self,
+            LayoutConfig::default(),
+            |status, resources, collector, url| {
+                let layout = completed(status)?;
+                writer
+                    .paint(&layout, resources, config, collector, url)
+                    .map(drop)
+            },
+        )
+    }
+
     /// Stream a file with the prepared fonts.
     ///
     /// # Errors
@@ -456,15 +531,12 @@ fn draw(
 ) -> Result<Vec<u8>> {
     let document = completed(status)?;
     if !settings.requires_validation(config) && !settings.custom_callback() {
-        return stream::output::render_layout(
-            &document,
-            resources,
-            config,
-            collector,
-            document_url,
+        return stream::output::LayoutWriter {
             settings,
             glyph_renderer,
-        );
+            out: Vec::new(),
+        }
+        .paint(&document, resources, config, collector, document_url);
     }
     if glyph_renderer.is_some() {
         return Err(Error::Other(
