@@ -144,6 +144,16 @@ cargo build "${bindings[@]}"
 cargo test "${args[@]}" --lib -- "$@"
 '''
 
+[tasks.check-pdf-bindings]
+description = "Load Ruby and Python extensions and compare Japanese PDF output (requires qpdf and pdftotext)"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+cargo build --locked -p pyfulgur -p fulgur-ruby \
+  --features pyfulgur/extension-module,fulgur-ruby/ruby-api \
+  --message-format=json-render-diagnostics | python scripts/check-pdf-bindings.py
+'''
+
 [tasks.check-dev-native]
 description = "Check development CLI PDF output with both layout engines and only Yuba"
 run = '''
