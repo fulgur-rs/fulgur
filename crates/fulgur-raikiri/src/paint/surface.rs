@@ -25,6 +25,7 @@ pub(in crate::paint) fn compat_transform(t: Transform) -> krilla::geom::Transfor
 pub(crate) struct Surface<'a> {
     inner: Option<krilla::surface::Surface<'a>>,
     open: usize,
+    last_face: Option<text::FaceInfo>,
     capture: Option<&'a mut Vec<Op>>,
     pub(super) missing_font: bool,
     pub(super) paint_error: Option<fulgur_core::Error>,
@@ -35,6 +36,7 @@ impl<'a> Surface<'a> {
         Self {
             inner: Some(inner),
             open: 0,
+            last_face: None,
             capture: None,
             missing_font: false,
             paint_error: None,
@@ -45,6 +47,7 @@ impl<'a> Surface<'a> {
         Self {
             inner: None,
             open: 0,
+            last_face: None,
             capture: Some(capture),
             missing_font: false,
             paint_error: None,

@@ -71,9 +71,47 @@ pub(crate) struct Text {
     pub(in crate::paint) glyphs: Vec<PlacedGlyph>,
 }
 
-struct FaceInfo {
-    pub(in crate::paint) colr: Option<u16>,
+// Keep just the most recent immutable font source on this surface.
+// Retain its Arc so another allocation cannot reuse the same address.
+pub(super) struct FaceInfo {
+    data: yuba::FontData,
+    index: u32,
+    count: u32,
+    colr: Option<u16>,
     bitmap_only: bool,
+}
+
+impl FaceInfo {
+    fn inspect(data: &yuba::FontData, index: u32) -> std::result::Result<Self, &'static str> {
+        use skrifa::raw::{ReadError, TableProvider};
+        let Ok(face) = skrifa::FontRef::from_index(data.as_ref().as_ref(), index) else {
+            return Err("invalid font face");
+        };
+        let Ok(maxp) = face.maxp() else {
+            return Err("missing or invalid font maximum profile");
+        };
+        let count = u32::from(maxp.num_glyphs());
+        let colr = match face.colr() {
+            Ok(_) if face.cpal().is_err() => return Err("missing or invalid CPAL table"),
+            Ok(table) if table.version() > 1 => return Err("unsupported COLR version"),
+            Ok(table) => Some(table.version()),
+            Err(ReadError::TableIsMissing(_)) => None,
+            Err(_) => return Err("invalid COLR table"),
+        };
+        let bitmap_only = match face.cbdt() {
+            Ok(_) if face.cblc().is_err() => return Err("missing or invalid CBLC table"),
+            Ok(_) => face.glyf().is_err() && face.cff().is_err() && face.cff2().is_err(),
+            Err(ReadError::TableIsMissing(_)) => false,
+            Err(_) => return Err("invalid CBDT table"),
+        };
+        Ok(Self {
+            data: data.clone(),
+            index,
+            count,
+            colr,
+            bitmap_only,
+        })
+    }
 }
 
 impl Surface<'_> {
@@ -86,20 +124,24 @@ impl Surface<'_> {
         size: f32,
         text: &str,
         glyphs: &[PlacedGlyph],
-    ) -> Option<FaceInfo> {
-        use skrifa::raw::{ReadError, TableProvider};
+    ) -> Option<&FaceInfo> {
         let mut reject = |message: &str| {
             self.paint_error
                 .get_or_insert_with(|| fulgur_core::Error::PdfGeneration(message.into()));
             None
         };
-        let Ok(face) = skrifa::FontRef::from_index(data.as_ref().as_ref(), index) else {
-            return reject("invalid font face");
-        };
-        let Ok(maxp) = face.maxp() else {
-            return reject("missing or invalid font maximum profile");
-        };
-        let count = u32::from(maxp.num_glyphs());
+        if self
+            .last_face
+            .as_ref()
+            .is_none_or(|face| face.index != index || !std::sync::Arc::ptr_eq(&face.data, data))
+        {
+            match FaceInfo::inspect(data, index) {
+                Ok(info) => self.last_face = Some(info),
+                Err(message) => return reject(message),
+            }
+        }
+        let info = self.last_face.as_ref()?;
+        let count = info.count;
         let mut pen = start.0;
         if !size.is_finite()
             || size <= 0.
@@ -116,20 +158,7 @@ impl Surface<'_> {
         {
             return reject("invalid positioned glyph or text range");
         }
-        let colr = match face.colr() {
-            Ok(_) if face.cpal().is_err() => return reject("missing or invalid CPAL table"),
-            Ok(table) if table.version() > 1 => return reject("unsupported COLR version"),
-            Ok(table) => Some(table.version()),
-            Err(ReadError::TableIsMissing(_)) => None,
-            Err(_) => return reject("invalid COLR table"),
-        };
-        let bitmap_only = match face.cbdt() {
-            Ok(_) if face.cblc().is_err() => return reject("missing or invalid CBLC table"),
-            Ok(_) => face.glyf().is_err() && face.cff().is_err() && face.cff2().is_err(),
-            Err(ReadError::TableIsMissing(_)) => false,
-            Err(_) => return reject("invalid CBDT table"),
-        };
-        Some(FaceInfo { colr, bitmap_only })
+        Some(info)
     }
 
     /// Move the glyphs into the recording, or return them to the caller

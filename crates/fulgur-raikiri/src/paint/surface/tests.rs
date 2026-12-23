@@ -147,3 +147,59 @@ fn rejected_glyphs_never_materialize_a_compatibility_page() {
         assert!(ops.is_empty());
     }
 }
+
+#[test]
+fn consecutive_runs_share_face_inspection_but_validate_each_placement() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    struct CountingFont(AtomicUsize);
+    impl AsRef<[u8]> for CountingFont {
+        fn as_ref(&self) -> &[u8] {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            include_bytes!("../../../../../examples/.fonts/NotoSans-Regular.ttf")
+        }
+    }
+    let data = Arc::new(CountingFont(AtomicUsize::new(0)));
+    let make = |index, id| Text {
+        data: data.clone(),
+        index,
+        axes: vec![],
+        size: 16.,
+        start: (0., 0.),
+        stroke: None,
+        gradient: None,
+        color: crate::paint::CssColor::BLACK,
+        text: "A".into(),
+        outlined: false,
+        glyphs: vec![PlacedGlyph {
+            id,
+            text_range: 0..1,
+            x_advance: 1.,
+            x_offset: 0.,
+            y_offset: 0.,
+        }],
+    };
+    let fonts = crate::paint::PdfFonts::default();
+    let mut ops = Vec::new();
+    let mut surface = Surface::record(&mut ops);
+    for _ in 0..128 {
+        surface.placed_text(make(0, 1), &fonts);
+    }
+    assert!(surface.paint_error.is_none());
+    assert_eq!(data.0.load(Ordering::Relaxed), 1);
+    surface.placed_text(make(0, 65535), &fonts);
+    assert!(surface.paint_error.take().is_some());
+    surface.placed_text(make(1, 1), &fonts);
+    assert!(surface.paint_error.take().is_some());
+    let mut other = make(0, 1);
+    other.data = Arc::new(Vec::<u8>::new());
+    surface.placed_text(other, &fonts);
+    assert!(surface.paint_error.take().is_some());
+    surface.finish();
+    assert_eq!(ops.len(), 128);
+    assert_eq!(fonts.len(), 0);
+    drop(ops);
+    assert_eq!(Arc::strong_count(&data), 1);
+}
