@@ -1560,9 +1560,24 @@ fn shading_rasters(
     height: usize,
     expected_compat: usize,
 ) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    shading_rasters_with_options(
+        html,
+        width,
+        height,
+        expected_compat,
+        RenderOptions::default(),
+    )
+}
+
+fn shading_rasters_with_options(
+    html: &str,
+    width: usize,
+    height: usize,
+    expected_compat: usize,
+    options: RenderOptions<'_>,
+) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
     let (dir, path) = input(html);
     let config = Config::default();
-    let options = RenderOptions::default();
     let old = render_with_options(&path, &config, &options).unwrap();
     let before = crate::paint::COMPAT_DOCUMENTS.get();
     let mut new = Vec::new();
@@ -3057,4 +3072,79 @@ fn exterior_radial_focus_stays_native() {
     let bytes = via_writer(&svg, &Config::default(), Default::default());
     assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
     assert!(String::from_utf8_lossy(&bytes).contains("/ShadingType 3"));
+}
+
+#[test]
+#[ignore = "requires qpdf and Poppler"]
+fn writer_stream_colr_layers() {
+    use skrifa::MetadataProvider;
+    // Reuse the first two table slots of the local fixture for COLR and
+    // CPAL, painting the A outline red while leaving B monochrome.
+    let mut data = std::fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/.fonts/NotoSans-Regular.ttf"),
+    )
+    .unwrap();
+    let a = skrifa::FontRef::new(&data)
+        .unwrap()
+        .charmap()
+        .map('A')
+        .unwrap()
+        .to_u32() as u16;
+    for (slot, old, tag, values) in [
+        (
+            12,
+            b"GDEF",
+            b"COLR",
+            vec![0, 1, 0, 14, 0, 20, 1, a, 0, 1, a, 0],
+        ),
+        (28, b"GPOS", b"CPAL", vec![0, 1, 1, 1, 0, 14, 0, 0, 0xffff]),
+    ] {
+        let record = &mut data[slot..slot + 16];
+        assert_eq!(&record[..4], old);
+        record[..4].copy_from_slice(tag);
+        let start = u32::from_be_bytes(record[8..12].try_into().unwrap()) as usize;
+        let bytes = values
+            .into_iter()
+            .flat_map(u16::to_be_bytes)
+            .collect::<Vec<_>>();
+        record[12..].copy_from_slice(&(bytes.len() as u32).to_be_bytes());
+        data[start..start + bytes.len()].copy_from_slice(&bytes);
+    }
+    let mut assets = fulgur_core::AssetBundle::new();
+    assets.add_font_bytes(data).unwrap();
+    let options = RenderOptions {
+        assets: Some(&assets),
+        system_fonts: false,
+        ..Default::default()
+    };
+    let html = "<style>@page{size:240px 120px;margin:0}body{margin:0;font:72px/1.5 'Noto Sans';color:blue}</style>ABA";
+    let (old, new, pdf) = shading_rasters_with_options(html, 240, 120, 0, options);
+    let count = |pixels: &[u8], color: [u8; 3]| {
+        pixels
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .filter(|p| **p == color)
+            .count()
+    };
+    for color in [[255, 0, 0], [0, 0, 255]] {
+        let n = count(&new, color);
+        assert!(
+            n > 250 && n.abs_diff(count(&old, color)) < 150,
+            "{color:?}: {n} vs {}",
+            count(&old, color)
+        );
+    }
+    // lopdf appends a newline at every ET, even between adjacent glyphs.
+    // Check the actual reading order with a layout-aware extractor.
+    let (dir, _) = input(html);
+    let path = dir.path().join("colr.pdf");
+    std::fs::write(&path, pdf).unwrap();
+    let out = std::process::Command::new("pdftotext")
+        .arg(path)
+        .arg("-")
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), "ABA");
 }
