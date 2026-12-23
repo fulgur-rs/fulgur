@@ -245,6 +245,11 @@ In both cases PDF/UA implies tagging and bookmarks. The title and language
 come from `Config`, falling back to `<title>` and `<html lang>`. Strict
 validation fails when the document has no language.
 
+The streaming writer emits external links without a structure parent when
+their page is committed. It keeps positions in the annotation array for
+unresolved links so that late targets preserve the original order. Tagged
+links wait for their structure elements.
+
 Raikiri PDF links use all quads supplied by the page API. Fragment links use
 rendered anchors (including percent-encoded names and the first duplicate
 anchor); missing targets are omitted. Other links are resolved against the

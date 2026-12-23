@@ -14,6 +14,7 @@ mod tests;
 
 struct PendingLinks {
     links: Vec<PageLink>,
+    slots: Box<[yuba::AnnotationSlot]>,
     annotations: yuba::DeferredAnnotations,
 }
 
@@ -335,13 +336,19 @@ impl<'a, W: Write> Sink<'a, '_, W> {
             margin: margin.as_ref().map(|(form, kind)| (form, *kind)),
         };
         let (id, annotations) = self.write_paint(bounds, painter, attrs, None)?;
+        let pending = match annotations {
+            Some(list) => {
+                navigation::emit_ready(&mut self.doc, bounds.height * PX_TO_PT, list, links)?
+            }
+            None => None,
+        };
         if self.pages.is_empty() {
             self.doc.flush()?;
         }
         self.pages.push(Record {
             id,
             bounds,
-            pending: annotations.map(|annotations| Box::new(PendingLinks { links, annotations })),
+            pending,
             margin: margin.map(|(form, _)| form),
             space: RootSpace::of_page(page),
         });

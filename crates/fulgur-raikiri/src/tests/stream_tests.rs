@@ -5279,3 +5279,101 @@ fn image_cache_exhaustion_aborts_instead_of_omitting_content() {
         }
     }
 }
+
+#[test]
+fn external_annotations_arrive_before_eof_in_mixed_reading_order() {
+    use std::cell::RefCell;
+    struct Capture<'a>(&'a RefCell<Vec<u8>>);
+    impl std::io::Write for Capture<'_> {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.borrow_mut().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let html = long_input(PAGE_CSS, 8, |i| match i {
+        0 => concat!(
+            "<p><a href='#end'>later</a> <a href='https://example.org/early'>web</a> ",
+            "<a href='#missing'>skip</a> <a href='https://example.org/last'>last</a> ",
+            "<a href='#middle'>mid</a></p>"
+        )
+        .into(),
+        4 => "<p id='middle'>middle</p>".into(),
+        8 => "<p id='end'>done</p>".into(),
+        _ => format!("<p><a href='https://example.org/page{i}'>page {i}</a></p>"),
+    });
+    let bytes = RefCell::new(Vec::new());
+    Renderer::new(RenderOptions::default())
+        .unwrap()
+        .render_generated_streaming_to(
+            None,
+            &Config::builder().tagged(false).build(),
+            &mut Capture(&bytes),
+            |input| {
+                input.write_all(&html.as_bytes()[..65536])?;
+                input.flush()?;
+                let out = bytes.borrow();
+                let early = String::from_utf8_lossy(&out);
+                assert!(early.contains("/Type /Page"));
+                assert!(early.contains("https://example.org/early"));
+                assert!(early.contains("https://example.org/last"));
+                assert!(!early.contains("/GoTo"));
+                drop(out);
+                input.write_all(&html.as_bytes()[65536..])?;
+                Ok(())
+            },
+        )
+        .unwrap();
+    let bytes = bytes.into_inner();
+    let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+    let mut strict = flpdf::Pdf::open_with_options(
+        std::io::Cursor::new(bytes),
+        flpdf::PdfOpenOptions {
+            repair: false,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(flpdf::pages::page_refs(&mut strict).unwrap().len(), 9);
+    assert!(!strict.any_warnings());
+    let pages = pdf.get_pages();
+    let page = pdf.get_dictionary(pages[&1]).unwrap();
+    let annotations = pdf
+        .dereference(page.get(b"Annots").unwrap())
+        .unwrap()
+        .1
+        .as_array()
+        .unwrap();
+    assert_eq!(annotations.len(), 4);
+    let action = |i: usize| {
+        pdf.dereference(&annotations[i])
+            .unwrap()
+            .1
+            .as_dict()
+            .unwrap()
+            .get(b"A")
+            .unwrap()
+            .as_dict()
+            .unwrap()
+    };
+    for (i, page) in [(0, 9), (3, 5)] {
+        let dest = pdf
+            .dereference(action(i).get(b"D").unwrap())
+            .unwrap()
+            .1
+            .as_array()
+            .unwrap();
+        assert_eq!(dest[0].as_reference().unwrap(), pages[&page]);
+    }
+    for (i, url) in [
+        (1, "https://example.org/early"),
+        (2, "https://example.org/last"),
+    ] {
+        assert_eq!(
+            action(i).get(b"URI").unwrap().as_str().unwrap(),
+            url.as_bytes()
+        );
+    }
+}
