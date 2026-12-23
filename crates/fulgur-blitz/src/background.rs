@@ -1053,6 +1053,45 @@ struct Ramp {
     interval: Option<std::ops::Range<f32>>,
 }
 
+impl Ramp {
+    // Readers may interpolate across the discontinuities of a calculator
+    // function. Give short, origin-aligned ramps explicit stitching bounds.
+    // Dense and phase-shifted ramps still store only one period.
+    fn stitch_cycles(&mut self, cycles: f32) -> bool {
+        const STOP_BUDGET: usize = 32;
+        if !cycles.is_finite()
+            || cycles < 2.
+            || cycles.fract() != 0.
+            || self.colors.len() < 2
+            || cycles as usize > STOP_BUDGET / self.colors.len()
+            || !self
+                .interval
+                .as_ref()
+                .is_some_and(|range| range.start == 0.)
+        {
+            return false;
+        }
+        let mut colors = Vec::with_capacity(cycles as usize * self.colors.len());
+        for i in 0..cycles as usize {
+            let mut previous = None;
+            for &(offset, color) in &self.colors {
+                let position = (i as f32 + offset) / cycles;
+                if let Some((last_offset, last_position)) = previous
+                    && offset > last_offset
+                    && position == last_position
+                {
+                    return false;
+                }
+                colors.push((position, color));
+                previous = Some((offset, position));
+            }
+        }
+        self.colors = colors;
+        self.interval = None;
+        true
+    }
+}
+
 pub(crate) fn normalize_period(stops: &mut [(f32, [u8; 4])]) -> std::ops::Range<f32> {
     let first = stops[0].0;
     let last = stops.last().unwrap().0;
@@ -1246,10 +1285,13 @@ fn draw_linear_gradient(
     // `px / line_length` で fraction 化するので、line_length も CSS px に揃える。
     // (例: 400px box → length = 300pt → px 換算で 400 → 50px / 400 = 0.125)
     let length_px = length.as_pt().in_px();
-    let Some(ramp) = resolve_stops(stops, length_px, repeating, true) else {
+    let Some(mut ramp) = resolve_stops(stops, length_px, repeating, true) else {
         return;
     };
 
+    if let Some(period) = &ramp.interval {
+        ramp.stitch_cycles(period.end.recip());
+    }
     if let Some(path) = build_rect_path(ox, oy, ow, oh) {
         surface.gradient(
             &path,
@@ -1387,13 +1429,20 @@ fn draw_radial_gradient(
         // PDF extends the final color beyond the outer circle. Cover all
         // four corners in ellipse space without changing the CSS period.
         let mut radius = rx;
-        if let Some(interval) = &mut ramp.interval {
+        if let Some(period) = &ramp.interval {
             let factor = (left.max(right) / rx).hypot(top.max(bottom) / ry).max(1.);
-            radius *= factor;
-            interval.start /= factor;
-            interval.end /= factor;
-            if !radius.is_finite() || interval.end <= interval.start {
-                return;
+            let end = period.end;
+            let cycles = (factor / end).ceil();
+            let full_radius = rx * end * cycles;
+            if full_radius.is_finite() && ramp.stitch_cycles(cycles) {
+                radius = full_radius;
+            } else if let Some(interval) = &mut ramp.interval {
+                radius *= factor;
+                interval.start /= factor;
+                interval.end /= factor;
+                if !radius.is_finite() || interval.end <= interval.start {
+                    return;
+                }
             }
         }
         surface.gradient(
@@ -3708,6 +3757,31 @@ mod resolve_gradient_stops_tests {
             rgba,
             is_hint: false,
         }
+    }
+
+    #[test]
+    fn short_cycles_expose_edges_without_flattening_dense_or_shifted_stops() {
+        let red = [255, 0, 0, 255];
+        let blue = [0, 0, 255, 64];
+        let mut ramp = Ramp {
+            colors: vec![(0., red), (1., blue)],
+            interval: Some(-0.1..0.4),
+        };
+        assert!(!ramp.stitch_cycles(2.));
+        ramp.interval = Some(0.0..0.5);
+        for cycles in [2.5, 1e9, f32::INFINITY] {
+            assert!(!ramp.stitch_cycles(cycles));
+        }
+        ramp.colors.insert(1, (1e-10, blue));
+        assert!(!ramp.stitch_cycles(2.));
+        assert_eq!(ramp.interval, Some(0.0..0.5));
+        ramp.colors.remove(1);
+        assert!(ramp.stitch_cycles(2.));
+        assert_eq!(ramp.interval, None);
+        assert_eq!(
+            ramp.colors,
+            [(0., red), (0.5, blue), (0.5, red), (1., blue)]
+        );
     }
 
     #[test]

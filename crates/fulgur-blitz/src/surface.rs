@@ -14,6 +14,26 @@ use yuba::{
 
 type Tile = (f32, f32, f32, f32);
 
+// Solid sectors need no color interpolation. Plain paths also avoid
+// renderer differences on Coons patches with one collapsed edge.
+fn sector_radius(path: &Path, [cx, cy]: [f32; 2], stops: &[(f32, [u8; 4])]) -> Option<f32> {
+    if stops.first()?.0 != 0.
+        || stops.last()?.0 != 1.
+        || !stops
+            .windows(2)
+            .all(|p| p[0].0 == p[1].0 || (p[0].0 < p[1].0 && p[0].1 == p[1].1))
+    {
+        return None;
+    }
+    let bounds = path.bounds();
+    let dx = (bounds.left() - cx).abs().max((bounds.right() - cx).abs());
+    let dy = (bounds.top() - cy).abs().max((bounds.bottom() - cy).abs());
+    let radius = dx.hypot(dy) * 1.1;
+    (radius + cx.abs().max(cy.abs()))
+        .is_finite()
+        .then_some(radius)
+}
+
 pub type Mark = yuba::ContentId;
 pub trait Surface<'doc> {
     fn start_margins(&mut self) {}
@@ -168,6 +188,36 @@ impl<'doc, W: Write> Surface<'doc> for Native<'_, '_, W> {
             Some(crate::background::normalize_period(&mut stops))
         } else {
             stops = crate::background::renormalize_stops_to_unit_range(stops);
+            if let Some(radius) = sector_radius(path, [cx, cy], &stops) {
+                self.clip(path, FillRule::NonZero);
+                for pair in stops.windows(2) {
+                    let (from, color) = pair[0];
+                    let to = pair[1].0;
+                    if from == to {
+                        continue;
+                    }
+                    let mut sector = yuba::geom::PathBuilder::new();
+                    sector.move_to(cx, cy);
+                    // Eight chords per turn stay outside the clip even at
+                    // their midpoints with the radius inflated by 10%.
+                    let steps = ((to - from) * 8.).ceil() as usize;
+                    for i in 0..=steps {
+                        let turn = if i == steps {
+                            to
+                        } else {
+                            from + (to - from) * i as f32 / steps as f32
+                        };
+                        let (sin, cos) = (angle + turn * std::f32::consts::TAU).sin_cos();
+                        sector.line_to(cx + radius * sin, cy - radius * cos);
+                    }
+                    sector.close();
+                    if let Some(wedge) = sector.finish() {
+                        self.fill(&wedge, color);
+                    }
+                }
+                self.pop();
+                return;
+            }
             None
         };
         self.paint(true, |s| {
