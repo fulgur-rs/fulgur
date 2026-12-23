@@ -1,8 +1,10 @@
 use super::*;
+#[cfg(feature = "legacy")]
 use krilla::page::PageSettings;
 use raikiri_html::{LayoutConfig, LayoutOptions, LayoutStatus, PageDefaults, RenderResources};
 
 #[test]
+#[cfg(feature = "legacy")]
 fn legacy_pages_keep_inline_svg_root_opacity() {
     // The legacy painter has no opacity groups, so the SVG must keep its root
     // opacity instead of leaving it to a PushOpacity event.
@@ -52,6 +54,7 @@ fn legacy_pages_keep_inline_svg_root_opacity() {
 }
 
 #[test]
+#[cfg(feature = "legacy")]
 fn legacy_pages_keep_inline_svg_vectors() {
     let resources = RenderResources::new();
     let document = raikiri_html::parse_html_with_resources(
@@ -115,9 +118,11 @@ fn legacy_pages_keep_inline_svg_vectors() {
     }));
 }
 
+#[cfg(feature = "legacy")]
 mod raster_tests;
 
 #[test]
+#[cfg(feature = "legacy")]
 fn producer_fragmentainer_clip_is_applied_before_its_opacity_group() {
     let resources = RenderResources::new();
     let document = raikiri_html::parse_html_with_resources(
@@ -267,6 +272,7 @@ fn producer_fragmentainer_clip_is_applied_before_its_opacity_group() {
 }
 
 #[test]
+#[cfg(feature = "legacy")]
 fn legacy_pages_skip_the_background_given_to_the_canvas() {
     let resources = RenderResources::new();
     let document = raikiri_html::parse_html_with_resources(
@@ -395,6 +401,7 @@ fn the_root_transform_wrapper_of_a_paint_order_is_left_to_the_caller() {
 }
 
 #[test]
+#[cfg(feature = "legacy")]
 fn measured_cell_lines_paint_their_original_text_and_wrap_positions() {
     use raikiri_dom::{Document, StandaloneAlign, StandaloneStyle};
     let fonts = raikiri_html::FontCollectionBuilder::new()
@@ -448,6 +455,7 @@ fn measured_cell_lines_paint_their_original_text_and_wrap_positions() {
 }
 
 #[test]
+#[cfg(feature = "legacy")]
 fn replacement_cell_runs_keep_the_sample_page_borders_and_header() {
     use raikiri_dom::{Document, StandaloneAlign, StandaloneStyle};
     let fonts = raikiri_html::FontCollectionBuilder::new()
@@ -569,6 +577,7 @@ fn replacement_cell_runs_keep_the_sample_page_borders_and_header() {
 }
 
 #[test]
+#[cfg(feature = "legacy")]
 fn html_and_svg_use_one_pdf_font_instance() {
     let fonts = raikiri_html::FontCollectionBuilder::new()
         .font_bytes(
@@ -622,6 +631,7 @@ fn html_and_svg_use_one_pdf_font_instance() {
 }
 
 #[test]
+#[cfg(feature = "legacy")]
 fn joined_script_slices_preserve_source_ranges_and_pen_positions() {
     let fonts = raikiri_html::FontCollectionBuilder::new()
         .font_bytes(
@@ -709,6 +719,7 @@ fn joined_script_slices_preserve_source_ranges_and_pen_positions() {
 }
 
 #[test]
+#[cfg(feature = "legacy")]
 fn unmapped_text_run_still_paints_via_legacy_fallback() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("input.html");
@@ -823,6 +834,7 @@ fn vertical_glyphs_land_where_the_run_places_them() {
 }
 
 #[test]
+#[cfg(feature = "legacy")]
 fn vertical_glyphs_under_a_singular_turn_are_not_drawn() {
     let (_, layout) = vertical_layout("ABC");
     let page = layout.page(0).unwrap();
@@ -910,6 +922,7 @@ fn sideways_outlines_turn_about_their_origin() {
 }
 
 #[test]
+#[cfg(feature = "legacy")]
 fn vertical_text_paints_its_text_and_shadow() {
     let (resources, layout) = vertical_layout(
         "<p style='text-shadow:2px 2px #f00'>吾輩は猫 ABC</p>\

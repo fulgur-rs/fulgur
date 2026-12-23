@@ -88,3 +88,18 @@ description = "Build static site to website/site/"
 dir = "website"
 depends = ["docs:install"]
 run = "uv run mkdocs build --strict"
+
+[tasks.check-raikiri-native]
+description = "Check standalone Raikiri rendering with only Yuba"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+args=(-p fulgur-raikiri --no-default-features --features verapdf)
+deps=$(cargo tree "${args[@]}" --edges normal,build --prefix none)
+if grep -E '^(krilla(-svg)?|flpdf) v' <<< "$deps"; then
+  echo "Unexpected dependency in native PDF output" >&2
+  exit 1
+fi
+cargo clippy "${args[@]}" --lib --tests -- -D warnings
+cargo test "${args[@]}" -- "$@"
+'''

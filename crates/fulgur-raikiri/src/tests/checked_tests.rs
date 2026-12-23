@@ -183,6 +183,7 @@ fn checked_stream_delivers_text_before_eof() {
 }
 
 #[test]
+#[cfg(feature = "legacy")]
 fn archive_validator_stream_delivers_text_before_eof() {
     use PdfA::*;
     use krilla::configure::{Configuration, Validator};
@@ -491,6 +492,7 @@ fn checked_layout_pdfa_with_ua_and_attachments() {
 #[cfg(feature = "verapdf")]
 #[test]
 #[ignore = "requires veraPDF"]
+#[cfg(feature = "legacy")]
 fn archive_validator_stream_uses_the_final_page_tree() {
     use krilla::configure::{Configuration, Validator};
     let html = r##"<html lang="en"><head><title>Validation</title>
@@ -559,6 +561,7 @@ fn archive_validator_stream_uses_the_final_page_tree() {
 }
 
 #[test]
+#[cfg(feature = "legacy")]
 fn archive_validator_stream_rejects_conflicting_profiles_before_writing() {
     use krilla::configure::{Configuration, Validator};
     let (_dir, path) = input(HTML);
@@ -658,6 +661,7 @@ fn strict_renderer_never_retries_when_verification_fails() {
 #[cfg(feature = "verapdf")]
 #[test]
 #[ignore = "requires veraPDF"]
+#[cfg(feature = "legacy")]
 fn checked_profiles_inherit_archive_with_ua() {
     use krilla::configure::{Configuration, Validator};
     let before = crate::paint::COMPAT_DOCUMENTS.get();
@@ -725,6 +729,7 @@ fn checked_profiles_override_ordinary_version() {
 }
 
 #[test]
+#[cfg(feature = "legacy")]
 fn checked_profiles_reject_incompatible_inherited_targets_before_input() {
     use krilla::configure::{Configuration, Validator};
     for (validator, ua) in [
@@ -879,6 +884,7 @@ fn verifier_factory_errors_precede_input_and_output() {
 
 #[test]
 #[ignore = "requires veraPDF"]
+#[cfg(feature = "verapdf")]
 fn checked_stream_css_opacity_verapdf() {
     let (_dir, path) = input(
         "<html lang='en'><head><title>Report</title></head><body><div style='opacity:0.5;background:red'>Body</div><p style='break-before:page'>End</p></body></html>",
@@ -927,6 +933,7 @@ fn checked_stream_css_opacity_verapdf() {
 
 #[test]
 #[ignore = "requires veraPDF"]
+#[cfg(feature = "verapdf")]
 fn checked_opaque_sweep_verapdf() {
     let renderer = Renderer::new(RenderOptions::default()).unwrap();
     let config = Config::builder().tagged(true).build();
@@ -979,6 +986,7 @@ fn checked_opaque_sweep_verapdf() {
 }
 
 #[test]
+#[cfg(feature = "legacy")]
 fn stream_writer_settings_are_checked_before_opening_a_file() {
     use krilla::configure::{Configuration, Validator};
     let dir = tempfile::tempdir().unwrap();

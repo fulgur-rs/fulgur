@@ -12,6 +12,7 @@ type GradientIds = (GradientId, Option<GradientId>);
 pub(super) enum Domain {
     Full,
     Period(std::ops::Range<f32>),
+    #[cfg(any(test, feature = "legacy"))]
     Angles([f32; 2]),
 }
 
@@ -24,6 +25,7 @@ pub(in crate::paint) struct Resolved {
 }
 
 impl Resolved {
+    #[cfg(feature = "legacy")]
     pub(in crate::paint) fn compatibility(self) -> Paint {
         let transform = crate::paint::surface::compat_transform(self.transform);
         let mut source = self.stops;
@@ -219,10 +221,12 @@ impl Layer {
         } else if surface.recording() {
             surface.capture_gradient(Box::new(self));
         } else {
+            #[cfg(feature = "legacy")]
             self.replay(surface.compatibility());
         }
     }
 
+    #[cfg(feature = "legacy")]
     pub(crate) fn replay(self, surface: &mut krilla::surface::Surface<'_>) {
         let Some((path, rule)) = self.area.compatibility() else {
             return;

@@ -58,13 +58,15 @@ fn transparent_root_and_body_paint_no_canvas() {
 }
 
 #[test]
+#[cfg(any(feature = "legacy", feature = "verapdf"))]
+#[cfg_attr(not(feature = "legacy"), ignore = "requires veraPDF")]
 fn canvas_background_is_an_artifact_in_tagged_pdf() {
     let (_dir, path) = input(&format!(
         "{PAGES}<html lang=\"en\"><title>Canvas</title><body style=\"margin: 0; background: rgb(0, 128, 0)\">\
          <p>one</p></body></html>"
     ));
     let config = Config::builder().pdf_ua(true).build();
-    let bytes = render(&path, &config).expect("a PDF/UA document");
+    let bytes = crate::tests::render_tag_fixture(&path, &config).expect("a PDF/UA document");
     assert!(bytes.starts_with(b"%PDF"));
 }
 

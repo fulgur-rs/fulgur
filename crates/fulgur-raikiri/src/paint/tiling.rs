@@ -1,10 +1,15 @@
 //! Repeated tiles of an image, drawn one by one or through one tiling
 //! pattern.
 
+#[cfg(feature = "legacy")]
 use super::shape::RoundedRect;
+#[cfg(feature = "legacy")]
 use krilla::geom::Transform;
+#[cfg(feature = "legacy")]
 use krilla::num::NormalizedF32;
+#[cfg(feature = "legacy")]
 use krilla::paint::{Fill, FillRule, Pattern};
+#[cfg(feature = "legacy")]
 use krilla::surface::Surface;
 
 /// Grids with at least this many tiles are drawn through one tiling pattern
@@ -85,6 +90,7 @@ impl<T: AsRef<[f64]>> Grid<T> {
         }
     }
 
+    #[cfg(feature = "legacy")]
     pub(super) fn replay(&self, surface: &mut Surface<'_>, draw: &mut dyn FnMut(&mut Surface<'_>)) {
         match self {
             Self::Pattern(pattern) => pattern.replay(surface, draw),
@@ -162,6 +168,7 @@ impl TilePattern {
         page.fill_pattern_rect(&pattern, self.area)
     }
 
+    #[cfg(feature = "legacy")]
     pub(super) fn replay(
         &self,
         surface: &mut Surface<'_>,
@@ -173,6 +180,7 @@ impl TilePattern {
         });
     }
 
+    #[cfg(feature = "legacy")]
     pub(super) fn replay_cell(&self, surface: &mut Surface<'_>, draw: impl FnOnce(Surface<'_>)) {
         let [width, height] = self.step;
         let area = RoundedRect::rect(

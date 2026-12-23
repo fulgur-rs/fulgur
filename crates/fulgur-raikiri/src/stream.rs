@@ -10,9 +10,10 @@ pub(super) mod output;
 use crate::bookmarks::{BookmarkCollector, OutlineBuilder};
 use crate::images::layout_error;
 use crate::paint::navigation::PageLink;
-use crate::paint::{
-    Destinations, LegacyPainter, LinkTargets, RootSpace, document_lang, html_title, margin_boxes,
-};
+#[cfg(feature = "legacy")]
+use crate::paint::{Destinations, LegacyPainter};
+use crate::paint::{LinkTargets, RootSpace, document_lang, html_title, margin_boxes};
+#[cfg(feature = "legacy")]
 use crate::tagging::Tags;
 use crate::{RenderOptions, Source, bookmarks, metadata, page_defaults, with_resources};
 use fulgur_core::{Config, Error, Result};
@@ -101,38 +102,39 @@ pub(super) fn render_generated(
         )?;
         return Ok(pdf);
     }
-    if !settings.requires_validation(config) {
-        return output::render(
-            source,
-            config,
-            renderer,
-            settings.native()?,
-            Vec::new(),
-            produce,
-        );
+    #[cfg(feature = "legacy")]
+    if settings.requires_validation(config) {
+        if renderer.glyph_renderer.is_some() {
+            return Err(Error::Other(
+                "native SVG glyph callbacks require checked streaming for validation".into(),
+            ));
+        }
+        // Preserve document-wide validation.
+        let options = &renderer.options;
+        return with_resources(source, config, renderer, |resources, document_url| {
+            let failure = Rc::new(RefCell::new(None));
+            let sink = ValidatedSink {
+                resources,
+                config,
+                settings,
+                painter: None,
+                lang: None,
+                document_url,
+                outline: config.effective_bookmarks().then(OutlineBuilder::default),
+                pages: Vec::new(),
+                failure: Rc::clone(&failure),
+            };
+            drive(resources, config, options, sink, failure, produce)
+        });
     }
-    if renderer.glyph_renderer.is_some() {
-        return Err(Error::Other(
-            "native SVG glyph callbacks require checked streaming for validation".into(),
-        ));
-    }
-    // Preserve document-wide validation.
-    let options = &renderer.options;
-    with_resources(source, config, renderer, |resources, document_url| {
-        let failure = Rc::new(RefCell::new(None));
-        let sink = ValidatedSink {
-            resources,
-            config,
-            settings,
-            painter: None,
-            lang: None,
-            document_url,
-            outline: config.effective_bookmarks().then(OutlineBuilder::default),
-            pages: Vec::new(),
-            failure: Rc::clone(&failure),
-        };
-        drive(resources, config, options, sink, failure, produce)
-    })
+    output::render(
+        source,
+        config,
+        renderer,
+        settings.native()?,
+        Vec::new(),
+        produce,
+    )
 }
 
 fn drive<T>(
@@ -238,6 +240,7 @@ impl<S: PageSink> Feed<'_, '_, '_, S> {
     }
 }
 
+#[cfg(feature = "legacy")]
 /// What a delivered page still needs once the layout ends.
 struct PendingPage {
     page_box: PaintRect,
@@ -249,6 +252,7 @@ struct PendingPage {
     space: RootSpace,
 }
 
+#[cfg(feature = "legacy")]
 struct ValidatedSink<'a, 'u> {
     resources: &'a RenderResources<'a>,
     config: &'u Config,
@@ -264,6 +268,7 @@ struct ValidatedSink<'a, 'u> {
     failure: Rc<RefCell<Option<Error>>>,
 }
 
+#[cfg(feature = "legacy")]
 impl<'a> ValidatedSink<'a, '_> {
     /// Start the PDF with the metadata of `page`, the first page, and with
     /// images resolving against `base`.
@@ -372,6 +377,7 @@ impl<'a> ValidatedSink<'a, '_> {
     }
 }
 
+#[cfg(feature = "legacy")]
 impl PageSink for ValidatedSink<'_, '_> {
     type Output = Result<Vec<u8>>;
 

@@ -6,18 +6,24 @@
 //! entry of the page dictionary (ISO 32000-2 §7.7.3.3). Krilla does not
 //! write that entry, so it is added to the finished PDF.
 
+#[cfg(feature = "legacy")]
 use flpdf::ObjectHandle;
+#[cfg(feature = "legacy")]
 use fulgur_core::{Error, Result};
-use raikiri_html::{Page, PageRotation};
+#[cfg(feature = "legacy")]
+use raikiri_html::Page;
+use raikiri_html::PageRotation;
 
 /// The pages to turn, as zero-based page index and clockwise degrees.
 #[derive(Debug, Default)]
+#[cfg(feature = "legacy")]
 pub(crate) struct Rotations {
     /// Pages seen by [`Self::add`] so far.
     pages: usize,
     turned: Vec<(usize, i64)>,
 }
 
+#[cfg(feature = "legacy")]
 impl Rotations {
     /// Record the rotation of `page`, the next page of the PDF, if it is
     /// not upright.
@@ -70,6 +76,7 @@ pub(crate) fn degrees(rotation: Option<PageRotation>) -> Option<i64> {
     }
 }
 
+#[cfg(feature = "legacy")]
 #[cfg(test)]
 mod tests {
     use super::*;

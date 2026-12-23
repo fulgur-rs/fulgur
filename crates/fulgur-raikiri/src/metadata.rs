@@ -1,8 +1,12 @@
-use fulgur_core::{Config, Error, Result};
+#[cfg(feature = "legacy")]
+use fulgur_core::Config;
+use fulgur_core::{Error, Result};
+#[cfg(feature = "legacy")]
 use krilla::metadata::{DateTime, Metadata};
 
 /// The document metadata. `html_title` and `html_lang` are the document's
 /// `<title>` and root `lang`, used when the configuration sets neither.
+#[cfg(feature = "legacy")]
 pub(super) fn build(
     config: &Config,
     html_title: Option<String>,
@@ -39,6 +43,7 @@ pub(super) fn timestamp(value: &str) -> Result<yuba::Timestamp> {
         .map_err(|err: std::io::Error| Error::PdfGeneration(err.to_string()))
 }
 
+#[cfg(feature = "legacy")]
 fn parse_date(value: &str) -> Result<DateTime> {
     let (y, m, d, h, min, sec) = timestamp(value)?.components();
     let date = DateTime::new(y)

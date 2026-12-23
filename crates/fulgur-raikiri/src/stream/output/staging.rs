@@ -26,6 +26,7 @@ impl PdfSink<'_, '_> {
             let targets = LinkTargets {
                 base_url: Some(self.document_url),
                 document_url: self.document_url,
+                #[cfg(feature = "legacy")]
                 anchors: None,
             };
             painter

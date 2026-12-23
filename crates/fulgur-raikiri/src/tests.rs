@@ -7,6 +7,28 @@ use std::path::{Path, PathBuf};
 const PAGE_AREA: [f32; 4] = [20.0, 20.0, 280.0, 180.0];
 const CSS: &str = "<style>@page { size: 300px 200px; margin: 20px } body { margin:0 } p { margin:0; height:30px }</style>";
 
+// Exercise the same UA fixtures against the external verifier when the
+// standalone build has no implicit validator.
+pub(crate) fn render_tag_fixture(path: &Path, config: &Config) -> Result<Vec<u8>> {
+    #[cfg(all(not(feature = "legacy"), feature = "verapdf"))]
+    if config.pdf_ua {
+        let program = std::env::var_os("VERAPDF").unwrap_or_else(|| "verapdf".into());
+        return Renderer::new(Default::default())?
+            .with_verapdf(program, None)
+            .render(path, config);
+    }
+    render(path, config)
+}
+
+#[cfg(not(feature = "legacy"))]
+#[test]
+fn ua_requires_verifier_before_opening_input() {
+    let config = Config::builder().pdf_ua(true).build();
+    let path = tempfile::tempdir().unwrap().path().join("missing.html");
+    let error = render(&path, &config).unwrap_err();
+    assert!(error.to_string().contains("verifier"), "{error}");
+}
+
 fn input(html: &str) -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("input.html");

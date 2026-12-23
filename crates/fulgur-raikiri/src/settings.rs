@@ -1,5 +1,6 @@
 //! Document options shared by completed layouts and streaming output.
 use crate::{Config, Error, PdfSettings, PdfVersion, Renderer, Result};
+#[cfg(feature = "legacy")]
 use krilla::configure::{Configuration, PdfVersion as LegacyVersion, Validator};
 use yuba::validation::{Profile, Targets};
 
@@ -9,6 +10,7 @@ pub(crate) struct Settings {
     required: Option<Profile>,
     // Only legacy validators, CMYK profiles and custom callbacks require
     // additional state. The native page path never constructs a legacy PDF.
+    #[cfg(feature = "legacy")]
     legacy: Option<Box<krilla::SerializeSettings>>,
 }
 
@@ -43,6 +45,7 @@ impl Renderer<'_> {
         self.settings = Settings {
             pdf,
             required: Some(profile),
+            #[cfg(feature = "legacy")]
             legacy: None,
         };
         self
@@ -51,12 +54,14 @@ impl Renderer<'_> {
     /// Accept serialization settings from existing callers. For native output
     /// use [Self::with_pdf_settings] and [Self::with_svg_glyph_renderer].
     #[must_use]
+    #[cfg(feature = "legacy")]
     pub fn with_serialize_settings(mut self, settings: krilla::SerializeSettings) -> Self {
         self.settings = Settings::legacy(settings);
         self
     }
 }
 
+#[cfg(feature = "legacy")]
 impl Settings {
     fn legacy(settings: krilla::SerializeSettings) -> Self {
         let pdf = PdfSettings {
@@ -87,6 +92,7 @@ impl Settings {
 impl Renderer<'_> {
     pub(crate) fn render_settings(&self, config: &Config) -> Result<&Settings> {
         let settings = &self.settings;
+        #[cfg(feature = "legacy")]
         if self.glyph_renderer.is_some() && settings.custom_callback() {
             return Err(Error::Other(
                 "cannot combine native and legacy SVG glyph callbacks".into(),
@@ -97,6 +103,7 @@ impl Renderer<'_> {
                 "PDF tagging is requested but serialize settings disable tagging".into(),
             ));
         }
+        #[cfg(feature = "legacy")]
         if !config.pdf_ua && settings.validator() == Validator::UA1 {
             return Err(Error::Other(
                 "the PDF/UA validator requires pdf_ua(true)".into(),
@@ -109,7 +116,7 @@ impl Renderer<'_> {
     // single validator. Checked rendering resolves both from Yuba targets.
     pub(crate) fn pdf_settings(&self, config: &Config) -> Result<Settings> {
         let settings = self.render_settings(config)?;
-        if settings.required.is_some() {
+        if settings.required.is_some() || (cfg!(not(feature = "legacy")) && config.pdf_ua) {
             return Err(Error::Other(
                 "profiled PDF output requires a verifier".into(),
             ));
@@ -155,6 +162,7 @@ impl Renderer<'_> {
     }
 }
 
+#[cfg(feature = "legacy")]
 fn custom_callback(settings: &krilla::SerializeSettings) -> bool {
     !std::ptr::fn_addr_eq(
         settings.render_svg_glyph_fn,
@@ -163,6 +171,7 @@ fn custom_callback(settings: &krilla::SerializeSettings) -> bool {
 }
 
 impl Settings {
+    #[cfg(feature = "legacy")]
     fn validator(&self) -> Validator {
         self.legacy
             .as_ref()
@@ -170,7 +179,11 @@ impl Settings {
     }
 
     pub fn requires_validation(&self, config: &Config) -> bool {
-        config.pdf_ua || self.validator() != Validator::None
+        #[cfg(feature = "legacy")]
+        if self.validator() != Validator::None {
+            return true;
+        }
+        config.pdf_ua
     }
 
     /// Resolve all writer restrictions before opening the input. Only
@@ -197,6 +210,7 @@ impl Settings {
     // An opaque profile cannot be transferred to the native image writer.
     // Refuse the document before any output, even for a verifier-backed job.
     pub fn check_native_profile(&self) -> Result<()> {
+        #[cfg(feature = "legacy")]
         if self
             .legacy
             .as_ref()
@@ -211,19 +225,32 @@ impl Settings {
     }
 
     pub fn custom_callback(&self) -> bool {
-        self.legacy.as_deref().is_some_and(custom_callback)
+        #[cfg(feature = "legacy")]
+        {
+            self.legacy.as_deref().is_some_and(custom_callback)
+        }
+        #[cfg(not(feature = "legacy"))]
+        {
+            false
+        }
     }
 
     pub fn profile(&self) -> Result<Option<Profile>> {
         if let Some(profile) = self.required {
             return Ok(Some(profile));
         }
-        let validator = self.validator();
-        Ok((validator != Validator::None)
-            .then(|| validator.as_str().parse())
-            .transpose()?)
+        #[cfg(not(feature = "legacy"))]
+        return Ok(None);
+        #[cfg(feature = "legacy")]
+        {
+            let validator = self.validator();
+            Ok((validator != Validator::None)
+                .then(|| validator.as_str().parse())
+                .transpose()?)
+        }
     }
 
+    #[cfg(feature = "legacy")]
     pub fn with_ua_validator(self) -> Result<Self> {
         let mut settings = self.into_legacy();
         settings.configuration =
@@ -232,6 +259,7 @@ impl Settings {
         Ok(Self::legacy(settings))
     }
 
+    #[cfg(feature = "legacy")]
     pub fn into_legacy(self) -> krilla::SerializeSettings {
         let pdf = self.pdf;
         let mut settings = self
@@ -250,6 +278,7 @@ impl Settings {
     }
 }
 
+#[cfg(feature = "legacy")]
 fn legacy_version(version: PdfVersion) -> LegacyVersion {
     match version {
         PdfVersion::V1_4 => LegacyVersion::Pdf14,

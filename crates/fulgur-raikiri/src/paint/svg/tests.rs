@@ -1,6 +1,9 @@
+#[cfg(feature = "legacy")]
 use super::*;
 use crate::RenderOptions;
+#[cfg(feature = "legacy")]
 use raikiri_html::{LayoutOptions, LayoutStatus, RenderResources};
+#[cfg(feature = "legacy")]
 use raikiri_traits::{LayoutConfig, PageDefaults};
 
 fn render_svg_page(svg: &str, host_style: &str) -> lopdf::Document {
@@ -286,6 +289,7 @@ fn the_opacity_of_a_raster_inline_svg_composites_once() {
 
 /// Paints the first page of `html` with the painter that gives an SVG its
 /// own opacity, and tells how many pictures the cache converted.
+#[cfg(feature = "legacy")]
 fn paint_without_groups(html: &str) -> (lopdf::Document, usize) {
     let resources = RenderResources::new();
     let document = raikiri_html::parse_html_with_resources(html.as_bytes(), &resources).unwrap();
@@ -326,6 +330,7 @@ fn paint_without_groups(html: &str) -> (lopdf::Document, usize) {
 }
 
 #[test]
+#[cfg(feature = "legacy")]
 fn a_raster_inline_svg_keeps_its_own_opacity_where_nothing_composites_it() {
     let one = "<svg width='20' height='10' style='display:block;opacity:.5;--raikiri-svg-rendering:raster'>\
         <rect width='20' height='10' fill='red'/></svg>";

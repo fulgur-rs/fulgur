@@ -544,29 +544,31 @@ fn draw(
     glyph_renderer: Option<SvgGlyphRenderer>,
 ) -> Result<Vec<u8>> {
     let document = completed(status)?;
-    if !settings.requires_validation(config) && !settings.custom_callback() {
-        return stream::output::LayoutWriter {
-            settings: settings.pdf,
-            glyph_renderer,
-            out: Vec::new(),
+    #[cfg(feature = "legacy")]
+    if settings.requires_validation(config) || settings.custom_callback() {
+        if glyph_renderer.is_some() {
+            return Err(Error::Other(
+                "native SVG glyph callbacks require checked streaming for validation".into(),
+            ));
         }
-        .paint(&document, resources, config, collector, document_url);
+        return draw_compatibility(
+            &document,
+            resources,
+            config,
+            collector,
+            document_url,
+            settings,
+        );
     }
-    if glyph_renderer.is_some() {
-        return Err(Error::Other(
-            "native SVG glyph callbacks require checked streaming for validation".into(),
-        ));
+    stream::output::LayoutWriter {
+        settings: settings.pdf,
+        glyph_renderer,
+        out: Vec::new(),
     }
-    draw_compatibility(
-        &document,
-        resources,
-        config,
-        collector,
-        document_url,
-        settings,
-    )
+    .paint(&document, resources, config, collector, document_url)
 }
 
+#[cfg(feature = "legacy")]
 fn draw_compatibility(
     document: &DocumentLayout,
     resources: &RenderResources<'_>,
@@ -817,6 +819,7 @@ mod bookmarks;
 
 mod tagging;
 
+#[cfg(feature = "legacy")]
 mod merge;
 mod orientation;
 mod stream;

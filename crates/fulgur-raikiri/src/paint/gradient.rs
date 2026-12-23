@@ -10,7 +10,9 @@ mod resolved;
 use super::shape::RoundedRect;
 use super::surface::{Area, Surface};
 use super::tiling;
+#[cfg(feature = "legacy")]
 use krilla::color::rgb;
+#[cfg(feature = "legacy")]
 use krilla::paint::{
     Fill, LinearGradient as KrillaLinear, Paint, RadialGradient as KrillaRadial, SpreadMethod,
     SweepGradient,
@@ -391,11 +393,12 @@ fn sweep_paint(
     stops: &[ColorStop],
     repeating: bool,
     geometry: [f32; 3],
-    recording: bool,
+    _recording: bool,
 ) -> Option<Resolved> {
     let turn = (0., 1.);
     let shape = yuba::Gradient::Sweep(geometry);
-    if !recording {
+    #[cfg(any(test, feature = "legacy"))]
+    if !_recording {
         let [cx, cy, angle] = geometry;
         let visible = if repeating { ALL } else { turn };
         let line = ColorLine::resolve(stops, None, visible, MAX_SWEEP_STOPS, Extent::Period)?;
@@ -611,6 +614,7 @@ struct ColorLine {
 const MAX_REPEATED_STOPS: usize = 4096;
 
 // Krilla 0.7 trims longer PostScript sweeps by index, losing authored stops.
+#[cfg(any(test, feature = "legacy"))]
 const MAX_SWEEP_STOPS: usize = 97;
 
 enum Extent {

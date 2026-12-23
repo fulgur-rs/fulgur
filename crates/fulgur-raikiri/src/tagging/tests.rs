@@ -1,6 +1,30 @@
-use crate::render;
+use crate::tests::render_tag_fixture as render;
 use fulgur_core::Config;
 use lopdf::{Dictionary, Document, Object};
+
+#[cfg(any(feature = "legacy", feature = "verapdf"))]
+fn assert_language_error(error: fulgur_core::Error) {
+    #[cfg(feature = "legacy")]
+    assert!(error.to_string().contains("document language"), "{error}");
+    #[cfg(not(feature = "legacy"))]
+    {
+        let fulgur_core::Error::Io(err) = error else {
+            panic!("{error}");
+        };
+        let rejected = err
+            .get_ref()
+            .unwrap()
+            .downcast_ref::<crate::validation::Rejected>()
+            .unwrap();
+        assert!(
+            rejected
+                .0
+                .iter()
+                .any(|d| d.rule == "yuba.language" && d.message.contains("document language")),
+            "{rejected:?}"
+        );
+    }
+}
 
 fn tagged_pdf(html: &str, config: &Config) -> Document {
     let dir = tempfile::tempdir().unwrap();
@@ -302,6 +326,8 @@ fn text_shadows_are_artifacts() {
 }
 
 #[test]
+#[cfg(any(feature = "legacy", feature = "verapdf"))]
+#[cfg_attr(not(feature = "legacy"), ignore = "requires veraPDF")]
 fn pdf_ua_output_validates() {
     let config = Config::builder()
         .pdf_ua(true)
@@ -320,11 +346,14 @@ fn pdf_ua_output_validates() {
     assert!(catalog.has(b"Outlines"), "PDF/UA implies bookmarks");
 }
 
+#[cfg(any(feature = "legacy", feature = "verapdf"))]
 fn pdf_ua() -> Config {
     Config::builder().pdf_ua(true).lang("en").build()
 }
 
 #[test]
+#[cfg(any(feature = "legacy", feature = "verapdf"))]
+#[cfg_attr(not(feature = "legacy"), ignore = "requires veraPDF")]
 fn pdf_ua_takes_the_title_from_the_html() {
     let pdf = tagged_pdf(
         "<html><head><title> From HTML </title></head><body><p>Body</p></body></html>",
@@ -337,6 +366,8 @@ fn pdf_ua_takes_the_title_from_the_html() {
 }
 
 #[test]
+#[cfg(any(feature = "legacy", feature = "verapdf"))]
+#[cfg_attr(not(feature = "legacy"), ignore = "requires veraPDF")]
 fn pdf_ua_omits_invisible_figures_and_headings() {
     let config = Config::builder().pdf_ua(true).title("T").lang("en").build();
     let pdf = tagged_pdf(
@@ -349,6 +380,8 @@ fn pdf_ua_omits_invisible_figures_and_headings() {
 }
 
 #[test]
+#[cfg(any(feature = "legacy", feature = "verapdf"))]
+#[cfg_attr(not(feature = "legacy"), ignore = "requires veraPDF")]
 fn image_links_are_named_by_their_alt_text() {
     let config = Config::builder().pdf_ua(true).title("T").lang("en").build();
     let pdf = tagged_pdf(
@@ -463,6 +496,7 @@ fn list_style_types_map_to_list_numbering() {
 }
 
 #[test]
+#[cfg(feature = "legacy")]
 fn every_tag_converts_to_krilla() {
     use fulgur_core::tagging::{ListNumbering, PdfTag, TableHeaderScope};
     use krilla::tagging::TagKind;
@@ -518,6 +552,8 @@ fn every_tag_converts_to_krilla() {
 }
 
 #[test]
+#[cfg(any(feature = "legacy", feature = "verapdf"))]
+#[cfg_attr(not(feature = "legacy"), ignore = "requires veraPDF")]
 fn pdf_ua_skips_undisplayed_and_decorative_images() {
     let config = Config::builder().pdf_ua(true).title("T").lang("en").build();
     let pdf = tagged_pdf(
@@ -530,6 +566,8 @@ fn pdf_ua_skips_undisplayed_and_decorative_images() {
 }
 
 #[test]
+#[cfg(any(feature = "legacy", feature = "verapdf"))]
+#[cfg_attr(not(feature = "legacy"), ignore = "requires veraPDF")]
 fn headings_without_text_take_their_accessible_name() {
     let config = Config::builder().pdf_ua(true).title("T").lang("en").build();
     let pdf = tagged_pdf(
@@ -541,6 +579,8 @@ fn headings_without_text_take_their_accessible_name() {
 }
 
 #[test]
+#[cfg(any(feature = "legacy", feature = "verapdf"))]
+#[cfg_attr(not(feature = "legacy"), ignore = "requires veraPDF")]
 fn aria_labelledby_names_links_and_headings() {
     let config = Config::builder().pdf_ua(true).title("T").lang("en").build();
     let pdf = tagged_pdf(
@@ -560,6 +600,8 @@ fn aria_labelledby_names_links_and_headings() {
 }
 
 #[test]
+#[cfg(any(feature = "legacy", feature = "verapdf"))]
+#[cfg_attr(not(feature = "legacy"), ignore = "requires veraPDF")]
 fn pdf_ua_takes_the_language_from_the_html() {
     let config = Config::builder().pdf_ua(true).title("T").build();
     let pdf = tagged_pdf("<html lang='ja'><body><p>本文</p></body></html>", &config);
@@ -568,29 +610,35 @@ fn pdf_ua_takes_the_language_from_the_html() {
 }
 
 #[test]
+#[cfg(any(feature = "legacy", feature = "verapdf"))]
+#[cfg_attr(not(feature = "legacy"), ignore = "requires veraPDF")]
 fn pdf_ua_without_a_language_is_rejected() {
     let config = Config::builder().pdf_ua(true).title("T").build();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("input.html");
     std::fs::write(&path, "<p>Body</p>").unwrap();
     let error = render(&path, &config).unwrap_err();
-    assert!(error.to_string().contains("document language"), "{error}");
+    assert_language_error(error);
 }
 
 #[test]
+#[cfg(any(feature = "legacy", feature = "verapdf"))]
+#[cfg_attr(not(feature = "legacy"), ignore = "requires veraPDF")]
 fn pdf_ua_treats_a_blank_language_as_unset() {
     let config = Config::builder().pdf_ua(true).title("T").lang(" ").build();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("input.html");
     std::fs::write(&path, "<p>Body</p>").unwrap();
     let error = render(&path, &config).unwrap_err();
-    assert!(error.to_string().contains("document language"), "{error}");
+    assert_language_error(error);
     std::fs::write(&path, "<html lang='de'><p>Body</p></html>").unwrap();
     let bytes = render(&path, &config).unwrap();
     assert!(String::from_utf8_lossy(&bytes).contains("/Lang (de)"));
 }
 
 #[test]
+#[cfg(any(feature = "legacy", feature = "verapdf"))]
+#[cfg_attr(not(feature = "legacy"), ignore = "requires veraPDF")]
 fn running_elements_are_footer_and_header_artifacts() {
     let config = Config::builder().pdf_ua(true).title("T").lang("en").build();
     let pdf = tagged_pdf(
@@ -1055,6 +1103,7 @@ fn image_accessible_names_follow_explicit_labelling() {
     for pdf in [
         stream_pdf(&html),
         tagged_pdf(&html, &tagged()),
+        #[cfg(feature = "legacy")]
         tagged_pdf(&html, &Config::builder().pdf_ua(true).build()),
     ] {
         let mut names: Vec<_> = elements(&pdf, b"Figure")

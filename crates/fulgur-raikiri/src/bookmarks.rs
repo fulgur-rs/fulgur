@@ -1,5 +1,8 @@
 use crate::paint::RootSpace;
-use fulgur_core::{Error, Result, units::PX_TO_PT};
+use fulgur_core::units::PX_TO_PT;
+#[cfg(feature = "legacy")]
+use fulgur_core::{Error, Result};
+#[cfg(feature = "legacy")]
 use krilla::{
     destination::XyzDestination,
     outline::{Outline, OutlineNode},
@@ -14,6 +17,7 @@ use raikiri_traits::{
 use std::collections::HashMap;
 use yuba::geom::Point;
 
+#[cfg(feature = "legacy")]
 mod raw;
 
 #[derive(Default)]
@@ -86,12 +90,14 @@ fn first_descendant(
 
 /// A PDF outline and the open state of each entry in preorder.
 #[derive(Default)]
+#[cfg(feature = "legacy")]
 pub(super) struct BookmarkOutline {
     pub(super) outline: Outline,
     pub(super) open: Vec<bool>,
 }
 
 /// The document outline of a laid-out document.
+#[cfg(feature = "legacy")]
 pub(super) fn outline(document: &DocumentLayout, collector: BookmarkCollector) -> BookmarkOutline {
     let mut builder = OutlineBuilder::default();
     builder.add_layout(document, collector);
@@ -253,6 +259,7 @@ impl OutlineBuilder {
     }
 
     /// Nest the placed headings by level, in source order.
+    #[cfg(feature = "legacy")]
     pub(super) fn finish(self) -> BookmarkOutline {
         let mut outline = Outline::new();
         let mut open = Vec::new();
@@ -306,6 +313,7 @@ impl OutlineBuilder {
 /// Only the outline dictionaries are read, through the cross-reference
 /// table, and the counts are patched in place (see [`raw`]); the rest of
 /// the document is neither parsed nor copied.
+#[cfg(feature = "legacy")]
 pub(super) fn apply_open_state(pdf: Vec<u8>, open: &[bool]) -> Result<Vec<u8>> {
     if !open.contains(&true) {
         return Ok(pdf);
@@ -346,6 +354,7 @@ pub(super) fn apply_open_state(pdf: Vec<u8>, open: &[bool]) -> Result<Vec<u8>> {
 ///
 /// Running out of `states` means the outline is not the one that was
 /// written, which also bounds the walk.
+#[cfg(feature = "legacy")]
 fn visible_descendants(
     pdf: &raw::RawPdf<'_>,
     parent: u32,

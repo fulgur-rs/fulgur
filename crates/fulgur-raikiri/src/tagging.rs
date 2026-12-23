@@ -15,13 +15,21 @@
 pub(crate) mod native;
 use crate::paint::surface::{Op, Surface};
 use fulgur_core::tagging::{ListNumbering, PdfTag, TableHeaderScope, classify_element};
+#[cfg(feature = "legacy")]
 use krilla::annotation::{Annotation, LinkAnnotation};
+#[cfg(feature = "legacy")]
 use krilla::page::Page as PdfPage;
+#[cfg(feature = "legacy")]
 use krilla::tagging::{ContentTag, Identifier, Node, SpanTag, Tag, TagGroup, TagKind, TagTree};
-use raikiri_html::computed::{ComputedDisplay, ComputedListStyleType, ComputedVisibility};
+use raikiri_html::computed::ComputedListStyleType;
+#[cfg(feature = "legacy")]
 use raikiri_html::{
-    DocumentLayout, DomView, GeneratedImageId, GeneratedKind, NodeId, NodeKind, Page,
-    PageMarginBoxSlot, PositionedGlyphRun, RunSource,
+    DocumentLayout,
+    computed::{ComputedDisplay, ComputedVisibility},
+};
+use raikiri_html::{
+    DomView, GeneratedImageId, GeneratedKind, NodeId, NodeKind, Page, PageMarginBoxSlot,
+    PositionedGlyphRun, RunSource,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -78,11 +86,13 @@ pub(crate) fn margin_box_artifact(slot: PageMarginBoxSlot) -> ArtifactType {
 /// Marked content and structure for one document; `None` inside when the
 /// output is not tagged, which makes every method a plain pass-through.
 pub(crate) struct Tags {
+    #[cfg(feature = "legacy")]
     batch: Option<Box<Tagger>>,
     pub(crate) native: Option<Box<native::Native>>,
 }
 
 impl Tags {
+    #[cfg(feature = "legacy")]
     pub(crate) fn new(document: &DocumentLayout, enabled: bool) -> Self {
         Self {
             batch: enabled.then(|| Box::new(Tagger::new(document))),
@@ -92,13 +102,18 @@ impl Tags {
 
     /// Whether the output is tagged.
     pub(crate) fn enabled(&self) -> bool {
-        self.batch.is_some() || self.native.is_some()
+        #[cfg(feature = "legacy")]
+        if self.batch.is_some() {
+            return true;
+        }
+        self.native.is_some()
     }
 
     /// Untagged output: content drawn inside an artifact, and painting
     /// tests that have no document.
     pub(crate) fn disabled() -> Self {
         Self {
+            #[cfg(feature = "legacy")]
             batch: None,
             native: None,
         }
@@ -106,18 +121,22 @@ impl Tags {
 
     /// Start a page: record which nodes it repeats.
     pub(crate) fn begin_page(&mut self, page: &Page<'_>) {
+        #[cfg(feature = "legacy")]
         if let Some(tagger) = &mut self.batch {
             tagger.begin_page(page);
-        } else if let Some(tags) = &mut self.native {
+        }
+        if let Some(tags) = &mut self.native {
             tags.begin_page(page);
         }
     }
 
     /// Finish a page: its repeated nodes count as already shown.
     pub(crate) fn end_page(&mut self) {
+        #[cfg(feature = "legacy")]
         if let Some(tagger) = &mut self.batch {
             tagger.seen_repeats.extend(tagger.page_repeats.drain());
-        } else if let Some(tags) = &mut self.native {
+        }
+        if let Some(tags) = &mut self.native {
             tags.end_page();
         }
     }
@@ -139,33 +158,38 @@ impl Tags {
             surface.mark_op(Op::EndMark);
             return result;
         }
-        let Some(tagger) = &mut self.batch else {
-            return draw(surface);
-        };
-        match tagger.resolve(page, target) {
-            Mark::Artifact(kind) => {
-                surface
-                    .compatibility()
-                    .start_tagged(ContentTag::Artifact(match kind {
-                        ArtifactType::Header => krilla::tagging::ArtifactType::Header,
-                        ArtifactType::Footer => krilla::tagging::ArtifactType::Footer,
-                        ArtifactType::Page => krilla::tagging::ArtifactType::Page,
-                        ArtifactType::Layout | ArtifactType::Pagination => {
-                            krilla::tagging::ArtifactType::Other
-                        }
-                    }));
-                let result = draw(surface);
-                surface.compatibility().end_tagged();
-                result
-            }
-            Mark::Content(element, key) => {
-                let id = surface
-                    .compatibility()
-                    .start_tagged(ContentTag::Span(SpanTag::empty()));
-                let result = draw(surface);
-                surface.compatibility().end_tagged();
-                tagger.push_content(element, key, id);
-                result
+        #[cfg(not(feature = "legacy"))]
+        return draw(surface);
+        #[cfg(feature = "legacy")]
+        {
+            let Some(tagger) = &mut self.batch else {
+                return draw(surface);
+            };
+            match tagger.resolve(page, target) {
+                Mark::Artifact(kind) => {
+                    surface
+                        .compatibility()
+                        .start_tagged(ContentTag::Artifact(match kind {
+                            ArtifactType::Header => krilla::tagging::ArtifactType::Header,
+                            ArtifactType::Footer => krilla::tagging::ArtifactType::Footer,
+                            ArtifactType::Page => krilla::tagging::ArtifactType::Page,
+                            ArtifactType::Layout | ArtifactType::Pagination => {
+                                krilla::tagging::ArtifactType::Other
+                            }
+                        }));
+                    let result = draw(surface);
+                    surface.compatibility().end_tagged();
+                    result
+                }
+                Mark::Content(element, key) => {
+                    let id = surface
+                        .compatibility()
+                        .start_tagged(ContentTag::Span(SpanTag::empty()));
+                    let result = draw(surface);
+                    surface.compatibility().end_tagged();
+                    tagger.push_content(element, key, id);
+                    result
+                }
             }
         }
     }
@@ -176,6 +200,7 @@ impl Tags {
     /// Copies of a repeated link on later pages are tagged as well: their
     /// content is an artifact, but PDF/UA-1 §7.18.1 requires every
     /// annotation to be in the structure tree.
+    #[cfg(feature = "legacy")]
     pub(crate) fn annotate(
         &mut self,
         pdf_page: &mut PdfPage<'_>,
@@ -202,6 +227,7 @@ impl Tags {
     /// Add a link annotation for the `<a>` element `owner` of `page`
     /// without a structure element: a link inside a running element, whose
     /// content is a pagination artifact.
+    #[cfg(feature = "legacy")]
     pub(crate) fn annotate_artifact(
         &self,
         pdf_page: &mut PdfPage<'_>,
@@ -217,6 +243,7 @@ impl Tags {
     }
 
     /// The structure tree, or `None` when the output is not tagged.
+    #[cfg(feature = "legacy")]
     pub(crate) fn finish(self, lang: Option<String>) -> Option<TagTree> {
         self.batch.map(|tagger| tagger.finish(lang))
     }
@@ -314,6 +341,7 @@ fn image_alt(dom: DomView<'_>, node: NodeId, ids: &Ids, depth: usize) -> Option<
     })
 }
 
+#[cfg(feature = "legacy")]
 enum Mark {
     Artifact(ArtifactType),
     /// Content of a structure element, with its document-order sort key.
@@ -323,6 +351,7 @@ enum Mark {
 /// Sort key of an item within its structure element: the DOM preorder
 /// position of its source, its [`Place`] in the text, then the order in
 /// which it was drawn.
+#[cfg(feature = "legacy")]
 type Key = (u32, Place, u64);
 
 /// Where generated content sits in the text of its pseudo-element: the
@@ -330,8 +359,10 @@ type Key = (u32, Place, u64);
 /// processed text. Ordering by it puts the text and images of one `content`
 /// list in reading order, while paint draws a line's images before its
 /// text. Other content has the default place and keeps its drawing order.
+#[cfg(feature = "legacy")]
 type Place = (usize, usize);
 
+#[cfg(feature = "legacy")]
 struct Element {
     tag: PdfTag,
     alt: Option<String>,
@@ -342,6 +373,7 @@ struct Element {
 }
 
 /// The logical structure classified from the DOM.
+#[cfg(feature = "legacy")]
 struct Structure {
     elements: Vec<Element>,
     roots: Vec<usize>,
@@ -358,6 +390,7 @@ struct Structure {
     ids: Ids,
 }
 
+#[cfg(feature = "legacy")]
 impl Structure {
     fn build(document: &DocumentLayout) -> Self {
         let mut structure = Self {
@@ -548,6 +581,7 @@ fn list_numbering(style: &ComputedListStyleType) -> ListNumbering {
 /// The Krilla structure type of `tag`. Kept in this crate rather than in
 /// `fulgur_core` so that the backend can move to another Krilla version on
 /// its own.
+#[cfg(feature = "legacy")]
 fn krilla_tag(tag: &PdfTag, title: Option<String>, alt: Option<String>) -> TagKind {
     use krilla::tagging::{ListNumbering as KN, TableHeaderScope as KS, kind};
     match tag {
@@ -591,6 +625,7 @@ fn krilla_tag(tag: &PdfTag, title: Option<String>, alt: Option<String>) -> TagKi
     }
 }
 
+#[cfg(feature = "legacy")]
 struct Tagger {
     structure: Structure,
     /// Structure elements created for content outside every classified
@@ -613,6 +648,7 @@ struct Tagger {
 /// How the content of a pseudo-element is tagged, following the
 /// alternative text of its `content` (CSS Content 3 §1).
 #[derive(Clone, Copy)]
+#[cfg(feature = "legacy")]
 enum PseudoAlt {
     /// No alternative text: the content belongs to its element.
     None,
@@ -623,6 +659,7 @@ enum PseudoAlt {
     Span(usize),
 }
 
+#[cfg(feature = "legacy")]
 impl Tagger {
     fn new(document: &DocumentLayout) -> Self {
         let structure = Structure::build(document);

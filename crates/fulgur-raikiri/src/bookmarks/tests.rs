@@ -35,6 +35,7 @@ fn collector_clears_none_labels_and_ignores_unregistered_properties() {
 }
 
 #[test]
+#[cfg(feature = "legacy")]
 fn missing_resolved_label_omits_outline_without_losing_text() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("input.html");
@@ -84,6 +85,7 @@ fn missing_resolved_label_omits_outline_without_losing_text() {
 }
 
 #[test]
+#[cfg(feature = "legacy")]
 fn open_state_rejects_unexpected_pdf_structure() {
     let pdf = |objects: &[&str]| raw::tests::pdf_with(objects, "/Root 1 0 R");
     let outline = [

@@ -1,9 +1,14 @@
 use super::*;
+#[cfg(feature = "legacy")]
 use krilla::mask::MaskType;
+#[cfg(feature = "legacy")]
 use krilla::page::PageSettings;
+#[cfg(feature = "legacy")]
 use yuba::geom::{Path, PathBuilder, Rect};
+#[cfg(feature = "legacy")]
 use yuba::paint::FillRule;
 
+#[cfg(feature = "legacy")]
 fn clip() -> Path {
     let mut builder = PathBuilder::new();
     builder.push_rect(Rect::from_xywh(0.0, 0.0, 10.0, 10.0).unwrap());
@@ -11,6 +16,7 @@ fn clip() -> Path {
 }
 
 /// A mask over an empty stream, which is enough for the push to be counted.
+#[cfg(feature = "legacy")]
 fn mask() -> Mask {
     let mut pdf = krilla::Document::new();
     let mut page = pdf.start_page_with(PageSettings::from_wh(20.0, 20.0).unwrap());
@@ -24,6 +30,7 @@ fn mask() -> Mask {
 }
 
 #[test]
+#[cfg(feature = "legacy")]
 fn a_surface_with_every_push_closed_finishes() {
     let mut pdf = krilla::Document::new();
     let mut page = pdf.start_page_with(PageSettings::from_wh(20.0, 20.0).unwrap());
@@ -38,6 +45,7 @@ fn a_surface_with_every_push_closed_finishes() {
 }
 
 #[test]
+#[cfg(feature = "legacy")]
 fn unwind_closes_every_kind_of_push() {
     let mut pdf = krilla::Document::new();
     let mut page = pdf.start_page_with(PageSettings::from_wh(20.0, 20.0).unwrap());
@@ -55,6 +63,7 @@ fn unwind_closes_every_kind_of_push() {
 }
 
 #[test]
+#[cfg(feature = "legacy")]
 fn unwind_with_nothing_open_does_nothing() {
     let mut pdf = krilla::Document::new();
     let mut page = pdf.start_page_with(PageSettings::from_wh(20.0, 20.0).unwrap());
@@ -66,6 +75,7 @@ fn unwind_with_nothing_open_does_nothing() {
 }
 
 #[test]
+#[cfg(feature = "legacy")]
 fn materialized_surface_tracks_transforms() {
     let mut pdf = krilla::Document::new();
     let mut page = pdf.start_page_with(PageSettings::from_wh(20.0, 20.0).unwrap());
@@ -199,7 +209,9 @@ fn consecutive_runs_share_face_inspection_but_validate_each_placement() {
     assert!(surface.paint_error.take().is_some());
     surface.finish();
     assert_eq!(ops.len(), 128);
+    #[cfg(feature = "legacy")]
     assert_eq!(fonts.len(), 0);
+    #[cfg(feature = "legacy")]
     assert!(fonts.0.lock().unwrap().legacy.is_none());
     let mut doc = yuba::Document::new(Vec::new()).unwrap();
     let mut page = doc.start_page(100., 100.).unwrap();
@@ -219,6 +231,7 @@ fn consecutive_runs_share_face_inspection_but_validate_each_placement() {
 }
 
 #[test]
+#[cfg(feature = "legacy")]
 fn malformed_pictures_fail_before_cache_or_recording() {
     let mut pdf = krilla::Document::new();
     let mut page = pdf.start_page_with(PageSettings::from_wh(20., 20.).unwrap());

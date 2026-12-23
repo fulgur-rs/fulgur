@@ -10,6 +10,7 @@ use std::{
 use fulgur_pdf::GlyphRun;
 pub(in crate::paint) use fulgur_pdf::ShapedGlyph as PlacedGlyph;
 
+#[cfg(feature = "legacy")]
 pub(in crate::paint) mod legacy;
 
 pub(in crate::paint) struct TextGradient {
@@ -125,10 +126,14 @@ impl Surface<'_> {
         run: Text<'_>,
         fonts: &crate::paint::PdfFonts,
     ) -> bool {
-        let Some(run) = self.capture_placed(run, fonts) else {
-            return true;
-        };
-        run.replay(self.compatibility(), fonts)
+        let run = self.capture_placed(run, fonts);
+        #[cfg(feature = "legacy")]
+        if let Some(run) = run {
+            return run.replay(self.compatibility(), fonts);
+        }
+        #[cfg(not(feature = "legacy"))]
+        debug_assert!(run.is_none());
+        true
     }
 
     pub(super) fn capture_placed<'t>(
@@ -170,6 +175,7 @@ impl Surface<'_> {
                 checked.run.source(),
                 checked.foreground(),
             );
+            #[cfg(feature = "legacy")]
             let check = if self.recording() {
                 check
             } else {
@@ -195,7 +201,7 @@ impl Surface<'_> {
                 checked.gradient = stroke.gradient;
             }
         }
-        let super::Output::Record(ops) = &mut self.output else {
+        let Some(ops) = self.ops() else {
             return Some(checked);
         };
         ops.push(Op::Text(checked.into_owned()));

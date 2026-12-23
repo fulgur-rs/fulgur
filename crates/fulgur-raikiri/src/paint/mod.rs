@@ -27,6 +27,7 @@ use surface::PlacedGlyph;
 pub(crate) mod tiling;
 mod transform;
 
+#[cfg(feature = "legacy")]
 mod legacy;
 use crate::tagging::ArtifactType;
 use crate::tagging::{Tags, Target};
@@ -34,7 +35,9 @@ pub(crate) use canvas::RootSpace;
 use clip::{ClipMap, ClipStack};
 use fulgur_core::units::PX_TO_PT;
 use fulgur_core::{Error, Result};
+#[cfg(feature = "legacy")]
 use legacy::fill;
+#[cfg(feature = "legacy")]
 pub(crate) use legacy::{LegacyPainter, paint_document};
 use navigation::PageLink;
 use raikiri_html::computed::{
@@ -43,9 +46,8 @@ use raikiri_html::computed::{
     CssColor,
 };
 use raikiri_html::{
-    AnchorIndex, FragmentKind, GeneratedImageId, MAX_PAINTED_BACKGROUND_LAYERS, MarginBox, NodeId,
-    NodeKind, Page, PaintEvent, PaintRect, PaintTransform, PositionedGlyphRun, RunSource,
-    TextShadow,
+    FragmentKind, GeneratedImageId, MAX_PAINTED_BACKGROUND_LAYERS, MarginBox, NodeId, NodeKind,
+    Page, PaintEvent, PaintRect, PaintTransform, PositionedGlyphRun, RunSource, TextShadow,
 };
 use shape::{Edges, RoundedRect, Slice};
 use std::collections::HashMap;
@@ -109,19 +111,22 @@ pub(crate) struct LinkTargets<'u> {
     /// A target naming this URL with a fragment is an internal link.
     pub(crate) document_url: &'u url::Url,
     /// Destinations of internal links, `None` while they are not known yet.
+    #[cfg(feature = "legacy")]
     pub(crate) anchors: Option<Destinations<'u>>,
 }
 
 /// Where the internal links of a document land: its anchors, and the space
 /// each page draws its content in.
 #[derive(Clone, Copy)]
+#[cfg(feature = "legacy")]
 pub(crate) struct Destinations<'u> {
-    pub(crate) anchors: &'u AnchorIndex,
+    pub(crate) anchors: &'u raikiri_html::AnchorIndex,
     /// The space of each page by page index; a page without an entry is
     /// drawn as laid out.
     pub(crate) spaces: &'u [RootSpace],
 }
 
+#[cfg(feature = "legacy")]
 impl Destinations<'_> {
     /// The page index and the point on that page, in CSS px, where the
     /// anchor `name` is drawn. `None` when the document has no such anchor,
@@ -1498,6 +1503,7 @@ impl CheckedGlyphs {
 }
 #[derive(Default)]
 struct Instances {
+    #[cfg(feature = "legacy")]
     legacy: Option<Box<surface::LegacyFonts>>,
     checked: HashMap<InstanceKey, (yuba::FontData, CheckedGlyphs)>,
 }

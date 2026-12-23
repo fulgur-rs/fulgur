@@ -1,7 +1,11 @@
 //! Compact regularly spaced backgrounds before recording the page.
 use crate::paint::tiling::Grid;
+#[cfg(feature = "legacy")]
 use krilla::image::{BitsPerComponent, CustomImage, Image, ImageColorspace};
 use raikiri_traits::DecodedImage;
+#[cfg(not(feature = "legacy"))]
+use std::sync::Arc;
+#[cfg(feature = "legacy")]
 use std::{
     collections::HashMap,
     sync::{Arc, Weak},
@@ -11,6 +15,7 @@ use yuba::geom::{Size, Transform};
 /// Only the immediate renderer needs split channels. The weak reference
 /// keeps the allocation address unique without holding the original RGBA.
 #[derive(Default)]
+#[cfg(feature = "legacy")]
 pub(super) struct Pictures {
     converted: HashMap<(usize, bool), (Weak<DecodedImage>, krilla::image::Image)>,
 }
@@ -24,7 +29,7 @@ impl super::Surface<'_> {
         height: u32,
         size: Size,
     ) {
-        if let super::Output::Record(ops) = &mut self.output {
+        if let Some(ops) = self.ops() {
             ops.push(super::Op::Raster {
                 pixels: Arc::new(DecodedImage::new(width, height, rgba)),
                 size,
@@ -32,6 +37,7 @@ impl super::Surface<'_> {
                 interpolate: false,
             });
         } else {
+            #[cfg(feature = "legacy")]
             self.compatibility().draw_image(
                 Image::from_rgba8(rgba, width, height),
                 super::compat_size(size),
@@ -60,7 +66,7 @@ impl super::Surface<'_> {
                 "invalid RGBA image dimensions".into(),
             ));
         }
-        if let super::Output::Record(ops) = &mut self.output {
+        if let Some(ops) = self.ops() {
             ops.push(super::Op::Raster {
                 pixels: pixels.clone(),
                 size,
@@ -68,12 +74,16 @@ impl super::Surface<'_> {
                 interpolate: smooth,
             });
         } else {
-            let image = self.converted_picture(pixels, smooth)?;
-            grid.replay(self.compatibility(), image, size);
+            #[cfg(feature = "legacy")]
+            {
+                let image = self.converted_picture(pixels, smooth)?;
+                grid.replay(self.compatibility(), image, size);
+            }
         }
         Ok(())
     }
 
+    #[cfg(feature = "legacy")]
     pub(in crate::paint) fn converted_picture(
         &mut self,
         pixels: &Arc<DecodedImage>,
@@ -95,6 +105,7 @@ impl super::Surface<'_> {
         Ok(image)
     }
 
+    #[cfg(feature = "legacy")]
     #[cfg(test)]
     pub(in crate::paint) fn converted_pictures(&self) -> usize {
         match &self.output {
@@ -105,6 +116,7 @@ impl super::Surface<'_> {
 }
 
 #[derive(Clone, Hash)]
+#[cfg(feature = "legacy")]
 struct Pixels {
     width: u32,
     height: u32,
@@ -112,6 +124,7 @@ struct Pixels {
     alpha: Option<Arc<Vec<u8>>>,
 }
 
+#[cfg(feature = "legacy")]
 impl CustomImage for Pixels {
     fn color_channel(&self) -> &[u8] {
         self.colors.as_slice()
@@ -136,6 +149,7 @@ impl CustomImage for Pixels {
 /// The Krilla image of straight RGBA8 `pixels`. The color and alpha
 /// channels are split once for PDF, so repeated placements should share the
 /// returned image. `interpolate` asks viewers to smooth it when scaled.
+#[cfg(feature = "legacy")]
 fn split_channels(pixels: &DecodedImage, interpolate: bool) -> fulgur_core::Result<Image> {
     // Both placement and background lookup have validated the RGBA dimensions.
     let count = pixels.rgba.len() / 4;
@@ -184,6 +198,7 @@ impl RasterPlacement {
         Ok(Self::Background(grid))
     }
 
+    #[cfg(feature = "legacy")]
     pub(in crate::paint) fn replay(
         &self,
         surface: &mut krilla::surface::Surface<'_>,

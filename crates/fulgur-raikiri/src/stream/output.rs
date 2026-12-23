@@ -255,6 +255,7 @@ impl<'a, W: Write> Sink<'a, '_, W> {
         let targets = LinkTargets {
             base_url,
             document_url: self.document_url,
+            #[cfg(feature = "legacy")]
             anchors: None,
         };
         let boxes = margin_boxes(page);

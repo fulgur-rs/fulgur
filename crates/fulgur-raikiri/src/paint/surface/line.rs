@@ -1,9 +1,13 @@
 //! Vector geometry for backgrounds, borders, shadows and text decorations.
 use super::{Op, Surface};
-use crate::paint::{CssColor, fill};
+use crate::paint::CssColor;
+#[cfg(feature = "legacy")]
+use crate::paint::fill;
 use std::sync::Arc;
+#[cfg(feature = "legacy")]
+use yuba::geom::PathSegment;
 use yuba::{
-    geom::{Path, PathSegment},
+    geom::Path,
     paint::{self, FillRule},
 };
 
@@ -15,6 +19,7 @@ pub(crate) enum Area {
 }
 
 impl Area {
+    #[cfg(feature = "legacy")]
     pub(in crate::paint) fn compatibility(
         &self,
     ) -> Option<(krilla::geom::Path, krilla::paint::FillRule)> {
@@ -108,28 +113,31 @@ impl SolidPath {
 
 impl Surface<'_> {
     pub(in crate::paint) fn fill_and_stroke(&mut self, path: Path, style: SolidPath) {
-        if let super::Output::Record(ops) = &mut self.output {
+        if let Some(ops) = self.ops() {
             ops.push(Op::FillStroke(path, style));
-            return;
+        } else {
+            #[cfg(feature = "legacy")]
+            {
+                let surface = self.compatibility();
+                let [a, b] = style.alpha.map(super::compat_unit);
+                surface.set_fill(Some(krilla::paint::Fill {
+                    rule: compat_rule(style.rule),
+                    opacity: a,
+                    ..fill(style.color)
+                }));
+                let outline = compat_path(&path);
+                if a.get() != 1. || b.get() != 1. {
+                    surface.set_stroke(None);
+                    surface.draw_path(&outline);
+                    surface.set_fill(None);
+                }
+                let paint = fill(style.line.color).paint;
+                surface.set_stroke(Some(style.line.compatibility(paint, b)));
+                surface.draw_path(&outline);
+                surface.set_stroke(None);
+                surface.set_fill(None);
+            }
         }
-        let surface = self.compatibility();
-        let [a, b] = style.alpha.map(super::compat_unit);
-        surface.set_fill(Some(krilla::paint::Fill {
-            rule: compat_rule(style.rule),
-            opacity: a,
-            ..fill(style.color)
-        }));
-        let outline = compat_path(&path);
-        if a.get() != 1. || b.get() != 1. {
-            surface.set_stroke(None);
-            surface.draw_path(&outline);
-            surface.set_fill(None);
-        }
-        let paint = fill(style.line.color).paint;
-        surface.set_stroke(Some(style.line.compatibility(paint, b)));
-        surface.draw_path(&outline);
-        surface.set_stroke(None);
-        surface.set_fill(None);
     }
 
     pub(in crate::paint) fn fill_path(
@@ -139,18 +147,20 @@ impl Surface<'_> {
         color: CssColor,
     ) {
         let path = path.into();
-        if let super::Output::Record(ops) = &mut self.output {
+        if let Some(ops) = self.ops() {
             ops.push(Op::FilledPath(path, rule, color));
         } else {
+            #[cfg(feature = "legacy")]
             replay_fill(self.compatibility(), path.as_ref(), rule, color);
         }
     }
 
     pub(in crate::paint) fn clip(&mut self, path: impl Into<RecordedPath>, rule: FillRule) {
         let path = path.into();
-        if let super::Output::Record(ops) = &mut self.output {
+        if let Some(ops) = self.ops() {
             ops.push(Op::PathClip(path, rule));
         } else {
+            #[cfg(feature = "legacy")]
             replay_clip(self.compatibility(), path.as_ref(), rule);
         }
         self.open += 1;
@@ -166,9 +176,10 @@ impl Surface<'_> {
         {
             return;
         }
-        if let super::Output::Record(ops) = &mut self.output {
+        if let Some(ops) = self.ops() {
             ops.push(Op::Stroke(path, line));
         } else {
+            #[cfg(feature = "legacy")]
             line.replay(self.compatibility(), path.as_ref());
         }
     }
@@ -224,11 +235,13 @@ impl Line {
         }
     }
 
+    #[cfg(feature = "legacy")]
     pub(super) fn replay(self, surface: &mut krilla::surface::Surface<'_>, path: &Path) {
         let color = fill(self.color);
         self.replay_with(surface, &compat_path(path), color.paint, color.opacity);
     }
 
+    #[cfg(feature = "legacy")]
     pub(in crate::paint) fn replay_with(
         self,
         surface: &mut krilla::surface::Surface<'_>,
@@ -242,6 +255,7 @@ impl Line {
         surface.set_stroke(None);
     }
 
+    #[cfg(feature = "legacy")]
     pub(super) fn compatibility(
         self,
         paint: krilla::paint::Paint,
@@ -270,10 +284,12 @@ impl Line {
     }
 }
 
+#[cfg(feature = "legacy")]
 pub(super) fn replay_clip(surface: &mut krilla::surface::Surface<'_>, path: &Path, rule: FillRule) {
     surface.push_clip_path(&compat_path(path), &compat_rule(rule));
 }
 
+#[cfg(feature = "legacy")]
 pub(super) fn replay_fill(
     surface: &mut krilla::surface::Surface<'_>,
     path: &Path,
@@ -287,6 +303,7 @@ pub(super) fn replay_fill(
     surface.draw_path(&compat_path(path));
 }
 
+#[cfg(feature = "legacy")]
 fn compat_rule(rule: FillRule) -> krilla::paint::FillRule {
     match rule {
         FillRule::NonZero => krilla::paint::FillRule::NonZero,
@@ -295,6 +312,7 @@ fn compat_rule(rule: FillRule) -> krilla::paint::FillRule {
 }
 
 // Straight tiles and image slices need no intermediate path.
+#[cfg(feature = "legacy")]
 pub(in crate::paint) fn compat_box(shape: crate::paint::RoundedRect) -> Option<krilla::geom::Path> {
     if shape.is_empty() {
         return None;
@@ -312,6 +330,7 @@ pub(in crate::paint) fn compat_box(shape: crate::paint::RoundedRect) -> Option<k
     b.finish()
 }
 
+#[cfg(feature = "legacy")]
 pub(super) fn replay_box_clip(
     surface: &mut krilla::surface::Surface<'_>,
     clip: crate::paint::clip::Clip,
@@ -328,6 +347,7 @@ pub(super) fn replay_box_clip(
 }
 
 // Both builders use tiny-skia-path. Only convert on the compatibility path.
+#[cfg(feature = "legacy")]
 pub(in crate::paint) fn compat_path(path: &Path) -> krilla::geom::Path {
     let mut b = krilla::geom::PathBuilder::new();
     for segment in path.segments() {

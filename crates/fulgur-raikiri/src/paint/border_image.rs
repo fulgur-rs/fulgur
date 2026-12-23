@@ -8,9 +8,13 @@ use super::shape::{Edges, RoundedRect, Slice};
 use super::surface::{Area, Surface};
 use super::{border, gradient, raster, tiling};
 use fulgur_core::Result;
+#[cfg(feature = "legacy")]
 use krilla::geom::{Size, Transform};
+#[cfg(feature = "legacy")]
 use krilla::image::Image;
+#[cfg(feature = "legacy")]
 use krilla::num::NormalizedF32;
+#[cfg(feature = "legacy")]
 use krilla::paint::{Fill, FillRule, Paint};
 use raikiri_html::PaintRect;
 use raikiri_html::computed::{ComputedBackgroundImage, ComputedValues, Sides};
@@ -20,6 +24,7 @@ use std::{io::Write, sync::Arc};
 use yuba::{PageBox, geom::Transform as Matrix};
 
 /// What one tile draws: the sized image, or a gradient over its box.
+#[cfg(feature = "legacy")]
 enum Source {
     Image(Image),
     Gradient(Paint),
@@ -74,8 +79,11 @@ pub(super) fn paint(
                     source: Native::Pixels(pixels),
                 });
             } else {
-                let image = surface.converted_picture(&pixels, true)?;
-                draw(surface.compatibility(), &geometry, &Source::Image(image))?;
+                #[cfg(feature = "legacy")]
+                {
+                    let image = surface.converted_picture(&pixels, true)?;
+                    draw(surface.compatibility(), &geometry, &Source::Image(image))?;
+                }
             }
             Ok(true)
         }
@@ -92,6 +100,7 @@ pub(super) fn paint(
                         source: Native::Gradient(g),
                     });
                 } else {
+                    #[cfg(feature = "legacy")]
                     draw(
                         surface.compatibility(),
                         &geometry,
@@ -115,6 +124,7 @@ fn sides(edges: Edges) -> Sides<f64> {
 }
 
 /// Draw every tile of every part of `geometry`.
+#[cfg(feature = "legacy")]
 fn draw(
     surface: &mut krilla::surface::Surface<'_>,
     geometry: &BorderImageGeometry,
@@ -147,6 +157,7 @@ fn draw(
 }
 
 /// Draw one tile of `part` with its top left corner at the origin.
+#[cfg(feature = "legacy")]
 fn draw_tile(
     surface: &mut krilla::surface::Surface<'_>,
     part: &BorderImagePart,
@@ -182,7 +193,7 @@ fn draw_tile(
     surface.pop();
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "legacy"))]
 mod tests;
 
 /// Map a rectangle in the original image onto one tile at the origin.

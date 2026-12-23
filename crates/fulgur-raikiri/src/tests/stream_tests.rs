@@ -793,7 +793,7 @@ fn variable_fixed_rows_preserve_page_text_and_decline_unsupported_geometry() {
 
 #[test]
 fn serialization_survives_rotation_and_streamed_margin_boxes() {
-    use krilla::configure::{Configuration, PdfVersion};
+    use crate::PdfVersion;
     let css = "<style>@page { page-orientation: rotate-right;
         @bottom-center { content: counter(pages) } }
         p { break-after: page }</style>";
@@ -802,8 +802,8 @@ fn serialization_survives_rotation_and_streamed_margin_boxes() {
     for compress_content_streams in [false, true] {
         let renderer = Renderer::new(RenderOptions::default())
             .unwrap()
-            .with_serialize_settings(krilla::SerializeSettings {
-                configuration: Configuration::new_with_version(PdfVersion::Pdf14),
+            .with_pdf_settings(PdfSettings {
+                version: PdfVersion::V1_4,
                 compress_content_streams,
                 ..Default::default()
             });
@@ -851,7 +851,7 @@ fn serialization_survives_rotation_and_streamed_margin_boxes() {
 fn ascii_output_supports_rotation_and_deferred_margins() {
     let renderer = Renderer::new(RenderOptions::default())
         .unwrap()
-        .with_serialize_settings(krilla::SerializeSettings {
+        .with_pdf_settings(PdfSettings {
             ascii_compatible: true,
             xmp_metadata: false,
             ..Default::default()
@@ -918,7 +918,7 @@ fn icc_streaming_shares_profiles_across_images_and_pages() {
     let before = crate::paint::COMPAT_DOCUMENTS.get();
     let renderer = Renderer::new(RenderOptions::default())
         .unwrap()
-        .with_serialize_settings(krilla::SerializeSettings {
+        .with_pdf_settings(PdfSettings {
             no_device_cs: true,
             ..Default::default()
         });
@@ -1136,12 +1136,12 @@ fn writer_stream_does_not_duplicate_tentative_rows() {
     assert_eq!(text.matches("long").count(), 500);
 }
 
-fn via_writer(html: &str, config: &Config, settings: krilla::SerializeSettings) -> Vec<u8> {
+fn via_writer(html: &str, config: &Config, settings: PdfSettings) -> Vec<u8> {
     let (_dir, path) = input(html);
     let mut bytes = Vec::new();
     Renderer::new(RenderOptions::default())
         .unwrap()
-        .with_serialize_settings(settings)
+        .with_pdf_settings(settings)
         .render_streaming_to(&path, config, &mut bytes)
         .unwrap();
     bytes
@@ -1222,10 +1222,10 @@ fn writer_stream_complex_graphics() {
 
 #[test]
 fn writer_stream_settings() {
-    use krilla::configure::{Configuration, PdfVersion};
+    use crate::PdfVersion;
     for compress in [true, false] {
-        let settings = krilla::SerializeSettings {
-            configuration: Configuration::new_with_version(PdfVersion::Pdf14),
+        let settings = PdfSettings {
+            version: PdfVersion::V1_4,
             compress_content_streams: compress,
             ..Default::default()
         };
@@ -1244,7 +1244,7 @@ fn writer_stream_settings() {
             );
         }
     }
-    let settings = krilla::SerializeSettings {
+    let settings = PdfSettings {
         ascii_compatible: true,
         xmp_metadata: false,
         ..Default::default()
@@ -1432,7 +1432,7 @@ fn ascii_svg_preserves_filters_on_deferred_margins() {
     let bytes = via_writer(
         &html,
         &Config::default(),
-        krilla::SerializeSettings {
+        PdfSettings {
             ascii_compatible: true,
             ..Default::default()
         },
@@ -1712,6 +1712,9 @@ fn shading_rasters_with_options(
     // Keep an independent raster reference when batch and streaming
     // rendering share the same native PDF writer.
     let renderer = Renderer::new(options).unwrap();
+    #[cfg(not(feature = "legacy"))]
+    let old = renderer.render(&path, &config).unwrap();
+    #[cfg(feature = "legacy")]
     let old = with_layout(
         Source::File(&path),
         &config,
@@ -3614,6 +3617,7 @@ mod svg_font;
 use svg_font::svg_font_assets;
 
 #[test]
+#[cfg(feature = "legacy")]
 fn completed_layout_preserves_custom_svg_glyph_renderer() {
     use std::sync::atomic::{AtomicBool, Ordering};
     static CALLED: AtomicBool = AtomicBool::new(false);
@@ -3890,6 +3894,7 @@ fn coincident_svg_text_preserves_the_visible_pass_once() {
 }
 
 #[test]
+#[cfg(feature = "legacy")]
 fn custom_svg_callbacks_are_not_silently_ignored_by_streaming() {
     let renderer = Renderer::new(RenderOptions::default())
         .unwrap()
@@ -3917,6 +3922,7 @@ fn custom_svg_callbacks_are_not_silently_ignored_by_streaming() {
 }
 
 #[test]
+#[cfg(feature = "legacy")]
 fn conflicting_svg_glyph_callbacks_fail_before_input_or_output() {
     let renderer = Renderer::new(RenderOptions::default())
         .unwrap()
@@ -3943,17 +3949,17 @@ fn conflicting_svg_glyph_callbacks_fail_before_input_or_output() {
 
 #[test]
 fn native_navigation_and_pagination_follow_pdf_header() {
-    use krilla::configure::{Configuration, PdfVersion::*};
+    use crate::PdfVersion::*;
     let html = "<style>@page{size:300px 200px;margin:40px;@top-center{content:'Title'}}</style><p><a href='https://example.org'>One<br>Two</a></p>";
     for (version, header, quads, header_tag) in [
-        (Pdf14, "1.4", false, false),
-        (Pdf15, "1.5", false, false),
-        (Pdf16, "1.6", true, false),
-        (Pdf17, "1.7", true, true),
-        (Pdf20, "2.0", true, true),
+        (V1_4, "1.4", false, false),
+        (V1_5, "1.5", false, false),
+        (V1_6, "1.6", true, false),
+        (V1_7, "1.7", true, true),
+        (V2_0, "2.0", true, true),
     ] {
-        let settings = krilla::SerializeSettings {
-            configuration: Configuration::new_with_version(version),
+        let settings = PdfSettings {
+            version,
             compress_content_streams: false,
             ..Default::default()
         };

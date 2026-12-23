@@ -404,8 +404,10 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "legacy")]
     struct Sizes(Vec<std::sync::Arc<raikiri_traits::DecodedImage>>);
 
+    #[cfg(feature = "legacy")]
     impl raikiri_traits::ImagePixelSource for Sizes {
         fn get_decoded(
             &self,
@@ -428,6 +430,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "legacy")]
     fn images_drawn_at_two_sizes_in_turn_are_converted_once_per_size() {
         let image = |side: u32| {
             std::sync::Arc::new(raikiri_traits::DecodedImage::new(

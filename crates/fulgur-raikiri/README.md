@@ -4,8 +4,20 @@ Raikiri backend for Fulgur, under development.
 
 On Linux and FreeBSD, the default `fontconfig-dlopen` feature loads Fontconfig
 at runtime so Raikiri and Blitz can share the same Fontconfig bindings.
-Standalone Raikiri builds can use `--no-default-features` to link Fontconfig
-at build time.
+For standalone builds using only Yuba, disable default features. Add
+`fontconfig-dlopen` to keep runtime Fontconfig loading on Linux and FreeBSD.
+
+```sh
+cargo build -p fulgur-raikiri --no-default-features --features fontconfig-dlopen
+```
+
+The default `legacy` feature keeps the earlier serialization settings API,
+implicit validators and SVG callbacks available during migration. Without
+that feature, use `Renderer::with_pdf_settings` and
+`Renderer::with_svg_glyph_renderer`. PDF/A and PDF/UA require a verifier.
+Enable `verapdf` to use `Renderer::with_verapdf` or supply a verifier factory
+with `Renderer::with_verifier`. The native build excludes Krilla and flpdf
+from runtime dependencies. Tests use flpdf to read the generated PDF.
 
 The backend accepts an HTML file path, or an HTML string with an optional base
 directory, and a `fulgur_core::Config`, and returns
@@ -257,8 +269,8 @@ are artifacts, as are the
 repeated copies of table headers and `position: fixed` boxes after the page
 that first shows them. Yuba keeps the paint of running headers and footers
 as an artifact while associating their link annotations with the original
-anchor across pages. For `Config::pdf_ua`, the standard methods use Krilla
-unless the renderer has a verifier factory. The checked methods
+anchor across pages. With `legacy`, the standard methods use Krilla for
+`Config::pdf_ua` when the renderer has no verifier factory. The checked methods
 use Yuba and the supplied verifier.
 In both cases PDF/UA implies tagging and bookmarks. The title and language
 come from `Config`, falling back to `<title>` and `<html lang>`. Strict
