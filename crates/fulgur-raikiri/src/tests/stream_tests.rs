@@ -4786,3 +4786,55 @@ fn unbounded_colr_rejects_without_replaying_the_page() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires qpdf and Poppler"]
+fn svg_miter_clip_keeps_the_clipped_join_in_vector_output() {
+    let html = r##"<style>@page{size:140px 100px;margin:0}body{margin:0}svg{display:block}</style>
+    <svg width="140" height="100">
+    <defs><linearGradient id="g"><stop stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient></defs>
+    <g fill="none" stroke-linejoin="miter-clip" stroke-width="12" stroke-miterlimit="2">
+    <path d="M10 85L30 30L50 85" stroke="red"/>
+    <path d="M70 85L90 30L110 85" stroke="url(#g)" stroke-opacity=".5"/>
+    <path d="M5 95H135" stroke="blue" stroke-width="4" stroke-dasharray="10 10"/>
+    <g transform="translate(120 8)" stroke-width="6" stroke="red" fill="blue">
+    <path d="M0 0h16v16H0Z"/>
+    <path d="M0 24h16v16H0Z" paint-order="stroke fill"/>
+    </g></g></svg>"##;
+    let (dir, path) = input(html);
+    let renderer = Renderer::new(RenderOptions::default()).unwrap();
+    let before = crate::paint::COMPAT_DOCUMENTS.get();
+    for tagged in [false, true] {
+        let config = Config::builder().tagged(tagged).build();
+        let mut out = Vec::new();
+        renderer
+            .render_streaming_to(&path, &config, &mut out)
+            .unwrap();
+        for pdf in [out, renderer.render_html(html, None, &config).unwrap()] {
+            assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+            let doc = lopdf::Document::load_mem(&pdf).unwrap();
+            assert!(!doc.objects.values().any(|v| v.as_stream().is_ok_and(|s| {
+                s.dict
+                    .get(b"Subtype")
+                    .is_ok_and(|o| o.as_name().is_ok_and(|name| name == b"Image"))
+            })));
+            let pixels = raster_pdf(dir.path(), &pdf, 140, 100);
+            for (x, y, want) in [
+                (30, 16, [255; 3]),
+                (30, 21, [255, 0, 0]),
+                (30, 60, [255; 3]),
+                (90, 21, [191, 127, 191]),
+                (10, 95, [0, 0, 255]),
+                (20, 95, [255; 3]),
+                (121, 16, [255, 0, 0]),
+                (121, 40, [0, 0, 255]),
+            ] {
+                let rgb = pixels.as_chunks::<3>().0[y * 140 + x];
+                assert!(
+                    rgb.into_iter().zip(want).all(|(v, t)| v.abs_diff(t) < 7),
+                    "{x} {y} {rgb:?}"
+                );
+            }
+        }
+    }
+}

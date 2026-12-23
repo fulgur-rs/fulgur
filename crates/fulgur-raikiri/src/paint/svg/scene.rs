@@ -116,7 +116,7 @@ pub(in crate::paint) fn paint(
     scene: &scene::VectorImage,
     assets: &mut SceneAssets,
 ) -> Result<()> {
-    group(surface, &scene.root, assets)
+    group(surface, &scene.root, assets, PaintTransform::IDENTITY)
 }
 
 /// Whether [`paint`] can draw `scene` without distorting it. Krilla strokes
@@ -149,10 +149,16 @@ fn is_similarity(transform: PaintTransform) -> bool {
     (x - y).abs() <= LINEAR_EPSILON * x.max(y) && (a * c + b * d).abs() <= LINEAR_EPSILON * x
 }
 
-fn group(surface: &mut Surface<'_>, group: &scene::Group, assets: &mut SceneAssets) -> Result<()> {
+fn group(
+    surface: &mut Surface<'_>,
+    group: &scene::Group,
+    assets: &mut SceneAssets,
+    parent: PaintTransform,
+) -> Result<()> {
     if group.opacity <= 0.0 || group.clip.as_deref().is_some_and(clip_covers_nothing) {
         return Ok(());
     }
+    let current = parent * group.transform;
     let mut pushed = push_frame(surface, group);
     if group.opacity < 1.0 {
         surface.push_opacity(unit(group.opacity));
@@ -161,17 +167,22 @@ fn group(surface: &mut Surface<'_>, group: &scene::Group, assets: &mut SceneAsse
     let result = group
         .children
         .iter()
-        .try_for_each(|child| node(surface, child, assets));
+        .try_for_each(|child| node(surface, child, assets, current));
     for _ in 0..pushed {
         surface.pop();
     }
     result
 }
 
-fn node(surface: &mut Surface<'_>, node: &scene::Node, assets: &mut SceneAssets) -> Result<()> {
+fn node(
+    surface: &mut Surface<'_>,
+    node: &scene::Node,
+    assets: &mut SceneAssets,
+    current: PaintTransform,
+) -> Result<()> {
     match node {
-        scene::Node::Group(inner) => group(surface, inner, assets)?,
-        scene::Node::Path(shape) => path(surface, shape),
+        scene::Node::Group(inner) => group(surface, inner, assets, current)?,
+        scene::Node::Path(shape) => path(surface, shape, current)?,
         scene::Node::Text(run) => text(surface, run, assets),
         scene::Node::Image(picture) => {
             let (width, height) = (picture.image.width as f32, picture.image.height as f32);
@@ -409,9 +420,87 @@ fn native_path(
     Some(())
 }
 
-fn path(surface: &mut Surface<'_>, shape: &scene::Path) {
+fn path(surface: &mut Surface<'_>, shape: &scene::Path, current: PaintTransform) -> Result<()> {
     let fill = visible_fill(&shape.fill);
     let stroke = visible_stroke(&shape.stroke);
+    if let Some(line) = stroke.filter(|s| s.join == scene::LineJoin::MiterClip) {
+        // PDF miter joins bevel the entire tip above the limit. Fill a
+        // clipped outline instead, retaining the original gradient space.
+        let Some(path) = native_outline(&shape.segments, PaintTransform::IDENTITY) else {
+            return Ok(());
+        };
+        let outline = clipped_outline(&path, line, current)?;
+        let fill = fill.map(|f| (path, &f.paint, f.opacity, native_rule(Some(f.rule))));
+        let stroke = Some((
+            outline,
+            &line.paint,
+            line.opacity,
+            yuba::paint::FillRule::NonZero,
+        ));
+        let passes = if shape.paint_order == scene::PaintOrder::StrokeThenFill {
+            [stroke, fill]
+        } else {
+            [fill, stroke]
+        };
+        for (outline, paint, opacity, rule) in passes.into_iter().flatten() {
+            if let Some(color) = solid(paint, opacity) {
+                surface.fill_path(outline, rule, color);
+            } else {
+                let layer = gradient_layer(paint, opacity, rule, None, Arc::new(outline))
+                    .ok_or_else(|| {
+                        fulgur_core::Error::PdfGeneration("invalid SVG gradient".into())
+                    })?;
+                surface.capture_gradient(Box::new(layer));
+            }
+        }
+    } else {
+        paint_path(surface, shape, fill, stroke);
+    }
+    Ok(())
+}
+
+fn clipped_outline(
+    path: &yuba::geom::Path,
+    line: &scene::Stroke,
+    current: PaintTransform,
+) -> Result<yuba::geom::Path> {
+    use yuba::geom::{LineCap, LineJoin, Stroke, StrokeDash};
+    let dash =
+        if let Some(d) = &line.dash {
+            let mut lengths = d.array.clone();
+            if lengths.len() % 2 == 1 {
+                lengths.extend_from_within(..);
+            }
+            Some(StrokeDash::new(lengths, d.offset).ok_or_else(|| {
+                fulgur_core::Error::PdfGeneration("invalid SVG dash pattern".into())
+            })?)
+        } else {
+            None
+        };
+    let style = Stroke {
+        width: line.width,
+        miter_limit: line.miter_limit,
+        line_cap: match line.cap {
+            scene::LineCap::Round => LineCap::Round,
+            scene::LineCap::Square => LineCap::Square,
+            _ => LineCap::Butt,
+        },
+        line_join: LineJoin::MiterClip,
+        dash,
+    };
+    Ok(yuba::geom::stroke_outline(
+        path,
+        &style,
+        transform(current),
+    )?)
+}
+
+fn paint_path(
+    surface: &mut Surface<'_>,
+    shape: &scene::Path,
+    fill: Option<&scene::Fill>,
+    stroke: Option<&scene::Stroke>,
+) {
     if (fill.is_none() && stroke.is_none())
         || (surface.recording() && native_path(surface, shape, fill, stroke).is_some())
     {
