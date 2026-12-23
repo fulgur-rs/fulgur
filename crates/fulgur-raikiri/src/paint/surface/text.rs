@@ -71,7 +71,7 @@ pub(crate) struct Text {
     pub(in crate::paint) glyphs: Vec<PlacedGlyph>,
 }
 
-pub(in crate::paint) struct FaceInfo {
+struct FaceInfo {
     pub(in crate::paint) colr: Option<u16>,
     bitmap_only: bool,
 }
@@ -79,7 +79,7 @@ pub(in crate::paint) struct FaceInfo {
 impl Surface<'_> {
     // Validate before either recording or drawing. An earlier operation
     // may already have switched the page to the compatibility renderer.
-    pub(in crate::paint) fn check_placement(
+    fn check_placement(
         &mut self,
         data: &yuba::FontData,
         index: u32,
@@ -139,6 +139,7 @@ impl Surface<'_> {
         &mut self,
         run: &PositionedGlyphRun<'_>,
         start: (f32, f32),
+        fonts: &crate::paint::PdfFonts,
         text: Cow<'t, str>,
         glyphs: Vec<PlacedGlyph>,
     ) -> Option<(Cow<'t, str>, Vec<PlacedGlyph>)> {
@@ -153,23 +154,43 @@ impl Surface<'_> {
             )?;
             return Some((text, glyphs));
         }
-        self.capture_placed(Text {
-            stroke: None,
-            gradient: None,
-            data: run.font.data.to_arc(),
-            index: run.font.index,
-            axes: run.variations.iter().map(|v| (v.tag.0, v.value)).collect(),
-            start,
-            color: run.color,
-            size: run.font_size,
-            text: text.into_owned(),
-            outlined: !run.owns_text,
-            glyphs,
-        })
+        self.capture_placed(
+            Text {
+                stroke: None,
+                gradient: None,
+                data: run.font.data.to_arc(),
+                index: run.font.index,
+                axes: run.variations.iter().map(|v| (v.tag.0, v.value)).collect(),
+                start,
+                color: run.color,
+                size: run.font_size,
+                text: text.into_owned(),
+                outlined: !run.owns_text,
+                glyphs,
+            },
+            fonts,
+        )
         .map(|run| (Cow::Owned(run.text), run.glyphs))
     }
 
-    pub(in crate::paint) fn capture_placed(&mut self, mut run: Text) -> Option<Text> {
+    pub(in crate::paint) fn placed_text(&mut self, run: Text, fonts: &crate::paint::PdfFonts) {
+        let Some(run) = self.capture_placed(run, fonts) else {
+            return;
+        };
+        if let Err(err) = fonts.check_replay_clips(&run.data, run.index, &run.glyphs) {
+            self.replay_error
+                .get_or_insert_with(|| fulgur_core::Error::PdfGeneration(err.to_string()));
+            return;
+        }
+        let drawn = run.replay(self.compatibility(), fonts);
+        self.missing_font |= !drawn;
+    }
+
+    pub(super) fn capture_placed(
+        &mut self,
+        mut run: Text,
+        fonts: &crate::paint::PdfFonts,
+    ) -> Option<Text> {
         let info = self.check_placement(
             &run.data,
             run.index,
@@ -178,40 +199,31 @@ impl Surface<'_> {
             &run.text,
             &run.glyphs,
         )?;
-        let Some(Some(ops)) = &mut self.capture else {
-            return Some(run);
-        };
-        match info.colr {
-            None | Some(0) => {}
-            Some(1) => {
-                let (_, fonts) = self.fallback.as_ref().expect("active capture");
-                if let Err(error) = fonts.check_colr(
-                    &run.data,
-                    run.index,
-                    &run.axes,
-                    &run.glyphs,
-                    run.foreground(),
-                ) {
-                    // Check the run before materializing a page. An unbounded
-                    // paint cannot be replayed, even after a long native prefix.
-                    let error = if error.kind() == std::io::ErrorKind::Unsupported {
-                        match fonts.check_replay_clips(&run.data, run.index, &run.glyphs) {
-                            Ok(()) => {
-                                self.complex();
-                                return Some(run);
-                            }
-                            Err(error) => error,
-                        }
-                    } else {
-                        error
-                    };
-                    self.replay_error.get_or_insert_with(|| {
-                        fulgur_core::Error::PdfGeneration(error.to_string())
-                    });
-                    return None;
+        if info.colr == Some(1)
+            && let Err(error) = fonts.check_colr(
+                &run.data,
+                run.index,
+                &run.axes,
+                &run.glyphs,
+                run.foreground(),
+            )
+        {
+            // Check a potentially unbounded paint before materializing
+            // a compatibility page or replaying its prefix.
+            let error = if error.kind() == std::io::ErrorKind::Unsupported {
+                match fonts.check_replay_clips(&run.data, run.index, &run.glyphs) {
+                    Ok(()) => {
+                        self.complex();
+                        return Some(run);
+                    }
+                    Err(error) => error,
                 }
-            }
-            Some(_) => unreachable!("COLR version checked before recording"),
+            } else {
+                error
+            };
+            self.replay_error
+                .get_or_insert_with(|| fulgur_core::Error::PdfGeneration(error.to_string()));
+            return None;
         }
         // A bitmap has no contour to stroke. Render its intrinsic colors
         // once, using the visible paint's opacity or mask.
@@ -222,6 +234,9 @@ impl Surface<'_> {
                 run.gradient = stroke.gradient;
             }
         }
+        let Some(Some(ops)) = &mut self.capture else {
+            return Some(run);
+        };
         ops.push(Op::Text(run));
         None
     }
@@ -283,6 +298,7 @@ impl Text {
             self.outlined,
         );
         surface.set_stroke(None);
+        surface.set_fill(None);
         true
     }
 

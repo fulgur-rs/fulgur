@@ -286,9 +286,6 @@ impl<'a> Surface<'a> {
     pub(crate) fn set_fill(&mut self, fill: Option<krilla::paint::Fill>) {
         self.compatibility().set_fill(fill)
     }
-    pub(crate) fn set_stroke(&mut self, stroke: Option<krilla::paint::Stroke>) {
-        self.compatibility().set_stroke(stroke)
-    }
     pub(crate) fn draw_image(&mut self, image: krilla::image::Image, size: yuba::geom::Size) {
         self.compatibility().draw_image(image, compat_size(size))
     }

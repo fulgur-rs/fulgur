@@ -146,7 +146,7 @@ fn rejected_glyphs_never_materialize_a_compatibility_page() {
                 y_offset: 0.,
             }],
         };
-        assert!(surface.capture_placed(run).is_none());
+        assert!(surface.capture_placed(run, &Default::default()).is_none());
         assert!(matches!(
             surface.replay_error,
             Some(fulgur_core::Error::PdfGeneration(_))

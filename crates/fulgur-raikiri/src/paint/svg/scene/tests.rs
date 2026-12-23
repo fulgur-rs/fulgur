@@ -1,7 +1,9 @@
 use super::*;
 use crate::tests::{count, has_shading, operations_of};
 use krilla::page::PageSettings;
+use krilla::text::Font;
 use lopdf::content::Operation;
+use raikiri_traits::PaintColor;
 use raikiri_traits::vector::{
     Dash, FontFace, FontVariation, Glyph, GradientStop, Group, LineCap as SceneCap,
     LineJoin as SceneJoin, Node, PaintOrder, Path as ScenePath, PathSegment, RasterImage,
@@ -1099,13 +1101,60 @@ fn a_face_krilla_cannot_parse_stays_alive_with_its_entry() {
     // them alive even when it holds no font; otherwise another face could
     // be given the address and meet the entry.
     let broken: Arc<dyn AsRef<[u8]> + Send + Sync> = Arc::new(vec![0u8; 16]);
-    let mut assets = SceneAssets::default();
-    let face = FontFace::new(broken.clone(), 0);
-    assert!(assets.font(&face, &[]).is_none());
-    drop(face);
-    assert_eq!(assets.fonts.len(), 1);
+    let fonts = crate::paint::PdfFonts::default();
+    assert!(
+        fonts
+            .resolve(broken.clone(), 0, std::iter::empty())
+            .is_none()
+    );
+    assert_eq!(fonts.len(), 1);
     assert_eq!(Arc::strong_count(&broken), 2, "the entry holds the bytes");
-    // Asked for again, it is the same entry.
-    assert!(assets.font(&FontFace::new(broken, 0), &[]).is_none());
-    assert_eq!(assets.fonts.len(), 1);
+    assert!(fonts.resolve(broken, 0, std::iter::empty()).is_none());
+    assert_eq!(fonts.len(), 1);
+}
+
+#[test]
+fn negative_dash_phase_wraps_before_scaling_text_and_paths() {
+    let fixture = Fixture::new();
+    let mut stroke = SceneStroke::new(solid(0., 0., 0.), 2.);
+    stroke.dash = Some(Dash::new(vec![3., 2., 1.], -1.));
+    let mut path = ScenePath::new(square(0., 0., 40.));
+    path.stroke = Some(stroke.clone());
+    let mut run = fixture.run("A", 20., 10., 60.);
+    let scale = 40. / fixture.units_per_em;
+    run.glyphs[0].transform = PaintTransform::new(scale, 0., 0., scale, 10., 60.);
+    run.stroke = Some(stroke);
+    let (pdf, ops) = drawn(&scene_of(vec![Node::Path(path), Node::Text(run)]));
+    assert_eq!(text_of(&pdf), "A");
+    let phases: Vec<_> = ops
+        .iter()
+        .filter(|op| op.operator == "d")
+        .map(|op| op.operands[1].as_float().unwrap())
+        .collect();
+    assert_eq!(phases, [11., 5.5]);
+}
+
+#[test]
+fn malformed_dash_cannot_silently_drop_a_stroke_or_force_replay() {
+    let mut stroke = SceneStroke::new(solid(0., 0., 0.), 2.);
+    stroke.dash = Some(Dash::new(vec![-3., 1.], -1.));
+    let mut shape = filled(square(0., 0., 40.), solid(1., 0., 0.));
+    shape.stroke = Some(stroke);
+    let scene = scene_of(vec![Node::Path(shape)]);
+    let mut assets = SceneAssets::default();
+    let mut ops = Some(vec![]);
+    let mut surface = Surface::record(
+        || panic!("unexpected replay"),
+        &mut ops,
+        assets.fonts.clone(),
+    );
+    assert!(paint(&mut surface, &scene, &mut assets).is_err());
+    surface.finish();
+    assert!(ops.unwrap().is_empty());
+    let mut pdf = krilla::Document::new();
+    let mut page = pdf.start_page_with(PageSettings::from_wh(200., 200.).unwrap());
+    let mut surface = Surface::new(page.surface());
+    assert!(paint(&mut surface, &scene, &mut assets).is_err());
+    surface.finish();
+    page.finish();
 }

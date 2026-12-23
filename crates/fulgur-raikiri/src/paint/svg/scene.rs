@@ -13,15 +13,10 @@ use crate::paint::surface::{PlacedGlyph, Surface, Text, TextGradient, TextStroke
 use crate::paint::transform::matrix as transform;
 use fulgur_core::Result;
 use krilla::color::rgb;
-use krilla::geom::Point;
 use krilla::image::Image;
-use krilla::paint::{
-    Fill, FillRule, LineCap, LineJoin, LinearGradient, Paint, RadialGradient, SpreadMethod, Stop,
-    Stroke, StrokeDash,
-};
-use krilla::text::Font;
+use krilla::paint::{Fill, FillRule, Paint};
 use raikiri_traits::vector as scene;
-use raikiri_traits::{DecodedImage, PaintColor, PaintTransform};
+use raikiri_traits::{DecodedImage, PaintTransform};
 use skrifa::MetadataProvider;
 use yuba::geom::{NormalizedF32, Size};
 
@@ -47,11 +42,6 @@ struct ConvertedImage {
 }
 
 impl SceneAssets {
-    fn font(&mut self, face: &scene::FontFace, axes: &[([u8; 4], f32)]) -> Option<Font> {
-        self.fonts
-            .resolve(face.data().clone(), face.index(), axes.iter().copied())
-    }
-
     fn image(&mut self, picture: &scene::RasterImage) -> Result<Image> {
         self.pixels(&picture.image, picture.smooth)
     }
@@ -299,16 +289,20 @@ fn line_style(
     use yuba::paint::{LineCap, LineJoin};
     let dash = match &s.dash {
         Some(d) => {
-            let mut offset = d.offset;
-            if offset < 0. {
-                let period =
-                    d.array.iter().sum::<f32>() * if d.array.len() % 2 == 1 { 2. } else { 1. };
-                if period <= 0. || !period.is_finite() {
-                    return None;
-                }
-                offset = offset.rem_euclid(period);
+            if !d.offset.is_finite() || d.array.iter().any(|v| !v.is_finite() || *v < 0.) {
+                return None;
             }
-            Some((d.array.clone(), offset))
+            // SVG treats an all-zero dash array as a solid stroke.
+            let sum = d.array.iter().sum::<f32>();
+            let period = if d.array.len() % 2 == 1 {
+                2. * sum
+            } else {
+                sum
+            };
+            if !period.is_finite() {
+                return None;
+            }
+            (period > 0.).then(|| (d.array.clone(), d.offset.rem_euclid(period)))
         }
         None => None,
     };
@@ -352,8 +346,7 @@ fn native_passes(
     stroke: Option<&scene::Stroke>,
     order: scene::PaintOrder,
 ) -> Option<[Option<Pass>; 2]> {
-    // Resolve both paints before recording either so replay cannot
-    // duplicate one pass of a partially supported shape.
+    // Resolve both paints before recording either pass.
     let fill = match fill {
         Some(f) => {
             let rule = native_rule(Some(f.rule));
@@ -450,16 +443,14 @@ fn path(surface: &mut Surface<'_>, shape: &scene::Path, current: PaintTransform)
             surface.stroke(path, line);
         } else {
             let path = Arc::new(path);
-            if let Some(passes) = native_passes(&path, fill, stroke, shape.paint_order) {
-                for pass in passes.into_iter().flatten() {
-                    pass.record(surface, &path);
-                }
-            } else {
-                replay_path(surface, &path, shape.paint_order, fill, stroke);
+            let passes =
+                native_passes(&path, fill, stroke, shape.paint_order).ok_or_else(invalid_paint)?;
+            for pass in passes.into_iter().flatten() {
+                pass.record(surface, &path);
             }
         }
     } else {
-        replay_path(surface, &path, shape.paint_order, fill, stroke);
+        replay_path(surface, &path, shape.paint_order, fill, stroke)?;
     }
     Ok(())
 }
@@ -480,17 +471,39 @@ fn clipped_outline(
     )?)
 }
 
+fn invalid_paint() -> fulgur_core::Error {
+    fulgur_core::Error::PdfGeneration("invalid SVG gradient or stroke".into())
+}
+
 fn replay_path(
     surface: &mut Surface<'_>,
     path: &yuba::geom::Path,
     order: scene::PaintOrder,
     fill: Option<&scene::Fill>,
     stroke: Option<&scene::Stroke>,
-) {
+) -> Result<()> {
+    let fill = if let Some(f) = fill {
+        let (paint, opacity) = replay_paint(&f.paint, f.opacity).ok_or_else(invalid_paint)?;
+        Some(Fill {
+            paint,
+            opacity,
+            rule: match f.rule {
+                scene::FillRule::EvenOdd => FillRule::EvenOdd,
+                _ => FillRule::NonZero,
+            },
+        })
+    } else {
+        None
+    };
+    let stroke = if let Some(s) = stroke {
+        let (paint, opacity) = replay_paint(&s.paint, s.opacity).ok_or_else(invalid_paint)?;
+        let line = line_style(s, crate::paint::CssColor::BLACK).ok_or_else(invalid_paint)?;
+        Some(line.compatibility(paint, opacity))
+    } else {
+        None
+    };
     let surface = surface.compatibility();
     let outline = crate::paint::surface::compat_path(path);
-    let fill = fill.map(|fill| krilla_fill(fill, PaintTransform::IDENTITY));
-    let stroke = stroke.and_then(|stroke| krilla_stroke(stroke, PaintTransform::IDENTITY, 1.0));
     match (fill, stroke) {
         (Some(fill), Some(stroke)) if order == scene::PaintOrder::StrokeThenFill => {
             // Other painters leave their fill set, which the stroke pass would
@@ -512,6 +525,7 @@ fn replay_path(
             surface.set_stroke(None);
         }
     }
+    Ok(())
 }
 
 /// Pushes the transform and the clip of `group` and returns how many pushes
@@ -880,105 +894,38 @@ fn text_batch(
         current = next;
     }
     let face = &glyphs[0].font;
-    let mut axes = instance_coords(face, &run.variations);
-    let moved = linear != PaintTransform::IDENTITY;
     let width_scale = 1.0 / (a * d - b * c).abs().sqrt();
-    if surface.recording()
-        && let Some(TextStyle {
-            color,
-            stroke,
-            gradient,
-        }) = text_style(run, glyphs, inverse, width_scale)
-    {
-        if moved {
-            surface.push_transform(&transform(linear));
-        }
-        let remaining = surface.capture_placed(Text {
+    let Some(TextStyle {
+        color,
+        stroke,
+        gradient,
+    }) = text_style(run, glyphs, inverse, width_scale)
+    else {
+        surface.replay_error.get_or_insert_with(|| {
+            fulgur_core::Error::PdfGeneration("invalid SVG text paint".into())
+        });
+        return;
+    };
+    let moved = linear != PaintTransform::IDENTITY;
+    if moved {
+        surface.push_transform(&transform(linear));
+    }
+    surface.placed_text(
+        Text {
             stroke,
             gradient,
             data: face.data().clone(),
             index: face.index(),
-            axes,
+            axes: instance_coords(face, &run.variations),
             start,
             size,
             color,
             text,
             outlined: false,
             glyphs: positioned,
-        });
-        if moved {
-            surface.pop();
-        }
-        let Some(remaining) = remaining else {
-            return;
-        };
-        text = remaining.text;
-        positioned = remaining.glyphs;
-        axes = remaining.axes;
-    } else {
-        let Some(info) =
-            surface.check_placement(face.data(), face.index(), start, size, &text, &positioned)
-        else {
-            return;
-        };
-        if info.colr == Some(1) {
-            let color = visible_fill(&run.fill)
-                .and_then(|f| solid(&f.paint, f.opacity))
-                .or_else(|| visible_stroke(&run.stroke).and_then(|s| solid(&s.paint, s.opacity)))
-                .unwrap_or(crate::paint::CssColor::BLACK);
-            if let Err(error) =
-                assets
-                    .fonts
-                    .check_colr(face.data(), face.index(), &axes, &positioned, color)
-                && error.kind() != std::io::ErrorKind::Unsupported
-            {
-                surface
-                    .replay_error
-                    .get_or_insert_with(|| fulgur_core::Error::PdfGeneration(error.to_string()));
-                return;
-            }
-        }
-    }
-    if let Err(err) = assets
-        .fonts
-        .check_replay_clips(face.data(), face.index(), &positioned)
-    {
-        surface
-            .replay_error
-            .get_or_insert_with(|| fulgur_core::Error::PdfGeneration(err.to_string()));
-        return;
-    }
-    let Some(font) = assets.font(face, &axes) else {
-        return;
-    };
-    // Paints and widths are in the space of the run, and Krilla draws in the
-    // space of the glyphs.
-    let fill = visible_fill(&run.fill).map(|fill| krilla_fill(fill, inverse));
-    let stroke =
-        visible_stroke(&run.stroke).and_then(|stroke| krilla_stroke(stroke, inverse, width_scale));
-    if moved {
-        surface.push_transform(&transform(linear));
-    }
-    let start = Point::from_xy(start.0, start.1);
-    match (fill, stroke) {
-        (Some(fill), Some(stroke)) if run.paint_order == scene::PaintOrder::StrokeThenFill => {
-            // Only the fill is text, so the characters are not there twice.
-            surface.set_fill(None);
-            surface.set_stroke(Some(stroke));
-            surface.draw_glyphs(start, &positioned, font.clone(), &text, size, true);
-            surface.set_stroke(None);
-            surface.set_fill(Some(fill));
-            surface.draw_glyphs(start, &positioned, font.clone(), &text, size, false);
-            surface.set_fill(None);
-        }
-        (fill, stroke) => {
-            surface.set_fill(fill);
-            surface.set_stroke(stroke);
-            surface.draw_glyphs(start, &positioned, font.clone(), &text, size, false);
-            surface.set_fill(None);
-            surface.set_stroke(None);
-        }
-    }
+        },
+        &assets.fonts,
+    );
     if moved {
         surface.pop();
     }
@@ -1013,122 +960,15 @@ fn byte(value: f32) -> u8 {
     (value.clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
-fn color(value: PaintColor) -> rgb::Color {
-    rgb::Color::new(byte(value.red), byte(value.green), byte(value.blue))
-}
-
-fn fill_rule(rule: Option<scene::FillRule>) -> FillRule {
-    match rule {
-        Some(scene::FillRule::EvenOdd) => FillRule::EvenOdd,
-        _ => FillRule::NonZero,
+// Preserve the combined fill-and-stroke operation on immediate surfaces.
+// Both paths use the same gradient stops and normalized dash phases.
+fn replay_paint(paint: &scene::Paint, opacity: f32) -> Option<(Paint, krilla::num::NormalizedF32)> {
+    if let scene::Paint::Color(c) = paint {
+        let color = rgb::Color::new(byte(c.red), byte(c.green), byte(c.blue));
+        return Some((color.into(), compat_unit(unit(c.alpha * opacity))));
     }
-}
-
-fn stops(stops: &[scene::GradientStop]) -> Vec<Stop> {
-    stops
-        .iter()
-        .map(|stop| Stop {
-            offset: compat_unit(unit(stop.offset)),
-            color: color(stop.color).into(),
-            opacity: compat_unit(unit(stop.color.alpha)),
-        })
-        .collect()
-}
-
-fn spread(method: scene::SpreadMethod) -> SpreadMethod {
-    match method {
-        scene::SpreadMethod::Reflect => SpreadMethod::Reflect,
-        scene::SpreadMethod::Repeat => SpreadMethod::Repeat,
-        _ => SpreadMethod::Pad,
-    }
-}
-
-/// The Krilla paint for `paint` and the opacity its own alpha adds. `to_space`
-/// maps the space the paint is given in to the space it is used in.
-fn krilla_paint(paint: &scene::Paint, to_space: PaintTransform) -> (Paint, f32) {
-    match paint {
-        scene::Paint::Color(value) => (color(*value).into(), value.alpha),
-        scene::Paint::LinearGradient(gradient) => (
-            LinearGradient {
-                x1: gradient.start.0,
-                y1: gradient.start.1,
-                x2: gradient.end.0,
-                y2: gradient.end.1,
-                transform: crate::paint::surface::compat_transform(transform(
-                    to_space * gradient.transform,
-                )),
-                spread_method: spread(gradient.spread),
-                stops: stops(&gradient.stops),
-                anti_alias: false,
-            }
-            .into(),
-            1.0,
-        ),
-        scene::Paint::RadialGradient(gradient) => (
-            RadialGradient {
-                fx: gradient.focal.0,
-                fy: gradient.focal.1,
-                fr: gradient.focal_radius,
-                cx: gradient.center.0,
-                cy: gradient.center.1,
-                cr: gradient.radius,
-                transform: crate::paint::surface::compat_transform(transform(
-                    to_space * gradient.transform,
-                )),
-                spread_method: spread(gradient.spread),
-                stops: stops(&gradient.stops),
-                anti_alias: false,
-            }
-            .into(),
-            1.0,
-        ),
-        _ => (rgb::Color::black().into(), 0.0),
-    }
-}
-
-fn krilla_fill(fill: &scene::Fill, to_space: PaintTransform) -> Fill {
-    let (paint, alpha) = krilla_paint(&fill.paint, to_space);
-    Fill {
-        paint,
-        opacity: compat_unit(unit(fill.opacity * alpha)),
-        rule: fill_rule(Some(fill.rule)),
-    }
-}
-
-/// A Krilla stroke for `stroke`. Lengths of the stroke are multiplied by
-/// `length_scale`, for a stroke drawn in a space that scales the path's own.
-/// `None` when the stroke has no width to draw.
-fn krilla_stroke(
-    stroke: &scene::Stroke,
-    to_space: PaintTransform,
-    length_scale: f32,
-) -> Option<Stroke> {
-    let width = stroke.width * length_scale;
-    if width.is_nan() || width <= 0.0 {
-        return None;
-    }
-    let (paint, alpha) = krilla_paint(&stroke.paint, to_space);
-    Some(Stroke {
-        paint,
-        width,
-        miter_limit: stroke.miter_limit,
-        line_cap: match stroke.cap {
-            scene::LineCap::Round => LineCap::Round,
-            scene::LineCap::Square => LineCap::Square,
-            _ => LineCap::Butt,
-        },
-        line_join: match stroke.join {
-            scene::LineJoin::Round => LineJoin::Round,
-            scene::LineJoin::Bevel => LineJoin::Bevel,
-            // PDF has no clipped miter.
-            _ => LineJoin::Miter,
-        },
-        opacity: compat_unit(unit(stroke.opacity * alpha)),
-        dash: stroke.dash.as_ref().map(|dash| StrokeDash {
-            array: dash.array.iter().map(|len| len * length_scale).collect(),
-            offset: dash.offset * length_scale,
-        }),
-    })
+    let gradient = resolve_gradient(paint, 1., PaintTransform::IDENTITY)?;
+    Some((gradient.compatibility(), compat_unit(unit(opacity))))
 }
 
 #[cfg(test)]

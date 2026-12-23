@@ -176,7 +176,7 @@ impl Line {
         surface.set_stroke(None);
     }
 
-    pub(super) fn compatibility(
+    pub(in crate::paint) fn compatibility(
         self,
         paint: krilla::paint::Paint,
         opacity: krilla::num::NormalizedF32,

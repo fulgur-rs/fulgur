@@ -2044,7 +2044,8 @@ fn draw_glyphs_at(
             return;
         }
     }
-    let Some((text, glyphs)) = surface.capture_text(run, start, text, glyphs) else {
+    let Some((text, glyphs)) = surface.capture_text(run, start, &fonts.instances, text, glyphs)
+    else {
         return;
     };
     // A fontless layout can still produce a run of missing glyphs.
