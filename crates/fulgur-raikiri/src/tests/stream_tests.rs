@@ -1543,7 +1543,7 @@ fn writer_stream_raster_grid_skips_compatibility() {
 }
 
 #[test]
-fn writer_stream_splits_large_raster_grids() {
+fn writer_stream_encodes_large_raster_grids_once() {
     let (dir, path) = input(
         "<style>@page{size:300px 200px;margin:0}body{margin:0}div{width:160px;height:120px;background:url(dot.png) repeat 0 0/4px 4px}</style><div></div>",
     );
@@ -1555,12 +1555,37 @@ fn writer_stream_splits_large_raster_grids() {
         .unwrap();
     let pdf = lopdf::Document::load_mem(&bytes).unwrap();
     let page = pdf.get_pages()[&1];
-    assert!(pdf.get_page_contents(page).len() >= 2);
+    assert_eq!(pdf.get_page_contents(page).len(), 1);
+    let patterns: Vec<_> = pdf
+        .objects
+        .values()
+        .filter_map(|o| o.as_stream().ok())
+        .filter(|s| {
+            s.dict
+                .get(b"PatternType")
+                .and_then(lopdf::Object::as_i64)
+                .ok()
+                == Some(1)
+        })
+        .collect();
+    assert_eq!(patterns.len(), 1);
+    let tile = patterns[0]
+        .decompressed_content()
+        .unwrap_or_else(|_| patterns[0].content.clone());
+    assert_eq!(
+        lopdf::content::Content::decode(&tile)
+            .unwrap()
+            .operations
+            .iter()
+            .filter(|o| o.operator == "Do")
+            .count(),
+        1
+    );
     let content = pdf.get_page_content(page);
     let ops = lopdf::content::Content::decode(&content)
         .unwrap()
         .operations;
-    assert_eq!(ops.iter().filter(|op| op.operator == "Do").count(), 1200);
+    assert_eq!(ops.iter().filter(|op| op.operator == "Do").count(), 0);
     assert_eq!(
         ops.iter().filter(|op| op.operator == "q").count(),
         ops.iter().filter(|op| op.operator == "Q").count()
@@ -5047,5 +5072,42 @@ fn sharp_rectangular_shadows_keep_their_holes_and_offsets() {
         (95, 45, [255; 3]),
     ] {
         assert_eq!(pixels.as_chunks::<3>().0[y * 120 + x], rgb, "{x} {y}");
+    }
+}
+
+#[test]
+#[ignore = "requires qpdf and Poppler"]
+fn dense_raster_pattern_obeys_offset_orientation_and_group_clip() {
+    let html = "<style>@page{size:200px 160px;margin:0}body{margin:0}div{width:160px;height:120px;background:url(tile.svg) 4px 2px/16px 12px repeat;transform:translate(12px,10px);opacity:.5}</style><div></div>";
+    let (dir, path) = input(html);
+    std::fs::write(dir.path().join("tile.svg"), r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="12"><rect width="16" height="6" fill="red"/><rect y="6" width="16" height="6" fill="blue"/></svg>"#).unwrap();
+    let before = crate::paint::COMPAT_DOCUMENTS.get();
+    let renderer = Renderer::new(RenderOptions::default()).unwrap();
+    for (tagged, mark) in [(false, ""), (true, ""), (false, REPLAY_MARK)] {
+        std::fs::write(&path, format!("{html}{mark}")).unwrap();
+        let config = Config::builder().tagged(tagged).build();
+        let mut bytes = Vec::new();
+        renderer
+            .render_streaming_to(&path, &config, &mut bytes)
+            .unwrap();
+        assert_eq!(
+            crate::paint::COMPAT_DOCUMENTS.get() - before,
+            usize::from(!mark.is_empty())
+        );
+        assert!(String::from_utf8_lossy(&bytes).contains("/PatternType 1"));
+        let pixels = raster_pdf(dir.path(), &bytes, 200, 160);
+        for (x, y, want) in [
+            (5, 15, [255; 3]),
+            (24, 15, [255, 127, 127]),
+            (24, 21, [127, 127, 255]),
+            (152, 111, [255, 127, 127]),
+            (180, 111, [255; 3]),
+        ] {
+            let rgb = pixels.as_chunks::<3>().0[y * 200 + x];
+            assert!(
+                rgb.into_iter().zip(want).all(|(v, t)| v.abs_diff(t) < 6),
+                "{x} {y} {rgb:?}"
+            );
+        }
     }
 }

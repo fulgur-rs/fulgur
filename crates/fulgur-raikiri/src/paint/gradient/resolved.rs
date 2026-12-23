@@ -289,18 +289,9 @@ impl Layer {
             return self.draw_cell(page, ids);
         };
         match tiling::layout(&grid.x, &grid.y, grid.width, grid.height) {
-            tiling::Layout::Pattern { area, step } => {
-                let mut path = yuba::geom::PathBuilder::new();
-                area.append_to(&mut path);
-                let Some(path) = path.finish() else {
-                    return Ok(());
-                };
+            tiling::Layout::Pattern(pattern) => {
                 let bounds = yuba::PageBox::new(0., 0., grid.width as f32, grid.height as f32);
-                let pattern =
-                    page.create_pattern(bounds, step, ctm.pre_translate(area.x, area.y), |tile| {
-                        self.draw_cell(tile, ids)
-                    })?;
-                page.fill_pattern(&pattern, &path, yuba::paint::FillRule::NonZero)
+                pattern.emit(page, bounds, ctm, |tile| self.draw_cell(tile, ids))
             }
             tiling::Layout::Individual => {
                 for &y in &grid.y {

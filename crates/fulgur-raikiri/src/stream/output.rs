@@ -650,24 +650,13 @@ impl<'a, W: Write> Sink<'a, '_, W> {
                     interpolate,
                 } => {
                     let id = images[&(std::sync::Arc::as_ptr(&pixels), interpolate)];
-                    for (i, (x, y)) in
-                        crate::paint::surface::raster_positions(grid.as_deref()).enumerate()
-                    {
-                        if i > 0 && i % 1024 == 0 && form.is_none() && groups == 0 {
-                            page.flush_content()?;
-                        }
-                        // The page is top-down, while PDF image space is bottom-up.
-                        page.content().save_state().transform([
-                            1.,
-                            0.,
-                            0.,
-                            -1.,
-                            x,
-                            y + size.height(),
-                        ]);
-                        page.draw_image(id, Rect::new(0., 0., size.width(), size.height()))?;
-                        page.content().restore_state();
-                    }
+                    grid.emit(
+                        &mut page,
+                        id,
+                        size,
+                        pattern_ctm,
+                        form.is_none() && groups == 0,
+                    )?;
                 }
                 Op::Solid(shape) if shape.alpha() == 255 => shape.emit(page.content()),
                 Op::Solid(shape) => page.with_transparency(

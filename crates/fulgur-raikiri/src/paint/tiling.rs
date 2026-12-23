@@ -26,7 +26,7 @@ pub(super) fn draw(
     draw_tile: &mut dyn FnMut(&mut Surface<'_>),
 ) {
     match layout(xs, ys, width, height) {
-        Layout::Pattern { area, step } => draw_pattern(surface, area, step, draw_tile),
+        Layout::Pattern(pattern) => pattern.replay(surface, draw_tile),
         Layout::Individual => {
             for y in ys {
                 for x in xs {
@@ -55,7 +55,7 @@ fn uniform_step(edges: &[f64]) -> Option<f64> {
 }
 
 pub(super) enum Layout {
-    Pattern { area: RoundedRect, step: [f32; 2] },
+    Pattern(TilePattern),
     Individual,
     Empty,
 }
@@ -67,17 +67,19 @@ pub(super) fn layout(xs: &[f64], ys: &[f64], width: f64, height: f64) -> Layout 
     if count >= PATTERN_MIN_TILES
         && let Some((dx, dy)) = uniform_step(xs).zip(uniform_step(ys))
     {
-        let area = RoundedRect::rect(
+        let Some(area) = yuba::geom::Rect::from_xywh(
             xs[0] as f32,
             ys[0] as f32,
             (xs[xs.len() - 1] - xs[0] + width) as f32,
             (ys[ys.len() - 1] - ys[0] + height) as f32,
-        );
+        ) else {
+            return Layout::Empty;
+        };
         let step = [
             if dx > 0. { dx } else { width } as f32,
             if dy > 0. { dy } else { height } as f32,
         ];
-        Layout::Pattern { area, step }
+        Layout::Pattern(TilePattern { area, step })
     } else if count <= MAX_SINGLE_TILES {
         Layout::Individual
     } else {
@@ -85,34 +87,65 @@ pub(super) fn layout(xs: &[f64], ys: &[f64], width: f64, height: f64) -> Layout 
     }
 }
 
-fn draw_pattern(
-    surface: &mut Surface<'_>,
-    area: RoundedRect,
-    [width, height]: [f32; 2],
-    draw_tile: &mut dyn FnMut(&mut Surface<'_>),
-) {
-    let Some(tiles) = super::surface::compat_box(area) else {
-        return;
-    };
-    let mut builder = surface.stream_builder();
-    {
-        let mut cell = builder.surface();
-        draw_tile(&mut cell);
-        cell.finish();
+/// A rectangular region covered by one repeated cell. Spacing may include
+/// a gap; the cell itself is clipped to the supplied bounds.
+pub(crate) struct TilePattern {
+    area: yuba::geom::Rect,
+    step: [f32; 2],
+}
+
+impl TilePattern {
+    pub(super) fn emit<W: std::io::Write>(
+        &self,
+        page: &mut yuba::Page<'_, W>,
+        bounds: yuba::PageBox,
+        ctm: yuba::geom::Transform,
+        draw: impl FnOnce(&mut yuba::Page<'_, W>) -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        let pattern = page.create_pattern(
+            bounds,
+            self.step,
+            ctm.pre_translate(self.area.x(), self.area.y()),
+            draw,
+        )?;
+        page.fill_pattern_rect(&pattern, self.area)
     }
-    let pattern = Pattern {
-        stream: builder.finish(),
-        transform: Transform::from_translate(area.x, area.y),
-        width,
-        height,
-    };
-    surface.set_fill(Some(Fill {
-        paint: pattern.into(),
-        opacity: NormalizedF32::ONE,
-        rule: FillRule::NonZero,
-    }));
-    surface.draw_path(&tiles);
-    surface.set_fill(None);
+
+    pub(super) fn replay(
+        &self,
+        surface: &mut Surface<'_>,
+        draw_tile: &mut dyn FnMut(&mut Surface<'_>),
+    ) {
+        let [width, height] = self.step;
+        let area = RoundedRect::rect(
+            self.area.x(),
+            self.area.y(),
+            self.area.width(),
+            self.area.height(),
+        );
+        let Some(tiles) = super::surface::compat_box(area) else {
+            return;
+        };
+        let mut builder = surface.stream_builder();
+        {
+            let mut cell = builder.surface();
+            draw_tile(&mut cell);
+            cell.finish();
+        }
+        let pattern = Pattern {
+            stream: builder.finish(),
+            transform: Transform::from_translate(area.x, area.y),
+            width,
+            height,
+        };
+        surface.set_fill(Some(Fill {
+            paint: pattern.into(),
+            opacity: NormalizedF32::ONE,
+            rule: FillRule::NonZero,
+        }));
+        surface.draw_path(&tiles);
+        surface.set_fill(None);
+    }
 }
 
 #[cfg(test)]

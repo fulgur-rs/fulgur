@@ -292,18 +292,10 @@ impl Border {
                         }
                     }
                 }
-                tiling::Layout::Pattern { area, step } => {
-                    if let Some(path) = area.path() {
-                        let cell =
-                            PageBox::new(0., 0., part.tile_width as f32, part.tile_height as f32);
-                        let pattern = page.create_pattern(
-                            cell,
-                            step,
-                            ctm.pre_translate(area.x, area.y),
-                            |tile| resource.tile(tile, part, bounds),
-                        )?;
-                        page.fill_pattern(&pattern, &path, yuba::paint::FillRule::NonZero)?;
-                    }
+                tiling::Layout::Pattern(pattern) => {
+                    let cell =
+                        PageBox::new(0., 0., part.tile_width as f32, part.tile_height as f32);
+                    pattern.emit(page, cell, ctm, |tile| resource.tile(tile, part, bounds))?;
                 }
             }
             page.content().restore_state();

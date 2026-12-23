@@ -2,12 +2,13 @@
 //! on the first other operation. Track pushes so errors can unwind safely.
 
 use krilla::mask::Mask;
-use raikiri_html::image_geometry::BackgroundTiles;
 use yuba::geom::{NormalizedF32, Transform};
 
 mod line;
+mod raster;
 mod text;
 pub(super) use line::{Area, Line, clipped_style, compat_box, compat_path};
+pub(crate) use raster::RasterPlacement;
 pub(super) use text::{PlacedGlyph, Text, TextGradient, TextStroke};
 
 fn compat_size(size: yuba::geom::Size) -> krilla::geom::Size {
@@ -119,13 +120,7 @@ impl<'a> Surface<'a> {
                     grid,
                     interpolate,
                 } => match super::raster::krilla_image(&pixels, interpolate) {
-                    Ok(image) => {
-                        for (x, y) in raster_positions(grid.as_deref()) {
-                            surface.push_transform(&krilla::geom::Transform::from_translate(x, y));
-                            surface.draw_image(image.clone(), compat_size(size));
-                            surface.pop();
-                        }
-                    }
+                    Ok(image) => grid.replay(surface, image, size),
                     Err(e) => self.replay_error = Some(e),
                 },
                 Op::Transform(t) => surface.push_transform(&compat_transform(t)),
@@ -197,7 +192,7 @@ impl<'a> Surface<'a> {
         &mut self,
         pixels: &std::sync::Arc<raikiri_traits::DecodedImage>,
         size: yuba::geom::Size,
-        grid: Option<BackgroundTiles>,
+        grid: Option<RasterPlacement>,
         interpolate: bool,
     ) -> bool {
         let Some(Some(ops)) = &mut self.capture else {
@@ -206,7 +201,7 @@ impl<'a> Surface<'a> {
         ops.push(Op::Raster {
             pixels: pixels.clone(),
             size,
-            grid: grid.map(Box::new),
+            grid: grid.unwrap_or_default(),
             interpolate,
         });
         true
@@ -377,16 +372,6 @@ impl SolidBox {
     }
 }
 
-/// Keep one pair of axis lists until the backend is known. A placed
-/// image already has a translation on the graphics stack.
-pub(crate) fn raster_positions(
-    grid: Option<&BackgroundTiles>,
-) -> impl Iterator<Item = (f32, f32)> + '_ {
-    let (xs, ys) = grid.map_or((&[0.][..], &[0.][..]), |grid| (&grid.x[..], &grid.y[..]));
-    ys.iter()
-        .flat_map(move |&y| xs.iter().map(move |&x| (x as f32, y as f32)))
-}
-
 /// Replayable native commands for a single page. Any unhandled operation
 /// invalidates the whole recording, preserving the full painter output.
 pub(crate) enum Op {
@@ -405,7 +390,7 @@ pub(crate) enum Op {
     Raster {
         pixels: std::sync::Arc<raikiri_traits::DecodedImage>,
         size: yuba::geom::Size,
-        grid: Option<Box<BackgroundTiles>>,
+        grid: RasterPlacement,
         interpolate: bool,
     },
     Solid(SolidBox),

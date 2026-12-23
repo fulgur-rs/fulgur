@@ -85,9 +85,6 @@ pub(super) fn krilla_image(pixels: &DecodedImage, interpolate: bool) -> Result<I
     .map_err(Error::PdfGeneration)
 }
 
-/// The most tiles one background layer draws.
-const MAX_BACKGROUND_TILES: usize = 100_000;
-
 /// The most tiles of one layer drawn as vector content. Each tile repeats the
 /// drawing operations of the scene, where an image is drawn by reference, so
 /// a layer with more tiles than this is drawn as pixels.
@@ -130,12 +127,6 @@ pub(super) struct BackgroundLayer<'s> {
     pub repeat: &'s ComputedBackgroundRepeat,
     /// How an SVG image is drawn, by the element that owns the layer.
     pub svg: SvgChoice,
-}
-
-/// What a tile of a background layer is drawn with.
-enum Tile {
-    Image(Image),
-    Scene(Arc<VectorImage>),
 }
 
 /// Converted images kept per URL, one per raster size drawn, so that an
@@ -289,9 +280,7 @@ impl<'a> RasterCache<'a> {
             ImageContent::Raster(pixels) => self
                 .image(&placement.url, pixels)
                 .map(|image| surface.draw_image(image, size)),
-            ImageContent::Vector(scene) => {
-                self.draw_tile(surface, &Tile::Scene(Arc::clone(scene)), size)
-            }
+            ImageContent::Vector(scene) => self.draw_tile(surface, scene, size),
             _ => Ok(()),
         };
         surface.pop();
@@ -304,21 +293,17 @@ impl<'a> RasterCache<'a> {
 
     /// Draws `tile` with its top left corner at the origin of `surface`'s
     /// current space, in a box of `size`.
-    fn draw_tile(&mut self, surface: &mut Surface<'_>, tile: &Tile, size: Size) -> Result<()> {
-        match tile {
-            Tile::Image(image) => {
-                surface.draw_image(image.clone(), size);
-                Ok(())
-            }
-            Tile::Scene(scene) => {
-                // The scene is drawn in its box and does not show outside it.
-                let path = rect_clip(0.0, 0.0, size.width(), size.height(), "tile")?;
-                surface.push_box_clip(&path);
-                let result = scene::paint(surface, scene, &mut self.scene_assets);
-                surface.pop();
-                result
-            }
-        }
+    fn draw_tile(
+        &mut self,
+        surface: &mut Surface<'_>,
+        tile: &VectorImage,
+        size: Size,
+    ) -> Result<()> {
+        let path = rect_clip(0.0, 0.0, size.width(), size.height(), "tile")?;
+        surface.push_box_clip(&path);
+        let result = scene::paint(surface, tile, &mut self.scene_assets);
+        surface.pop();
+        result
     }
 
     /// Draw one `url()` background layer (CSS Backgrounds 3 §3).
@@ -370,18 +355,13 @@ impl<'a> RasterCache<'a> {
         ) else {
             return Ok(());
         };
-        // Each axis is bounded already, but tiny tiles over a large area can
-        // still multiply into millions of draws; such a layer draws nothing.
-        if tiles.x.len().saturating_mul(tiles.y.len()) > MAX_BACKGROUND_TILES {
-            return Ok(());
-        }
         let Some(size) = Size::from_wh(tiles.width as f32, tiles.height as f32) else {
             return Ok(());
         };
         // `round` rescales the tile, so draw it at the size actually drawn.
         let count = tiles.x.len().saturating_mul(tiles.y.len());
         let svg = layer.svg;
-        let tile = if svg.rendering == SvgRendering::Vector
+        if svg.rendering == SvgRendering::Vector
             && count <= MAX_VECTOR_TILES
             && let Some(scene) = source.get_vector(
                 &url,
@@ -392,25 +372,32 @@ impl<'a> RasterCache<'a> {
             )
             && scene::paintable(&scene)
         {
-            Tile::Scene(scene)
-        } else {
-            let Some(pixels) =
-                self.sized_pixels(&url, size.width() * svg.scale, size.height() * svg.scale)
-            else {
-                return Ok(());
-            };
-            if surface.recording() {
-                area.clip(surface);
-                surface.capture_raster(&pixels, size, Some(tiles), true);
-                surface.pop();
-                return Ok(());
-            }
-            Tile::Image(self.image(&url, &pixels)?)
+            area.clip(surface);
+            let result = self.draw_tiles(surface, (&tiles.x, &tiles.y), &scene, size);
+            surface.pop();
+            return result;
+        }
+        let Some(pixels) =
+            self.sized_pixels(&url, size.width() * svg.scale, size.height() * svg.scale)
+        else {
+            return Ok(());
         };
-        area.clip(surface);
-        let result = self.draw_tiles(surface, (&tiles.x, &tiles.y), &tile, size);
+        let grid = super::surface::RasterPlacement::background(
+            tiles.x,
+            tiles.y,
+            tiles.width,
+            tiles.height,
+        )?;
+        if surface.recording() {
+            area.clip(surface);
+            surface.capture_raster(&pixels, size, Some(grid), true);
+        } else {
+            let image = self.image(&url, &pixels)?;
+            area.clip(surface);
+            grid.replay(surface.compatibility(), image, size);
+        }
         surface.pop();
-        result
+        Ok(())
     }
 
     /// Draws `tile` once at every position of the grid `(xs, ys)`.
@@ -418,7 +405,7 @@ impl<'a> RasterCache<'a> {
         &mut self,
         surface: &mut Surface<'_>,
         (xs, ys): (&[f64], &[f64]),
-        tile: &Tile,
+        tile: &VectorImage,
         size: Size,
     ) -> Result<()> {
         for y in ys {
