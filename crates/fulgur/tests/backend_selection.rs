@@ -471,6 +471,15 @@ mod raikiri {
             .build();
         assert!(engine.has_custom_serialize_settings());
         assert_eq!(engine.pdf_settings(), None);
+        assert_eq!(
+            engine.native_pdf_settings(),
+            Some(fulgur::PdfSettings {
+                version: fulgur::PdfVersion::V1_6,
+                compress_content_streams: false,
+                xmp_metadata: false,
+                ..Default::default()
+            })
+        );
         check_settings(&engine.render_html_with(Backend::Raikiri, HTML).unwrap());
     }
 
@@ -630,6 +639,7 @@ mod raikiri {
                     ..Default::default()
                 })
                 .build();
+            assert_eq!(engine.native_pdf_settings(), None);
             let error = engine
                 .render_html_with(Backend::Raikiri, HTML)
                 .unwrap_err()

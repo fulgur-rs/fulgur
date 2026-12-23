@@ -195,7 +195,14 @@ impl Engine {
         Some(self.assets()?.cmyk_profile.as_ref()?.as_slice())
     }
 
-    fn writer_settings(&self) -> Option<PdfSettings> {
+    /// Return the PDF options that can be passed directly to a native backend.
+    ///
+    /// Unlike [Self::pdf_settings], this includes options normalized by
+    /// [EngineBuilder::serialize_settings]. A serializer-specific validator,
+    /// CMYK profile or glyph callback requires additional information and
+    /// returns `None`. Document configuration, assets and [Self::verification]
+    /// still apply separately.
+    pub fn native_pdf_settings(&self) -> Option<PdfSettings> {
         match &self.output {
             Output::Native(pdf, _) => Some(*pdf),
             Output::Legacy(settings, pdf)
@@ -231,7 +238,7 @@ impl Engine {
     }
 
     fn uses_writer(&self) -> bool {
-        self.verification.is_some() || (!self.config.pdf_ua && self.writer_settings().is_some())
+        self.verification.is_some() || (!self.config.pdf_ua && self.native_pdf_settings().is_some())
     }
 
     /// Render HTML string to PDF bytes.
@@ -310,7 +317,7 @@ impl Engine {
                 )
                 .map(drop);
         }
-        let pdf = self.writer_settings().ok_or_else(|| {
+        let pdf = self.native_pdf_settings().ok_or_else(|| {
             crate::Error::Other("custom legacy settings cannot be streamed".into())
         })?;
         if self.config.pdf_ua {
@@ -1081,7 +1088,7 @@ impl Engine {
 
         let selected = match &output {
             crate::render::Output::Native(pdf, ..) => Some(*pdf),
-            crate::render::Output::Legacy(..) => self.writer_settings(),
+            crate::render::Output::Legacy(..) => self.native_pdf_settings(),
         };
         if let Some(pdf) = selected {
             if config.effective_tagging() && !pdf.enable_tagging {

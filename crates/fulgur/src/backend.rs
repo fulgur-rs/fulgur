@@ -186,7 +186,7 @@ pub fn raikiri_renderer(engine: &Engine) -> Result<fulgur_raikiri::Renderer<'_>>
         Some(factory) => renderer.with_verification(factory.borrowed()),
         None => renderer,
     };
-    match engine.pdf_settings() {
+    match engine.native_pdf_settings() {
         Some(settings) => Ok(renderer.with_pdf_settings(settings)),
         None => Ok(renderer.with_serialize_settings(engine.serialize_settings().clone())),
     }
