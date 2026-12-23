@@ -3,7 +3,7 @@ use std::io::{self, Write};
 use validation::{Diagnostic, Mode, PdfA, Profile, Targets, Verifier};
 
 #[derive(Default)]
-struct Reject(Vec<u8>);
+struct Reject(Vec<u8>, Option<PdfA>);
 impl Write for Reject {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         self.0.write(bytes)
@@ -14,11 +14,13 @@ impl Write for Reject {
 }
 impl Verifier for Reject {
     fn verify(self, targets: Targets) -> io::Result<Vec<Diagnostic>> {
-        assert_eq!(targets, Targets::UA1);
+        assert_eq!(targets.archive, self.1);
+        assert_eq!(targets.ua1, self.1.is_none());
         lopdf::Document::load_mem(&self.0).unwrap();
-        assert!(contains(&self.0, b"pdfuaid:part"));
+        assert_eq!(contains(&self.0, b"pdfuaid:part"), targets.ua1);
+        assert_eq!(contains(&self.0, b"pdfaid:part"), self.1.is_some());
         Ok(vec![Diagnostic {
-            profile: Profile::Ua1,
+            profile: self.1.map_or(Profile::Ua1, Profile::Archive),
             rule: "example".into(),
             message: "rejected".into(),
         }])
@@ -160,6 +162,44 @@ fn checked_stream_verapdf() {
 
 #[test]
 fn checked_stream_delivers_text_before_eof() {
+    let renderer = Renderer::new(RenderOptions::default())
+        .unwrap()
+        .with_pdf_settings(PdfSettings {
+            compress_content_streams: false,
+            ..Default::default()
+        });
+    check_early_delivery(renderer, None);
+}
+
+#[test]
+fn archive_validator_stream_delivers_text_before_eof() {
+    use PdfA::*;
+    use krilla::configure::{Configuration, Validator};
+    for (validator, archive) in [
+        (Validator::A1_A, A1a),
+        (Validator::A1_B, A1b),
+        (Validator::A2_A, A2a),
+        (Validator::A2_B, A2b),
+        (Validator::A2_U, A2u),
+        (Validator::A3_A, A3a),
+        (Validator::A3_B, A3b),
+        (Validator::A3_U, A3u),
+        (Validator::A4, A4),
+        (Validator::A4E, A4e),
+        (Validator::A4F, A4f),
+    ] {
+        let renderer = Renderer::new(RenderOptions::default())
+            .unwrap()
+            .with_serialize_settings(krilla::SerializeSettings {
+                configuration: Configuration::new_with_validator(validator),
+                compress_content_streams: false,
+                ..Default::default()
+            });
+        check_early_delivery(renderer, Some(archive));
+    }
+}
+
+fn check_early_delivery(renderer: Renderer<'_>, archive: Option<PdfA>) {
     use std::io::Read;
     let (mut reader, mut writer) = io::pipe().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
@@ -180,19 +220,16 @@ fn checked_stream_delivers_text_before_eof() {
             }
         }
     });
-    let renderer = Renderer::new(RenderOptions::default())
-        .unwrap()
-        .with_pdf_settings(PdfSettings {
-            compress_content_streams: false,
-            ..Default::default()
-        });
     let check = Validation {
         attachments: vec![],
         archive: None,
         mode: Mode::Report,
-        verifier: Reject::default(),
+        verifier: Reject(Vec::new(), archive),
     };
-    let config = Config::builder().pdf_ua(true).build();
+    let config = Config::builder()
+        .pdf_ua(archive.is_none())
+        .tagged(true)
+        .build();
     let produce = |input: &mut dyn Write| -> Result<()> {
         input.write_all(b"<html lang=en><head><title>Report</title><style>p{break-after:page}</style></head><body>")?;
         write!(
@@ -212,8 +249,11 @@ fn checked_stream_delivers_text_before_eof() {
         .unwrap();
     drop(writer);
     assert_eq!(errors.len(), 1);
+    let output = consumer.join().unwrap();
+    assert!(!contains(&output, b"pdfaid:part"));
+    assert!(!contains(&output, b"pdfuaid:part"));
     assert_eq!(
-        lopdf::Document::load_mem(&consumer.join().unwrap())
+        lopdf::Document::load_mem(&output)
             .unwrap()
             .get_pages()
             .len(),
@@ -423,23 +463,65 @@ fn archive_validator_stream_uses_the_final_page_tree() {
         })
         .unwrap();
     assert!(errors.is_empty(), "{errors:?}");
-    let doc = lopdf::Document::load_mem(&data).unwrap();
-    assert_eq!(doc.get_pages().len(), 2);
-    assert!(doc.catalog().unwrap().has(b"Outlines"));
-    assert!(
-        doc.get_dictionary(doc.get_pages()[&1])
-            .unwrap()
-            .has(b"Annots")
-    );
-    for page in doc.get_pages().values() {
-        assert_eq!(
-            doc.get_dictionary(*page)
+    let before = crate::paint::COMPAT_DOCUMENTS.get();
+    let mut native = Vec::new();
+    let check = Validation {
+        archive: None,
+        mode: Mode::Strict,
+        attachments: vec![],
+        verifier: validation::VeraPdf::new(
+            std::env::var_os("VERAPDF").unwrap_or_else(|| "verapdf".into()),
+        )
+        .unwrap(),
+    };
+    renderer
+        .render_checked_streaming_to(&path, &config, &mut native, check)
+        .unwrap();
+    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+    for data in [data, native] {
+        assert!(contains(&data, b"pdfaid:part"));
+        let doc = lopdf::Document::load_mem(&data).unwrap();
+        assert_eq!(doc.get_pages().len(), 2);
+        assert!(doc.catalog().unwrap().has(b"Outlines"));
+        assert!(
+            doc.get_dictionary(doc.get_pages()[&1])
                 .unwrap()
-                .get(b"Rotate")
-                .unwrap()
-                .as_i64()
-                .unwrap(),
-            90
+                .has(b"Annots")
         );
+        for page in doc.get_pages().values() {
+            assert_eq!(
+                doc.get_dictionary(*page)
+                    .unwrap()
+                    .get(b"Rotate")
+                    .unwrap()
+                    .as_i64()
+                    .unwrap(),
+                90
+            );
+        }
     }
+}
+
+#[test]
+fn archive_validator_stream_rejects_conflicting_profiles_before_writing() {
+    use krilla::configure::{Configuration, Validator};
+    let (_dir, path) = input(HTML);
+    let renderer = Renderer::new(RenderOptions::default())
+        .unwrap()
+        .with_serialize_settings(krilla::SerializeSettings {
+            configuration: Configuration::new_with_validator(Validator::A2_B),
+            ..Default::default()
+        });
+    let mut out = Vec::new();
+    let check = Validation {
+        archive: Some(PdfA::A3b),
+        mode: Mode::Strict,
+        attachments: vec![],
+        verifier: Reject::default(),
+    };
+    let err = renderer
+        .render_checked_to(&path, &Config::builder().build(), &mut out, check)
+        .unwrap_err();
+    assert!(err.to_string().contains("conflicting PDF/A"), "{err}");
+    assert!(out.is_empty());
 }

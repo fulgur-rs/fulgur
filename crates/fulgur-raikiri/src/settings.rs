@@ -1,6 +1,7 @@
 //! Document options shared by completed layouts and streaming output.
 use crate::{Config, Error, PdfVersion, Renderer, Result};
 use krilla::configure::{Configuration, PdfVersion as LegacyVersion, Validator};
+use yuba::validation::PdfA;
 
 /// Serialization options for [Renderer::with_pdf_settings].
 /// Checked output takes its version from the validation profiles.
@@ -161,17 +162,28 @@ impl Settings {
         self.legacy.as_deref().is_some_and(custom_callback)
     }
 
-    pub fn checked(&mut self, version: PdfVersion) -> Result<()> {
-        if !matches!(self.validator(), Validator::None | Validator::UA1) {
-            return Err(Error::Other(
-                "select PDF/A through Validation.archive".into(),
-            ));
-        }
+    pub fn archive(&self) -> Option<PdfA> {
+        Some(match self.validator() {
+            Validator::None | Validator::UA1 => return None,
+            Validator::A1_A => PdfA::A1a,
+            Validator::A1_B => PdfA::A1b,
+            Validator::A2_A => PdfA::A2a,
+            Validator::A2_B => PdfA::A2b,
+            Validator::A2_U => PdfA::A2u,
+            Validator::A3_A => PdfA::A3a,
+            Validator::A3_B => PdfA::A3b,
+            Validator::A3_U => PdfA::A3u,
+            Validator::A4 => PdfA::A4,
+            Validator::A4E => PdfA::A4e,
+            Validator::A4F => PdfA::A4f,
+        })
+    }
+
+    pub fn set_checked_version(&mut self, version: PdfVersion) {
         self.pdf.version = version;
         if let Some(s) = &mut self.legacy {
             s.configuration = Configuration::new_with_version(legacy_version(version));
         }
-        Ok(())
     }
 
     pub fn with_ua_validator(self) -> Result<Self> {
