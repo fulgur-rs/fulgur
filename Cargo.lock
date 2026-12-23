@@ -1185,7 +1185,6 @@ dependencies = [
 name = "fulgur"
 version = "0.45.0"
 dependencies = [
- "fontique 0.11.1",
  "fulgur-blitz",
  "fulgur-core",
  "fulgur-raikiri",
@@ -1267,7 +1266,6 @@ name = "fulgur-dev"
 version = "0.0.0"
 dependencies = [
  "clap",
- "fontique 0.11.1",
  "fulgur-blitz",
  "fulgur-core",
  "fulgur-raikiri",
@@ -1292,6 +1290,7 @@ version = "0.45.0"
 dependencies = [
  "bytemuck",
  "flpdf",
+ "fontique 0.11.1",
  "fulgur-core",
  "fulgur-pdf",
  "krilla",
@@ -1329,7 +1328,6 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "chromiumoxide",
- "fontique 0.11.1",
  "fulgur",
  "fulgur-raikiri",
  "futures",
@@ -1359,7 +1357,6 @@ name = "fulgur-wpt"
 version = "0.0.0"
 dependencies = [
  "anyhow",
- "fontique 0.11.1",
  "fulgur",
  "fulgur-raikiri",
  "fulgur-vrt",

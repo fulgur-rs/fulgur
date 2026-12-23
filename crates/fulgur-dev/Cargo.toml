@@ -29,8 +29,3 @@ libc = "0.2"
 tempfile = "3"
 lopdf = "0.45"
 image = { version = "0.25", default-features = false, features = ["png"] }
-
-[target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
-# Blitz enables dynamic loading in the shared fontconfig-sys dependency.
-# The newer font stack must select the matching API when both backends link.
-fontique = { version = "0.11.1", default-features = false, features = ["fontconfig-dlopen"] }

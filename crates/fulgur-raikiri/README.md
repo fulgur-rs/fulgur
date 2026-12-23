@@ -2,6 +2,11 @@
 
 Raikiri backend for Fulgur, under development.
 
+On Linux and FreeBSD, the default `fontconfig-dlopen` feature loads Fontconfig
+at runtime so Raikiri and Blitz can share the same Fontconfig bindings.
+Standalone Raikiri builds can use `--no-default-features` to link Fontconfig
+at build time.
+
 The backend accepts an HTML file path, or an HTML string with an optional base
 directory, and a `fulgur_core::Config`, and returns
 `Result<Vec<u8>>` with the PDF bytes. It reads, parses, and lays out the
