@@ -3835,3 +3835,26 @@ fn writer_stream_checks_colr_per_variation_instance() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires qpdf and Poppler"]
+fn writer_stream_nested_colr_sweep() {
+    let mut data = colr_fixture(true);
+    let offset = u32::from_be_bytes(data[20..24].try_into().unwrap()) as usize;
+    let glyph = &data[offset + 44..offset + 50];
+    // Two nested A outlines around a sweep extending beyond one turn.
+    let mut paint = glyph.to_vec();
+    paint.extend([14, 0, 0, 8, 0, 0, 0, 0]);
+    paint.extend_from_slice(glyph);
+    paint.extend([8, 0, 0, 12]);
+    for word in [300u16, 350, 0xa000, 0x6000] {
+        paint.extend(word.to_be_bytes());
+    }
+    paint.push(0);
+    for word in [2u16, 0, 0, 0x4000, 0x4000, 0, 0x4000] {
+        paint.extend(word.to_be_bytes());
+    }
+    data[offset + 44..offset + 44 + paint.len()].copy_from_slice(&paint);
+    data[24..28].copy_from_slice(&(44 + paint.len() as u32).to_be_bytes());
+    check_stream_color_font(data);
+}
