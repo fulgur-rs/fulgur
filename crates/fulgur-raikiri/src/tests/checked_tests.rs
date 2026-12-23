@@ -598,3 +598,96 @@ fn strict_renderer_never_retries_when_verification_fails() {
     assert!(renderer.render(&path, &config).is_err());
     assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
 }
+
+#[cfg(feature = "verapdf")]
+#[test]
+#[ignore = "requires veraPDF"]
+fn checked_profiles_inherit_archive_with_ua() {
+    use krilla::configure::{Configuration, Validator};
+    let before = crate::paint::COMPAT_DOCUMENTS.get();
+    let config = Config::builder().pdf_ua(true).build();
+    let (_dir, path) = input(HTML);
+    for validator in [Validator::A2_A, Validator::A3_U] {
+        let renderer = Renderer::new(RenderOptions::default())
+            .unwrap()
+            .with_serialize_settings(krilla::SerializeSettings {
+                configuration: Configuration::new_with_validator(validator),
+                ..Default::default()
+            });
+        assert!(renderer.render(&path, &config).is_err());
+        let renderer = renderer.with_verapdf(
+            std::env::var_os("VERAPDF").unwrap_or_else(|| "verapdf".into()),
+            None,
+        );
+        for pdf in [
+            renderer.render(&path, &config).unwrap(),
+            renderer.render_streaming(&path, &config).unwrap(),
+        ] {
+            assert!(pdf.starts_with(b"%PDF-1.7"));
+            assert!(contains(&pdf, b"pdfaid:part"));
+            assert!(contains(&pdf, b"pdfuaid:part"));
+        }
+    }
+    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+}
+
+#[test]
+fn checked_profiles_override_ordinary_version() {
+    let renderer = Renderer::new(RenderOptions::default())
+        .unwrap()
+        .with_pdf_settings(PdfSettings {
+            version: PdfVersion::V2_0,
+            ..Default::default()
+        });
+    let config = Config::builder().pdf_ua(true).build();
+    assert!(renderer.render_html(HTML, None, &config).is_err());
+    let (bytes, diagnostics) = renderer
+        .render_html_checked(
+            HTML,
+            None,
+            &config,
+            Validation {
+                archive: None,
+                mode: Mode::Report,
+                attachments: vec![],
+                verifier: Reject::default(),
+            },
+        )
+        .unwrap();
+    assert!(bytes.starts_with(b"%PDF-1.7"));
+    assert_eq!(diagnostics.len(), 1);
+    assert!(!contains(&bytes, b"pdfuaid:part"));
+}
+
+#[test]
+fn checked_profiles_reject_incompatible_inherited_targets_before_input() {
+    use krilla::configure::{Configuration, Validator};
+    for (validator, ua) in [
+        (Validator::A1_B, true),
+        (Validator::A4, true),
+        (Validator::A3_A, false),
+        (Validator::UA1, false),
+    ] {
+        let renderer = Renderer::new(RenderOptions::default())
+            .unwrap()
+            .with_serialize_settings(krilla::SerializeSettings {
+                configuration: Configuration::new_with_validator(validator),
+                ..Default::default()
+            });
+        let mut bytes = Vec::new();
+        let result = renderer.render_generated_checked_streaming_to(
+            None,
+            &Config::builder().tagged(false).pdf_ua(ua).build(),
+            &mut bytes,
+            Validation {
+                archive: None,
+                mode: Mode::Strict,
+                attachments: vec![],
+                verifier: Reject::default(),
+            },
+            |_| panic!("incompatible targets must fail before consuming input"),
+        );
+        assert!(result.is_err(), "{validator:?}");
+        assert!(bytes.is_empty());
+    }
+}

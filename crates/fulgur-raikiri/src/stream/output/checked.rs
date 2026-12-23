@@ -169,7 +169,7 @@ impl crate::Renderer<'_> {
 
     fn checked_settings(&self, config: &Config, requested: &mut Option<PdfA>) -> Result<Settings> {
         crate::validate_render(config)?;
-        let mut settings = self.pdf_settings(config)?;
+        let settings = self.render_settings(config)?;
         if let Some(profile) = settings.archive() {
             if requested.is_some_and(|explicit| explicit != profile) {
                 return Err(Error::Other("conflicting PDF/A profiles".into()));
@@ -187,13 +187,11 @@ impl crate::Renderer<'_> {
                 "checked output requires XMP and binary PDF".into(),
             ));
         }
-        settings.set_checked_version(version);
-        check_glyph_renderer(&settings)?;
-        if matches!(archive, Some(PdfA::A1a | PdfA::A2a | PdfA::A3a)) && !config.effective_tagging()
-        {
+        check_glyph_renderer(settings)?;
+        if targets.requires_tagging() && !config.effective_tagging() {
             return Err(Error::Other("PDF/A level A requires tagging".into()));
         }
-        Ok(settings)
+        Ok(settings.for_checked_output(version))
     }
 }
 

@@ -593,17 +593,16 @@ fn main() {
 
             #[cfg(feature = "raikiri")]
             let tagged = {
+                let targets = Targets {
+                    archive: pdf_a,
+                    ua1: pdf_ua,
+                };
                 if verapdf.is_some() {
                     if pdf_a.is_none() && !pdf_ua {
                         eprintln!("Error: --verapdf requires --pdf-a or --pdf-ua");
                         std::process::exit(1);
                     }
-                    if let Err(error) = (Targets {
-                        archive: pdf_a,
-                        ua1: pdf_ua,
-                    })
-                    .version()
-                    {
+                    if let Err(error) = targets.version() {
                         eprintln!("Error: {error}");
                         std::process::exit(1);
                     }
@@ -618,7 +617,7 @@ fn main() {
                         std::process::exit(1);
                     }
                 }
-                tagged || matches!(pdf_a, Some(PdfA::A1a | PdfA::A2a | PdfA::A3a))
+                tagged || targets.requires_tagging()
             };
 
             if stdin && data.as_ref().is_some_and(|p| p.as_os_str() == "-") {

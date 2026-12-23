@@ -1,7 +1,7 @@
 //! Document options shared by completed layouts and streaming output.
 use crate::{Config, Error, PdfVersion, Renderer, Result};
 use krilla::configure::{Configuration, PdfVersion as LegacyVersion, Validator};
-use yuba::validation::PdfA;
+use yuba::validation::{PdfA, Targets};
 
 /// Serialization options for [Renderer::with_pdf_settings].
 /// Checked output takes its version from the validation profiles.
@@ -97,7 +97,7 @@ impl Settings {
 }
 
 impl Renderer<'_> {
-    pub(crate) fn pdf_settings(&self, config: &Config) -> Result<Settings> {
+    pub(crate) fn render_settings(&self, config: &Config) -> Result<&Settings> {
         let settings = &self.settings;
         if self.glyph_renderer.is_some() && settings.custom_callback() {
             return Err(Error::Other(
@@ -109,12 +109,27 @@ impl Renderer<'_> {
                 "PDF tagging is requested but serialize settings disable tagging".into(),
             ));
         }
-        let validator = settings.validator();
+        if !config.pdf_ua && settings.validator() == Validator::UA1 {
+            return Err(Error::Other(
+                "the PDF/UA validator requires pdf_ua(true)".into(),
+            ));
+        }
+        Ok(settings)
+    }
+
+    // Only the ordinary renderer uses the configured header version and
+    // single validator. Checked rendering resolves both from Yuba targets.
+    pub(crate) fn pdf_settings(&self, config: &Config) -> Result<Settings> {
+        let settings = self.render_settings(config)?;
+        let targets = Targets {
+            archive: settings.archive(),
+            ua1: config.pdf_ua,
+        };
         if config.pdf_ua {
             if !settings.pdf.xmp_metadata {
                 return Err(Error::Other("PDF/UA requires XMP metadata".into()));
             }
-            if !matches!(validator, Validator::None | Validator::UA1) {
+            if targets.archive.is_some() {
                 return Err(Error::Other(
                     "PDF/UA cannot be combined with a PDF/A validator".into(),
                 ));
@@ -122,16 +137,7 @@ impl Renderer<'_> {
             if settings.pdf.version > PdfVersion::V1_7 {
                 return Err(Error::Other("PDF/UA-1 requires PDF 1.7 or earlier".into()));
             }
-        } else if validator == Validator::UA1 {
-            return Err(Error::Other(
-                "the PDF/UA validator requires pdf_ua(true)".into(),
-            ));
-        } else if !config.effective_tagging()
-            && matches!(
-                validator,
-                Validator::A1_A | Validator::A2_A | Validator::A3_A
-            )
-        {
+        } else if !config.effective_tagging() && targets.requires_tagging() {
             return Err(Error::Other(
                 "the selected PDF/A validator requires tagging".into(),
             ));
@@ -179,10 +185,24 @@ impl Settings {
         })
     }
 
-    pub fn set_checked_version(&mut self, version: PdfVersion) {
-        self.pdf.version = version;
-        if let Some(s) = &mut self.legacy {
-            s.configuration = Configuration::new_with_version(legacy_version(version));
+    pub fn for_checked_output(&self, version: PdfVersion) -> Self {
+        // Never carry a document validator into individual page painters.
+        // Keep the color profile only when needed for replay.
+        let legacy = self
+            .legacy
+            .as_ref()
+            .filter(|s| s.cmyk_profile.is_some())
+            .map(|s| {
+                let mut s = s.clone();
+                s.configuration = Configuration::new_with_version(legacy_version(version));
+                s
+            });
+        Self {
+            pdf: PdfSettings {
+                version,
+                ..self.pdf
+            },
+            legacy,
         }
     }
 
