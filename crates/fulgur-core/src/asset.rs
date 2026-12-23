@@ -98,7 +98,7 @@ impl AssetBundle {
     /// tenant-supplied stylesheets (WASM/binding callers in particular —
     /// see fulgur-wasm's `Engine.add_css`). A single call exceeding
     /// [`MAX_CSS_BYTES`], or one that would push the bundle's aggregate
-    /// registered CSS past [`MAX_TOTAL_CSS_BYTES`] (`combined_css`
+    /// registered CSS past `MAX_TOTAL_CSS_BYTES` (`combined_css`
     /// allocates a fresh `String` this large on every render), is dropped
     /// with a `log::warn!` rather than silently retained without bound.
     /// Realistic stylesheets are orders of magnitude below either cap.
@@ -194,10 +194,10 @@ impl AssetBundle {
     /// `data` は attacker-controlled（fulgur-wasm の `Engine.add_font` が
     /// JS 呼び出し元から渡された `Uint8Array` をそのまま転送する）。WOFF2 は
     /// 既存の `decode_woff2` が入力/デコード後サイズ双方を
-    /// [`MAX_WOFF2_INPUT_BYTES`]/[`MAX_DECODED_FONT_BYTES`] で bound するが、
+    /// `MAX_WOFF2_INPUT_BYTES`/`MAX_DECODED_FONT_BYTES` で bound するが、
     /// TTF/OTF/TTC/Unknown の生バイト列にはこの経路が通らず、以前は無制限に
-    /// 保持されていた。単一エントリが [`MAX_DECODED_FONT_BYTES`] を超える、
-    /// または bundle 全体の累積が [`MAX_TOTAL_FONT_BYTES`] を超える場合は
+    /// 保持されていた。単一エントリが `MAX_DECODED_FONT_BYTES` を超える、
+    /// または bundle 全体の累積が `MAX_TOTAL_FONT_BYTES` を超える場合は
     /// `Err` を返しフォントを登録しない（CSS/image の silent-drop とは異なり、
     /// 既存の WOFF2 系エラーと同じ `Result` 契約に揃える）。
     pub fn add_font_bytes(&mut self, data: Vec<u8>) -> Result<()> {
@@ -327,9 +327,9 @@ impl AssetBundle {
     /// see fulgur-wasm's `Engine.add_image`).
     /// Each backend applies its own decoding limits. This method limits
     /// the encoded bytes retained before decoding. A single call with a `name`
-    /// exceeding [`MAX_IMAGE_KEY_BYTES`] or `data` exceeding
-    /// [`MAX_IMAGE_BYTES`], or one that would push the bundle's aggregate
-    /// registered image bytes past [`MAX_TOTAL_IMAGE_BYTES`], is dropped
+    /// exceeding `MAX_IMAGE_KEY_BYTES` or `data` exceeding
+    /// `MAX_IMAGE_BYTES`, or one that would push the bundle's aggregate
+    /// registered image bytes past `MAX_TOTAL_IMAGE_BYTES`, is dropped
     /// with a `log::warn!` instead. Realistic images (and their names) are
     /// orders of magnitude below any of these caps.
     pub fn add_image(&mut self, name: impl Into<String>, data: Vec<u8>) {
