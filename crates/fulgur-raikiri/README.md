@@ -242,7 +242,9 @@ in document order; text outside any classified element gets its own `P`.
 Backgrounds, borders, text decorations, column rules and margin boxes
 are artifacts, as are the
 repeated copies of table headers and `position: fixed` boxes after the page
-that first shows them. For `Config::pdf_ua`, the standard methods use Krilla
+that first shows them. Yuba keeps the paint of running headers and footers
+as an artifact while associating their link annotations with the original
+anchor across pages. For `Config::pdf_ua`, the standard methods use Krilla
 unless the renderer has a verifier factory. The checked methods
 use Yuba and the supplied verifier.
 In both cases PDF/UA implies tagging and bookmarks. The title and language

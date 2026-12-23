@@ -502,8 +502,18 @@ impl<'a, D: PageTarget> Painter<'a, D> {
                 clip: Some(border_box),
             };
             let running_page = running.layout.page();
-            for link in navigation::links(&running_page, placement, RootSpace::Plain, targets) {
+            for mut link in navigation::links(&running_page, placement, RootSpace::Plain, targets) {
                 if D::NATIVE {
+                    // Running layouts use a private DOM. Repeated annotations
+                    // belong to the original anchor even though its paint is an artifact.
+                    link.tag = tags.native.as_mut().and_then(|tags| {
+                        let owner = running.layout.source_node(link.owner)?;
+                        tags.link(
+                            page,
+                            owner,
+                            matches!(link.href, navigation::Href::Internal(_)),
+                        )
+                    });
                     pending.push(link);
                     continue;
                 }

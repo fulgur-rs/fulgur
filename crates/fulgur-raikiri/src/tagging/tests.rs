@@ -1217,3 +1217,57 @@ fn checked_ua_table_headers() {
         4
     );
 }
+
+const RUNNING_LINKS: &str = "<html lang=en><title>Report</title><style>
+    @page {size:300px 200px; margin:40px; @top-center {content:element(hdr)}}
+    body,p {margin:0} .hdr {position:running(hdr)}</style>
+    <div class='hdr'><a href='https://example.com/'>Home</a> <a href='#end'>End</a></div>
+    <p>Body</p><p style='break-before:page'>Two</p><p style='break-before:page' id=end>Tail</p></html>";
+
+#[test]
+fn native_running_links_keep_header_paint_as_artifact() {
+    // The last destination arrives in a later read than the header.
+    let html = RUNNING_LINKS.replace("Two</p>", &format!("Two</p><!--{}-->", " ".repeat(70_000)));
+    for pdf in [stream_pdf(&html), tagged_pdf(RUNNING_LINKS, &tagged())] {
+        assert_eq!(pdf.get_pages().len(), 3);
+        for page in pdf.get_pages().values() {
+            let content = pdf.get_page_content(*page);
+            assert!(String::from_utf8_lossy(&content).contains("/Header"));
+            let page = pdf.get_dictionary(*page).unwrap();
+            let annotations = page.get_deref(b"Annots", &pdf).unwrap().as_array().unwrap();
+            assert_eq!(annotations.len(), 2);
+            let mut names = Vec::new();
+            for annotation in annotations {
+                let dict = resolve(&pdf, annotation).as_dict().unwrap();
+                assert!(dict.has(b"StructParent"));
+                names.push(text(dict, b"Contents"));
+            }
+            names.sort();
+            assert_eq!(names, ["End", "Home"]);
+        }
+        let links = elements(&pdf, b"Link");
+        assert_eq!(links.len(), 2);
+        for link in links {
+            let mut marks = String::new();
+            kids(&pdf, link.get(b"K").unwrap(), &mut marks);
+            assert_eq!(marks, "@ @ @");
+        }
+    }
+}
+
+#[cfg(feature = "verapdf")]
+#[test]
+#[ignore = "requires veraPDF"]
+fn native_running_links_checked_ua() {
+    let program = std::env::var_os("VERAPDF").unwrap_or_else(|| "verapdf".into());
+    let renderer = crate::Renderer::new(Default::default())
+        .unwrap()
+        .with_verapdf(program, None);
+    let config = Config::builder().pdf_ua(true).build();
+    renderer
+        .render_generated_streaming(None, &config, |w| {
+            w.write_all(RUNNING_LINKS.as_bytes())?;
+            Ok(())
+        })
+        .unwrap();
+}
