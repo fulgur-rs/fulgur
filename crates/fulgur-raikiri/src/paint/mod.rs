@@ -28,6 +28,7 @@ mod tiling;
 mod transform;
 
 use crate::orientation::Rotations;
+use crate::tagging::ArtifactType;
 use crate::tagging::{Tags, Target};
 pub(crate) use canvas::RootSpace;
 use clip::{ClipMap, ClipStack};
@@ -37,7 +38,6 @@ use krilla::annotation::Annotation;
 use krilla::color::rgb;
 use krilla::page::PageSettings;
 use krilla::paint::Fill;
-use krilla::tagging::ArtifactType;
 use navigation::PageLink;
 use raikiri_html::computed::{
     ComputedBackgroundImage, ComputedBackgroundLayer, ComputedDisplay,
@@ -779,7 +779,7 @@ fn paint_legacy(
             tags.mark(
                 surface,
                 page,
-                Target::Artifact(ArtifactType::Other),
+                Target::Artifact(ArtifactType::Layout),
                 |surface| {
                     paint_box(
                         surface,
@@ -908,7 +908,7 @@ fn paint_ordered(
                     tags.mark(
                         surface,
                         page,
-                        Target::Artifact(ArtifactType::Other),
+                        Target::Artifact(ArtifactType::Layout),
                         |surface| {
                             paint_box(
                                 surface,
@@ -932,7 +932,7 @@ fn paint_ordered(
                 tags.mark(
                     surface,
                     page,
-                    Target::Artifact(ArtifactType::Other),
+                    Target::Artifact(ArtifactType::Layout),
                     |surface| {
                         paint_box(
                             surface,
@@ -960,7 +960,7 @@ fn paint_ordered(
                     tags.mark(
                         surface,
                         page,
-                        Target::Artifact(ArtifactType::Other),
+                        Target::Artifact(ArtifactType::Layout),
                         |surface| {
                             paint_box(
                                 surface,
@@ -987,7 +987,7 @@ fn paint_ordered(
                 tags.mark(
                     surface,
                     page,
-                    Target::Artifact(ArtifactType::Other),
+                    Target::Artifact(ArtifactType::Layout),
                     |surface| border::paint_column_rule(surface, rule),
                 );
             }
@@ -1186,7 +1186,7 @@ fn paint_text_batch(
                         tags.mark(
                             surface,
                             page,
-                            Target::Artifact(ArtifactType::Other),
+                            Target::Artifact(ArtifactType::Layout),
                             |surface| {
                                 transform::with(surface, moved, |surface| {
                                     decoration::paint(surface, &run.decorations, phase)
@@ -1200,7 +1200,7 @@ fn paint_text_batch(
                     let target = if run.owns_text {
                         Target::Run(run)
                     } else {
-                        Target::Artifact(ArtifactType::Other)
+                        Target::Artifact(ArtifactType::Layout)
                     };
                     tags.mark(surface, page, target, |surface| {
                         transform::with(surface, moved, |surface| {
@@ -1286,7 +1286,7 @@ fn paint_shadow_layer(
         tags.mark(
             surface,
             page,
-            Target::Artifact(ArtifactType::Other),
+            Target::Artifact(ArtifactType::Layout),
             |surface| {
                 transform::with(surface, moved, |surface| {
                     shadow::paint(surface, group, &shadow, budget)

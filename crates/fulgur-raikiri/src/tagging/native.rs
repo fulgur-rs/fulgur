@@ -183,18 +183,10 @@ impl Native {
         (self.elements[index].role == Role::Link).then_some(index)
     }
     pub(super) fn mark(&mut self, page: &Page<'_>, target: Target<'_, '_>) -> Op {
-        use yuba::ArtifactType as Artifact;
-        let decoration = || Op::Artifact(Artifact::Layout);
+        let decoration = || Op::Artifact(ArtifactType::Layout);
         let dom = page.dom();
         let (source, generated, place) = match target {
-            Target::Artifact(kind) => {
-                return Op::Artifact(match kind {
-                    ArtifactType::Header => return Op::Pagination(yuba::ArtifactSubtype::Header),
-                    ArtifactType::Footer => return Op::Pagination(yuba::ArtifactSubtype::Footer),
-                    ArtifactType::Page => Artifact::Page,
-                    ArtifactType::Other => Artifact::Layout,
-                });
-            }
+            Target::Artifact(kind) => return Op::Artifact(kind),
             Target::Run(run) => match run.source {
                 RunSource::Text(node) => (node, None, (0, 0)),
                 RunSource::Generated(owner, kind) => {

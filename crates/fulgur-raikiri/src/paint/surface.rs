@@ -90,7 +90,7 @@ impl<'a> Surface<'a> {
     ) {
         while let Some(op) = ops.next() {
             match op {
-                Op::Mark(..) | Op::Artifact(_) | Op::Pagination(_) | Op::EndMark => {}
+                Op::Mark(..) | Op::Artifact(_) | Op::EndMark => {}
                 Op::BeginMask => {
                     let mut builder = surface.stream_builder();
                     {
@@ -386,8 +386,7 @@ pub(crate) fn raster_positions(
 /// invalidates the whole recording, preserving the full painter output.
 pub(crate) enum Op {
     Mark(usize, crate::tagging::native::Order),
-    Artifact(yuba::ArtifactType),
-    Pagination(yuba::ArtifactSubtype<'static>),
+    Artifact(crate::tagging::ArtifactType),
     EndMark,
     Border(Box<super::border_image::Border>),
     BeginMask,

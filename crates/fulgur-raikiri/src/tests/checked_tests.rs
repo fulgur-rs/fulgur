@@ -606,7 +606,16 @@ fn checked_profiles_inherit_archive_with_ua() {
     use krilla::configure::{Configuration, Validator};
     let before = crate::paint::COMPAT_DOCUMENTS.get();
     let config = Config::builder().pdf_ua(true).build();
-    let (_dir, path) = input(HTML);
+    let html = HTML
+        .replace(
+            "</head>",
+            "<style>@page{margin:40px;@bottom-center{content:counter(pages)}}</style></head>",
+        )
+        .replace(
+            "End</p>",
+            &format!("End</p><!--{}-->", "x".repeat(70 * 1024)),
+        );
+    let (_dir, path) = input(&html);
     for validator in [Validator::A2_A, Validator::A3_U] {
         let renderer = Renderer::new(RenderOptions::default())
             .unwrap()

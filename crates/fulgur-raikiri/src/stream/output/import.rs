@@ -23,7 +23,7 @@ pub(super) fn page(
         0,
         AppendOptions {
             rotation: attrs.rotation,
-            underlay: attrs.margin.map(|id| ("FulgurMarginBoxes", id)),
+            underlay: attrs.margin.map(|(id, _)| ("FulgurMarginBoxes", id)),
             defer_annotations: attrs.annotations,
         },
     )?)

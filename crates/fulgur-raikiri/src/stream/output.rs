@@ -1,7 +1,7 @@
 //! Append-only delivery. PageSink's default stage methods decline tentative
 //! table output; a pipe cannot retract bytes after a late row changes layout.
 use super::*;
-use crate::tagging::native::Native;
+use crate::tagging::{ArtifactType, margin_group, native::Native};
 mod checked;
 pub use checked::Validation;
 mod import;
@@ -33,7 +33,7 @@ impl Record {
 struct Attributes<'a> {
     rotation: Option<i64>,
     annotations: bool,
-    margin: Option<&'a yuba::DeferredForm>,
+    margin: Option<(&'a yuba::DeferredForm, ArtifactType)>,
 }
 use crate::paint::surface::Op;
 use yuba::geom::Transform as Matrix;
@@ -331,7 +331,11 @@ impl<'a, W: Write> Sink<'a, '_, W> {
                 outline.add_headings(page, collector);
             }
         }
-        let margin = deferred.then(|| self.doc.reserve_form()).transpose()?;
+        let margin = if deferred {
+            Some((self.doc.reserve_form()?, margin_group(&boxes)))
+        } else {
+            None
+        };
         self.emit_page(page, painter, links, rotation, margin)?;
         Ok(PageOutput::Written)
     }
@@ -342,14 +346,14 @@ impl<'a, W: Write> Sink<'a, '_, W> {
         painter: Painter<'_>,
         links: Vec<PageLink>,
         rotation: Option<i64>,
-        margin: Option<yuba::DeferredForm>,
+        margin: Option<(yuba::DeferredForm, ArtifactType)>,
     ) -> Result<()> {
         let bounds = page.geometry().page_box;
         let annotations = !links.is_empty();
         let attrs = Attributes {
             rotation,
             annotations,
-            margin: margin.as_ref(),
+            margin: margin.as_ref().map(|(form, kind)| (form, *kind)),
         };
         let (id, annotations) = self.write_paint(bounds, painter, attrs, None)?;
         if self.pages.is_empty() {
@@ -359,7 +363,7 @@ impl<'a, W: Write> Sink<'a, '_, W> {
             id,
             bounds,
             pending: annotations.map(|annotations| Box::new(PendingLinks { links, annotations })),
-            margin,
+            margin: margin.map(|(form, _)| form),
             space: RootSpace::of_page(page),
         });
         Ok(())
@@ -523,9 +527,9 @@ impl<'a, W: Write> Sink<'a, '_, W> {
             .with_rotation(attrs.rotation);
         let version = self.doc.version();
         let mut page = self.doc.start_page_with(settings)?;
-        if let Some(margin) = attrs.margin {
+        if let Some((margin, kind)) = attrs.margin {
             if self.tags.is_some() {
-                page.begin_artifact(yuba::ArtifactType::Pagination)?;
+                begin_artifact(&mut page, kind, version)?;
             }
             page.draw_deferred_form("FulgurMarginBoxes", margin)?;
             if self.tags.is_some() {
@@ -551,11 +555,7 @@ impl<'a, W: Write> Sink<'a, '_, W> {
                         .ok_or_else(|| Error::PdfGeneration("missing document structure".into()))?;
                     tags.record(index, order, page.begin_deferred_tag()?);
                 }
-                Op::Artifact(kind) => page.begin_artifact(kind)?,
-                Op::Pagination(kind) if version >= (1, 7) => {
-                    page.begin_pagination_artifact(kind)?
-                }
-                Op::Pagination(_) => page.begin_artifact(yuba::ArtifactType::Pagination)?,
+                Op::Artifact(kind) => begin_artifact(&mut page, kind, version)?,
                 Op::EndMark => page.end_mark()?,
                 Op::Border(border) => {
                     border.emit(&mut page, pattern_ctm, &mut gradients, |pixels| {
@@ -721,5 +721,24 @@ impl<'a, W: Write> Sink<'a, '_, W> {
                 .transpose()?;
             Ok((page.finish_with(|_| {})?, annotations))
         }
+    }
+}
+
+fn begin_artifact<W: Write>(
+    page: &mut yuba::Page<'_, W>,
+    kind: ArtifactType,
+    version: (u8, u8),
+) -> std::io::Result<()> {
+    use yuba::{ArtifactSubtype, ArtifactType as PdfArtifact};
+    match kind {
+        ArtifactType::Layout => page.begin_artifact(PdfArtifact::Layout),
+        ArtifactType::Page => page.begin_artifact(PdfArtifact::Page),
+        ArtifactType::Header if version >= (1, 7) => {
+            page.begin_pagination_artifact(ArtifactSubtype::Header)
+        }
+        ArtifactType::Footer if version >= (1, 7) => {
+            page.begin_pagination_artifact(ArtifactSubtype::Footer)
+        }
+        _ => page.begin_artifact(PdfArtifact::Pagination),
     }
 }

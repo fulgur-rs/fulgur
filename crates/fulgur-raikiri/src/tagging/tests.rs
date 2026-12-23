@@ -395,7 +395,7 @@ fn repeated_links_stay_in_the_structure_tree() {
 
 #[test]
 fn margin_boxes_map_to_header_footer_or_page_artifacts() {
-    use krilla::tagging::ArtifactType;
+    use crate::tagging::ArtifactType;
     use raikiri_html::PageMarginBoxSlot::*;
     for slot in [TopLeftCorner, TopLeft, TopCenter, TopRight, TopRightCorner] {
         assert!(matches!(

@@ -18,9 +18,9 @@ use super::raster::{RasterCache, SvgChoice};
 use super::shape::{Edges, RoundedRect, Slice};
 use super::surface::Surface;
 use super::{paint_background, transform};
+use crate::tagging::ArtifactType;
 use crate::tagging::{Tags, Target};
 use fulgur_core::Result;
-use krilla::tagging::ArtifactType;
 use raikiri_html::computed::{
     ComputedBackgroundAttachment, ComputedBackgroundLayer, ComputedDisplay, ComputedValues,
     ComputedVisualBox, CssColor,
@@ -136,7 +136,7 @@ pub(super) fn paint_page(
     tags.mark(
         surface,
         page,
-        Target::Artifact(ArtifactType::Other),
+        Target::Artifact(ArtifactType::Layout),
         |surface| {
             let svg = SvgChoice::of(page, owner);
             paint(surface, raster, page, style, root, space, svg)

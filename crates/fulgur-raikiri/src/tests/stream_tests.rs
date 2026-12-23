@@ -4853,3 +4853,57 @@ fn svg_miter_clip_keeps_the_clipped_join_in_vector_output() {
         }
     }
 }
+
+#[test]
+fn deferred_margin_artifact_follows_slot_and_pdf_version() {
+    for (slots, expected) in [
+        ("@top-center{content:counter(pages)}", Some("Header")),
+        ("@bottom-center{content:counter(pages)}", Some("Footer")),
+        (
+            "@top-left{content:'Title'}@top-right{content:counter(pages)}",
+            Some("Header"),
+        ),
+        (
+            "@top-center{content:'Title'}@bottom-center{content:counter(pages)}",
+            None,
+        ),
+    ] {
+        let html = long_input(
+            &format!(
+                "<style>@page{{size:300px 200px;margin:40px;{slots}}}p{{break-after:page}}</style>"
+            ),
+            4,
+            |i| format!("<p>Page {i}</p>"),
+        );
+        let (_dir, path) = input(&html);
+        for version in [PdfVersion::V1_6, PdfVersion::V1_7, PdfVersion::V2_0] {
+            let renderer = Renderer::new(RenderOptions::default())
+                .unwrap()
+                .with_pdf_settings(PdfSettings {
+                    version,
+                    compress_content_streams: false,
+                    ..Default::default()
+                });
+            let mut bytes = Vec::new();
+            renderer
+                .render_streaming_to(&path, &Config::builder().tagged(true).build(), &mut bytes)
+                .unwrap();
+            let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+            let pages = pdf.get_pages();
+            assert_eq!(pages.len(), 5);
+            let content = pdf.get_page_content(pages[&1]);
+            let text = String::from_utf8_lossy(&content);
+            let (prefix, _) = text
+                .split_once("/FulgurMarginBoxes Do")
+                .unwrap_or_else(|| panic!("{text}"));
+            assert!(prefix.contains("/Type /Pagination"), "{prefix}");
+            for kind in ["Header", "Footer"] {
+                assert_eq!(
+                    prefix.contains(&format!("/Subtype /{kind}")),
+                    version >= PdfVersion::V1_7 && expected == Some(kind),
+                    "{slots} {version:?} {prefix}"
+                );
+            }
+        }
+    }
+}

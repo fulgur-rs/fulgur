@@ -17,9 +17,7 @@ use crate::paint::surface::{Op, Surface};
 use fulgur_core::tagging::{ListNumbering, PdfTag, TableHeaderScope, classify_element};
 use krilla::annotation::{Annotation, LinkAnnotation};
 use krilla::page::Page as PdfPage;
-use krilla::tagging::{
-    ArtifactType, ContentTag, Identifier, Node, SpanTag, Tag, TagGroup, TagKind, TagTree,
-};
+use krilla::tagging::{ContentTag, Identifier, Node, SpanTag, Tag, TagGroup, TagKind, TagTree};
 use raikiri_html::computed::{ComputedDisplay, ComputedListStyleType, ComputedVisibility};
 use raikiri_html::{
     DocumentLayout, DomView, GeneratedImageId, GeneratedKind, NodeId, NodeKind, Page,
@@ -29,6 +27,26 @@ use std::collections::{HashMap, HashSet};
 
 /// Deepest DOM nesting the structure walk follows.
 const MAX_DEPTH: usize = 512;
+
+/// Classification of non-content drawing, independent of the PDF writer.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ArtifactType {
+    Layout,
+    Page,
+    Header,
+    Footer,
+    Pagination,
+}
+
+/// Deferred boxes are painted in one form. A subtype applies only when
+/// every slot in that form has the same classification.
+pub(crate) fn margin_group(boxes: &[raikiri_html::MarginBox]) -> ArtifactType {
+    let mut kinds = boxes.iter().map(|b| margin_box_artifact(b.slot));
+    match kinds.next() {
+        Some(kind) if kinds.all(|other| other == kind) => kind,
+        _ => ArtifactType::Pagination,
+    }
+}
 
 /// What a draw is, for the structure tree.
 #[derive(Clone, Copy)]
@@ -128,7 +146,14 @@ impl Tags {
             Mark::Artifact(kind) => {
                 surface
                     .compatibility()
-                    .start_tagged(ContentTag::Artifact(kind));
+                    .start_tagged(ContentTag::Artifact(match kind {
+                        ArtifactType::Header => krilla::tagging::ArtifactType::Header,
+                        ArtifactType::Footer => krilla::tagging::ArtifactType::Footer,
+                        ArtifactType::Page => krilla::tagging::ArtifactType::Page,
+                        ArtifactType::Layout | ArtifactType::Pagination => {
+                            krilla::tagging::ArtifactType::Other
+                        }
+                    }));
                 let result = draw(surface);
                 surface.compatibility().end_tagged();
                 result
@@ -641,10 +666,10 @@ impl Tagger {
                 }
                 // Ellipses and anything else stand in for content that is
                 // already in the structure, or decorate it.
-                _ => return Mark::Artifact(ArtifactType::Other),
+                _ => return Mark::Artifact(ArtifactType::Layout),
             },
             Target::Replaced(node) if is_decorative_image(dom, node) => {
-                return Mark::Artifact(ArtifactType::Other);
+                return Mark::Artifact(ArtifactType::Layout);
             }
             Target::Replaced(node) => (node, Some(node)),
             // Content images sit in their pseudo-element's line like its
@@ -659,19 +684,19 @@ impl Tagger {
             }
             Target::MarkerImage(owner) => {
                 if self.is_repeat_copy(dom, owner) {
-                    return Mark::Artifact(ArtifactType::Other);
+                    return Mark::Artifact(ArtifactType::Layout);
                 }
                 return match self.structure.labels.get(&owner) {
                     Some(&label) => {
                         let order = self.order(owner).0;
                         self.content(label, order, Place::default())
                     }
-                    None => Mark::Artifact(ArtifactType::Other),
+                    None => Mark::Artifact(ArtifactType::Layout),
                 };
             }
         };
         if self.is_repeat_copy(dom, source) {
-            return Mark::Artifact(ArtifactType::Other);
+            return Mark::Artifact(ArtifactType::Layout);
         }
         let key = self.order(source).0;
         self.content_at(dom, source, element, key, Place::default())
@@ -694,7 +719,7 @@ impl Tagger {
     ) -> Mark {
         let dom = page.dom();
         if self.is_repeat_copy(dom, owner) {
-            return Mark::Artifact(ArtifactType::Other);
+            return Mark::Artifact(ArtifactType::Layout);
         }
         let (order, end) = self.order(owner);
         let label = match kind {
@@ -707,7 +732,7 @@ impl Tagger {
             order
         };
         match (self.pseudo_alt(page, owner, kind, label, key), label) {
-            (PseudoAlt::Decorative, _) => Mark::Artifact(ArtifactType::Other),
+            (PseudoAlt::Decorative, _) => Mark::Artifact(ArtifactType::Layout),
             // A label holds the marker alone, kept in drawing order like
             // a marker image.
             (_, Some(label)) => self.content(label, order, Place::default()),
