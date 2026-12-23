@@ -19,29 +19,7 @@ pub(in crate::paint) struct PlacedGlyph {
     pub(in crate::paint) y_offset: f32,
 }
 
-impl krilla::text::Glyph for PlacedGlyph {
-    fn glyph_id(&self) -> krilla::text::GlyphId {
-        krilla::text::GlyphId::new(self.id)
-    }
-    fn text_range(&self) -> Range<usize> {
-        self.text_range.clone()
-    }
-    fn x_advance(&self, size: f32) -> f32 {
-        self.x_advance * size
-    }
-    fn x_offset(&self, size: f32) -> f32 {
-        self.x_offset * size
-    }
-    fn y_offset(&self, size: f32) -> f32 {
-        self.y_offset * size
-    }
-    fn y_advance(&self, _: f32) -> f32 {
-        0.
-    }
-    fn location(&self) -> Option<krilla::surface::Location> {
-        None
-    }
-}
+pub(in crate::paint) mod legacy;
 
 pub(in crate::paint) struct TextGradient {
     pub(in crate::paint) paint: Resolved,
@@ -258,56 +236,6 @@ impl Text<'_> {
             return stroke.line.color;
         }
         self.color
-    }
-
-    pub(super) fn replay(
-        self,
-        surface: &mut krilla::surface::Surface<'_>,
-        fonts: &crate::paint::PdfFonts,
-    ) -> bool {
-        let Some(font) = fonts.resolve(self.data, self.index, self.axes.into_iter()) else {
-            return false;
-        };
-        let origin = krilla::geom::Point::from_xy(self.start.0, self.start.1);
-        let mut color = crate::paint::fill(self.color);
-        if let Some(gradient) = self.gradient {
-            color.paint = gradient.paint.compatibility();
-        }
-        let mut fill = Some(color);
-        if let Some(stroke) = self.stroke {
-            let mut c = crate::paint::fill(stroke.line.color);
-            if let Some(gradient) = stroke.gradient {
-                c.paint = gradient.paint.compatibility();
-            }
-            surface.set_stroke(Some(stroke.line.compatibility(c.paint, c.opacity)));
-            if !stroke.fill {
-                fill = None;
-            }
-            if stroke.first {
-                surface.set_fill(None);
-                surface.draw_glyphs(
-                    origin,
-                    &self.glyphs,
-                    font.clone(),
-                    &self.text,
-                    self.size,
-                    true,
-                );
-                surface.set_stroke(None);
-            }
-        }
-        surface.set_fill(fill);
-        surface.draw_glyphs(
-            origin,
-            &self.glyphs,
-            font,
-            &self.text,
-            self.size,
-            self.outlined,
-        );
-        surface.set_stroke(None);
-        surface.set_fill(None);
-        true
     }
 
     pub(crate) fn register<W: Write>(

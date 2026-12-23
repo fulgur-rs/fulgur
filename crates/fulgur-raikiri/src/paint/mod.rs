@@ -1642,81 +1642,6 @@ struct FontCache {
     shadows: shadow::Budget,
 }
 
-impl PdfFonts {
-    // The legacy surface requires a concrete clip path for every fill.
-    // A composite can instead bound a brush by its other operand. Keep such
-    // glyphs on the native path and fail before opening any legacy layers.
-    fn check_replay_clips(
-        &self,
-        data: &FontStorage,
-        index: u32,
-        glyphs: &[PlacedGlyph],
-    ) -> std::io::Result<()> {
-        use skrifa::{
-            GlyphId, MetadataProvider,
-            color::{Brush, ColorPainter, CompositeMode, Transform},
-            raw::{TableProvider, types::BoundingBox},
-        };
-        #[derive(Default)]
-        struct Clips {
-            depth: usize,
-            missing: bool,
-        }
-        impl ColorPainter for Clips {
-            fn push_transform(&mut self, _: Transform) {}
-            fn pop_transform(&mut self) {}
-            fn push_clip_glyph(&mut self, _: GlyphId) {
-                self.depth += 1;
-            }
-            fn push_clip_box(&mut self, _: BoundingBox<f32>) {
-                self.depth += 1;
-            }
-            fn pop_clip(&mut self) {
-                self.depth = self.depth.saturating_sub(1);
-            }
-            fn fill(&mut self, _: Brush<'_>) {
-                self.missing |= self.depth == 0;
-            }
-            fn push_layer(&mut self, _: CompositeMode) {}
-        }
-        let face = skrifa::FontRef::from_index(data.as_ref().as_ref(), index)
-            .map_err(std::io::Error::other)?;
-        if !face.colr().is_ok_and(|colr| colr.version() == 1) {
-            return Ok(());
-        }
-        let colors = face.color_glyphs();
-        let key = (std::sync::Arc::as_ptr(data).cast::<()>() as usize, index);
-        let mut instances = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let (_, checked) = instances
-            .replay_clips
-            .entry(key)
-            .or_insert_with(|| (data.clone(), Default::default()));
-        for glyph in glyphs {
-            if checked.contains(&glyph.id) {
-                continue;
-            }
-            if let Some(color) = colors.get(GlyphId::new(glyph.id)) {
-                let mut clips = Clips::default();
-                // Variation coordinates change geometry, not the clip stack.
-                color
-                    .paint(skrifa::instance::LocationRef::default(), &mut clips)
-                    .map_err(|_| std::io::Error::other("invalid COLR paint"))?;
-                if clips.missing {
-                    return Err(std::io::Error::other(
-                        "legacy rendering requires an explicit COLR clip",
-                    ));
-                }
-            }
-            checked.insert(glyph.id);
-        }
-        Ok(())
-    }
-}
-
-use yuba::FontData as FontStorage;
 type InstanceKey = (usize, u32, Vec<([u8; 4], u32)>);
 // One value per glyph. None permits any foreground, otherwise remember
 // only the last color whose gradient interpolation passed the budget.
@@ -1738,9 +1663,8 @@ impl CheckedGlyphs {
 }
 #[derive(Default)]
 struct Instances {
-    replay_clips: HashMap<(usize, u32), (FontStorage, std::collections::HashSet<u32>)>,
-    faces: HashMap<InstanceKey, (FontStorage, Option<krilla::text::Font>)>,
-    checked: HashMap<InstanceKey, (FontStorage, CheckedGlyphs)>,
+    legacy: Option<Box<surface::LegacyFonts>>,
+    checked: HashMap<InstanceKey, (yuba::FontData, CheckedGlyphs)>,
 }
 
 /// One instance per PDF across HTML and both SVG painters.
@@ -1752,7 +1676,7 @@ impl PdfFonts {
     // another allocation cannot reuse this identity within the document.
     fn check_colr(
         &self,
-        data: &FontStorage,
+        data: &yuba::FontData,
         index: u32,
         axes: &[([u8; 4], f32)],
         glyphs: &[surface::PlacedGlyph],
@@ -1797,41 +1721,6 @@ impl PdfFonts {
             }
         }
         Ok(())
-    }
-
-    fn resolve(
-        &self,
-        bytes: FontStorage,
-        index: u32,
-        coords: impl Iterator<Item = ([u8; 4], f32)>,
-    ) -> Option<krilla::text::Font> {
-        let key = (
-            std::sync::Arc::as_ptr(&bytes).cast::<()>() as usize,
-            index,
-            coords.map(|(tag, v)| (tag, v.to_bits())).collect(),
-        );
-        // Retain the owner even for a failed parse so this address cannot be recycled.
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .faces
-            .entry(key)
-            .or_insert_with_key(|key| {
-                let coords: Vec<_> = key
-                    .2
-                    .iter()
-                    .map(|(tag, v)| (krilla::text::Tag::new(tag), f32::from_bits(*v)))
-                    .collect();
-                let font = krilla::text::Font::new_variable(bytes.clone().into(), index, &coords);
-                (bytes, font)
-            })
-            .1
-            .clone()
-    }
-
-    #[cfg(test)]
-    fn len(&self) -> usize {
-        self.0.lock().unwrap().faces.len()
     }
 }
 

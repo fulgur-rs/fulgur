@@ -200,6 +200,7 @@ fn consecutive_runs_share_face_inspection_but_validate_each_placement() {
     surface.finish();
     assert_eq!(ops.len(), 128);
     assert_eq!(fonts.len(), 0);
+    assert!(fonts.0.lock().unwrap().legacy.is_none());
     drop(ops);
     assert_eq!(Arc::strong_count(&data), 1);
 }

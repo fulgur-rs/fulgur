@@ -9,6 +9,7 @@ mod raster;
 mod text;
 pub(super) use line::{Area, Line, clipped_style, compat_box, compat_path};
 pub(crate) use raster::RasterPlacement;
+pub(super) use text::legacy::LegacyFonts;
 pub(super) use text::{PlacedGlyph, Text, TextGradient, TextStroke};
 
 fn compat_size(size: yuba::geom::Size) -> krilla::geom::Size {
