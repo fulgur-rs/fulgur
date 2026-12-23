@@ -389,6 +389,7 @@ pub mod pagination_layout;
 pub mod paragraph;
 pub mod render;
 pub mod schema;
+mod stroke;
 pub mod svg;
 pub mod tagging;
 pub mod template;

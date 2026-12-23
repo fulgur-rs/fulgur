@@ -1228,6 +1228,7 @@ dependencies = [
  "unicode-properties",
  "unicode-segmentation",
  "usvg 0.45.1",
+ "yuba",
 ]
 
 [[package]]

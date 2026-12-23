@@ -1813,7 +1813,7 @@ fn draw_under_transform(
 /// draw_with_opacity(canvas, opacity, |c| {
 ///     bg + border + shadow at (x, y, total_w, total_h);
 ///     if let Some(clip) = compute_overflow_clip_path(...) {
-///         c.surface.push_clip_path(&clip, FillRule::default());
+///         c.surface.push_clip_path(&crate::stroke::legacy_path(&clip), FillRule::default());
 ///         for child in children { child.draw(c, x + child.x, y + child.y, ..); }
 ///         c.surface.pop();
 ///     }
@@ -1940,9 +1940,10 @@ fn draw_under_clip(
                 total_width,
                 total_height,
             ) {
-            canvas
-                .surface
-                .push_clip_path(&clip_path, &krilla::paint::FillRule::default());
+            canvas.surface.push_clip_path(
+                &crate::stroke::legacy_path(&clip_path),
+                &krilla::paint::FillRule::default(),
+            );
             true
         } else {
             false
@@ -2599,48 +2600,29 @@ fn paint_multicol_rule_for_page(
                 y_top.to_f32(),
                 rule_x.to_f32(),
                 y_bot.to_f32(),
-                stroke.clone(),
+                stroke,
             );
         }
     }
     canvas.surface.set_stroke(None);
 }
 
-/// Build the krilla stroke for the configured column-rule spec.
-/// Returns `None` when the rule is invisible (style `None` or
-/// non-positive width).
+/// Build a stroke for a visible column rule.
 fn build_multicol_stroke(
     rule: &crate::column_css::ColumnRuleSpec,
-) -> Option<krilla::paint::Stroke> {
+) -> Option<crate::stroke::Stroke> {
     use crate::column_css::ColumnRuleStyle;
-    use crate::draw_primitives::{alpha_to_opacity, colored_stroke};
-
-    if rule.width <= crate::units::Pt::ZERO || rule.style == ColumnRuleStyle::None {
+    let w = rule.width.to_f32();
+    if w <= 0. {
         return None;
     }
-    let opacity = alpha_to_opacity(rule.color[3]);
-    let base = colored_stroke(&rule.color, rule.width.to_f32(), opacity);
-    let w = rule.width.to_f32();
-    let stroke = match rule.style {
+    let line = crate::stroke::Stroke::new(rule.color, w);
+    Some(match rule.style {
         ColumnRuleStyle::None => return None,
-        ColumnRuleStyle::Solid => base,
-        ColumnRuleStyle::Dashed => krilla::paint::Stroke {
-            dash: Some(krilla::paint::StrokeDash {
-                array: vec![w * 3.0, w * 2.0],
-                offset: 0.0,
-            }),
-            ..base
-        },
-        ColumnRuleStyle::Dotted => krilla::paint::Stroke {
-            line_cap: krilla::paint::LineCap::Round,
-            dash: Some(krilla::paint::StrokeDash {
-                array: vec![0.0, w * 2.0],
-                offset: 0.0,
-            }),
-            ..base
-        },
-    };
-    Some(stroke)
+        ColumnRuleStyle::Solid => line,
+        ColumnRuleStyle::Dashed => line.dashed(3. * w, 2. * w),
+        ColumnRuleStyle::Dotted => line.dotted(),
+    })
 }
 
 /// v2 image draw. Mirrors `image::ImageRender::draw` but operates on
@@ -3008,9 +2990,10 @@ fn draw_under_clip_table(
             total_width,
             total_height,
         ) {
-            canvas
-                .surface
-                .push_clip_path(&clip_path, &krilla::paint::FillRule::default());
+            canvas.surface.push_clip_path(
+                &crate::stroke::legacy_path(&clip_path),
+                &krilla::paint::FillRule::default(),
+            );
             true
         } else {
             false
@@ -6133,11 +6116,7 @@ mod tests {
         let rule = rule_spec(3.0, crate::column_css::ColumnRuleStyle::Solid);
         let stroke = build_multicol_stroke(&rule).expect("solid rule should return Some");
         assert!(stroke.dash.is_none(), "solid rule should have no dash");
-        assert_eq!(
-            stroke.line_cap,
-            krilla::paint::LineCap::Butt,
-            "solid default cap is Butt"
-        );
+        assert!(!stroke.round, "solid default cap is Butt");
         assert!(
             (stroke.width - 3.0).abs() < 0.001,
             "width should match rule.width"
@@ -6150,8 +6129,7 @@ mod tests {
         let rule = rule_spec(w, crate::column_css::ColumnRuleStyle::Dashed);
         let stroke = build_multicol_stroke(&rule).expect("dashed rule should return Some");
         let dash = stroke.dash.expect("dashed rule should have a dash");
-        assert_eq!(dash.array, vec![w * 3.0, w * 2.0], "dash array is [3w, 2w]");
-        assert!((dash.offset - 0.0).abs() < 0.001, "dash offset should be 0");
+        assert_eq!(dash, [w * 3.0, w * 2.0], "dash array is [3w, 2w]");
     }
 
     #[test]
@@ -6159,14 +6137,9 @@ mod tests {
         let w = 2.0_f32;
         let rule = rule_spec(w, crate::column_css::ColumnRuleStyle::Dotted);
         let stroke = build_multicol_stroke(&rule).expect("dotted rule should return Some");
-        assert_eq!(
-            stroke.line_cap,
-            krilla::paint::LineCap::Round,
-            "dotted cap is Round"
-        );
+        assert!(stroke.round, "dotted cap is Round");
         let dash = stroke.dash.expect("dotted rule should have a dash");
-        assert_eq!(dash.array, vec![0.0, w * 2.0], "dash array is [0, 2w]");
-        assert!((dash.offset - 0.0).abs() < 0.001, "dash offset should be 0");
+        assert_eq!(dash, [0.0, w * 2.0], "dash array is [0, 2w]");
     }
 
     // --- build_struct_tree: missing branches ---

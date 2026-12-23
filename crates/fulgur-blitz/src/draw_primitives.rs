@@ -1104,8 +1104,8 @@ pub fn build_rounded_rect_path(
     w: f32,
     h: f32,
     radii: &[[f32; 2]; 4],
-) -> Option<krilla::geom::Path> {
-    let mut pb = krilla::geom::PathBuilder::new();
+) -> Option<yuba::geom::Path> {
+    let mut pb = yuba::geom::PathBuilder::new();
     append_rounded_rect_subpath(&mut pb, x, y, w, h, radii);
     pb.finish()
 }
@@ -1115,7 +1115,7 @@ pub fn build_rounded_rect_path(
 /// Useful for composing compound paths (e.g., ring shapes for box-shadow clipping).
 /// The subpath is self-closing; the caller can continue adding subpaths after this returns.
 pub(crate) fn append_rounded_rect_subpath(
-    pb: &mut krilla::geom::PathBuilder,
+    pb: &mut yuba::geom::PathBuilder,
     x: f32,
     y: f32,
     w: f32,
@@ -1219,7 +1219,7 @@ pub(crate) fn compute_overflow_clip_path(
     y: f32,
     w: f32,
     h: f32,
-) -> Option<krilla::geom::Path> {
+) -> Option<yuba::geom::Path> {
     if style.overflow_x == Overflow::Visible && style.overflow_y == Overflow::Visible {
         return None;
     }
@@ -1272,8 +1272,8 @@ pub(crate) fn compute_overflow_clip_path(
 /// `background.rs` has a private equivalent (`build_rect_path`); we keep a
 /// local copy here rather than making that one `pub(crate)` because overflow
 /// clipping is conceptually independent of background drawing.
-fn build_overflow_rect_path(x: f32, y: f32, w: f32, h: f32) -> Option<krilla::geom::Path> {
-    let mut pb = krilla::geom::PathBuilder::new();
+fn build_overflow_rect_path(x: f32, y: f32, w: f32, h: f32) -> Option<yuba::geom::Path> {
+    let mut pb = yuba::geom::PathBuilder::new();
     pb.move_to(x, y);
     pb.line_to(x + w, y);
     pb.line_to(x + w, y + h);
@@ -1362,33 +1362,27 @@ fn border_3d_colors(
     }
 }
 
-/// Apply border-style dash settings to a stroke.
-fn apply_border_style(
-    stroke: krilla::paint::Stroke,
-    style: BorderStyleValue,
-    width: f32,
-) -> Option<krilla::paint::Stroke> {
+use crate::stroke::{PageStrokes, Stroke, StrokeTarget};
+
+impl BlockStyle {
+    /// Stroke the CSS border in the page's current coordinate system.
+    /// The rectangle is [left, top, width, height] in top-down layout points.
+    pub fn draw_border_on_page<W: std::io::Write>(
+        &self,
+        page: &mut yuba::Page<'_, W>,
+        [x, y, w, h]: [f32; 4],
+    ) -> std::io::Result<()> {
+        PageStrokes::draw(page, |target| draw_block_border(target, self, x, y, w, h))
+    }
+}
+
+fn apply_border_style(stroke: Stroke, style: BorderStyleValue) -> Option<Stroke> {
+    let width = stroke.width;
     match style {
         BorderStyleValue::None => None,
         BorderStyleValue::Solid => Some(stroke),
-        BorderStyleValue::Dashed => {
-            let dash_len = width * 3.0;
-            Some(krilla::paint::Stroke {
-                dash: Some(krilla::paint::StrokeDash {
-                    array: vec![dash_len, dash_len],
-                    offset: 0.0,
-                }),
-                ..stroke
-            })
-        }
-        BorderStyleValue::Dotted => Some(krilla::paint::Stroke {
-            line_cap: krilla::paint::LineCap::Round,
-            dash: Some(krilla::paint::StrokeDash {
-                array: vec![0.0, width * 2.0],
-                offset: 0.0,
-            }),
-            ..stroke
-        }),
+        BorderStyleValue::Dashed => Some(stroke.dashed(width * 3., width * 3.)),
+        BorderStyleValue::Dotted => Some(stroke.dotted()),
         // NOTE: `Double` here is the solid-stroke fallback used by
         // draw_border_line / draw_block_border when width < 3 (CSS Backgrounds L3).
         // Returning `None` for Double would silently break that fallback.
@@ -1402,26 +1396,25 @@ fn apply_border_style(
 
 /// Helper to draw a simple line segment with a given stroke.
 pub(crate) fn stroke_line(
-    canvas: &mut Canvas<'_, '_>,
+    canvas: &mut impl StrokeTarget,
     x1: f32,
     y1: f32,
     x2: f32,
     y2: f32,
-    stroke: krilla::paint::Stroke,
+    stroke: Stroke,
 ) {
-    canvas.surface.set_stroke(Some(stroke));
-    let mut pb = krilla::geom::PathBuilder::new();
+    let mut pb = yuba::geom::PathBuilder::new();
     pb.move_to(x1, y1);
     pb.line_to(x2, y2);
     if let Some(path) = pb.finish() {
-        canvas.surface.draw_path(&path);
+        canvas.stroke(&path, stroke);
     }
 }
 
 /// Returns `None` for non-positive width or height (krilla rejects degenerate rects).
-fn build_rect_path(x: f32, y: f32, w: f32, h: f32) -> Option<krilla::geom::Path> {
-    let rect = krilla::geom::Rect::from_xywh(x, y, w, h)?;
-    let mut pb = krilla::geom::PathBuilder::new();
+fn build_rect_path(x: f32, y: f32, w: f32, h: f32) -> Option<yuba::geom::Path> {
+    let rect = yuba::geom::Rect::from_xywh(x, y, w, h)?;
+    let mut pb = yuba::geom::PathBuilder::new();
     pb.push_rect(rect);
     pb.finish()
 }
@@ -1430,13 +1423,13 @@ fn build_rect_path(x: f32, y: f32, w: f32, h: f32) -> Option<krilla::geom::Path>
 /// One `draw_path` call emits a single closed subpath (m+3l+h in krilla;
 /// future `re`), replacing 4 abutting `stroke_line` calls.
 fn stroke_inset_rect(
-    canvas: &mut Canvas<'_, '_>,
+    canvas: &mut impl StrokeTarget,
     x: f32,
     y: f32,
     w: f32,
     h: f32,
     inset: f32,
-    stroke: krilla::paint::Stroke,
+    stroke: Stroke,
 ) {
     let path = build_rect_path(
         x + inset,
@@ -1445,27 +1438,12 @@ fn stroke_inset_rect(
         (h - inset * 2.0).max(0.0),
     );
     if let Some(path) = path {
-        canvas.surface.set_stroke(Some(stroke));
-        canvas.surface.draw_path(&path);
+        canvas.stroke(&path, stroke);
     }
 }
 
 pub(crate) fn alpha_to_opacity(alpha: u8) -> krilla::num::NormalizedF32 {
     krilla::num::NormalizedF32::new(alpha as f32 / 255.0).unwrap_or(krilla::num::NormalizedF32::ONE)
-}
-
-/// Create a stroke with a specific color and width, inheriting opacity from base.
-pub(crate) fn colored_stroke(
-    color: &[u8; 4],
-    width: f32,
-    opacity: krilla::num::NormalizedF32,
-) -> krilla::paint::Stroke {
-    krilla::paint::Stroke {
-        paint: krilla::color::rgb::Color::new(color[0], color[1], color[2]).into(),
-        width,
-        opacity,
-        ..Default::default()
-    }
 }
 
 /// Draw a single border line with style, handling double and 3D effects.
@@ -1474,7 +1452,7 @@ pub(crate) fn colored_stroke(
 /// `outward_sign` is +1.0 if the computed normal (-dy,dx) points outward, -1.0 if inward.
 #[allow(clippy::too_many_arguments)]
 fn draw_border_line(
-    canvas: &mut Canvas<'_, '_>,
+    canvas: &mut impl StrokeTarget,
     x1: f32,
     y1: f32,
     x2: f32,
@@ -1482,7 +1460,6 @@ fn draw_border_line(
     width: f32,
     style: BorderStyleValue,
     base_color: &[u8; 4],
-    opacity: krilla::num::NormalizedF32,
     is_top_or_left: bool,
     outward_sign: f32,
 ) {
@@ -1502,8 +1479,8 @@ fn draw_border_line(
             }
             let nx = -dy / len * gap;
             let ny = dx / len * gap;
-            let thin = colored_stroke(base_color, width / 3.0, opacity);
-            stroke_line(canvas, x1 + nx, y1 + ny, x2 + nx, y2 + ny, thin.clone());
+            let thin = Stroke::new(*base_color, width / 3.0);
+            stroke_line(canvas, x1 + nx, y1 + ny, x2 + nx, y2 + ny, thin);
             stroke_line(canvas, x1 - nx, y1 - ny, x2 - nx, y2 - ny, thin);
         }
         BorderStyleValue::Groove | BorderStyleValue::Ridge => {
@@ -1526,7 +1503,7 @@ fn draw_border_line(
                 y1 + ny * outward_sign,
                 x2 + nx * outward_sign,
                 y2 + ny * outward_sign,
-                colored_stroke(&outer_color, half_w, opacity),
+                Stroke::new(outer_color, half_w),
             );
             stroke_line(
                 canvas,
@@ -1534,23 +1511,16 @@ fn draw_border_line(
                 y1 + ny * inward_sign,
                 x2 + nx * inward_sign,
                 y2 + ny * inward_sign,
-                colored_stroke(&inner_color, half_w, opacity),
+                Stroke::new(inner_color, half_w),
             );
         }
         BorderStyleValue::Inset | BorderStyleValue::Outset => {
             let (color, _) = border_3d_colors(base_color, style, is_top_or_left);
-            stroke_line(
-                canvas,
-                x1,
-                y1,
-                x2,
-                y2,
-                colored_stroke(&color, width, opacity),
-            );
+            stroke_line(canvas, x1, y1, x2, y2, Stroke::new(color, width));
         }
         _ => {
-            let base = colored_stroke(base_color, width, opacity);
-            if let Some(styled) = apply_border_style(base, style, width) {
+            let base = Stroke::new(*base_color, width);
+            if let Some(styled) = apply_border_style(base, style) {
                 stroke_line(canvas, x1, y1, x2, y2, styled);
             }
         }
@@ -1558,7 +1528,7 @@ fn draw_border_line(
 }
 
 pub(crate) fn draw_block_border(
-    canvas: &mut Canvas<'_, '_>,
+    canvas: &mut impl StrokeTarget,
     style: &BlockStyle,
     x: f32,
     y: f32,
@@ -1589,17 +1559,9 @@ pub(crate) fn draw_block_border(
             h - inset * 2.0,
             &inset_radii,
         ) {
-            let base = krilla::paint::Stroke {
-                paint: krilla::color::rgb::Color::new(bc[0], bc[1], bc[2]).into(),
-                width: bt,
-                opacity: alpha_to_opacity(bc[3]),
-                ..Default::default()
-            };
-            if let Some(styled) = apply_border_style(base, st, bt) {
-                canvas.surface.set_fill(None);
-                canvas.surface.set_stroke(Some(styled));
-                canvas.surface.draw_path(&path);
-                canvas.surface.set_stroke(None);
+            let base = Stroke::new(*bc, bt);
+            if let Some(styled) = apply_border_style(base, st) {
+                canvas.stroke(&path, styled);
             }
         }
     } else if !style.has_radius()
@@ -1607,28 +1569,21 @@ pub(crate) fn draw_block_border(
         && uniform_style
         && matches!(st, BorderStyleValue::Solid | BorderStyleValue::Double)
     {
-        let opacity = alpha_to_opacity(bc[3]);
-        canvas.surface.set_fill(None);
-
         // CSS Backgrounds L3: border-width < 3 の double は solid として描画。
         if st == BorderStyleValue::Double && bt >= 3.0 {
             // Double = 3 equal bands (border/gap/border): thin_w = bt/3.
             // Stroke centerlines: outer at bt/6, inner at bt*5/6.
             let thin_w = bt / 3.0;
-            let stroke_thin = colored_stroke(bc, thin_w, opacity);
-            stroke_inset_rect(canvas, x, y, w, h, thin_w / 2.0, stroke_thin.clone());
+            let stroke_thin = Stroke::new(*bc, thin_w);
+            stroke_inset_rect(canvas, x, y, w, h, thin_w / 2.0, stroke_thin);
             stroke_inset_rect(canvas, x, y, w, h, bt - thin_w / 2.0, stroke_thin);
         } else {
-            let base = colored_stroke(bc, bt, opacity);
-            if let Some(styled) = apply_border_style(base, st, bt) {
+            let base = Stroke::new(*bc, bt);
+            if let Some(styled) = apply_border_style(base, st) {
                 stroke_inset_rect(canvas, x, y, w, h, bt / 2.0, styled);
             }
         }
-        canvas.surface.set_stroke(None);
     } else {
-        let opacity = alpha_to_opacity(bc[3]);
-        canvas.surface.set_fill(None);
-
         // top: normal=(0,+half) points down=inward, so outward_sign=-1
         draw_border_line(
             canvas,
@@ -1639,7 +1594,6 @@ pub(crate) fn draw_block_border(
             bt,
             st,
             bc,
-            opacity,
             true,
             -1.0,
         );
@@ -1653,7 +1607,6 @@ pub(crate) fn draw_block_border(
             bb,
             sb,
             bc,
-            opacity,
             false,
             1.0, // bottom: normal=(0,+half) points down=outward
         );
@@ -1667,7 +1620,6 @@ pub(crate) fn draw_block_border(
             bl,
             sl,
             bc,
-            opacity,
             true,
             1.0,
         );
@@ -1681,12 +1633,9 @@ pub(crate) fn draw_block_border(
             br,
             sr,
             bc,
-            opacity,
             false,
             -1.0, // right: outward_sign=-1
         );
-
-        canvas.surface.set_stroke(None);
     }
 }
 
@@ -2772,40 +2721,36 @@ mod dp_unit_tests {
 
     #[test]
     fn apply_border_style_dashed_sets_dash_array() {
-        let stroke = krilla::paint::Stroke::default();
-        let result = apply_border_style(stroke, BorderStyleValue::Dashed, 4.0);
+        let stroke = Stroke::new([0, 0, 0, 255], 4.);
+        let result = apply_border_style(stroke, BorderStyleValue::Dashed);
         let s = result.expect("Dashed returns Some");
         let dash = s.dash.expect("Dashed must set a dash pattern");
-        assert_eq!(dash.array.len(), 2);
+        assert_eq!(dash.len(), 2);
         // dash_len = width * 3.0 = 12.0
-        assert!((dash.array[0] - 12.0).abs() < 1e-4, "on={}", dash.array[0]);
-        assert!((dash.array[1] - 12.0).abs() < 1e-4, "off={}", dash.array[1]);
-        assert!((dash.offset - 0.0).abs() < 1e-4);
+        assert!((dash[0] - 12.0).abs() < 1e-4, "on={}", dash[0]);
+        assert!((dash[1] - 12.0).abs() < 1e-4, "off={}", dash[1]);
     }
 
     #[test]
     fn apply_border_style_dotted_sets_round_cap_and_dot_gap() {
-        let stroke = krilla::paint::Stroke::default();
-        let result = apply_border_style(stroke, BorderStyleValue::Dotted, 4.0);
+        let stroke = Stroke::new([0, 0, 0, 255], 4.);
+        let result = apply_border_style(stroke, BorderStyleValue::Dotted);
         let s = result.expect("Dotted returns Some");
-        assert!(
-            matches!(s.line_cap, krilla::paint::LineCap::Round),
-            "LineCap must be Round for dotted"
-        );
+        assert!(s.round, "LineCap must be Round for dotted");
         let dash = s.dash.expect("Dotted must set a dash pattern");
-        assert_eq!(dash.array.len(), 2);
+        assert_eq!(dash.len(), 2);
         // dot = 0.0, gap = width * 2.0 = 8.0
-        assert!((dash.array[0] - 0.0).abs() < 1e-4, "dot={}", dash.array[0]);
-        assert!((dash.array[1] - 8.0).abs() < 1e-4, "gap={}", dash.array[1]);
+        assert!((dash[0] - 0.0).abs() < 1e-4, "dot={}", dash[0]);
+        assert!((dash[1] - 8.0).abs() < 1e-4, "gap={}", dash[1]);
     }
 
-    // ── colored_stroke (pub(crate)) ─────────────────────────
+    // ── Stroke::new ─────────────────────────
 
     #[test]
     fn colored_stroke_sets_width_and_opacity() {
         let color = [200_u8, 100, 50, 200];
         let opacity = krilla::num::NormalizedF32::new(200.0 / 255.0).expect("valid NormalizedF32");
-        let stroke = colored_stroke(&color, 3.5, opacity);
+        let stroke = Stroke::new(color, 3.5);
         assert!((stroke.width - 3.5).abs() < 1e-4, "width={}", stroke.width);
         assert!(
             (stroke.opacity.get() - opacity.get()).abs() < 1e-4,
@@ -2869,7 +2814,7 @@ mod dp_unit_tests {
     // They do not verify visual output — VRT handles that — but they do
     // drive coverage for the branches inside `draw_block_border` and
     // the helper functions it calls (`draw_border_line`, `stroke_line`,
-    // `stroke_inset_rect`, `colored_stroke`, `apply_border_style`).
+    // `stroke_inset_rect`, `Stroke::new`, `apply_border_style`).
 
     fn with_canvas_smoke<F: FnOnce(&mut Canvas<'_, '_>)>(f: F) {
         let mut doc = krilla::Document::new();
@@ -2907,7 +2852,7 @@ mod dp_unit_tests {
     fn draw_block_border_double_uniform_rect_smoke() {
         // !has_radius && uniform_width && uniform_style && Double (≥ 3pt)
         // → two stroke_inset_rect calls (lines 1473-1476), covering
-        //   stroke_inset_rect (1307-1308) and colored_stroke (1323-1324).
+        //   stroke_inset_rect (1307-1308) and Stroke::new (1323-1324).
         let style = BlockStyle {
             border_color: [0, 0, 100, 255],
             border_widths: [6.0, 6.0, 6.0, 6.0].map(|v| v.as_pt()),
@@ -2922,7 +2867,7 @@ mod dp_unit_tests {
     #[test]
     fn draw_block_border_nonuniform_solid_per_side_smoke() {
         // Non-uniform widths → per-side fallback (lines 1485-1545).
-        // Each draw_border_line call hits the `_` arm → colored_stroke +
+        // Each draw_border_line call hits the `_` arm → Stroke::new +
         // apply_border_style(Solid) + stroke_line.
         let style = BlockStyle {
             border_color: [200, 100, 0, 255],
@@ -3017,17 +2962,17 @@ mod dp_unit_tests {
     fn apply_border_style_none_returns_none() {
         // None is filtered by draw_border_line before apply_border_style is
         // reached — this direct call covers the `None => None` arm.
-        let stroke = krilla::paint::Stroke::default();
+        let stroke = Stroke::new([0, 0, 0, 255], 4.);
         assert!(
-            apply_border_style(stroke, BorderStyleValue::None, 4.0).is_none(),
+            apply_border_style(stroke, BorderStyleValue::None).is_none(),
             "None border style must produce no stroke"
         );
     }
 
     #[test]
     fn apply_border_style_solid_returns_stroke_unchanged() {
-        let stroke = krilla::paint::Stroke::default();
-        let result = apply_border_style(stroke.clone(), BorderStyleValue::Solid, 4.0);
+        let stroke = Stroke::new([0, 0, 0, 255], 4.);
+        let result = apply_border_style(stroke, BorderStyleValue::Solid);
         let returned = result.expect("Solid returns Some");
         assert!((returned.width - stroke.width).abs() < 1e-6);
         assert!(returned.dash.is_none());
@@ -3047,8 +2992,8 @@ mod dp_unit_tests {
             BorderStyleValue::Inset,
             BorderStyleValue::Outset,
         ] {
-            let stroke = krilla::paint::Stroke::default();
-            let returned = apply_border_style(stroke, style, 4.0)
+            let stroke = Stroke::new([0, 0, 0, 255], 4.);
+            let returned = apply_border_style(stroke, style)
                 .unwrap_or_else(|| panic!("fallback style {style:?} must return Some"));
             assert!(
                 returned.dash.is_none(),
@@ -3267,5 +3212,47 @@ pub(crate) mod matrix_test_util {
 
     pub(crate) fn approx(a: f32, b: f32) -> bool {
         (a - b).abs() < EPS
+    }
+}
+
+#[cfg(test)]
+mod page_tests {
+    use super::*;
+    use crate::units::F32Units;
+
+    #[test]
+    fn page_border_preserves_curves_dash_opacity_and_closes_path() {
+        let mut output = Vec::new();
+        let mut doc = fulgur_pdf::PdfSettings {
+            compress_content_streams: false,
+            ..Default::default()
+        }
+        .start(&mut output)
+        .unwrap();
+        let mut page = doc.start_page(200., 200.).unwrap();
+        let style = BlockStyle {
+            border_color: [255, 0, 0, 128],
+            border_widths: [2_f32.as_pt(); 4],
+            border_styles: [BorderStyleValue::Dotted; 4],
+            border_radii: [[6_f32.as_pt(); 2]; 4],
+            ..Default::default()
+        };
+        style
+            .draw_border_on_page(&mut page, [10., 20., 80., 60.])
+            .unwrap();
+        page.finish().unwrap();
+        doc.finish().unwrap();
+        let pdf = String::from_utf8_lossy(&output);
+        for needle in [
+            "1 0 0 RG",
+            "2 w",
+            "1 J",
+            "[0 4] 0 d",
+            " c\n",
+            "h\nS",
+            "/CA 0.50",
+        ] {
+            assert!(pdf.contains(needle), "missing {needle:?} in {pdf}");
+        }
     }
 }

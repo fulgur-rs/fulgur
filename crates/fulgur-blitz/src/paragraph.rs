@@ -310,26 +310,40 @@ fn get_decoration_metrics(font_data: &[u8], font_index: u32, font_size: f32) -> 
     }
 }
 
-/// Draw a straight line with the given stroke (shared by Solid, Dashed, Dotted).
-fn draw_straight_line(
-    canvas: &mut Canvas<'_, '_>,
-    x: f32,
-    y: f32,
-    width: f32,
-    stroke: krilla::paint::Stroke,
-) {
-    canvas.surface.set_fill(None);
-    canvas.surface.set_stroke(Some(stroke));
-    let mut pb = krilla::geom::PathBuilder::new();
-    pb.move_to(x, y);
-    pb.line_to(x + width, y);
-    if let Some(path) = pb.finish() {
-        canvas.surface.draw_path(&path);
+fn wave_path(x: f32, y: f32, width: f32, thickness: f32) -> Option<yuba::geom::Path> {
+    let half = thickness * 2.;
+    let amplitude = thickness * 1.5;
+    let right = x + width;
+    if half < 0.01 || !right.is_finite() || !half.is_finite() {
+        return None;
     }
+    let mut pb = yuba::geom::PathBuilder::new();
+    pb.move_to(x, y);
+    let mut cx = x;
+    let mut dy = -amplitude;
+    while cx < right {
+        let end = (cx + half).min(right);
+        // At large offsets a half-period can round back to the same point.
+        if end <= cx {
+            return None;
+        }
+        let segment = end - cx;
+        pb.cubic_to(
+            cx + segment * 0.33,
+            y + dy,
+            cx + segment * 0.67,
+            y + dy,
+            end,
+            y,
+        );
+        cx = end;
+        dy = -dy;
+    }
+    pb.finish()
 }
 
 fn draw_decoration_line(
-    canvas: &mut Canvas<'_, '_>,
+    canvas: &mut impl crate::stroke::StrokeTarget,
     x: f32,
     y: f32,
     width: f32,
@@ -337,130 +351,27 @@ fn draw_decoration_line(
     color: [u8; 4],
     style: TextDecorationStyle,
 ) {
-    let paint: krilla::paint::Paint =
-        krilla::color::rgb::Color::new(color[0], color[1], color[2]).into();
-    let opacity = krilla::num::NormalizedF32::new(color[3] as f32 / 255.0)
-        .unwrap_or(krilla::num::NormalizedF32::ONE);
-
-    match style {
-        TextDecorationStyle::Solid => {
-            draw_straight_line(
-                canvas,
-                x,
-                y,
-                width,
-                krilla::paint::Stroke {
-                    paint,
-                    width: thickness,
-                    opacity,
-                    ..Default::default()
-                },
-            );
-        }
-        TextDecorationStyle::Dashed => {
-            let dash_len = thickness * 3.0;
-            draw_straight_line(
-                canvas,
-                x,
-                y,
-                width,
-                krilla::paint::Stroke {
-                    paint,
-                    width: thickness,
-                    opacity,
-                    dash: Some(krilla::paint::StrokeDash {
-                        array: vec![dash_len, dash_len],
-                        offset: 0.0,
-                    }),
-                    ..Default::default()
-                },
-            );
-        }
-        TextDecorationStyle::Dotted => {
-            let dot_spacing = thickness * 2.0;
-            draw_straight_line(
-                canvas,
-                x,
-                y,
-                width,
-                krilla::paint::Stroke {
-                    paint,
-                    width: thickness,
-                    opacity,
-                    line_cap: krilla::paint::LineCap::Round,
-                    dash: Some(krilla::paint::StrokeDash {
-                        array: vec![0.0, dot_spacing],
-                        offset: 0.0,
-                    }),
-                    ..Default::default()
-                },
-            );
-        }
+    use crate::draw_primitives::stroke_line;
+    let line = crate::stroke::Stroke::new(color, thickness);
+    let stroke = match style {
+        TextDecorationStyle::Solid => line,
+        TextDecorationStyle::Dashed => line.dashed(3. * thickness, 3. * thickness),
+        TextDecorationStyle::Dotted => line.dotted(),
         TextDecorationStyle::Double => {
-            let gap = thickness * 1.5;
-            let stroke = krilla::paint::Stroke {
-                paint,
-                width: thickness,
-                opacity,
-                ..Default::default()
-            };
-            draw_straight_line(canvas, x, y - gap / 2.0, width, stroke.clone());
-            draw_straight_line(canvas, x, y + gap / 2.0, width, stroke);
+            let offset = thickness * 0.75;
+            stroke_line(canvas, x, y - offset, x + width, y - offset, line);
+            stroke_line(canvas, x, y + offset, x + width, y + offset, line);
+            return;
         }
         TextDecorationStyle::Wavy => {
-            let amplitude = thickness * 1.5;
-            let wavelength = thickness * 4.0;
-            let half = wavelength / 2.0;
-
-            // Guard against zero/tiny wavelength to prevent infinite loop
-            if half < 0.01 {
-                draw_straight_line(
-                    canvas,
-                    x,
-                    y,
-                    width,
-                    krilla::paint::Stroke {
-                        paint,
-                        width: thickness,
-                        opacity,
-                        ..Default::default()
-                    },
-                );
-            } else {
-                let stroke = krilla::paint::Stroke {
-                    paint,
-                    width: thickness,
-                    opacity,
-                    ..Default::default()
-                };
-                canvas.surface.set_fill(None);
-                canvas.surface.set_stroke(Some(stroke));
-                let mut pb = krilla::geom::PathBuilder::new();
-                pb.move_to(x, y);
-                let mut cx = x;
-                let mut up = true;
-                while cx < x + width {
-                    let end_x = (cx + half).min(x + width);
-                    let segment = end_x - cx;
-                    let dy = if up { -amplitude } else { amplitude };
-                    pb.cubic_to(
-                        cx + segment * 0.33,
-                        y + dy,
-                        cx + segment * 0.67,
-                        y + dy,
-                        end_x,
-                        y,
-                    );
-                    cx = end_x;
-                    up = !up;
-                }
-                if let Some(path) = pb.finish() {
-                    canvas.surface.draw_path(&path);
-                }
+            if let Some(path) = wave_path(x, y, width, thickness) {
+                canvas.stroke(&path, line);
+                return;
             }
+            line
         }
-    }
-    canvas.surface.set_stroke(None);
+    };
+    stroke_line(canvas, x, y, x + width, y, stroke);
 }
 
 /// A contiguous span of runs sharing the same decoration attributes.
@@ -476,7 +387,7 @@ struct DecorationSpan {
 
 /// Collect contiguous runs with the same decoration into spans, then draw each span once.
 fn draw_line_decorations(
-    canvas: &mut Canvas<'_, '_>,
+    canvas: &mut impl crate::stroke::StrokeTarget,
     items: &[LineItem],
     x: crate::units::Pt,
     baseline_y: crate::units::Pt,

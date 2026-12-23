@@ -181,3 +181,11 @@ fn draw_shaped_lines_invisible_inline_box_skips_rendering() {
     });
     assert!(!pdf.is_empty());
 }
+
+#[test]
+fn wave_stops_when_half_period_is_below_coordinate_precision() {
+    let x = 16_777_216.0;
+    assert!(wave_path(x, 10., 8., 0.25).is_none());
+    let path = wave_path(0., 10., 8., 0.25).unwrap();
+    assert_eq!(path.bounds().right(), 8.);
+}

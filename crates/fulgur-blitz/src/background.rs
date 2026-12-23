@@ -52,9 +52,9 @@ fn build_shadow_evenodd_clip(
     elem_w: f32,
     elem_h: f32,
     style: &BlockStyle,
-) -> Option<krilla::geom::Path> {
-    let mut pb = krilla::geom::PathBuilder::new();
-    let bbox = krilla::geom::Rect::from_xywh(outer_x, outer_y, outer_w, outer_h)?;
+) -> Option<yuba::geom::Path> {
+    let mut pb = yuba::geom::PathBuilder::new();
+    let bbox = yuba::geom::Rect::from_xywh(outer_x, outer_y, outer_w, outer_h)?;
     pb.push_rect(bbox);
     if style.has_radius() {
         crate::draw_primitives::append_rounded_rect_subpath(
@@ -66,7 +66,7 @@ fn build_shadow_evenodd_clip(
             &style.border_radii.map(|p| p.map(crate::units::Pt::to_f32)),
         );
     } else {
-        let box_rect = krilla::geom::Rect::from_xywh(elem_x, elem_y, elem_w, elem_h)?;
+        let box_rect = yuba::geom::Rect::from_xywh(elem_x, elem_y, elem_w, elem_h)?;
         pb.push_rect(box_rect);
     }
     pb.finish()
@@ -122,9 +122,10 @@ fn draw_single_box_shadow(
         return;
     };
 
-    canvas
-        .surface
-        .push_clip_path(&clip_path, &krilla::paint::FillRule::EvenOdd);
+    canvas.surface.push_clip_path(
+        &crate::stroke::legacy_path(&clip_path),
+        &krilla::paint::FillRule::EvenOdd,
+    );
 
     let [r, g, b, a] = shadow.color;
     canvas.surface.set_fill(Some(krilla::paint::Fill {
@@ -134,7 +135,9 @@ fn draw_single_box_shadow(
         rule: Default::default(),
     }));
     canvas.surface.set_stroke(None);
-    canvas.surface.draw_path(&shadow_path);
+    canvas
+        .surface
+        .draw_path(&crate::stroke::legacy_path(&shadow_path));
 
     canvas.surface.pop();
 }
@@ -226,7 +229,7 @@ fn draw_blur_box_shadow(
                     rule: Default::default(),
                 }));
                 ms.set_stroke(None);
-                ms.draw_path(&path);
+                ms.draw_path(&crate::stroke::legacy_path(&path));
                 ms.set_fill(None);
             }
 
@@ -344,9 +347,10 @@ fn draw_blur_box_shadow(
     let Some(clip_path) = build_shadow_evenodd_clip(ox, oy, ow, oh, x, y, w, h, style) else {
         return;
     };
-    canvas
-        .surface
-        .push_clip_path(&clip_path, &krilla::paint::FillRule::EvenOdd);
+    canvas.surface.push_clip_path(
+        &crate::stroke::legacy_path(&clip_path),
+        &krilla::paint::FillRule::EvenOdd,
+    );
     canvas.surface.push_mask(mask);
 
     // Fill outer rect with solid shadow colour; mask provides the blur falloff
@@ -358,7 +362,9 @@ fn draw_blur_box_shadow(
             rule: Default::default(),
         }));
         canvas.surface.set_stroke(None);
-        canvas.surface.draw_path(&outer_path);
+        canvas
+            .surface
+            .draw_path(&crate::stroke::legacy_path(&outer_path));
         canvas.surface.set_fill(None);
     }
 
@@ -387,10 +393,10 @@ fn draw_edge_strip(
     if rw <= 0.0 || rh <= 0.0 || stops.len() < 2 {
         return;
     }
-    let Some(rect) = krilla::geom::Rect::from_xywh(rx, ry, rw, rh) else {
+    let Some(rect) = yuba::geom::Rect::from_xywh(rx, ry, rw, rh) else {
         return;
     };
-    let mut pb = krilla::geom::PathBuilder::new();
+    let mut pb = yuba::geom::PathBuilder::new();
     pb.push_rect(rect);
     let Some(path) = pb.finish() else { return };
 
@@ -410,7 +416,7 @@ fn draw_edge_strip(
         rule: Default::default(),
     }));
     surface.set_stroke(None);
-    surface.draw_path(&path);
+    surface.draw_path(&crate::stroke::legacy_path(&path));
     surface.set_fill(None);
 }
 
@@ -436,10 +442,10 @@ fn draw_corner_patch(
     if patch_w <= 0.0 || patch_h <= 0.0 || r_outer <= 0.0 || stops.len() < 2 {
         return;
     }
-    let Some(rect) = krilla::geom::Rect::from_xywh(patch_x, patch_y, patch_w, patch_h) else {
+    let Some(rect) = yuba::geom::Rect::from_xywh(patch_x, patch_y, patch_w, patch_h) else {
         return;
     };
-    let mut pb = krilla::geom::PathBuilder::new();
+    let mut pb = yuba::geom::PathBuilder::new();
     pb.push_rect(rect);
     let Some(path) = pb.finish() else { return };
 
@@ -461,7 +467,7 @@ fn draw_corner_patch(
         rule: Default::default(),
     }));
     surface.set_stroke(None);
-    surface.draw_path(&path);
+    surface.draw_path(&crate::stroke::legacy_path(&path));
     surface.set_fill(None);
 }
 
@@ -500,9 +506,9 @@ pub fn draw_background(
     }
 }
 
-fn build_rect_path(x: f32, y: f32, w: f32, h: f32) -> Option<krilla::geom::Path> {
-    let rect = krilla::geom::Rect::from_xywh(x, y, w, h)?;
-    let mut pb = krilla::geom::PathBuilder::new();
+fn build_rect_path(x: f32, y: f32, w: f32, h: f32) -> Option<yuba::geom::Path> {
+    let rect = yuba::geom::Rect::from_xywh(x, y, w, h)?;
+    let mut pb = yuba::geom::PathBuilder::new();
     pb.push_rect(rect);
     pb.finish()
 }
@@ -538,7 +544,7 @@ fn draw_background_color(
             rule: Default::default(),
         }));
         canvas.surface.set_stroke(None);
-        canvas.surface.draw_path(&path);
+        canvas.surface.draw_path(&crate::stroke::legacy_path(&path));
     }
 }
 
@@ -571,9 +577,10 @@ fn draw_background_layer(
     let Some(clip_path) = clip_path else {
         return;
     };
-    canvas
-        .surface
-        .push_clip_path(&clip_path, &krilla::paint::FillRule::default());
+    canvas.surface.push_clip_path(
+        &crate::stroke::legacy_path(&clip_path),
+        &krilla::paint::FillRule::default(),
+    );
 
     let (img_w, img_h) = match &layer.content {
         BgImageContent::LinearGradient { .. }
@@ -1343,7 +1350,7 @@ fn draw_linear_gradient(
         surface.set_fill(None);
         return;
     };
-    surface.draw_path(&rect_path);
+    surface.draw_path(&crate::stroke::legacy_path(&rect_path));
     // Don't leak the gradient paint to the next draw on this surface.
     surface.set_fill(None);
 }
@@ -1495,7 +1502,7 @@ fn draw_radial_gradient(
         surface.set_fill(None);
         return;
     };
-    surface.draw_path(&rect_path);
+    surface.draw_path(&crate::stroke::legacy_path(&rect_path));
     surface.set_fill(None);
 }
 
@@ -1532,7 +1539,10 @@ fn draw_conic_gradient(
     let Some(origin_clip) = build_rect_path(ox, oy, ow, oh) else {
         return;
     };
-    surface.push_clip_path(&origin_clip, &krilla::paint::FillRule::default());
+    surface.push_clip_path(
+        &crate::stroke::legacy_path(&origin_clip),
+        &krilla::paint::FillRule::default(),
+    );
 
     let cx = ox + resolve_point(position_x, ow);
     let cy = oy + resolve_point(position_y, oh);
@@ -1584,7 +1594,7 @@ fn draw_conic_gradient(
         }
         // [i, j) の同色 wedge 群を 1 個の多角形にまとめる:
         //   center → edge_points[i] → edge_points[i+1] → ... → edge_points[j]
-        let mut pb = krilla::geom::PathBuilder::new();
+        let mut pb = yuba::geom::PathBuilder::new();
         pb.move_to(cx, cy);
         for &(px, py) in &edge_points[i..=j] {
             pb.line_to(px, py);
@@ -1600,7 +1610,7 @@ fn draw_conic_gradient(
             rule: Default::default(),
             opacity: crate::draw_primitives::alpha_to_opacity(color[3]),
         }));
-        surface.draw_path(&path);
+        surface.draw_path(&crate::stroke::legacy_path(&path));
 
         i = j;
     }
@@ -1794,7 +1804,9 @@ fn draw_gradient_tiling_pattern(
         canvas.surface.set_fill(None);
         return;
     };
-    canvas.surface.draw_path(&rect_path);
+    canvas
+        .surface
+        .draw_path(&crate::stroke::legacy_path(&rect_path));
     canvas.surface.set_fill(None);
 }
 
