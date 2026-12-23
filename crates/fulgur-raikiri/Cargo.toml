@@ -12,6 +12,7 @@ keywords = ["pdf", "html", "css", "converter"]
 categories = ["text-processing"]
 
 [features]
+verapdf = ["yuba/verapdf"]
 streaming-diagnostics = ["raikiri-html/streaming-diagnostics"]
 
 [dependencies]

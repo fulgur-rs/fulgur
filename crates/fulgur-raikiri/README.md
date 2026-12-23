@@ -118,7 +118,23 @@ Recording still retains the current page's commands until the paint path
 is known. The threshold bounds glyphs per stream, not total working memory.
 The output must be discarded on error. They retain page references, navigation
 and font state. Complex paint can embed a separate subset per page through
-the single-page Krilla adapter. PDF validators require the existing Vec API.
+the single-page Krilla adapter. For checked output, use
+`Renderer::render_checked_streaming_to` for files or
+`Renderer::render_generated_checked_streaming_to` for generated HTML.
+Both take a `Validation` with a trusted verifier, a mode, an optional
+PDF/A profile and attachment readers. Set `Config::pdf_ua` for PDF/UA-1.
+The profiles select the PDF version. Checked output requires binary PDF
+and XMP. Attachments are streamed after page delivery. PDF/A-4f needs an
+embedded file. The optional `verapdf` feature provides
+`validation::VeraPdf`, which spools the candidate to a temporary file
+and invokes the supplied veraPDF executable for each profile.
+
+Only the final metadata and index wait for verification. In strict mode,
+rejection leaves an incomplete PDF. Report mode finishes the PDF without
+conformance declarations and returns diagnostics. Verifier failures are
+errors in both modes. Discard all partial output on error. Authors still
+need to check reading order and the accuracy of text alternatives.
+
 The path dependency expects Yuba alongside the fulgur checkout.
 
 Use `fulgur render input.html --engine raikiri --stream -o output.pdf` in a
@@ -168,7 +184,7 @@ in document order; text outside any classified element gets its own `P`.
 Backgrounds, borders, text decorations, column rules and margin boxes
 are artifacts, as are the
 repeated copies of table headers and `position: fixed` boxes after the page
-that first shows them. `Config::pdf_ua` adds Krilla's PDF/UA-1 validation and
+that first shows them. In completed layouts, `Config::pdf_ua` adds Krilla's PDF/UA-1 validation and
 implies tagging and bookmarks. It takes the title and language from `Config`,
 falling back to `<title>` and `<html lang>`; rendering fails when no language
 is available.

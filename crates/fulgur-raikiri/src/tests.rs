@@ -2373,3 +2373,4 @@ fn page_layout_rejects_metadata_render_rejects() {
     assert!(render_html_with_options("<p>x</p>", None, &config, &options).is_err());
     assert!(page_layout_html_with_options("<p>x</p>", None, &config, &options).is_err());
 }
+mod checked_tests;

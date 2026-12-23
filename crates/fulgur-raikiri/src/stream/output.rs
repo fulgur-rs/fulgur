@@ -2,6 +2,8 @@
 //! table output; a pipe cannot retract bytes after a late row changes layout.
 use super::*;
 use crate::tagging::native::Native;
+mod checked;
+pub use checked::Validation;
 mod import;
 mod navigation;
 use pdf_writer::{Rect, Ref};
@@ -171,7 +173,18 @@ impl<'a, 'u, W: Write> Sink<'a, 'u, W> {
         out: W,
         failure: Rc<RefCell<Option<Error>>>,
     ) -> Result<Self> {
-        let mut doc = document(out, &settings)?;
+        let doc = document(out, &settings)?;
+        Self::with_document(resources, document_url, config, settings, doc, failure)
+    }
+
+    fn with_document(
+        resources: &'a RenderResources<'a>,
+        document_url: &'u url::Url,
+        config: &'u Config,
+        settings: krilla::SerializeSettings,
+        mut doc: Doc<W>,
+        failure: Rc<RefCell<Option<Error>>>,
+    ) -> Result<Self> {
         let tags = config
             .effective_tagging()
             .then(|| Native::new(&mut doc).map(Box::new))
@@ -326,10 +339,22 @@ impl<'a, W: Write> Sink<'a, '_, W> {
     }
 
     fn finish_document(
+        self,
+        anchors: &raikiri_html::AnchorIndex,
+        margins: BTreeMap<u32, Vec<MarginBox>>,
+    ) -> Result<W> {
+        let xmp = self.settings.xmp_metadata;
+        self.finalize(anchors, margins, |doc, metadata| {
+            Ok(doc.finish_with_metadata(metadata, xmp, |_| {})?)
+        })
+    }
+
+    fn finalize<T>(
         mut self,
         anchors: &raikiri_html::AnchorIndex,
         mut margins: BTreeMap<u32, Vec<MarginBox>>,
-    ) -> Result<W> {
+        finish: impl FnOnce(Doc<W>, &yuba::Metadata<'_>) -> Result<T>,
+    ) -> Result<T> {
         let link_tags = self
             .tags
             .take()
@@ -385,9 +410,7 @@ impl<'a, W: Write> Sink<'a, '_, W> {
                 .transpose()?,
             ..Default::default()
         };
-        self.doc
-            .finish_with_metadata(&metadata, self.settings.xmp_metadata, |_| {})
-            .map_err(Into::into)
+        finish(self.doc, &metadata)
     }
 
     fn painter(&self, base: Option<&url::Url>) -> Painter<'a> {
