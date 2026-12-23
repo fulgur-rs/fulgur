@@ -16,6 +16,7 @@ verapdf = ["yuba/verapdf"]
 streaming-diagnostics = ["raikiri-html/streaming-diagnostics"]
 
 [dependencies]
+fulgur-pdf = { path = "../fulgur-pdf" }
 yuba = { path = "../../../yuba", default-features = false, features = ["svg"] }
 pdf-writer = "0.14"
 rayon = "1"

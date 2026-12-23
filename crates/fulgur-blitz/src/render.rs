@@ -37,9 +37,10 @@ pub fn render_v2(
 ) -> Result<Vec<u8>> {
     let mut document = if config.effective_tagging() {
         let configuration = if config.pdf_ua {
-            Configuration::new_with_validator(Validator::UA1)
+            Configuration::new_with(Validator::UA1, serialize_settings.configuration.version())
+                .ok_or_else(|| Error::Other("PDF/UA-1 requires PDF 1.7 or earlier".into()))?
         } else {
-            Configuration::new()
+            serialize_settings.configuration
         };
         krilla::Document::new_with(SerializeSettings {
             enable_tagging: true,
@@ -6791,7 +6792,6 @@ mod tests {
     #[test]
     fn render_smoke_pdf_ua_mode() {
         // Exercises the Validator::UA1 configuration branch in render_v2:
-        // Configuration::new_with_validator(Validator::UA1) when config.pdf_ua = true.
         // pdf_ua implies both enable_tagging and effective_bookmarks.
         // PDF/UA-1 requires a document title (NoDocumentTitle validation).
         let pdf = crate::engine::Engine::builder()

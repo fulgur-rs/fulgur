@@ -333,6 +333,124 @@ mod raikiri {
     }
 
     #[test]
+    fn native_pdf_settings_reach_both_backends_and_forward_only_outputs() {
+        use fulgur::{PdfSettings, PdfVersion};
+        let settings = PdfSettings {
+            version: PdfVersion::V1_6,
+            compress_content_streams: false,
+            xmp_metadata: false,
+            ..Default::default()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("document.html");
+        std::fs::write(&path, HTML).unwrap();
+        let engine = pinned()
+            .template("page.html", HTML)
+            .pdf_settings(settings)
+            .build();
+        assert_eq!(engine.pdf_settings(), Some(settings));
+        for backend in [Backend::Raikiri, Backend::Blitz] {
+            check_settings(&engine.render_html_with(backend, HTML).unwrap());
+            check_settings(&engine.render_template_with(backend).unwrap());
+            for pdf in engine.render_batch_with(backend, &[HTML, HTML]) {
+                check_settings(&pdf.unwrap());
+            }
+        }
+        let backend = Backend::Raikiri;
+        check_settings(&engine.render_streaming_with(backend, &path).unwrap());
+        check_settings(&engine.render_template_streaming_with(backend).unwrap());
+        let mut out = Vec::new();
+        engine
+            .render_streaming_to_with(backend, &path, &mut out)
+            .unwrap();
+        check_settings(&out);
+        out.clear();
+        engine
+            .render_template_streaming_to_with(backend, &mut out)
+            .unwrap();
+        check_settings(&out);
+    }
+
+    #[test]
+    fn native_pdf_settings_replace_previous_options_and_preserve_tagged_versions() {
+        let settings = fulgur::raikiri::PdfSettings {
+            version: fulgur::PdfVersion::V1_6,
+            ..Default::default()
+        };
+        let engine = pinned()
+            .tagged(true)
+            .serialize_settings(custom_settings())
+            .pdf_settings(settings)
+            .build();
+        assert!(!engine.has_custom_serialize_settings());
+        assert_eq!(engine.pdf_settings(), Some(settings));
+        for backend in [Backend::Raikiri, Backend::Blitz] {
+            let bytes = engine.render_html_with(backend, HTML).unwrap();
+            assert!(bytes.starts_with(b"%PDF-1.6"), "{backend:?}");
+            let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+            assert!(pdf.catalog().unwrap().has(b"Metadata"));
+            assert!(pdf.catalog().unwrap().has(b"StructTreeRoot"));
+        }
+        let engine = pinned()
+            .pdf_settings(Default::default())
+            .serialize_settings(custom_settings())
+            .build();
+        assert!(engine.has_custom_serialize_settings());
+        assert_eq!(engine.pdf_settings(), None);
+        check_settings(&engine.render_html_with(Backend::Raikiri, HTML).unwrap());
+    }
+
+    #[test]
+    fn native_pdf_settings_reject_disabled_tagging() {
+        let engine = pinned()
+            .tagged(true)
+            .pdf_settings(fulgur::PdfSettings {
+                enable_tagging: false,
+                ..Default::default()
+            })
+            .build();
+        for backend in [Backend::Raikiri, Backend::Blitz] {
+            let error = engine.render_html_with(backend, HTML).unwrap_err();
+            assert!(
+                error.to_string().contains("tagging"),
+                "{backend:?}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn native_pdf_settings_reject_invalid_ua_before_serializing() {
+        use fulgur::{PdfSettings, PdfVersion};
+        for (settings, reason) in [
+            (
+                PdfSettings {
+                    version: PdfVersion::V2_0,
+                    ..Default::default()
+                },
+                "1.7",
+            ),
+            (
+                PdfSettings {
+                    xmp_metadata: false,
+                    ..Default::default()
+                },
+                "XMP",
+            ),
+        ] {
+            let engine = pinned()
+                .lang("en")
+                .title("Report")
+                .pdf_ua(true)
+                .pdf_settings(settings)
+                .build();
+            for backend in [Backend::Raikiri, Backend::Blitz] {
+                let error = engine.render_html_with(backend, HTML).unwrap_err();
+                assert!(error.to_string().contains(reason), "{backend:?}: {error}");
+            }
+        }
+    }
+
+    #[test]
     fn custom_settings_reach_html_templates_and_batches() {
         let engine = pinned()
             .template("t.html", "<p>{{ name }}</p>")

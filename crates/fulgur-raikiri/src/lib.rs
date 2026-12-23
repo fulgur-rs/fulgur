@@ -15,10 +15,9 @@ use raikiri_traits::PageBox;
 use std::borrow::Cow;
 use std::path::Path;
 mod settings;
-pub use settings::PdfSettings;
+pub use fulgur_pdf::{PdfSettings, PdfVersion};
 use settings::Settings;
 pub use stream::output::Validation;
-pub use yuba::PdfVersion;
 pub use yuba::{AssociationKind, Attachment, svg::GlyphRenderer as SvgGlyphRenderer, validation};
 
 /// Drawing types for [Renderer::with_svg_glyph_renderer].

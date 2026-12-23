@@ -1,38 +1,7 @@
 //! Document options shared by completed layouts and streaming output.
-use crate::{Config, Error, PdfVersion, Renderer, Result};
+use crate::{Config, Error, PdfSettings, PdfVersion, Renderer, Result};
 use krilla::configure::{Configuration, PdfVersion as LegacyVersion, Validator};
 use yuba::validation::{PdfA, Targets};
-
-/// Serialization options for [Renderer::with_pdf_settings].
-/// Checked output takes its version from the validation profiles.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PdfSettings {
-    /// Header version for ordinary documents. Defaults to PDF 1.7.
-    pub version: PdfVersion,
-    /// Encode all output as seven-bit ASCII. Checked output requires binary PDF.
-    pub ascii_compatible: bool,
-    /// Compress page content streams.
-    pub compress_content_streams: bool,
-    /// Use ICC profiles for RGB and grayscale.
-    pub no_device_cs: bool,
-    /// Write XMP metadata. Required for checked output.
-    pub xmp_metadata: bool,
-    /// Allow tagging when requested by the document configuration.
-    pub enable_tagging: bool,
-}
-
-impl Default for PdfSettings {
-    fn default() -> Self {
-        Self {
-            version: PdfVersion::default(),
-            ascii_compatible: false,
-            compress_content_streams: true,
-            no_device_cs: false,
-            xmp_metadata: true,
-            enable_tagging: true,
-        }
-    }
-}
 
 #[derive(Clone, Default)]
 pub(crate) struct Settings {

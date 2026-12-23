@@ -399,6 +399,7 @@ pub use asset::AssetBundle;
 pub use config::{Config, ConfigBuilder, Margin, PageSize};
 pub use engine::{Engine, EngineBuilder, LayoutOutput};
 pub use error::{Error, Result};
+pub use fulgur_pdf::{PdfSettings, PdfVersion};
 pub use layout::{PageGeometry, PageLayout};
 pub use outline::build_outline;
 

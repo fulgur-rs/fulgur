@@ -156,8 +156,23 @@ fonts. Blitz may omit unavailable text. Raikiri returns `Error::Asset` for HTML
 text with no usable face during PDF rendering, including individual batch
 items. Add a matching font with `AssetBundle::add_font_file` for these documents.
 
-Both backends honor `EngineBuilder::serialize_settings` for HTML, templates and
-batches. With Raikiri, keep tagging enabled in the settings for tagged output.
+Use `EngineBuilder::pdf_settings` for HTML, templates, batches and Raikiri
+streaming. The default header is PDF 1.7. For example, to select PDF 1.6:
+
+```rust
+use fulgur::{Engine, PdfSettings, PdfVersion};
+
+let engine = Engine::builder()
+    .pdf_settings(PdfSettings {
+        version: PdfVersion::V1_6,
+        ..Default::default()
+    })
+    .build();
+```
+
+The existing `serialize_settings` method is also supported. The last settings
+method called replaces the previous selection. Keep tagging enabled in
+the settings for tagged output.
 PDF/UA-1 also requires XMP metadata and a compatible PDF version. Select
 `pdf_ua(true)` when using the UA1 validator. Raikiri rejects `ascii_compatible`
 when rotating pages or merging deferred content during streaming to keep the same restrictions across output modes. Page breaks can differ between engines.

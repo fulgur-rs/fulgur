@@ -35,7 +35,7 @@ pub trait EngineExt: sealed::Sealed {
     ///   path, asset bundle and system-font setting. Like
     ///   [`Engine::render`], it renders `html` and not a template registered
     ///   on the engine; use [`render_template_with`](Self::render_template_with)
-    ///   for that. Both backends use [`Engine::serialize_settings`].
+    ///   for that. Both backends use [`Engine::pdf_settings`] or the selected legacy settings.
     ///   Raikiri rejects settings that conflict with tagging or PDF/UA.
     ///   Without installed or bundled fonts, graphics can still render,
     ///   but HTML text without a usable face produces an asset error.
@@ -149,10 +149,9 @@ fn raikiri_options(engine: &Engine) -> fulgur_raikiri::RenderOptions<'_> {
 /// Returns registration errors for invalid assets.
 pub fn raikiri_renderer(engine: &Engine) -> Result<fulgur_raikiri::Renderer<'_>> {
     let renderer = fulgur_raikiri::Renderer::new(raikiri_options(engine))?;
-    if engine.has_custom_serialize_settings() {
-        Ok(renderer.with_serialize_settings(engine.serialize_settings().clone()))
-    } else {
-        Ok(renderer)
+    match engine.pdf_settings() {
+        Some(settings) => Ok(renderer.with_pdf_settings(settings)),
+        None => Ok(renderer.with_serialize_settings(engine.serialize_settings().clone())),
     }
 }
 

@@ -140,22 +140,6 @@ fn check_glyph_renderer(settings: &Settings) -> Result<()> {
     Ok(())
 }
 
-fn document<W: Write>(out: W, settings: PdfSettings) -> Result<Doc<W>> {
-    let mut doc = if settings.ascii_compatible {
-        yuba::Document::new_ascii(out, settings.version.numbers())?
-    } else {
-        yuba::Document::with_version(out, settings.version)?
-    };
-    if settings.xmp_metadata {
-        doc.enable_content_ids()?;
-    }
-    if settings.no_device_cs {
-        doc.use_srgb()?;
-    }
-    doc.compress_content(settings.compress_content_streams);
-    Ok(doc)
-}
-
 impl<'a, 'u, W: Write> Sink<'a, 'u, W> {
     fn new(
         resources: &'a RenderResources<'a>,
@@ -168,7 +152,7 @@ impl<'a, 'u, W: Write> Sink<'a, 'u, W> {
     ) -> Result<Self> {
         check_glyph_renderer(&settings)?;
         let settings = settings.pdf;
-        let doc = document(out, settings)?;
+        let doc = settings.start(out)?;
         Self::with_document(
             resources,
             document_url,

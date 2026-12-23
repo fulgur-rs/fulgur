@@ -1,0 +1,13 @@
+[package]
+name = "fulgur-pdf"
+version = "0.45.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish = false
+description = "PDF output shared by fulgur layout backends"
+
+[dependencies]
+yuba = { path = "../../../yuba", default-features = false }

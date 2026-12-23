@@ -1210,6 +1210,7 @@ dependencies = [
  "data-url",
  "flate2",
  "fulgur-core",
+ "fulgur-pdf",
  "image",
  "krilla",
  "krilla-svg",
@@ -1279,11 +1280,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "fulgur-pdf"
+version = "0.45.0"
+dependencies = [
+ "yuba",
+]
+
+[[package]]
 name = "fulgur-raikiri"
 version = "0.45.0"
 dependencies = [
  "flpdf",
  "fulgur-core",
+ "fulgur-pdf",
  "krilla",
  "lopdf",
  "pdf-writer",

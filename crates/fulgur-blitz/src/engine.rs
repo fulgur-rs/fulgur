@@ -3,10 +3,39 @@ use crate::config::{Config, ConfigBuilder, Margin, PageSize};
 use crate::convert::ConvertContext;
 use crate::error::Result;
 use crate::units::F32Units;
+use crate::{PdfSettings, PdfVersion};
 use krilla::SerializeSettings;
 use std::collections::{BTreeMap, HashMap};
 use std::ops::DerefMut;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+// Native rendering never needs the legacy settings. Cache the adapter
+// only when Blitz or the existing reference-returning API asks for it.
+enum Output {
+    Native(PdfSettings, OnceLock<Box<SerializeSettings>>),
+    Legacy(Box<SerializeSettings>),
+}
+
+fn blitz_settings(pdf: PdfSettings) -> SerializeSettings {
+    use krilla::configure::{Configuration, PdfVersion as Legacy};
+    let version = match pdf.version {
+        PdfVersion::V1_4 => Legacy::Pdf14,
+        PdfVersion::V1_5 => Legacy::Pdf15,
+        PdfVersion::V1_6 => Legacy::Pdf16,
+        PdfVersion::V1_7 => Legacy::Pdf17,
+        PdfVersion::V2_0 => Legacy::Pdf20,
+    };
+    SerializeSettings {
+        configuration: Configuration::new_with_version(version),
+        ascii_compatible: pdf.ascii_compatible,
+        compress_content_streams: pdf.compress_content_streams,
+        no_device_cs: pdf.no_device_cs,
+        xmp_metadata: pdf.xmp_metadata,
+        enable_tagging: pdf.enable_tagging,
+        ..Default::default()
+    }
+}
 
 /// Reusable PDF generation engine.
 pub struct Engine {
@@ -15,9 +44,8 @@ pub struct Engine {
     base_path: Option<PathBuf>,
     template: Option<(String, String)>,
     data: Option<serde_json::Value>,
-    serialize_settings: SerializeSettings,
+    output: Output,
     system_fonts: bool,
-    custom_serialize_settings: bool,
 }
 
 /// Renderer-agnostic layout result produced by [`Engine::layout`].
@@ -81,9 +109,8 @@ impl Engine {
             base_path: None,
             template: None,
             data: None,
-            serialize_settings: SerializeSettings::default(),
+            output: Output::Native(Default::default(), OnceLock::new()),
             system_fonts: true,
-            custom_serialize_settings: false,
         }
     }
 
@@ -109,14 +136,25 @@ impl Engine {
         self.template.is_some()
     }
 
-    /// The PDF serialization settings shared by the selected backends.
-    pub fn serialize_settings(&self) -> &SerializeSettings {
-        &self.serialize_settings
+    /// The selected PDF settings, or `None` when a legacy serializer was supplied.
+    pub fn pdf_settings(&self) -> Option<PdfSettings> {
+        match &self.output {
+            Output::Native(pdf, _) => Some(*pdf),
+            Output::Legacy(_) => None,
+        }
     }
 
-    /// Whether [`EngineBuilder::serialize_settings`] was called explicitly.
+    /// The effective settings in the legacy serializer's format.
+    pub fn serialize_settings(&self) -> &SerializeSettings {
+        match &self.output {
+            Output::Native(pdf, cache) => cache.get_or_init(|| Box::new(blitz_settings(*pdf))),
+            Output::Legacy(settings) => settings,
+        }
+    }
+
+    /// Whether [EngineBuilder::serialize_settings] is the active selection.
     pub fn has_custom_serialize_settings(&self) -> bool {
-        self.custom_serialize_settings
+        self.pdf_settings().is_none()
     }
 
     /// Font byte-blobs registered on the [`AssetBundle`], or an empty slice
@@ -825,6 +863,21 @@ impl Engine {
         // value `layout_to_drawables` used for parsing.
         let fonts = self.fonts();
 
+        if let Some(pdf) = self.pdf_settings() {
+            if config.effective_tagging() && !pdf.enable_tagging {
+                return Err(crate::Error::Other(
+                    "PDF tagging is requested but PDF settings disable tagging".into(),
+                ));
+            }
+            if config.pdf_ua && !pdf.xmp_metadata {
+                return Err(crate::Error::Other("PDF/UA requires XMP metadata".into()));
+            }
+            if config.pdf_ua && pdf.version > PdfVersion::V1_7 {
+                return Err(crate::Error::Other(
+                    "PDF/UA-1 requires PDF 1.7 or earlier".into(),
+                ));
+            }
+        }
         crate::render::render_v2(
             &config,
             &pagination_geometry,
@@ -835,7 +888,7 @@ impl Engine {
             self.system_fonts,
             &string_set_for_render,
             html_title,
-            self.serialize_settings.clone(),
+            self.serialize_settings().clone(),
             anchor_map,
             &implicit_href_map,
         )
@@ -1410,9 +1463,8 @@ pub struct EngineBuilder {
     base_path: Option<PathBuf>,
     template: Option<(String, String)>,
     data: Option<serde_json::Value>,
-    serialize_settings: SerializeSettings,
+    output: Output,
     system_fonts: bool,
-    custom_serialize_settings: bool,
 }
 
 impl EngineBuilder {
@@ -1516,9 +1568,16 @@ impl EngineBuilder {
         self
     }
 
+    /// Select PDF output settings for all backends. Replaces any previous
+    /// [Self::serialize_settings] selection.
+    pub fn pdf_settings(mut self, settings: PdfSettings) -> Self {
+        self.output = Output::Native(settings, OnceLock::new());
+        self
+    }
+
+    /// Select legacy output options, replacing any [Self::pdf_settings].
     pub fn serialize_settings(mut self, settings: SerializeSettings) -> Self {
-        self.serialize_settings = settings;
-        self.custom_serialize_settings = true;
+        self.output = Output::Legacy(Box::new(settings));
         self
     }
 
@@ -1538,9 +1597,8 @@ impl EngineBuilder {
             base_path: self.base_path,
             template: self.template,
             data: self.data,
-            serialize_settings: self.serialize_settings,
+            output: self.output,
             system_fonts: self.system_fonts,
-            custom_serialize_settings: self.custom_serialize_settings,
         }
     }
 }
@@ -2003,6 +2061,24 @@ mod tests {
         assert!(engine.system_fonts());
         assert!(!engine.has_template());
         assert!(!engine.has_custom_serialize_settings());
+    }
+
+    #[test]
+    fn native_settings_only_initialize_the_legacy_adapter_on_request() {
+        let engine = Engine::builder().build();
+        let Output::Native(_, cache) = &engine.output else {
+            panic!("expected native settings")
+        };
+        assert_eq!(engine.pdf_settings(), Some(PdfSettings::default()));
+        assert!(cache.get().is_none());
+        assert_eq!(
+            engine.serialize_settings().configuration,
+            SerializeSettings::default().configuration
+        );
+        assert!(std::ptr::eq(
+            engine.serialize_settings(),
+            engine.serialize_settings()
+        ));
     }
 
     #[test]
