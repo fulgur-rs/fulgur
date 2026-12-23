@@ -4437,3 +4437,73 @@ fn unknown_colr_version_is_rejected_before_replay() {
         );
     }
 }
+
+#[test]
+#[ignore = "requires qpdf and Poppler"]
+fn gradient_atop_glyphs_stay_native_with_tags() {
+    let (dir, path) = input(
+        "<html lang=en><title>Report</title><style>@page{size:240px 120px;margin:0}body{margin:0;font:72px/1.5 'Noto Sans';color:blue}</style>ABA</html>",
+    );
+    for mode in [9, 10] {
+        let mut data = colr_fixture(true);
+        let offset = u32::from_be_bytes(data[20..24].try_into().unwrap()) as usize;
+        let glyph = data[offset + 44..offset + 50].to_vec();
+        let mut paint = vec![32, 0, 0, 8, mode, 0, 0, 19];
+        if mode == 10 {
+            paint.swap(3, 7);
+        }
+        // Quarter-red on top of a half-transparent red-to-foreground gradient.
+        paint.extend(&glyph);
+        paint.extend([2, 0, 0, 0x10, 0]);
+        paint.extend(&glyph);
+        paint.extend([4, 0, 0, 16]);
+        paint.extend(
+            [0u16, 0, 640, 0, 0, 1000]
+                .into_iter()
+                .flat_map(u16::to_be_bytes),
+        );
+        paint.push(0);
+        paint.extend(
+            [2u16, 0, 0, 0x2000, 0x4000, 0xffff, 0x2000]
+                .into_iter()
+                .flat_map(u16::to_be_bytes),
+        );
+        data[offset + 44..offset + 44 + paint.len()].copy_from_slice(&paint);
+        data[24..28].copy_from_slice(&((44 + paint.len()) as u32).to_be_bytes());
+        let mut assets = fulgur_core::AssetBundle::new();
+        assets.add_font_bytes(data).unwrap();
+        let renderer = Renderer::new(RenderOptions {
+            assets: Some(&assets),
+            system_fonts: false,
+            ..Default::default()
+        })
+        .unwrap();
+        let before = crate::paint::COMPAT_DOCUMENTS.get();
+        for tagged in [false, true] {
+            let mut pdf = Vec::new();
+            renderer
+                .render_streaming_to(&path, &Config::builder().tagged(tagged).build(), &mut pdf)
+                .unwrap();
+            assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+            let parsed = lopdf::Document::load_mem(&pdf).unwrap();
+            assert_eq!(parsed.catalog().unwrap().has(b"StructTreeRoot"), tagged);
+            assert_eq!(
+                page_text(&parsed, 1).split_whitespace().collect::<String>(),
+                "ABA"
+            );
+            let raster = raster_pdf(dir.path(), &pdf, 240, 120);
+            let pixels = raster.as_chunks::<3>().0;
+            let mut red = 0;
+            let mut blue = 0;
+            for row in pixels.as_chunks::<240>().0 {
+                for &[r, g, b] in &row[..45] {
+                    if (123..=131).contains(&g) {
+                        red += usize::from(r.saturating_sub(b) > 20);
+                        blue += usize::from(b.saturating_sub(r) > 10);
+                    }
+                }
+            }
+            assert!(red > 30 && blue > 30, "mode {mode}, red {red}, blue {blue}");
+        }
+    }
+}
