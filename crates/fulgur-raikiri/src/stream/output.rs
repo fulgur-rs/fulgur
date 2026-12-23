@@ -474,7 +474,11 @@ impl<'a, W: Write> Sink<'a, '_, W> {
                 page.end_mark()?;
             }
         }
-        page.content().transform([1., 0., 0., -1., 0., height]);
+        // PDF concatenates page content streams. Keep the CSS axis flip
+        // local so appended content starts in default PDF coordinates.
+        page.content()
+            .save_state()
+            .transform([1., 0., 0., -1., 0., height]);
         if form.is_none() {
             page.stream_text();
         }
@@ -658,6 +662,7 @@ impl<'a, W: Write> Sink<'a, '_, W> {
         if !stack.is_empty() {
             return Err(Error::PdfGeneration("unclosed graphics state".into()));
         }
+        page.content().restore_state();
         if let Some(id) = form {
             Ok((page.finish_deferred_form(id)?, None))
         } else {

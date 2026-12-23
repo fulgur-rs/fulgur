@@ -29,6 +29,28 @@ fn both(html: &str, config: &Config) -> (Vec<u8>, Vec<u8>) {
     (batch, streamed)
 }
 
+#[test]
+fn page_transforms_are_scoped_for_later_content_streams() {
+    let html = long_input(PAGE_CSS, 3, |n| format!("<p>Page {n}</p>"));
+    let (batch, streamed) = both(&html, &Config::default());
+    for bytes in [batch, streamed] {
+        let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+        assert_eq!(pdf.get_pages().len(), 4);
+        for page in pdf.get_pages().into_values() {
+            let mut depth = 0usize;
+            for op in pdf.get_and_decode_page_content(page).unwrap().operations {
+                match op.operator.as_str() {
+                    "q" => depth += 1,
+                    "Q" => depth = depth.checked_sub(1).expect("unmatched restore"),
+                    "cm" => assert!(depth > 0, "unscoped transform on {page:?}"),
+                    _ => {}
+                }
+            }
+            assert_eq!(depth, 0);
+        }
+    }
+}
+
 // lopdf adds trailing spaces for some positioning adjustments in TJ.
 // Keep every line break, leading space and internal space in comparisons.
 fn page_text(pdf: &lopdf::Document, number: u32) -> String {
