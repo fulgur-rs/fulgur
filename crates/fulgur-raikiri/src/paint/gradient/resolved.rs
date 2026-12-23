@@ -160,10 +160,8 @@ impl Resolved {
             });
         }
         if spread != GradientSpread::Pad
-            && let Gradient::Radial([x, y, r, x1, y1, r1]) = shape
-            && (r1 <= r
-                || (f64::from(x1) - f64::from(x)).hypot(f64::from(y1) - f64::from(y))
-                    == f64::from(r1) - f64::from(r))
+            && let Gradient::Radial([_, _, r, _, _, r1]) = shape
+            && r1 <= r
         {
             return None;
         }

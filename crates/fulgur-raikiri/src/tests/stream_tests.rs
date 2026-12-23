@@ -1351,8 +1351,8 @@ fn writer_stream_plain_pages_skip_compatibility_document() {
 }
 
 // Force replay after the native operations already recorded on the page.
-// The focal point is on the repeating radial gradient's outer circle.
-const REPLAY_MARK: &str = "<svg width='4' height='4'><defs><radialGradient id='probe' fx='100%' spreadMethod='repeat'><stop stop-color='red'/><stop offset='1' stop-color='blue'/></radialGradient></defs><rect width='4' height='4' fill='url(#probe)'/></svg>";
+// The two circles have equal radii but distinct centers.
+const REPLAY_MARK: &str = "<svg width='4' height='4'><defs><radialGradient id='probe' fx='100%' fr='50%' spreadMethod='repeat'><stop stop-color='red'/><stop offset='1' stop-color='blue'/></radialGradient></defs><rect width='4' height='4' fill='url(#probe)'/></svg>";
 
 #[test]
 fn ascii_replay_preserves_filters_on_deferred_margins() {
@@ -3084,8 +3084,26 @@ fn writer_stream_notdef_stays_native() {
 }
 
 #[test]
+fn tangent_focus_is_native_in_tagged_output() {
+    let svg = REPLAY_MARK.replace(" fr='50%'", "");
+    let html = format!("<p>Before{svg}</p>");
+    let config = Config::builder().tagged(true).build();
+    let before = crate::paint::COMPAT_DOCUMENTS.get();
+    for bytes in [
+        render_html(&html, None, &config).unwrap(),
+        via_writer(&html, &config, Default::default()),
+    ] {
+        let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+        assert!(has_shading(&pdf, 1));
+        assert!(pdf.catalog().unwrap().has(b"StructTreeRoot"));
+        assert_eq!(page_text(&pdf, 1).trim(), "Before");
+    }
+    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+}
+
+#[test]
 fn exterior_radial_focus_stays_native() {
-    let svg = REPLAY_MARK.replace("fx='100%'", "fx='200%'");
+    let svg = REPLAY_MARK.replace("fx='100%' fr='50%'", "fx='200%'");
     let before = crate::paint::COMPAT_DOCUMENTS.get();
     let bytes = via_writer(&svg, &Config::default(), Default::default());
     assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
@@ -3505,4 +3523,20 @@ fn completed_tagged_layout_preserves_structure_on_unsupported_drawing() {
     assert!(pdf.catalog().unwrap().has(b"Outlines"));
     assert_eq!(page_text(&pdf, 1).trim(), "Intro");
     assert_eq!(page_text(&pdf, 2).trim(), "Later");
+}
+
+#[test]
+#[ignore = "requires qpdf and Poppler"]
+fn tangent_focus_pixels_use_the_svg_object_bounds() {
+    let html = "<style>@page{size:160px 100px;margin:0}body{margin:0}svg{display:block}</style><svg width='160' height='100'><defs><radialGradient id='ring' fx='100%' spreadMethod='repeat'><stop stop-color='red'/><stop offset='1' stop-color='blue'/></radialGradient></defs><rect width='160' height='100' fill='url(#ring)'/></svg>";
+    let (_, pixels, _) = shading_rasters(html, 160, 100, 0);
+    // The apex is at the right edge. On the horizontal axis the
+    // fraction increases from right to left across the full rectangle.
+    for (x, y, blue) in [(120, 50, 64u8), (40, 50, 191), (80, 25, 159)] {
+        let [r, g, b] = pixels.as_chunks::<3>().0[y * 160 + x];
+        assert!(
+            b.abs_diff(blue) < 10 && r.abs_diff(255 - blue) < 10 && g == 0,
+            "({x},{y}) {r} {g} {b}"
+        );
+    }
 }

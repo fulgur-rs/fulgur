@@ -94,8 +94,8 @@ masked SVG, the writer shares those pixels with its image pipeline.
 Linear and radial SVG fills and strokes share the CSS shading pipeline.
 Repeat and reflect use a PDF calculator function for the visible range,
 including stroke caps and joins. Repeating radial gradients with increasing
-radii support both interior and exterior foci. Internal tangency still
-requires the compatibility path. The writer combines the shapes of a clip
+radii support interior, tangent and exterior foci. At internal tangency,
+a function shading covers the half-plane swept by the circles. The writer combines the shapes of a clip
 with an alpha mask. Nested masks intersect through isolated groups.
 Sharp shadows use filled outlines. Blurred shadows reuse the raster image
 pipeline with interpolation disabled. The writer borrows RGBA samples from the decoded image
