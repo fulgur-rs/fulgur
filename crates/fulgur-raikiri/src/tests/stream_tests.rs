@@ -4474,11 +4474,11 @@ fn unknown_colr_version_is_rejected_before_replay() {
 
 #[test]
 #[ignore = "requires qpdf and Poppler"]
-fn gradient_atop_glyphs_stay_native_with_tags() {
+fn gradient_composite_glyphs_stay_native_with_tags() {
     let (dir, path) = input(
         "<html lang=en><title>Report</title><style>@page{size:240px 120px;margin:0}body{margin:0;font:72px/1.5 'Noto Sans';color:blue}</style>ABA</html>",
     );
-    for mode in [9, 10] {
+    for mode in [9, 10, 11, 12] {
         let mut data = colr_fixture(true);
         let offset = u32::from_be_bytes(data[20..24].try_into().unwrap()) as usize;
         let glyph = data[offset + 44..offset + 50].to_vec();
@@ -4492,7 +4492,8 @@ fn gradient_atop_glyphs_stay_native_with_tags() {
         paint.extend(&glyph);
         paint.extend([4, 0, 0, 16]);
         paint.extend(
-            [0u16, 0, 640, 0, 0, 1000]
+            // Keep both endpoint colors visible after adding red.
+            [160u16, 0, 440, 0, 160, 1000]
                 .into_iter()
                 .flat_map(u16::to_be_bytes),
         );
@@ -4527,11 +4528,13 @@ fn gradient_atop_glyphs_stay_native_with_tags() {
             );
             let raster = raster_pdf(dir.path(), &pdf, 240, 120);
             let pixels = raster.as_chunks::<3>().0;
+            // Atop and Xor keep 1/2 alpha here. Plus sums 1/4 and 1/2.
+            let green = if mode == 12 { 64u8 } else { 127u8 };
             let mut red = 0;
             let mut blue = 0;
             for row in pixels.as_chunks::<240>().0 {
                 for &[r, g, b] in &row[..45] {
-                    if (123..=131).contains(&g) {
+                    if g.abs_diff(green) <= 4 {
                         red += usize::from(r.saturating_sub(b) > 20);
                         blue += usize::from(b.saturating_sub(r) > 10);
                     }
