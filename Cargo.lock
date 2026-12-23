@@ -5340,6 +5340,7 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "flate2",
+ "hashbrown 0.17.1",
  "image",
  "iri-string",
  "pdf-writer",
