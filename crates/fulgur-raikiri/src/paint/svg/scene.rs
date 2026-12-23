@@ -47,14 +47,9 @@ struct ConvertedImage {
 }
 
 impl SceneAssets {
-    fn font(
-        &mut self,
-        face: &scene::FontFace,
-        variations: &[scene::FontVariation],
-    ) -> Option<Font> {
-        let coords = instance_coords(face, variations);
+    fn font(&mut self, face: &scene::FontFace, axes: &[([u8; 4], f32)]) -> Option<Font> {
         self.fonts
-            .resolve(face.data().clone(), face.index(), coords.into_iter())
+            .resolve(face.data().clone(), face.index(), axes.iter().copied())
     }
 
     fn image(&mut self, picture: &scene::RasterImage) -> Result<Image> {
@@ -829,6 +824,7 @@ fn text_batch(
         current = next;
     }
     let face = &glyphs[0].font;
+    let mut axes = instance_coords(face, &run.variations);
     let moved = linear != PaintTransform::IDENTITY;
     let width_scale = 1.0 / (a * d - b * c).abs().sqrt();
     if surface.recording()
@@ -846,7 +842,7 @@ fn text_batch(
             gradient,
             data: face.data().clone(),
             index: face.index(),
-            axes: instance_coords(face, &run.variations),
+            axes,
             start,
             size,
             color,
@@ -862,8 +858,32 @@ fn text_batch(
         };
         text = remaining.text;
         positioned = remaining.glyphs;
+        axes = remaining.axes;
+    } else {
+        let Some(info) =
+            surface.check_placement(face.data(), face.index(), start, size, &text, &positioned)
+        else {
+            return;
+        };
+        if info.colr == Some(1) {
+            let color = visible_fill(&run.fill)
+                .and_then(|f| solid(&f.paint, f.opacity))
+                .or_else(|| visible_stroke(&run.stroke).and_then(|s| solid(&s.paint, s.opacity)))
+                .unwrap_or(crate::paint::CssColor::BLACK);
+            if let Err(error) =
+                assets
+                    .fonts
+                    .check_colr(face.data(), face.index(), &axes, &positioned, color)
+                && error.kind() != std::io::ErrorKind::Unsupported
+            {
+                surface
+                    .replay_error
+                    .get_or_insert_with(|| fulgur_core::Error::PdfGeneration(error.to_string()));
+                return;
+            }
+        }
     }
-    let Some(font) = assets.font(face, &run.variations) else {
+    let Some(font) = assets.font(face, &axes) else {
         return;
     };
     // Paints and widths are in the space of the run, and Krilla draws in the

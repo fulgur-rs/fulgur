@@ -105,3 +105,60 @@ fn recorded_rasters_and_opacity_use_native_values() {
         matches!(ops.as_deref(),Some([Op::Opacity(a), Op::Raster {size:s,pixels:p,..},Op::Pop]) if *a==alpha && *s==size && std::sync::Arc::ptr_eq(p,&pixels))
     );
 }
+
+#[test]
+fn rejected_glyphs_never_materialize_a_compatibility_page() {
+    use crate::paint::CssColor;
+    let data = std::sync::Arc::new(
+        std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../examples/.fonts/NotoSans-Regular.ttf"),
+        )
+        .unwrap(),
+    );
+    for (id, range, offset) in [
+        (1, 0..1, 0.),
+        (65536, 0..3, 0.),
+        (65535, 0..3, 0.),
+        (1, 0..3, f32::NAN),
+        (1, 0..3, f32::MAX),
+    ] {
+        let mut ops = Some(Vec::new());
+        let mut surface = Surface::record(
+            || panic!("invalid run retried"),
+            &mut ops,
+            Default::default(),
+        );
+        let run = Text {
+            data: data.clone(),
+            index: 0,
+            axes: Vec::new(),
+            size: 16.,
+            start: (0., 0.),
+            stroke: None,
+            gradient: None,
+            color: CssColor {
+                r: 0,
+                g: 0,
+                b: 0,
+                a: 255,
+            },
+            text: "水".into(),
+            outlined: false,
+            glyphs: vec![PlacedGlyph {
+                id,
+                text_range: range,
+                x_advance: 1.,
+                x_offset: offset,
+                y_offset: 0.,
+            }],
+        };
+        assert!(surface.capture_placed(run).is_none());
+        assert!(matches!(
+            surface.replay_error,
+            Some(fulgur_core::Error::PdfGeneration(_))
+        ));
+        surface.finish();
+        assert!(ops.unwrap().is_empty());
+    }
+}

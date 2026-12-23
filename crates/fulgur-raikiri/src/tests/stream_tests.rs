@@ -4069,3 +4069,85 @@ fn writer_stream_bitmap_notdef_stays_native() {
         );
     }
 }
+
+#[test]
+fn writer_stream_rejects_missing_color_tables_without_replay() {
+    for table in [b"COLR", b"CBDT"] {
+        let mut data = colr_fixture(false);
+        data[12..16].copy_from_slice(table);
+        // Point the second record away from CPAL. The synthetic CBDT
+        // header is readable but no CBLC strike index exists either.
+        data[28..32].copy_from_slice(b"CXYZ");
+        let mut assets = fulgur_core::AssetBundle::new();
+        assets.add_font_bytes(data).unwrap();
+        let renderer = Renderer::new(RenderOptions {
+            assets: Some(&assets),
+            system_fonts: false,
+            ..Default::default()
+        })
+        .unwrap();
+        for prefix in ["", REPLAY_MARK] {
+            let (_dir, path) = input(&format!(
+                "<style>body{{font:32px 'Noto Sans'}}</style>{prefix}<p>ABA</p>"
+            ));
+            let before = crate::paint::COMPAT_DOCUMENTS.get();
+            let result = renderer.render_streaming_to(&path, &Config::default(), &mut Vec::new());
+            if prefix.is_empty() {
+                assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before, "{table:?}");
+            }
+            let message = result.unwrap_err().to_string();
+            let expected = if table == b"COLR" { "CPAL" } else { "CBLC" };
+            assert!(
+                message.contains(expected),
+                "{table:?} prefix={prefix:?} {message}"
+            );
+        }
+    }
+}
+
+#[test]
+fn svg_glyphs_check_palette_indices_after_page_replay() {
+    let mut data = colr_fixture(true);
+    let offset = u32::from_be_bytes(data[20..24].try_into().unwrap()) as usize;
+    data[offset + 51..offset + 53].copy_from_slice(&1u16.to_be_bytes());
+    let mut assets = fulgur_core::AssetBundle::new();
+    assets.add_font_bytes(data).unwrap();
+    let renderer = Renderer::new(RenderOptions {
+        assets: Some(&assets),
+        system_fonts: false,
+        ..Default::default()
+    })
+    .unwrap();
+    for prefix in ["", REPLAY_MARK] {
+        let (_dir, path) = input(&format!(
+            r#"{prefix}<div><svg width="160" height="80"><text x="10" y="60" font-family="Noto Sans" font-size="48">A</text></svg></div>"#
+        ));
+        let error = renderer
+            .render_streaming_to(&path, &Config::default(), &mut Vec::new())
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("invalid palette entry"),
+            "{prefix:?} {error}"
+        );
+    }
+}
+
+#[test]
+fn writer_stream_missing_face_keeps_asset_error_after_switch() {
+    let renderer = Renderer::new(RenderOptions {
+        assets: None,
+        system_fonts: false,
+        ..Default::default()
+    })
+    .unwrap();
+    for prefix in ["", REPLAY_MARK] {
+        let (_dir, path) = input(&format!("{prefix}<p>Hello</p>"));
+        let err = renderer
+            .render_streaming_to(&path, &Config::default(), &mut Vec::new())
+            .unwrap_err();
+        assert!(
+            matches!(err, fulgur_core::Error::Asset(_)),
+            "{prefix}: {err}"
+        );
+    }
+}

@@ -70,7 +70,67 @@ pub(crate) struct Text {
     pub(in crate::paint) glyphs: Vec<PlacedGlyph>,
 }
 
+pub(in crate::paint) struct FaceInfo {
+    pub(in crate::paint) colr: Option<u16>,
+    bitmap_only: bool,
+}
+
 impl Surface<'_> {
+    // Validate before either recording or drawing. An earlier operation
+    // may already have switched the page to the compatibility renderer.
+    pub(in crate::paint) fn check_placement(
+        &mut self,
+        data: &yuba::FontData,
+        index: u32,
+        start: (f32, f32),
+        size: f32,
+        text: &str,
+        glyphs: &[PlacedGlyph],
+    ) -> Option<FaceInfo> {
+        use skrifa::raw::{ReadError, TableProvider};
+        let mut reject = |message: &str| {
+            self.replay_error
+                .get_or_insert_with(|| fulgur_core::Error::PdfGeneration(message.into()));
+            None
+        };
+        let Ok(face) = skrifa::FontRef::from_index(data.as_ref().as_ref(), index) else {
+            return reject("invalid font face");
+        };
+        let Ok(maxp) = face.maxp() else {
+            return reject("missing or invalid font maximum profile");
+        };
+        let count = u32::from(maxp.num_glyphs());
+        let mut pen = start.0;
+        if !size.is_finite()
+            || size <= 0.
+            || glyphs.iter().any(|g| {
+                let x = pen + g.x_offset * size;
+                let y = -start.1 + g.y_offset * size;
+                pen += g.x_advance * size;
+                g.id >= count
+                    || text.get(g.text_range.clone()).is_none()
+                    || !x.is_finite()
+                    || !y.is_finite()
+                    || !pen.is_finite()
+            })
+        {
+            return reject("invalid positioned glyph or text range");
+        }
+        let colr = match face.colr() {
+            Ok(_) if face.cpal().is_err() => return reject("missing or invalid CPAL table"),
+            Ok(table) => Some(table.version()),
+            Err(ReadError::TableIsMissing(_)) => None,
+            Err(_) => return reject("invalid COLR table"),
+        };
+        let bitmap_only = match face.cbdt() {
+            Ok(_) if face.cblc().is_err() => return reject("missing or invalid CBLC table"),
+            Ok(_) => face.glyf().is_err() && face.cff().is_err() && face.cff2().is_err(),
+            Err(ReadError::TableIsMissing(_)) => false,
+            Err(_) => return reject("invalid CBDT table"),
+        };
+        Some(FaceInfo { colr, bitmap_only })
+    }
+
     /// Move the glyphs into the recording, or return them to the caller
     /// for immediate rendering when this page requires compatibility.
     pub(in crate::paint) fn capture_text<'t>(
@@ -81,6 +141,14 @@ impl Surface<'_> {
         glyphs: Vec<PlacedGlyph>,
     ) -> Option<(Cow<'t, str>, Vec<PlacedGlyph>)> {
         if !self.recording() {
+            self.check_placement(
+                &run.font.data.to_arc(),
+                run.font.index,
+                start,
+                run.font_size,
+                &text,
+                &glyphs,
+            )?;
             return Some((text, glyphs));
         }
         self.capture_placed(Text {
@@ -100,62 +168,50 @@ impl Surface<'_> {
     }
 
     pub(in crate::paint) fn capture_placed(&mut self, mut run: Text) -> Option<Text> {
+        let info = self.check_placement(
+            &run.data,
+            run.index,
+            run.start,
+            run.size,
+            &run.text,
+            &run.glyphs,
+        )?;
         let Some(Some(ops)) = &mut self.capture else {
             return Some(run);
         };
-        if run
-            .glyphs
-            .iter()
-            .any(|g| u16::try_from(g.id).is_err() || run.text.get(g.text_range.clone()).is_none())
-        {
-            self.complex();
-            return Some(run);
-        }
-        use skrifa::raw::TableProvider;
-        if let Ok(face) = skrifa::FontRef::from_index(run.data.as_ref().as_ref(), run.index) {
-            let mut compatibility = false;
-            if let Ok(colr) = face.colr() {
-                match colr.version() {
-                    0 => compatibility |= face.cpal().is_err(),
-                    1 => {
-                        let (_, fonts) = self.fallback.as_ref().expect("active capture");
-                        if let Err(e) = fonts.check_colr(
-                            &run.data,
-                            run.index,
-                            &run.axes,
-                            &run.glyphs,
-                            run.foreground(),
-                        ) {
-                            if e.kind() != std::io::ErrorKind::Unsupported {
-                                // Never replay a rejected run on a later switch.
-                                self.replay_error.get_or_insert_with(|| {
-                                    fulgur_core::Error::PdfGeneration(e.to_string())
-                                });
-                                return None;
-                            }
-                            compatibility = true;
-                        }
+        match info.colr {
+            None | Some(0) => {}
+            Some(1) => {
+                let (_, fonts) = self.fallback.as_ref().expect("active capture");
+                if let Err(error) = fonts.check_colr(
+                    &run.data,
+                    run.index,
+                    &run.axes,
+                    &run.glyphs,
+                    run.foreground(),
+                ) {
+                    if error.kind() != std::io::ErrorKind::Unsupported {
+                        self.replay_error.get_or_insert_with(|| {
+                            fulgur_core::Error::PdfGeneration(error.to_string())
+                        });
+                        return None;
                     }
-                    _ => compatibility = true,
+                    self.complex();
+                    return Some(run);
                 }
             }
-            if face.cbdt().is_ok() {
-                let bitmap_only =
-                    face.glyf().is_err() && face.cff().is_err() && face.cff2().is_err();
-                compatibility |= face.cblc().is_err();
-                // A bitmap has no contour to stroke. Render its intrinsic
-                // colors once, using the visible paint's opacity or mask.
-                if bitmap_only && !compatibility {
-                    let stroke = run.stroke.take();
-                    if let Some(stroke) = stroke.filter(|s| !s.fill) {
-                        run.color = stroke.line.color;
-                        run.gradient = stroke.gradient;
-                    }
-                }
-            }
-            if compatibility {
+            Some(_) => {
                 self.complex();
                 return Some(run);
+            }
+        }
+        // A bitmap has no contour to stroke. Render its intrinsic colors
+        // once, using the visible paint's opacity or mask.
+        if info.bitmap_only {
+            let stroke = run.stroke.take();
+            if let Some(stroke) = stroke.filter(|s| !s.fill) {
+                run.color = stroke.line.color;
+                run.gradient = stroke.gradient;
             }
         }
         ops.push(Op::Text(run));
