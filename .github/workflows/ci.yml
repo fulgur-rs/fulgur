@@ -295,7 +295,10 @@ jobs:
         uses: actions/upload-artifact@v7.0.2
         with:
           name: vrt-diffs
-          path: target/vrt-diff/
+          path: |
+            target/vrt-diff/
+            target/vrt-*gradient*-harness/**/*.pdf
+            target/vrt-*gradient*-harness/**/*.png
           retention-days: 14
           if-no-files-found: ignore
 
