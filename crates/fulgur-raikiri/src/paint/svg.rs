@@ -2,9 +2,7 @@
 
 use super::surface::Surface;
 use fulgur_core::{Error, Result};
-use krilla::geom::{Rect, Size};
-use krilla::num::NormalizedF32;
-use yuba::geom::Transform;
+use yuba::geom::{NormalizedF32, Rect, Size, Transform};
 
 use raikiri_html::{Fragment, ImageContent, Page};
 

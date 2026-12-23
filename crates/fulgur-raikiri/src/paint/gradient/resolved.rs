@@ -40,10 +40,10 @@ impl Resolved {
             .map(|s| {
                 let c = s.color;
                 krilla::paint::Stop {
-                    offset: s.offset,
+                    offset: crate::paint::surface::compat_unit(s.offset),
                     color: rgb::Color::new(c.r, c.g, c.b).into(),
-                    opacity: NormalizedF32::new(f32::from(c.a) / 255.)
-                        .unwrap_or(NormalizedF32::ONE),
+                    opacity: krilla::num::NormalizedF32::new(f32::from(c.a) / 255.)
+                        .unwrap_or(krilla::num::NormalizedF32::ONE),
                 }
             })
             .collect();
@@ -205,7 +205,7 @@ impl Layer {
         };
         let fill = Fill {
             paint: self.gradient.compatibility(),
-            opacity: NormalizedF32::ONE,
+            opacity: krilla::num::NormalizedF32::ONE,
             rule,
         };
         if let Placement::Stroke(line) = self.placement {

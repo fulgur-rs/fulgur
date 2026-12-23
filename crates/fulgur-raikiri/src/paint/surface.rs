@@ -3,16 +3,22 @@
 
 use krilla::geom::Path;
 use krilla::mask::Mask;
-use krilla::num::NormalizedF32;
 use krilla::paint::FillRule;
 use raikiri_html::image_geometry::BackgroundTiles;
-use yuba::geom::Transform;
+use yuba::geom::{NormalizedF32, Transform};
 
 mod line;
 mod text;
 pub(super) use line::{Area, Line};
 pub(super) use text::{PlacedGlyph, Text, TextGradient, TextStroke};
 
+fn compat_size(size: yuba::geom::Size) -> krilla::geom::Size {
+    krilla::geom::Size::from_wh(size.width(), size.height())
+        .expect("finite positive image dimensions")
+}
+pub(in crate::paint) fn compat_unit(value: NormalizedF32) -> krilla::num::NormalizedF32 {
+    krilla::num::NormalizedF32::new(value.get()).expect("normalized value")
+}
 pub(in crate::paint) fn compat_transform(t: Transform) -> krilla::geom::Transform {
     krilla::geom::Transform::from_row(t.sx, t.ky, t.kx, t.sy, t.tx, t.ty)
 }
@@ -104,7 +110,7 @@ impl<'a> Surface<'a> {
                 Op::Stroke(path, line) => line.replay(surface, path.as_ref()),
                 Op::PathClip(path, rule) => line::replay_clip(surface, path.as_ref(), rule),
                 Op::Gradient(layer) => layer.replay(surface),
-                Op::Opacity(alpha) => surface.push_opacity(alpha),
+                Op::Opacity(alpha) => surface.push_opacity(compat_unit(alpha)),
                 Op::BoxClip(clip) => surface.push_clip_path(&clip.path(), &FillRule::NonZero),
                 Op::FilledPath(path, rule, color) => {
                     line::replay_fill(surface, path.as_ref(), rule, color)
@@ -118,7 +124,7 @@ impl<'a> Surface<'a> {
                     Ok(image) => {
                         for (x, y) in raster_positions(grid.as_deref()) {
                             surface.push_transform(&krilla::geom::Transform::from_translate(x, y));
-                            surface.draw_image(image.clone(), size);
+                            surface.draw_image(image.clone(), compat_size(size));
                             surface.pop();
                         }
                     }
@@ -185,7 +191,7 @@ impl<'a> Surface<'a> {
     pub(super) fn capture_raster(
         &mut self,
         pixels: &std::sync::Arc<raikiri_traits::DecodedImage>,
-        size: krilla::geom::Size,
+        size: yuba::geom::Size,
         grid: Option<BackgroundTiles>,
         interpolate: bool,
     ) -> bool {
@@ -215,7 +221,7 @@ impl<'a> Surface<'a> {
         if let Some(Some(ops)) = &mut self.capture {
             ops.push(Op::Opacity(opacity));
         } else {
-            self.compatibility().push_opacity(opacity);
+            self.compatibility().push_opacity(compat_unit(opacity));
         }
         self.open += 1;
     }
@@ -286,8 +292,8 @@ impl<'a> Surface<'a> {
     pub(crate) fn draw_path(&mut self, path: &Path) {
         self.compatibility().draw_path(path)
     }
-    pub(crate) fn draw_image(&mut self, image: krilla::image::Image, size: krilla::geom::Size) {
-        self.compatibility().draw_image(image, size)
+    pub(crate) fn draw_image(&mut self, image: krilla::image::Image, size: yuba::geom::Size) {
+        self.compatibility().draw_image(image, compat_size(size))
     }
     pub(crate) fn stream_builder(&mut self) -> krilla::stream::StreamBuilder<'_> {
         self.compatibility().stream_builder()
@@ -386,7 +392,7 @@ pub(crate) enum Op {
     FilledPath(line::RecordedPath, yuba::paint::FillRule, super::CssColor),
     Raster {
         pixels: std::sync::Arc<raikiri_traits::DecodedImage>,
-        size: krilla::geom::Size,
+        size: yuba::geom::Size,
         grid: Option<Box<BackgroundTiles>>,
         interpolate: bool,
     },

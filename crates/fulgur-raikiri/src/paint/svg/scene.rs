@@ -9,13 +9,12 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::{Arc, Weak};
 
-use crate::paint::surface::{PlacedGlyph, Surface, Text, TextGradient, TextStroke};
+use crate::paint::surface::{PlacedGlyph, Surface, Text, TextGradient, TextStroke, compat_unit};
 use crate::paint::transform::matrix as transform;
 use fulgur_core::Result;
 use krilla::color::rgb;
-use krilla::geom::{Path, PathBuilder, Point, Size};
+use krilla::geom::{Path, PathBuilder, Point};
 use krilla::image::Image;
-use krilla::num::NormalizedF32;
 use krilla::paint::{
     Fill, FillRule, LineCap, LineJoin, LinearGradient, Paint, RadialGradient, SpreadMethod, Stop,
     Stroke, StrokeDash,
@@ -24,6 +23,7 @@ use krilla::text::Font;
 use raikiri_traits::vector as scene;
 use raikiri_traits::{DecodedImage, PaintColor, PaintTransform};
 use skrifa::MetadataProvider;
+use yuba::geom::{NormalizedF32, Size};
 
 use crate::paint::raster::krilla_image;
 
@@ -943,9 +943,9 @@ fn stops(stops: &[scene::GradientStop]) -> Vec<Stop> {
     stops
         .iter()
         .map(|stop| Stop {
-            offset: unit(stop.offset),
+            offset: compat_unit(unit(stop.offset)),
             color: color(stop.color).into(),
-            opacity: unit(stop.color.alpha),
+            opacity: compat_unit(unit(stop.color.alpha)),
         })
         .collect()
 }
@@ -1005,7 +1005,7 @@ fn krilla_fill(fill: &scene::Fill, to_space: PaintTransform) -> Fill {
     let (paint, alpha) = krilla_paint(&fill.paint, to_space);
     Fill {
         paint,
-        opacity: unit(fill.opacity * alpha),
+        opacity: compat_unit(unit(fill.opacity * alpha)),
         rule: fill_rule(Some(fill.rule)),
     }
 }
@@ -1038,7 +1038,7 @@ fn krilla_stroke(
             // PDF has no clipped miter.
             _ => LineJoin::Miter,
         },
-        opacity: unit(stroke.opacity * alpha),
+        opacity: compat_unit(unit(stroke.opacity * alpha)),
         dash: stroke.dash.as_ref().map(|dash| StrokeDash {
             array: dash.array.iter().map(|len| len * length_scale).collect(),
             offset: dash.offset * length_scale,

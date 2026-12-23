@@ -85,3 +85,23 @@ fn materialized_surface_tracks_transforms() {
     surface.finish();
     page.finish();
 }
+
+#[test]
+fn recorded_rasters_and_opacity_use_native_values() {
+    let mut ops = Some(Vec::new());
+    let mut surface = Surface::record(
+        || panic!("unexpected page replay"),
+        &mut ops,
+        Default::default(),
+    );
+    let alpha = yuba::geom::NormalizedF32::new(0.25).unwrap();
+    let size = yuba::geom::Size::from_wh(30., 40.).unwrap();
+    surface.push_opacity(alpha);
+    let pixels = std::sync::Arc::new(raikiri_traits::DecodedImage::new(1, 1, vec![0, 0, 0, 255]));
+    assert!(surface.capture_raster(&pixels, size, None, false));
+    surface.pop();
+    surface.finish();
+    assert!(
+        matches!(ops.as_deref(),Some([Op::Opacity(a), Op::Raster {size:s,pixels:p,..},Op::Pop]) if *a==alpha && *s==size && std::sync::Arc::ptr_eq(p,&pixels))
+    );
+}

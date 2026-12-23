@@ -35,7 +35,6 @@ use fulgur_core::units::PX_TO_PT;
 use fulgur_core::{Error, Result};
 use krilla::annotation::Annotation;
 use krilla::color::rgb;
-use krilla::num::NormalizedF32;
 use krilla::page::PageSettings;
 use krilla::paint::Fill;
 use krilla::tagging::ArtifactType;
@@ -53,7 +52,7 @@ use raikiri_html::{
 use shape::{Edges, RoundedRect, Slice};
 use std::collections::HashMap;
 use surface::Surface;
-use yuba::geom::Transform;
+use yuba::geom::{NormalizedF32, Transform};
 use yuba::{geom::Path, paint::FillRule};
 
 /// Draw every page of `document` and return the PDF bytes, with the pages
@@ -1609,7 +1608,8 @@ fn padding(style: &ComputedValues, rect: PaintRect, content: Option<PaintRect>) 
 pub(crate) fn fill(color: CssColor) -> Fill {
     Fill {
         paint: rgb::Color::new(color.r, color.g, color.b).into(),
-        opacity: NormalizedF32::new(f32::from(color.a) / 255.0).unwrap_or(NormalizedF32::ONE),
+        opacity: krilla::num::NormalizedF32::new(f32::from(color.a) / 255.0)
+            .unwrap_or(krilla::num::NormalizedF32::ONE),
         rule: Default::default(),
     }
 }

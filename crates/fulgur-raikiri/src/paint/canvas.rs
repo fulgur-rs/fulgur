@@ -20,7 +20,6 @@ use super::surface::Surface;
 use super::{paint_background, transform};
 use crate::tagging::{Tags, Target};
 use fulgur_core::Result;
-use krilla::num::NormalizedF32;
 use krilla::tagging::ArtifactType;
 use raikiri_html::computed::{
     ComputedBackgroundAttachment, ComputedBackgroundLayer, ComputedDisplay, ComputedValues,
@@ -28,6 +27,7 @@ use raikiri_html::computed::{
 };
 use raikiri_html::{NodeId, NodeKind, Page, PaintInsets, PaintTransform, RootBox};
 use std::sync::Arc;
+use yuba::geom::NormalizedF32;
 
 /// What the root element's `transform` does to the page (CSS Transforms 1 §6).
 #[derive(Clone, Copy, Debug, PartialEq)]

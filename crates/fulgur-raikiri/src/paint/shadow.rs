@@ -11,11 +11,10 @@
 
 use super::surface::Surface;
 use super::text_clip::{Pen, append_run};
-use krilla::geom::Size;
 use krilla::image::Image;
 use raikiri_html::computed::CssColor;
 use raikiri_html::{PositionedGlyphRun, TextShadow};
-use yuba::geom::Transform;
+use yuba::geom::{Size, Transform};
 
 /// Raster pixels per CSS px of a blurred shadow (288 dpi on paper).
 pub(super) const RASTER_SCALE: f32 = 3.0;
