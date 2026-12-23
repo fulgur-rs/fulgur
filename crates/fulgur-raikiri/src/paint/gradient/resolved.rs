@@ -8,7 +8,7 @@ pub(super) struct Stop {
     pub(super) color: CssColor,
 }
 
-pub(crate) type GradientIds = (GradientId, Option<GradientId>);
+type GradientIds = (GradientId, Option<GradientId>);
 pub(in crate::paint) struct Resolved {
     pub(super) shape: Gradient,
     pub(super) spread: GradientSpread,
@@ -249,24 +249,24 @@ impl Layer {
         }
     }
 
-    pub(crate) fn register<W: Write>(&self, doc: &mut yuba::Document<W>) -> Result<GradientIds> {
-        self.gradient.register(doc, || {
-            let Area::Outline(path, _) = &self.area else {
-                return Err(std::io::Error::other("missing repeating gradient path"));
+    pub(crate) fn emit<W: Write>(
+        self,
+        page: &mut yuba::Page<'_, W>,
+        ctm: yuba::geom::Transform,
+    ) -> Result<()> {
+        let ids = self.gradient.register(page, || {
+            let path = match &self.area {
+                Area::Box(r) => {
+                    return yuba::geom::Rect::from_xywh(r.x, r.y, r.width, r.height)
+                        .ok_or_else(|| std::io::Error::other("invalid gradient dimensions"));
+                }
+                Area::Outline(path, _) => path,
             };
             Ok(match &self.placement {
                 Placement::Stroke(line) => stroke_bounds(path, line.width, line.miter_limit)?,
                 _ => path.bounds(),
             })
-        })
-    }
-
-    pub(crate) fn emit<W: Write>(
-        self,
-        page: &mut yuba::Page<'_, W>,
-        ids: GradientIds,
-        ctm: yuba::geom::Transform,
-    ) -> Result<()> {
+        })?;
         if let Placement::Stroke(line) = self.placement {
             let Area::Outline(path, _) = self.area else {
                 return Err(std::io::Error::other("missing gradient stroke path"));
@@ -388,7 +388,7 @@ fn stroke_bounds(
 impl Resolved {
     pub(in crate::paint) fn register<W: Write>(
         &self,
-        doc: &mut yuba::Document<W>,
+        page: &mut yuba::Page<'_, W>,
         bounds: impl FnOnce() -> Result<yuba::geom::Rect>,
     ) -> Result<GradientIds> {
         let g = self;
@@ -414,11 +414,11 @@ impl Resolved {
         };
         let mut register = |colors: &[(f32, Color)]| {
             if let Some(interval) = &g.interval {
-                return doc.register_repeating_gradient(g.shape, interval.clone(), colors);
+                return page.register_repeating_gradient(g.shape, interval.clone(), colors);
             }
             match bounds {
-                Some(b) => doc.register_gradient_with_spread(g.shape, colors, g.spread, b),
-                None => doc.register_gradient(g.shape, colors),
+                Some(b) => page.register_gradient_with_spread(g.shape, colors, g.spread, b),
+                None => page.register_gradient(g.shape, colors),
             }
         };
         let id = register(&colors)?;

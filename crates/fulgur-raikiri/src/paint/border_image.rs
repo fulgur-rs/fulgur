@@ -217,48 +217,22 @@ enum Resource {
 }
 
 impl Border {
-    pub(crate) fn pixels(&self) -> Option<&Arc<DecodedImage>> {
-        match &self.source {
-            Native::Pixels(p) => Some(p),
-            _ => None,
-        }
-    }
-    pub(crate) fn register<W: Write>(
-        &self,
-        doc: &mut yuba::Document<W>,
-        gradients: &mut Vec<gradient::GradientIds>,
-    ) -> std::io::Result<()> {
-        if let Native::Gradient(g) = &self.source {
-            let (w, h) = self.geometry.image_size;
-            gradients.push(g.register(doc, || {
-                yuba::geom::Rect::from_xywh(0., 0., w as f32, h as f32)
-                    .ok_or_else(|| std::io::Error::other("invalid border dimensions"))
-            })?);
-        }
-        Ok(())
-    }
-
     pub(crate) fn emit<W: Write>(
         self,
         page: &mut yuba::Page<'_, W>,
         ctm: Matrix,
-        gradients: &mut impl Iterator<Item = gradient::GradientIds>,
-        image: impl FnOnce(&Arc<DecodedImage>) -> yuba::ImageId,
+        image: impl FnOnce(&mut yuba::Page<'_, W>, &Arc<DecodedImage>) -> std::io::Result<yuba::ImageId>,
     ) -> std::io::Result<()> {
         let (w, h) = self.geometry.image_size;
         let bounds = PageBox::new(0., 0., w as f32, h as f32);
         let resource = match self.source {
-            Native::Pixels(p) => Resource::Image(image(&p)),
+            Native::Pixels(p) => Resource::Image(image(page, &p)?),
             Native::Gradient(g) => {
                 // Resolve the entire image once. Every slice must use the
                 // same interpolation domain, including its opacity mask.
                 page.begin_group(bounds)?;
                 let area = Area::Box(RoundedRect::rect(0., 0., w as f32, h as f32));
-                gradient::Layer::for_path(g, area, None).emit(
-                    page,
-                    gradients.next().expect("registered border gradient"),
-                    Matrix::identity(),
-                )?;
+                gradient::Layer::for_path(g, area, None).emit(page, Matrix::identity())?;
                 Resource::Group(page.end_group(Default::default())?)
             }
         };

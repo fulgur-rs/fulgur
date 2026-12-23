@@ -1,10 +1,7 @@
 //! Page-local text runs. A positioned glyph uses em units and indexes the
 //! original UTF-8 string, which stays alive until the page is emitted.
 use super::{Op, Surface};
-use crate::paint::{
-    CssColor,
-    gradient::{GradientIds, Resolved},
-};
+use crate::paint::{CssColor, gradient::Resolved};
 use std::{
     borrow::Cow,
     io::{Result, Write},
@@ -238,25 +235,9 @@ impl Text<'_> {
         self.color
     }
 
-    pub(crate) fn register_gradients<W: Write>(
-        &self,
-        doc: &mut yuba::Document<W>,
-        gradients: &mut Vec<GradientIds>,
-    ) -> Result<()> {
-        for g in self
-            .gradient
-            .iter()
-            .chain(self.stroke.iter().filter_map(|s| s.gradient.as_ref()))
-        {
-            gradients.push(g.paint.register(doc, || Ok(g.bounds))?);
-        }
-        Ok(())
-    }
-
     pub(crate) fn emit<W: Write>(
         self,
         page: &mut yuba::Page<'_, W>,
-        gradients: &mut impl Iterator<Item = GradientIds>,
         ctm: yuba::geom::Transform,
     ) -> Result<()> {
         let font = page.register_font(self.data.clone(), self.index, &self.axes)?;
@@ -268,7 +249,7 @@ impl Text<'_> {
                 .as_ref()
                 .is_some_and(|s| s.gradient.is_some() || s.clipped)
         {
-            return self.draw_separate_passes(page, font, gradients, ctm);
+            return self.draw_separate_passes(page, font, ctm);
         }
         let alpha = fg.a;
         let line_alpha = self
@@ -306,18 +287,10 @@ impl Text<'_> {
         mut self,
         page: &mut yuba::Page<'_, W>,
         font: yuba::FontId,
-        gradients: &mut impl Iterator<Item = GradientIds>,
         ctm: yuba::geom::Transform,
     ) -> Result<()> {
-        let fill = self
-            .gradient
-            .take()
-            .map(|g| (g, gradients.next().expect("registered text fill")));
-        let mut stroke = self.stroke.take();
-        let edge = stroke
-            .as_mut()
-            .and_then(|s| s.gradient.take())
-            .map(|g| (g, gradients.next().expect("registered text stroke")));
+        let fill = self.gradient.take();
+        let stroke = self.stroke.take();
         let first = stroke.as_ref().is_some_and(|s| s.first);
         let has_fill = stroke.as_ref().is_none_or(|s| s.fill);
         let paint_fill = |page: &mut yuba::Page<'_, W>| {
@@ -339,13 +312,16 @@ impl Text<'_> {
                 Ok(())
             };
             match fill {
-                Some((g, ids)) => g.paint.with_pattern(
-                    page,
-                    ids,
-                    ctm,
-                    || Ok(g.bounds),
-                    |p, pat| draw(p, Some(pat)),
-                ),
+                Some(g) => {
+                    let ids = g.paint.register(page, || Ok(g.bounds))?;
+                    g.paint.with_pattern(
+                        page,
+                        ids,
+                        ctm,
+                        || Ok(g.bounds),
+                        |p, pat| draw(p, Some(pat)),
+                    )
+                }
                 None => with_opacity(page, self.color.a, |p| draw(p, None)),
             }
         };
@@ -390,14 +366,17 @@ impl Text<'_> {
                 page.content().restore_state();
                 Ok(())
             };
-            match edge {
-                Some((g, ids)) => g.paint.with_pattern(
-                    page,
-                    ids,
-                    ctm,
-                    || Ok(g.bounds),
-                    |p, pat| draw(p, yuba::GlyphStroke::Pattern(&style, pat)),
-                ),
+            match s.gradient {
+                Some(g) => {
+                    let ids = g.paint.register(page, || Ok(g.bounds))?;
+                    g.paint.with_pattern(
+                        page,
+                        ids,
+                        ctm,
+                        || Ok(g.bounds),
+                        |p, pat| draw(p, yuba::GlyphStroke::Pattern(&style, pat)),
+                    )
+                }
                 None => with_opacity(page, alpha, |p| draw(p, (&style).into())),
             }
         };

@@ -439,42 +439,29 @@ impl<'a, W: Write> Sink<'a, '_, W> {
     ) -> Result<(Ref, Option<yuba::DeferredAnnotations>)> {
         let ops = painter.into_ops()?;
         let mut images = std::collections::HashMap::new();
-        let mut gradients = Vec::new();
-        for op in &ops {
-            if let Op::Gradient(layer) = op {
-                gradients.push(layer.register(&mut self.doc)?);
-            }
-            let raster = match op {
-                Op::Raster {
-                    pixels,
-                    interpolate,
-                    ..
-                } => Some((pixels, *interpolate)),
-                Op::Border(border) => {
-                    border.register(&mut self.doc, &mut gradients)?;
-                    border.pixels().map(|pixels| (pixels, true))
-                }
-                _ => None,
-            };
-            if let Some((pixels, interpolate)) = raster {
-                // Every Arc stays live through the registration pass.
-                if let std::collections::hash_map::Entry::Vacant(entry) =
-                    images.entry((std::sync::Arc::as_ptr(pixels), interpolate))
-                {
-                    entry.insert(self.doc.register_pixels_with_interpolation(
+        // All image Arcs come from the already recorded ops. No new allocation
+        // can enter this list and reuse an earlier image's address during replay.
+        let mut image = |page: &mut yuba::Page<'_, W>,
+                         pixels: &std::sync::Arc<raikiri_traits::DecodedImage>,
+                         interpolate: bool|
+         -> std::io::Result<yuba::ImageId> {
+            let entry = images.entry((std::sync::Arc::as_ptr(pixels), interpolate));
+            Ok(match entry {
+                std::collections::hash_map::Entry::Occupied(e) => *e.get(),
+                std::collections::hash_map::Entry::Vacant(e) => {
+                    *e.insert(page.register_pixels_with_options(
                         pixels.width,
                         pixels.height,
                         yuba::PixelFormat::Rgba,
                         &pixels.rgba,
-                        interpolate,
-                    )?);
+                        yuba::ImageOptions {
+                            interpolate,
+                            ..Default::default()
+                        },
+                    )?)
                 }
-            }
-            if let Op::Text(run) = op {
-                run.register_gradients(&mut self.doc, &mut gradients)?;
-            }
-        }
-        let mut gradients = gradients.into_iter();
+            })
+        };
         let height = bounds.height * PX_TO_PT;
         let settings = yuba::PageSettings::new(Rect::new(0., 0., bounds.width * PX_TO_PT, height))
             .with_rotation(attrs.rotation);
@@ -510,16 +497,10 @@ impl<'a, W: Write> Sink<'a, '_, W> {
                 }
                 Op::Artifact(kind) => begin_artifact(&mut page, kind, version)?,
                 Op::EndMark => page.end_mark()?,
-                Op::Border(border) => {
-                    border.emit(&mut page, pattern_ctm, &mut gradients, |pixels| {
-                        images[&(std::sync::Arc::as_ptr(pixels), true)]
-                    })?
-                }
-                Op::Gradient(layer) => layer.emit(
-                    &mut page,
-                    gradients.next().expect("one resource per gradient"),
-                    pattern_ctm,
-                )?,
+                Op::Border(border) => border.emit(&mut page, pattern_ctm, |page, pixels| {
+                    image(page, pixels, true)
+                })?,
+                Op::Gradient(layer) => layer.emit(&mut page, pattern_ctm)?,
                 Op::Opacity(alpha) if alpha.get() == 1. => {
                     stack.push(Frame::Clip);
                     page.content().save_state();
@@ -602,7 +583,7 @@ impl<'a, W: Write> Sink<'a, '_, W> {
                     grid,
                     interpolate,
                 } => {
-                    let id = images[&(std::sync::Arc::as_ptr(&pixels), interpolate)];
+                    let id = image(&mut page, &pixels, interpolate)?;
                     grid.emit(
                         &mut page,
                         id,
@@ -643,7 +624,7 @@ impl<'a, W: Write> Sink<'a, '_, W> {
                         }
                     }
                 }
-                Op::Text(run) => run.emit(&mut page, &mut gradients, pattern_ctm)?,
+                Op::Text(run) => run.emit(&mut page, pattern_ctm)?,
             }
         }
         if !stack.is_empty() {

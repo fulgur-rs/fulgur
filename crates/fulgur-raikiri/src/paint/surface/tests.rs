@@ -210,8 +210,7 @@ fn consecutive_runs_share_face_inspection_but_validate_each_placement() {
         let Op::Text(run) = op else {
             panic!("expected a text run")
         };
-        run.emit(&mut page, &mut std::iter::empty(), Transform::identity())
-            .unwrap();
+        run.emit(&mut page, Transform::identity()).unwrap();
     }
     page.finish().unwrap();
     assert_eq!(doc.stats().fonts, 1);
