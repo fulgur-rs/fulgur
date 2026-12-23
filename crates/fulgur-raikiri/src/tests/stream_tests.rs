@@ -3974,3 +3974,98 @@ fn writer_stream_colr_stroke_foreground() {
         );
     }
 }
+
+#[test]
+#[ignore = "requires Noto Color Emoji, qpdf and Poppler"]
+fn writer_stream_bitmap_notdef_stays_native() {
+    use skrifa::MetadataProvider;
+    let mut data = std::fs::read(
+        std::env::var("YUBA_EMOJI_FONT")
+            .unwrap_or_else(|_| "/usr/share/fonts/noto/NotoColorEmoji.ttf".into()),
+    )
+    .unwrap();
+    // Keep a real cmap entry so layout selects the font. Substitute the
+    // missing glyph at shaping time, between two visible bitmap glyphs.
+    let gid = skrifa::FontRef::new(&data)
+        .unwrap()
+        .charmap()
+        .map('🐶')
+        .unwrap()
+        .to_u32() as u16;
+    let mut table = Vec::new();
+    let mut words = |v: &[u16]| table.extend(v.iter().flat_map(|x| x.to_be_bytes()));
+    words(&[1, 0, 10, 30, 44]);
+    words(&[1, 0x4446, 0x4c54, 8, 4, 0, 0, 0xffff, 1, 0]);
+    words(&[1, 0x6363, 0x6d70, 8, 0, 1, 0]);
+    words(&[1, 4, 1, 0, 1, 8, 2, 8, 1, 0, 1, 1, gid]);
+    let n = u16::from_be_bytes(data[4..6].try_into().unwrap()) as usize;
+    let rec = data[12..12 + 16 * n]
+        .as_chunks_mut::<16>()
+        .0
+        .iter_mut()
+        .find(|r| &r[..4] == b"GSUB")
+        .unwrap();
+    let start = u32::from_be_bytes(rec[8..12].try_into().unwrap()) as usize;
+    assert!(table.len() <= u32::from_be_bytes(rec[12..16].try_into().unwrap()) as usize);
+    rec[12..16].copy_from_slice(&(table.len() as u32).to_be_bytes());
+    data[start..start + table.len()].copy_from_slice(&table);
+    let mut assets = fulgur_core::AssetBundle::new();
+    assets.add_font_bytes(data).unwrap();
+    let renderer = Renderer::new(RenderOptions {
+        assets: Some(&assets),
+        system_fonts: false,
+        ..Default::default()
+    })
+    .unwrap();
+    let html = "<meta charset=utf-8><style>@page{size:320px 120px;margin:0}body{margin:0;font:48px 'Noto Color Emoji'}</style>😀🐶🦀";
+    let (dir, path) = input(html);
+    let before = crate::paint::COMPAT_DOCUMENTS.get();
+    for tagged in [false, true] {
+        let config = Config::builder().tagged(tagged).build();
+        let mut bytes = Vec::new();
+        renderer
+            .render_streaming_to(&path, &config, &mut bytes)
+            .unwrap();
+        assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+        assert!(bytes.windows(6).any(|w| w == b"/Type3"));
+        let parsed = lopdf::Document::load_mem(&bytes).unwrap();
+        assert_eq!(parsed.catalog().unwrap().has(b"StructTreeRoot"), tagged);
+        // Both neighbors are painted, but the substituted glyph has no PNG.
+        assert_eq!(
+            parsed
+                .objects
+                .values()
+                .filter_map(|o| o.as_stream().ok().map(|stream| &stream.dict))
+                .filter(|d| d
+                    .get(b"Subtype")
+                    .and_then(lopdf::Object::as_name)
+                    .is_ok_and(|name| name == b"Image")
+                    && d.has(b"SMask"))
+                .count(),
+            2
+        );
+        let pdf = dir.path().join("notdef.pdf");
+        std::fs::write(&pdf, bytes).unwrap();
+        assert!(
+            std::process::Command::new("qpdf")
+                .args(["--suppress-recovery", "--check"])
+                .arg(&pdf)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let out = std::process::Command::new("pdftotext")
+            .arg(&pdf)
+            .arg("-")
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        assert_eq!(
+            String::from_utf8(out.stdout)
+                .unwrap()
+                .split_whitespace()
+                .collect::<String>(),
+            "😀🐶🦀"
+        );
+    }
+}

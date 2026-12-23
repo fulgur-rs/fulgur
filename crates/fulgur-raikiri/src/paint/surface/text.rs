@@ -140,11 +140,9 @@ impl Surface<'_> {
                 }
             }
             if face.cbdt().is_ok() {
-                // Only bitmap-only Type 3 banks reserve code zero.
                 let bitmap_only =
                     face.glyf().is_err() && face.cff().is_err() && face.cff2().is_err();
-                compatibility |=
-                    face.cblc().is_err() || (bitmap_only && run.glyphs.iter().any(|g| g.id == 0));
+                compatibility |= face.cblc().is_err();
                 // A bitmap has no contour to stroke. Render its intrinsic
                 // colors once, using the visible paint's opacity or mask.
                 if bitmap_only && !compatibility {
