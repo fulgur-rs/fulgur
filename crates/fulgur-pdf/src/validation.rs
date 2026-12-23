@@ -4,6 +4,21 @@ use std::io::Write;
 use yuba::validation::{CheckedWriter, Diagnostic, Mode, PdfA, Profile, Targets, Verifier};
 
 impl PdfSettings {
+    /// Check ordinary output options before selecting a PDF/UA-1 verifier.
+    /// Checked jobs instead derive their version from [Self::checked].
+    ///
+    /// # Errors
+    /// Reject disabled XMP or a PDF version newer than 1.7.
+    pub fn check_ua_options(&self) -> Result<()> {
+        if !self.xmp_metadata {
+            return Err(Error::Other("PDF/UA requires XMP metadata".into()));
+        }
+        if self.version > crate::PdfVersion::V1_7 {
+            return Err(Error::Other("PDF/UA-1 requires PDF 1.7 or earlier".into()));
+        }
+        Ok(())
+    }
+
     /// Resolve both requested and inherited profiles before creating a verifier.
     ///
     /// # Errors

@@ -1,9 +1,11 @@
+#[cfg(feature = "legacy")]
+use crate::PdfVersion;
 use crate::asset::AssetBundle;
 use crate::config::{Config, ConfigBuilder, Margin, PageSize};
 use crate::convert::ConvertContext;
 use crate::error::Result;
 use crate::units::F32Units;
-use crate::{PdfSettings, PdfVersion, validation::Profile};
+use crate::{PdfSettings, validation::Profile};
 #[cfg(feature = "legacy")]
 use krilla::{SerializeSettings, configure::Validator};
 use std::collections::{BTreeMap, HashMap};
@@ -368,6 +370,7 @@ impl Engine {
             crate::Error::Other("custom legacy settings cannot be streamed".into())
         })?;
         if self.config.pdf_ua {
+            pdf.check_ua_options()?;
             return Err(crate::Error::Other(
                 "PDF/UA writer output requires a verifier".into(),
             ));
@@ -1130,13 +1133,8 @@ impl Engine {
                     "PDF tagging is requested but PDF settings disable tagging".into(),
                 ));
             }
-            if config.pdf_ua && !pdf.xmp_metadata {
-                return Err(crate::Error::Other("PDF/UA requires XMP metadata".into()));
-            }
-            if config.pdf_ua && pdf.version > PdfVersion::V1_7 {
-                return Err(crate::Error::Other(
-                    "PDF/UA-1 requires PDF 1.7 or earlier".into(),
-                ));
+            if config.pdf_ua {
+                pdf.check_ua_options()?;
             }
         }
         crate::render::render_document(

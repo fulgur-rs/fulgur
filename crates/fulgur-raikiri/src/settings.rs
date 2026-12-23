@@ -1,5 +1,7 @@
 //! Document options shared by completed layouts and streaming output.
-use crate::{Config, Error, PdfSettings, PdfVersion, Renderer, Result};
+#[cfg(feature = "legacy")]
+use crate::PdfVersion;
+use crate::{Config, Error, PdfSettings, Renderer, Result};
 #[cfg(feature = "legacy")]
 use krilla::configure::{Configuration, PdfVersion as LegacyVersion, Validator};
 use yuba::validation::{Profile, Targets};
@@ -116,6 +118,9 @@ impl Renderer<'_> {
     // single validator. Checked rendering resolves both from Yuba targets.
     pub(crate) fn pdf_settings(&self, config: &Config) -> Result<Settings> {
         let settings = self.render_settings(config)?;
+        if config.pdf_ua {
+            settings.pdf.check_ua_options()?;
+        }
         if settings.required.is_some() || (cfg!(not(feature = "legacy")) && config.pdf_ua) {
             return Err(Error::Other(
                 "profiled PDF output requires a verifier".into(),
@@ -142,16 +147,10 @@ impl Renderer<'_> {
             ua1: config.pdf_ua,
         };
         if config.pdf_ua {
-            if !settings.pdf.xmp_metadata {
-                return Err(Error::Other("PDF/UA requires XMP metadata".into()));
-            }
             if targets.archive.is_some() {
                 return Err(Error::Other(
                     "PDF/UA cannot be combined with a PDF/A validator".into(),
                 ));
-            }
-            if settings.pdf.version > PdfVersion::V1_7 {
-                return Err(Error::Other("PDF/UA-1 requires PDF 1.7 or earlier".into()));
             }
         } else if !config.effective_tagging() && targets.requires_tagging() {
             return Err(Error::Other(
