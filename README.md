@@ -79,6 +79,15 @@ supply a trusted executable with `--verapdf /path/to/verapdf` and request
 `--pdf-ua` or `--pdf-a`. Without that explicit verifier the CLI rejects
 conformance requests before reading the input.
 
+For long documents with many unique resources, try
+`--pdf-image-cache-limit 256 --pdf-paint-cache-limit 256`. Each full index
+resets when a new entry arrives. Zero disables that index. The layout engine
+can still reuse the same image URL before PDF serialization. Smaller limits
+can increase output size when resources recur. These limits count entries,
+not bytes, and do not bound layout memory or decoded image sizes.
+In Rust, set `PdfSettings::image_cache_limit` and
+`PdfSettings::paint_cache_limit` to `Some(256)` for the same behavior.
+
 Omit `--engine` or pass `--engine blitz` to switch back. A build without
 the feature rejects `--engine raikiri` before reading input. Rendering
 errors never trigger a retry with another engine.
@@ -273,8 +282,10 @@ fulgur render --pdf-ua --verapdf /path/to/verapdf --language en -o report.pdf re
 | `--bookmarks` | Generate PDF bookmarks (outline) from `h1`-`h6` headings | false |
 | `--tagged` | Enable Tagged PDF output (structure tree for accessibility) | false |
 | `--cmyk-profile` | CMYK ICC profile for retained ink samples | unset |
+| `--pdf-image-cache-limit N` | Limit image deduplication entries in the PDF writer. | unlimited |
+| `--pdf-paint-cache-limit N` | Limit entries in each PDF gradient, pattern and graphics state index. | unlimited |
 | `--pdf-version` | Select 1.4, 1.5, 1.6, 1.7 or 2.0. Checked output requires the version selected by the profiles. | 1.7 or profile default |
-| `--pdf-ua` | Enable PDF/UA-1 conformance (implies `--tagged` and `--bookmarks`) | false |
+| `--pdf-ua` | Requires `--verapdf` for PDF/UA-1 verification (implies `--tagged` and `--bookmarks`) | false |
 | `--stdin` | Read HTML from stdin | false |
 | `--engine <ENGINE>` | Layout engine (`blitz` or experimental `raikiri`) | blitz |
 | `--pdf-a <PROFILE>` | Strict PDF/A validation with Raikiri | unset |

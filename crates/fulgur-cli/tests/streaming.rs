@@ -555,3 +555,85 @@ fn css_image_limit_preserves_destination() {
     assert_eq!(fs::read(dest).unwrap(), b"previous");
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 3);
 }
+
+#[test]
+fn pdf_cache_limits_allow_repeated_paints_without_a_validator() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("paint.html");
+    let layer = r#"<div style="position:absolute;top:0;left:0;width:100px;height:50px;background-image:linear-gradient(to right,red,blue)"></div>"#;
+    fs::write(&input, layer.repeat(3)).unwrap();
+    for engine in [
+        &["--engine", "raikiri", "--stream"][..],
+        &["--engine", "blitz"],
+    ] {
+        for (limit, expected) in [("0", 3), ("1", 1)] {
+            let result = Command::new(env!("CARGO_BIN_EXE_fulgur"))
+                .arg("render")
+                .arg(&input)
+                .args(engine)
+                .args([
+                    "--pdf-version",
+                    "1.6",
+                    "--pdf-image-cache-limit",
+                    "0",
+                    "--pdf-paint-cache-limit",
+                    limit,
+                    "-o",
+                    "-",
+                ])
+                .env("VERAPDF", dir.path().join("missing"))
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            assert!(result.stdout.starts_with(b"%PDF-1.6"));
+            let pdf = String::from_utf8_lossy(&result.stdout);
+            assert_eq!(
+                pdf.matches("/ShadingType 2").count(),
+                expected,
+                "{engine:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn streaming_image_index_deduplicates_across_source_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("images.html");
+    let dot = include_bytes!("../../../examples/list-style-image/bullet.png");
+    for name in ["a.png", "b.png"] {
+        fs::write(dir.path().join(name), dot).unwrap();
+    }
+    fs::write(&input, "<img src='a.png'><img src='b.png'>").unwrap();
+    let images = |limit: &str| {
+        let result = Command::new(env!("CARGO_BIN_EXE_fulgur"))
+            .arg("render")
+            .arg(&input)
+            .args([
+                "--engine",
+                "raikiri",
+                "--stream",
+                "--pdf-image-cache-limit",
+                limit,
+                "-o",
+                "-",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        String::from_utf8_lossy(&result.stdout)
+            .matches("/Subtype /Image")
+            .count()
+    };
+    let shared = images("1");
+    assert!(shared > 0);
+    assert_eq!(images("0"), 2 * shared);
+}

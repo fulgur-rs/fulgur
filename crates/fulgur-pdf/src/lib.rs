@@ -45,6 +45,11 @@ pub struct PdfSettings {
     pub ascii_compatible: bool,
     /// Compress page content streams.
     pub compress_content_streams: bool,
+    /// Maximum entries in the image deduplication index. Zero disables it.
+    pub image_cache_limit: Option<usize>,
+    /// Maximum entries per gradient, pattern and graphics state index.
+    /// Zero disables these indexes. Both limits default to unbounded.
+    pub paint_cache_limit: Option<usize>,
     /// Use ICC profiles for RGB and grayscale.
     pub no_device_cs: bool,
     /// Write XMP metadata. Required for checked output.
@@ -59,6 +64,8 @@ impl Default for PdfSettings {
             version: PdfVersion::default(),
             ascii_compatible: false,
             compress_content_streams: true,
+            image_cache_limit: None,
+            paint_cache_limit: None,
             no_device_cs: false,
             xmp_metadata: true,
             enable_tagging: true,
@@ -85,14 +92,39 @@ impl PdfSettings {
         if self.no_device_cs {
             doc.use_srgb()?;
         }
-        doc.compress_content(self.compress_content_streams);
+        self.configure(&mut doc);
         Ok(doc)
+    }
+
+    fn configure<W: Write>(self, doc: &mut yuba::Document<W>) {
+        doc.compress_content(self.compress_content_streams);
+        doc.set_image_cache_limit(self.image_cache_limit);
+        doc.set_paint_cache_limit(self.paint_cache_limit);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn image_index_limits_are_independent_of_paint_limits() {
+        for (limit, entries, images) in [(None, 2, 2), (Some(1), 1, 3), (Some(0), 0, 3)] {
+            let mut doc = PdfSettings {
+                image_cache_limit: limit,
+                paint_cache_limit: Some(0),
+                ..Default::default()
+            }
+            .start(std::io::sink())
+            .unwrap();
+            for red in [1, 2, 1] {
+                doc.register_pixels(1, 1, yuba::PixelFormat::Rgb, &[red, 0, 0])
+                    .unwrap();
+            }
+            assert_eq!(doc.stats().cached_images, entries);
+            assert_eq!(doc.stats().images, images);
+        }
+    }
 
     #[test]
     fn header_errors_propagate_before_drawing() {
