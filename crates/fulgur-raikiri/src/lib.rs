@@ -73,6 +73,8 @@ impl<'a> Renderer<'a> {
     /// Set the PDF serialization options for each document.
     /// Rendering rejects settings incompatible with tagging or PDF/UA.
     /// Native output supports ASCII encoding with rotated pages and deferred margins.
+    /// A custom SVG glyph callback requires the legacy drawing surface. Native
+    /// streaming rejects it before consuming generated HTML or writing PDF bytes.
     #[must_use]
     pub fn with_serialize_settings(mut self, settings: krilla::SerializeSettings) -> Self {
         self.settings = settings;
@@ -396,6 +398,13 @@ impl<'a> Source<'a> {
     }
 }
 
+fn uses_default_svg_glyphs(settings: &krilla::SerializeSettings) -> bool {
+    std::ptr::fn_addr_eq(
+        settings.render_svg_glyph_fn,
+        krilla::SerializeSettings::default().render_svg_glyph_fn,
+    )
+}
+
 /// Draw a layout result as PDF bytes.
 fn draw(
     status: LayoutStatus,
@@ -407,10 +416,7 @@ fn draw(
 ) -> Result<Vec<u8>> {
     let document = completed(status)?;
     if settings.configuration.validator() == krilla::configure::Validator::None
-        && std::ptr::fn_addr_eq(
-            settings.render_svg_glyph_fn,
-            krilla::SerializeSettings::default().render_svg_glyph_fn,
-        )
+        && uses_default_svg_glyphs(&settings)
     {
         return stream::output::render_layout(
             &document,

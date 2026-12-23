@@ -141,7 +141,17 @@ pub(crate) fn render_layout(
     sink.finish_document(layout.anchors(), BTreeMap::new())
 }
 
+fn check_glyph_renderer(settings: &krilla::SerializeSettings) -> Result<()> {
+    if !crate::uses_default_svg_glyphs(settings) {
+        return Err(Error::Other(
+            "native streaming cannot use custom SVG glyph callbacks".into(),
+        ));
+    }
+    Ok(())
+}
+
 fn document<W: Write>(out: W, settings: &krilla::SerializeSettings) -> Result<Doc<W>> {
+    check_glyph_renderer(settings)?;
     let version = match settings.configuration.version() {
         PdfVersion::Pdf14 => (1, 4),
         PdfVersion::Pdf15 => (1, 5),

@@ -3662,3 +3662,30 @@ fn coincident_svg_text_preserves_the_visible_pass_once() {
         "StrokeFill"
     );
 }
+
+#[test]
+fn custom_svg_callbacks_are_not_silently_ignored_by_streaming() {
+    let renderer = Renderer::new(RenderOptions::default())
+        .unwrap()
+        .with_serialize_settings(krilla::SerializeSettings {
+            render_svg_glyph_fn: |_, _, _, _, _| Some(()),
+            ..Default::default()
+        });
+    for tagged in [false, true] {
+        let config = Config::builder().tagged(tagged).build();
+        let mut bytes = Vec::new();
+        let mut produced = false;
+        let mut produce = |sink: &mut dyn std::io::Write| {
+            produced = true;
+            sink.write_all(b"<p>Content</p>")?;
+            Ok(())
+        };
+        let writer =
+            renderer.render_generated_streaming_to(None, &config, &mut bytes, &mut produce);
+        let vector = renderer.render_generated_streaming(None, &config, &mut produce);
+        assert!(writer.unwrap_err().to_string().contains("SVG glyph"));
+        assert!(vector.unwrap_err().to_string().contains("SVG glyph"));
+        assert!(bytes.is_empty());
+        assert!(!produced);
+    }
+}

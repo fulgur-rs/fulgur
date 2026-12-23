@@ -91,14 +91,7 @@ impl crate::Renderer<'_> {
                 "select PDF/A through Validation.archive".into(),
             ));
         }
-        if !std::ptr::fn_addr_eq(
-            settings.render_svg_glyph_fn,
-            krilla::SerializeSettings::default().render_svg_glyph_fn,
-        ) {
-            return Err(Error::Other(
-                "checked output cannot use custom SVG glyph callbacks".into(),
-            ));
-        }
+        check_glyph_renderer(&settings)?;
         if matches!(check.archive, Some(PdfA::A1a | PdfA::A2a | PdfA::A3a))
             && !config.effective_tagging()
         {
