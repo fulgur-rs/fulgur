@@ -1056,7 +1056,8 @@ struct Ramp {
 impl Ramp {
     // Readers may interpolate across the discontinuities of a calculator
     // function. Give short, origin-aligned ramps explicit stitching bounds.
-    // Dense and phase-shifted ramps still store only one period.
+    // Dense, phase-shifted and masked ramps keep a single period so
+    // separate color and opacity functions never duplicate each cycle.
     fn stitch_cycles(&mut self, cycles: f32) -> bool {
         const STOP_BUDGET: usize = 32;
         if !cycles.is_finite()
@@ -1064,6 +1065,7 @@ impl Ramp {
             || cycles.fract() != 0.
             || self.colors.len() < 2
             || cycles as usize > STOP_BUDGET / self.colors.len()
+            || self.colors.iter().any(|(_, color)| color[3] != 255)
             || !self
                 .interval
                 .as_ref()
@@ -3762,7 +3764,7 @@ mod resolve_gradient_stops_tests {
     #[test]
     fn short_cycles_expose_edges_without_flattening_dense_or_shifted_stops() {
         let red = [255, 0, 0, 255];
-        let blue = [0, 0, 255, 64];
+        let blue = [0, 0, 255, 255];
         let mut ramp = Ramp {
             colors: vec![(0., red), (1., blue)],
             interval: Some(-0.1..0.4),
