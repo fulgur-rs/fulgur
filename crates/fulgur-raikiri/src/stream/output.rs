@@ -54,22 +54,20 @@ enum Frame {
     Group(yuba::Transparency, Matrix),
 }
 
-use crate::{PdfSettings, Settings};
+use crate::PdfSettings;
 use fulgur_core::units::PX_TO_PT;
 
-pub(crate) fn render(
+pub(crate) fn render<W: Write, T>(
     source: Source<'_>,
     config: &Config,
     renderer: &crate::Renderer<'_>,
-    out: &mut dyn Write,
+    settings: PdfSettings,
+    out: W,
     produce: impl FnOnce(&mut dyn Write) -> Result<()>,
-) -> Result<()> {
-    let settings = renderer.pdf_settings(config)?;
-    if settings.requires_validation(config) {
-        return Err(Error::Other(
-            "streaming to a writer does not support PDF validators".into(),
-        ));
-    }
+) -> Result<T>
+where
+    for<'a, 'u> Sink<'a, 'u, W>: PageSink<Output = Result<T>>,
+{
     with_resources(source, config, renderer, |resources, document_url| {
         let failure = Rc::new(RefCell::new(None));
         let sink = Sink::new(
@@ -84,32 +82,11 @@ pub(crate) fn render(
         drive(resources, config, &renderer.options, sink, failure, produce)
     })
 }
-pub(super) fn render_vec(
-    source: Source<'_>,
-    config: &Config,
-    renderer: &crate::Renderer<'_>,
-    settings: Settings,
-    produce: impl FnOnce(&mut dyn Write) -> Result<()>,
-) -> Result<Vec<u8>> {
-    with_resources(source, config, renderer, |resources, document_url| {
-        let failure = Rc::new(RefCell::new(None));
-        let sink = Sink::new(
-            resources,
-            document_url,
-            config,
-            settings,
-            renderer.glyph_renderer,
-            Vec::new(),
-            failure.clone(),
-        )?;
-        drive(resources, config, &renderer.options, sink, failure, produce)
-    })
-}
 
 /// Completed layouts already know all page counts and running elements.
 /// Retain the full HTML/CSS layout semantics while sharing the page writer.
 pub(crate) struct LayoutWriter<W> {
-    pub settings: Settings,
+    pub settings: PdfSettings,
     pub glyph_renderer: Option<crate::SvgGlyphRenderer>,
     pub out: W,
 }
@@ -137,27 +114,16 @@ impl<W: Write> LayoutWriter<W> {
     }
 }
 
-fn check_glyph_renderer(settings: &Settings) -> Result<()> {
-    if settings.custom_callback() {
-        return Err(Error::Other(
-            "native streaming cannot use custom SVG glyph callbacks".into(),
-        ));
-    }
-    Ok(())
-}
-
 impl<'a, 'u, W: Write> Sink<'a, 'u, W> {
     fn new(
         resources: &'a crate::images::Resources<'a>,
         document_url: &'u url::Url,
         config: &'u Config,
-        settings: Settings,
+        settings: PdfSettings,
         glyph_renderer: Option<crate::SvgGlyphRenderer>,
         out: W,
         failure: Rc<RefCell<Option<Error>>>,
     ) -> Result<Self> {
-        check_glyph_renderer(&settings)?;
-        let settings = settings.pdf;
         let doc = settings.start(out)?;
         Self::with_document(
             resources,
@@ -204,7 +170,7 @@ impl<'a, 'u, W: Write> Sink<'a, 'u, W> {
         })
     }
 }
-pub(super) struct Sink<'a, 'u, W: Write> {
+pub(crate) struct Sink<'a, 'u, W: Write> {
     tags: Option<Box<Native>>,
     pub(super) resources: &'a crate::images::Resources<'a>,
     document_url: &'u url::Url,

@@ -149,6 +149,27 @@ impl Settings {
         config.pdf_ua || self.validator() != Validator::None
     }
 
+    /// Resolve all writer restrictions before opening the input. Only
+    /// native settings may reach a page sink or a table replay.
+    pub fn for_writer(&self, config: &Config) -> Result<PdfSettings> {
+        if self.requires_validation(config) {
+            return Err(Error::Other(
+                "validated writer output requires a verifier".into(),
+            ));
+        }
+        self.native()
+    }
+
+    pub fn native(&self) -> Result<PdfSettings> {
+        if self.custom_callback() {
+            return Err(Error::Other(
+                "writer output cannot use legacy SVG glyph callbacks".into(),
+            ));
+        }
+        self.check_native_profile()?;
+        Ok(self.pdf)
+    }
+
     // An opaque profile cannot be transferred to the native image writer.
     // Refuse the document before any output, even for a verifier-backed job.
     pub fn check_native_profile(&self) -> Result<()> {

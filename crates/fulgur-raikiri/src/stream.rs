@@ -87,14 +87,29 @@ pub(super) fn render_generated(
     renderer: &crate::Renderer<'_>,
     produce: impl FnOnce(&mut dyn Write) -> Result<()>,
 ) -> Result<Vec<u8>> {
+    let settings = renderer.pdf_settings(config)?;
     if config.effective_tagging() {
+        // A tag tree cannot be rewound along with tentative table bytes.
         let mut pdf = Vec::new();
-        output::render(source, config, renderer, &mut pdf, produce)?;
+        output::render(
+            source,
+            config,
+            renderer,
+            settings.for_writer(config)?,
+            &mut pdf as &mut dyn Write,
+            produce,
+        )?;
         return Ok(pdf);
     }
-    let settings = renderer.pdf_settings(config)?;
     if !settings.requires_validation(config) {
-        return output::render_vec(source, config, renderer, settings, produce);
+        return output::render(
+            source,
+            config,
+            renderer,
+            settings.native()?,
+            Vec::new(),
+            produce,
+        );
     }
     if renderer.glyph_renderer.is_some() {
         return Err(Error::Other(

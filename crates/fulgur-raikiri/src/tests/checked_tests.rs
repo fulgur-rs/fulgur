@@ -971,3 +971,52 @@ fn checked_opaque_sweep_verapdf() {
         }
     }
 }
+
+#[test]
+fn stream_writer_settings_are_checked_before_opening_a_file() {
+    use krilla::configure::{Configuration, Validator};
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("absent");
+    let config = Config::default();
+    let mut out = Vec::new();
+    let renderer = Renderer::new(RenderOptions::default())
+        .unwrap()
+        .with_serialize_settings(krilla::SerializeSettings {
+            configuration: Configuration::new_with_validator(Validator::A2_B),
+            ..Default::default()
+        });
+    let error = renderer
+        .render_checked_streaming_to(
+            &missing,
+            &config,
+            &mut out,
+            Validation {
+                archive: Some(PdfA::A3b),
+                mode: Mode::Strict,
+                attachments: vec![],
+                verifier: Reject::default(),
+            },
+        )
+        .unwrap_err();
+    assert!(error.to_string().contains("conflicting PDF/A"), "{error}");
+    let error = renderer
+        .render_streaming_to(&missing, &config, &mut out)
+        .unwrap_err();
+    assert!(error.to_string().contains("verifier"), "{error}");
+    let callbacks = Renderer::new(Default::default())
+        .unwrap()
+        .with_serialize_settings(krilla::SerializeSettings {
+            render_svg_glyph_fn: |_, _, _, _, _| Some(()),
+            ..Default::default()
+        });
+    let error = callbacks
+        .render_streaming_to(&missing, &config, &mut out)
+        .unwrap_err();
+    assert!(error.to_string().contains("SVG"), "{error}");
+    let error = Renderer::new(Default::default())
+        .unwrap()
+        .render_streaming_to(&missing, &config, &mut out)
+        .unwrap_err();
+    assert!(matches!(error,Error::Io(e) if e.kind()==io::ErrorKind::NotFound));
+    assert!(out.is_empty());
+}

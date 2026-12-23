@@ -202,17 +202,7 @@ impl<'a> Renderer<'a> {
         out: &mut dyn std::io::Write,
     ) -> Result<()> {
         validate_render(config)?;
-        let settings = self.pdf_settings(config)?;
-        if settings.requires_validation(config) {
-            return Err(Error::Other(
-                "validated writer output requires a verifier".into(),
-            ));
-        }
-        if settings.custom_callback() {
-            return Err(Error::Other(
-                "writer output cannot use legacy SVG glyph callbacks".into(),
-            ));
-        }
+        let settings = self.pdf_settings(config)?.for_writer(config)?;
         let writer = stream::output::LayoutWriter {
             settings,
             glyph_renderer: self.glyph_renderer,
@@ -262,8 +252,9 @@ impl<'a> Renderer<'a> {
                 .map(|_| ());
         }
         stream::validate_stream(config)?;
+        let settings = self.pdf_settings(config)?.for_writer(config)?;
         let mut file = std::fs::File::open(input)?;
-        stream::output::render(Source::File(input), config, self, out, |dest| {
+        stream::output::render(Source::File(input), config, self, settings, out, |dest| {
             std::io::copy(&mut file, dest)?;
             Ok(())
         })
@@ -290,6 +281,7 @@ impl<'a> Renderer<'a> {
             Source::Html { html: "", base_dir },
             config,
             self,
+            self.pdf_settings(config)?.for_writer(config)?,
             out,
             produce,
         )
@@ -532,7 +524,7 @@ fn draw(
     let document = completed(status)?;
     if !settings.requires_validation(config) && !settings.custom_callback() {
         return stream::output::LayoutWriter {
-            settings,
+            settings: settings.pdf,
             glyph_renderer,
             out: Vec::new(),
         }

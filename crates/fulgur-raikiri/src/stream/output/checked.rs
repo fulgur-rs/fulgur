@@ -64,10 +64,11 @@ impl crate::Renderer<'_> {
         input: &Path,
         config: &Config,
         out: &mut dyn Write,
-        check: Validation<'_, impl Verifier>,
+        mut check: Validation<'_, impl Verifier>,
     ) -> Result<Vec<Diagnostic>> {
+        let settings = self.checked_settings(config, &mut check.archive)?;
         let mut file = std::fs::File::open(input)?;
-        self.checked(Source::File(input), config, out, check, |dest| {
+        self.checked(Source::File(input), config, settings, out, check, |dest| {
             std::io::copy(&mut file, dest)?;
             Ok(())
         })
@@ -84,12 +85,14 @@ impl crate::Renderer<'_> {
         base_dir: Option<&Path>,
         config: &Config,
         out: &mut dyn Write,
-        check: Validation<'_, impl Verifier>,
+        mut check: Validation<'_, impl Verifier>,
         produce: impl FnOnce(&mut dyn Write) -> Result<()>,
     ) -> Result<Vec<Diagnostic>> {
+        let settings = self.checked_settings(config, &mut check.archive)?;
         self.checked(
             Source::Html { html: "", base_dir },
             config,
+            settings,
             out,
             check,
             produce,
@@ -184,11 +187,11 @@ impl crate::Renderer<'_> {
         &self,
         source: Source<'_>,
         config: &Config,
+        settings: PdfSettings,
         out: &mut dyn Write,
-        mut check: Validation<'_, impl Verifier>,
+        check: Validation<'_, impl Verifier>,
         produce: impl FnOnce(&mut dyn Write) -> Result<()>,
     ) -> Result<Vec<Diagnostic>> {
-        let settings = self.checked_settings(config, &mut check.archive)?;
         with_resources(source, config, self, |resources, document_url| {
             let checked =
                 Checked::new(resources, document_url, config, self, settings, out, check)?;
@@ -204,11 +207,8 @@ impl crate::Renderer<'_> {
     ) -> Result<PdfSettings> {
         crate::validate_render(config)?;
         let settings = self.render_settings(config)?;
-        check_glyph_renderer(settings)?;
-        settings.check_native_profile()?;
-        let (pdf, targets) = settings
-            .pdf
-            .checked(config, settings.profile()?, *requested)?;
+        let native = settings.native()?;
+        let (pdf, targets) = native.checked(config, settings.profile()?, *requested)?;
         *requested = targets.archive;
         Ok(pdf)
     }
