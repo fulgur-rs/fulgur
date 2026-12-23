@@ -196,12 +196,11 @@ let engine = Engine::builder()
     .build();
 ```
 
-The optional `legacy` feature restores `serialize_settings`. The last settings
-method called replaces the previous selection. Keep tagging enabled in
-the settings for tagged output.
-PDF/UA-1 also requires XMP metadata and a compatible PDF version. Select
-`pdf_ua(true)` when using the UA1 validator. Raikiri rejects `ascii_compatible`
-when rotating pages or merging deferred content during streaming to keep the same restrictions across output modes. Page breaks can differ between engines.
+Use `pdf_settings` to replace a previous settings selection. Keep tagging
+enabled for tagged output. For PDF/UA-1, select `pdf_ua(true)`, enable XMP
+metadata, and configure a verifier. Ordinary and tagged output run without
+a verifier. Raikiri supports ASCII-compatible output with rotated pages
+and deferred margin content. Page breaks can differ between engines.
 Check the [CSS comparison](docs/css-support.md) before migrating documents.
 
 ## CLI Usage

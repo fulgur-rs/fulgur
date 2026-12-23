@@ -46,9 +46,7 @@ output. `Engine::render` collects the same output in a byte vector.
 Yuba is the default PDF writer. Ordinary and tagged output run without a validator.
 PDF/UA requires a verifier even for vector output.
 Use `AssetBundle::cmyk_profile` for CMYK and
-`EngineBuilder::svg_glyph_renderer` for custom SVG glyphs. The optional
-`legacy` feature keeps the earlier serializer API and fallback for callers
-that still rely on them.
+`EngineBuilder::svg_glyph_renderer` for custom SVG glyphs.
 
 For checked output, call `Engine::render_html_checked_to` with a writer and
 a `Validation`. Set `pdf_ua(true)` on the builder for PDF/UA-1, or choose

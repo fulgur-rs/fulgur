@@ -6,11 +6,9 @@ On Linux and FreeBSD, the default `fontconfig-dlopen` feature loads Fontconfig
 at runtime so Raikiri and Blitz can share the same Fontconfig bindings.
 By default the renderer writes with Yuba. Use `Renderer::with_pdf_settings`
 and `Renderer::with_svg_glyph_renderer`. Ordinary and tagged documents
-require no validator. PDF/A and PDF/UA require a verifier. The optional
-`legacy` feature provides previous serializer settings and callbacks.
+require no validator. PDF/A and PDF/UA require a verifier.
 Enable `verapdf` to use `Renderer::with_verapdf` or supply a verifier factory
-with `Renderer::with_verifier`. The native build excludes Krilla and flpdf
-from runtime dependencies. Tests use flpdf to read the generated PDF.
+with `Renderer::with_verifier`. Tests use flpdf to read the generated PDF.
 
 The backend accepts an HTML file path, or an HTML string with an optional base
 directory, and a `fulgur_core::Config`, and returns
@@ -19,15 +17,12 @@ document with Raikiri, then uses Yuba to draw page geometry, box
 backgrounds and borders (including `url()` background images), text, text
 decorations, PNG/JPEG images, and inline SVG. The completed layout includes styles
 at the end of the document and already knows the final page count.
-Legacy validators without an external verifier and legacy SVG glyph
-callbacks still select Krilla before drawing starts. Native drawing errors
-propagate to the caller, including in tagged documents. The renderer
+Drawing errors propagate to the caller, including in tagged documents. The renderer
 never redraws earlier content to switch PDF writers.
 
 `Renderer::render_to` and `Renderer::render_html_to` preserve complete
 layout semantics and send PDF pages directly to a forward-only writer.
-Discard partial output on error. Conformance targets require a verifier
-and legacy SVG callbacks are unsupported on these paths.
+Discard partial output on error. Conformance targets require a verifier.
 
 The config's page size and margins act as defaults that the document's own
 `@page` rules override; fields the caller set explicitly (`Config::overrides`)
@@ -90,7 +85,7 @@ with body text, including digits first used after the body has been written.
 Yuba writes the information dictionary and XMP directly. It can render
 horizontal and vertical text, text decorations, backgrounds, mixed border
 styles, column rules, box and text shadows, placed raster images, tiled
-raster backgrounds and rounded clips without creating a Krilla document.
+raster backgrounds and rounded clips on each page.
 Transformed canvas layers use the page clip. Border images reuse one image
 or gradient group across all nine slices. Uniform tile grids share a PDF
 pattern for each repeated slice.
@@ -262,12 +257,10 @@ are artifacts, as are the
 repeated copies of table headers and `position: fixed` boxes after the page
 that first shows them. Yuba keeps the paint of running headers and footers
 as an artifact while associating their link annotations with the original
-anchor across pages. With `legacy`, the standard methods use Krilla for
-`Config::pdf_ua` when the renderer has no verifier factory. The checked methods
-use Yuba and the supplied verifier.
-In both cases PDF/UA implies tagging and bookmarks. The title and language
-come from `Config`, falling back to `<title>` and `<html lang>`. Strict
-validation fails when the document has no language.
+anchor across pages. Configure a verifier for `Config::pdf_ua`.
+PDF/UA enables tagging and bookmarks. The title and language come from
+`Config`, falling back to `<title>` and `<html lang>`. Strict validation
+fails when the document has no language.
 
 The streaming writer emits external links when their page is committed.
 Tagged links reserve their structure element at that point. Repeated
@@ -300,7 +293,7 @@ Raikiri pages use paint order with one text event per paragraph line from the
 page's positioned runs. Source text, generated content and ellipses share their
 ancestor opacity groups, which composite overlapping descendants once. Rounded
 and axis-aware clips retain the existing geometry. Duplicate, unknown or missing
-line events and unknown run sources use legacy rendering for the entire page.
+line events and unknown run sources use fragment order for the entire page.
 A non-atomic inline element with opacity below one is its own group: its inline
 boxes, text, atomic inlines and nested groups composite together after the rest
 of its paragraph, and Raikiri tells which group draws each run. An element with

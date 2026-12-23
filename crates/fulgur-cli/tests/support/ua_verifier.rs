@@ -11,20 +11,26 @@ pub fn ordinary_output(binary: &str, engines: &[&str]) {
     )
     .unwrap();
     for engine in engines {
-        for tagged in [false, true] {
-            let result = Command::new(binary)
-                .env("VERAPDF", dir.path().join("missing-verifier"))
-                .arg("render")
-                .arg(&input)
-                .args(["--engine", engine, "-o", "-"])
-                .args(tagged.then_some("--tagged"))
-                .output()
-                .unwrap();
-            assert!(result.status.success(), "{engine}: {:?}", result.stderr);
-            let doc = lopdf::Document::load_mem(&result.stdout).unwrap();
-            assert_eq!(doc.catalog().unwrap().has(b"StructTreeRoot"), tagged);
-            let pdf = String::from_utf8_lossy(&result.stdout);
-            assert!(!pdf.contains("pdfuaid:part") && !pdf.contains("pdfaid:part"));
+        for stream in [false, true] {
+            if stream && *engine != "raikiri" {
+                continue;
+            }
+            for tagged in [false, true] {
+                let result = Command::new(binary)
+                    .env("VERAPDF", dir.path().join("missing-verifier"))
+                    .arg("render")
+                    .args(stream.then_some("--stream"))
+                    .arg(&input)
+                    .args(["--engine", engine, "-o", "-"])
+                    .args(tagged.then_some("--tagged"))
+                    .output()
+                    .unwrap();
+                assert!(result.status.success(), "{engine}: {:?}", result.stderr);
+                let doc = lopdf::Document::load_mem(&result.stdout).unwrap();
+                assert_eq!(doc.catalog().unwrap().has(b"StructTreeRoot"), tagged);
+                let pdf = String::from_utf8_lossy(&result.stdout);
+                assert!(!pdf.contains("pdfuaid:part") && !pdf.contains("pdfaid:part"));
+            }
         }
     }
 }
