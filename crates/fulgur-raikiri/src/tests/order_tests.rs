@@ -125,7 +125,7 @@ fn generated_and_ellipsis_preserve_visible_text() {
         )
         .unwrap();
         let pdf = lopdf::Document::load_mem(&bytes).unwrap();
-        let text = pdf.extract_text(&[1]).unwrap();
+        let text = first_page_text_runs(&pdf);
         assert_eq!(text, expected);
     }
 }

@@ -417,6 +417,45 @@ fn operations_with(
     (pdf, operations)
 }
 
+// For exact text assertions, decode the string operands with the font's
+// ToUnicode mapping. lopdf extract_text inserts a space after every TJ array,
+// including a kerning adjustment in the middle of a word.
+fn first_page_text_runs(pdf: &lopdf::Document) -> String {
+    let page = pdf.get_pages()[&1];
+    let fonts = pdf.get_page_fonts(page).unwrap();
+    let mut encoding = None;
+    let mut text = String::new();
+    for op in pdf.get_and_decode_page_content(page).unwrap().operations {
+        let items = match op.operator.as_str() {
+            "Tf" => {
+                encoding = Some(
+                    fonts[op.operands[0].as_name().unwrap()]
+                        .get_font_encoding(pdf)
+                        .unwrap(),
+                );
+                continue;
+            }
+            "ET" => {
+                text.push('\n');
+                continue;
+            }
+            "Tj" | "'" | "\"" => &op.operands,
+            "TJ" => op.operands[0].as_array().unwrap(),
+            _ => continue,
+        };
+        for item in items {
+            if let lopdf::Object::String(bytes, _) = item {
+                encoding
+                    .as_ref()
+                    .unwrap()
+                    .write_to_string(bytes, &mut text)
+                    .unwrap();
+            }
+        }
+    }
+    text
+}
+
 /// The drawing operations of every content stream of `pdf`: page contents
 /// and Form XObjects.
 pub(crate) fn operations_of(pdf: &lopdf::Document) -> Vec<lopdf::content::Operation> {

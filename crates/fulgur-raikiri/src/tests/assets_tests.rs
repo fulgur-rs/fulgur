@@ -25,11 +25,8 @@ fn bundled_family_is_used_without_system_fonts() {
         };
         let bytes = render_with_options(&path, &Config::default(), &options).unwrap();
         let pdf = lopdf::Document::load_mem(&bytes).unwrap();
-        assert!(
-            pdf.extract_text(&[1])
-                .unwrap()
-                .contains("Hello bundled font")
-        );
+        let text = first_page_text_runs(&pdf);
+        assert!(text.contains("Hello bundled font"), "{text:?}");
         let names: Vec<_> = pdf
             .objects
             .values()
