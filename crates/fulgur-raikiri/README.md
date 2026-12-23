@@ -143,7 +143,10 @@ Add `--data data.json` or use `EngineExt::render_template_streaming_with`
 to send MiniJinja output directly to layout. Other HTML producers can use
 `Renderer::render_generated_streaming` with a writer callback.
 Add `--tagged` to include the structure tree. The CLI requires a file and
-rejects `--stdin` and `--pdf-ua` in this mode.
+rejects `--stdin` in this mode. To validate the stream against PDF/UA-1,
+add `--pdf-ua --verapdf /path/to/verapdf`. Validation is strict. A failed
+check reports the rule on stderr and preserves the previous output file.
+When streaming to stdout, discard partial output on any failure.
 
 Both tagged streaming APIs use Yuba. They emit page content and local
 marked-content IDs as layout advances. After the final page, the renderer

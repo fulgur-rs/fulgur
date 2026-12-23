@@ -18,6 +18,40 @@ enum EngineChoice {
     Raikiri,
 }
 
+#[cfg(feature = "raikiri")]
+fn checked_stream(
+    engine: &Engine,
+    source: &RenderInput<'_>,
+    program: &Path,
+    out: &mut dyn std::io::Write,
+) -> fulgur::Result<()> {
+    use fulgur::raikiri::{
+        Validation,
+        validation::{Mode, VeraPdf},
+    };
+    let renderer = fulgur::raikiri_renderer(engine)?;
+    let check = Validation {
+        archive: None,
+        mode: Mode::Strict,
+        verifier: VeraPdf::new(program)?,
+        attachments: Vec::new(),
+    };
+    match source {
+        RenderInput::Stream(path) => {
+            renderer.render_checked_streaming_to(path, engine.config(), out, check)?
+        }
+        RenderInput::Template => renderer.render_generated_checked_streaming_to(
+            engine.base_path(),
+            engine.config(),
+            out,
+            check,
+            |input| engine.expand_template_to(input),
+        )?,
+        RenderInput::Html(_) => unreachable!("stream input is a file or template"),
+    };
+    Ok(())
+}
+
 enum RenderInput<'a> {
     Html(String),
     Template,
@@ -190,8 +224,12 @@ enum Commands {
 
         /// Stream HTML or MiniJinja output and paint finalized pages (Raikiri only).
         /// Use -o - to receive page content as layout finalizes each page.
-        #[arg(long, requires = "input", conflicts_with_all = ["stdin", "pdf_ua"])]
+        #[arg(long, requires = "input", conflicts_with = "stdin")]
         stream: bool,
+
+        /// Trusted veraPDF executable for strict streaming PDF/UA-1 validation.
+        #[arg(long, requires_all = ["stream","pdf_ua"])]
+        verapdf: Option<PathBuf>,
 
         /// Generate PDF bookmarks (outline) from h1-h6 headings.
         #[arg(long)]
@@ -469,10 +507,15 @@ fn main() {
             data,
             engine: engine_choice,
             stream,
+            verapdf,
             bookmarks,
             tagged,
             pdf_ua,
         } => {
+            if stream && pdf_ua && verapdf.is_none() {
+                eprintln!("Error: --stream with --pdf-ua requires --verapdf <EXECUTABLE>");
+                std::process::exit(1);
+            }
             // Validate the engine choice before reading input or rendering.
             if engine_choice == EngineChoice::Raikiri && cfg!(not(feature = "raikiri")) {
                 eprintln!(
@@ -682,12 +725,20 @@ fn main() {
             };
 
             if stream {
-                let render = |out: &mut dyn std::io::Write| match source {
-                    RenderInput::Stream(path) => {
-                        engine.render_streaming_to_with(backend, path, out)
+                let render = |out: &mut dyn std::io::Write| {
+                    #[cfg(feature = "raikiri")]
+                    if let Some(program) = verapdf.as_ref() {
+                        return checked_stream(&engine, &source, program, out);
                     }
-                    RenderInput::Template => engine.render_template_streaming_to_with(backend, out),
-                    RenderInput::Html(_) => unreachable!("stream input is a file or template"),
+                    match source {
+                        RenderInput::Stream(path) => {
+                            engine.render_streaming_to_with(backend, path, out)
+                        }
+                        RenderInput::Template => {
+                            engine.render_template_streaming_to_with(backend, out)
+                        }
+                        RenderInput::Html(_) => unreachable!("stream input is a file or template"),
+                    }
                 };
                 let result = if to_stdout {
                     #[cfg(unix)]
@@ -699,6 +750,16 @@ fn main() {
                     stream_file_output(&output, render)
                 };
                 if let Err(e) = result {
+                    #[cfg(feature = "raikiri")]
+                    if let fulgur::Error::Io(io) = &e
+                        && let Some(rejected) = io.get_ref().and_then(|err| {
+                            err.downcast_ref::<fulgur::raikiri::validation::Rejected>()
+                        })
+                    {
+                        for diagnostic in &rejected.0 {
+                            eprintln!("PDF/UA-1 rule {}: {}", diagnostic.rule, diagnostic.message);
+                        }
+                    }
                     eprintln!("Error: {e}");
                     std::process::exit(1);
                 }

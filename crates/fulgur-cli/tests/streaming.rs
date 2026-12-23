@@ -11,13 +11,18 @@ use std::{
 /// Keep a named pipe open until an entire page has passed through stdout.
 #[test]
 fn page_before_input_eof() {
-    live_page(false);
+    live_page(false, false);
 }
 #[test]
 fn tagged_page_before_input_eof() {
-    live_page(true);
+    live_page(true, false);
 }
-fn live_page(tagged: bool) {
+#[test]
+#[ignore = "requires veraPDF"]
+fn checked_page_before_input_eof() {
+    live_page(true, true);
+}
+fn live_page(tagged: bool, checked: bool) {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("live.html");
     assert!(
@@ -27,10 +32,14 @@ fn live_page(tagged: bool) {
             .unwrap()
             .success()
     );
-    let mut child = Command::new(env!("CARGO_BIN_EXE_fulgur"))
-        .arg("render")
-        .arg(&input)
-        .args(tagged.then_some("--tagged"))
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_fulgur"));
+    cmd.arg("render").arg(&input);
+    if checked {
+        cmd.args(["--pdf-ua", "--verapdf"])
+            .arg(std::env::var_os("VERAPDF").unwrap_or_else(|| "verapdf".into()));
+    }
+    let mut child = cmd
+        .args((tagged && !checked).then_some("--tagged"))
         .args(["--engine", "raikiri", "--stream", "-o", "-"])
         .stdout(Stdio::piped())
         .spawn()
@@ -40,7 +49,7 @@ fn live_page(tagged: bool) {
     let producer = thread::spawn(move || {
         let mut file = fs::OpenOptions::new().write(true).open(input).unwrap();
         let head = format!(
-            "<style>@page{{margin:40px;@bottom-center{{content:counter(pages)}}}}p{{break-after:page;border:2px dotted blue;background:linear-gradient(red,blue);box-shadow:1px 2px 3px gray}}</style><body>{}<!--{}",
+            "<html lang=en><title>Report</title><style>@page{{margin:40px;@bottom-center{{content:counter(pages)}}}}p{{break-after:page;border:2px dotted blue;background:linear-gradient(red,blue);box-shadow:1px 2px 3px gray}}</style><body>{}<!--{}",
             "<p>live</p>".repeat(8),
             "x".repeat(70000)
         );
@@ -82,6 +91,7 @@ fn live_page(tagged: bool) {
     producer.join().unwrap();
     let pdf = consumer.join().unwrap();
     assert!(status.success());
+    assert_eq!(pdf.windows(12).any(|w| w == b"pdfuaid:part"), checked);
     assert!(pdf.ends_with(b"%%EOF\n"));
     let document = lopdf::Document::load_mem(&pdf).unwrap();
     assert_eq!(document.get_pages().len(), 9);
@@ -153,4 +163,88 @@ fn disconnected_stdout_fails() {
         .status()
         .unwrap();
     assert!(!result.success());
+}
+
+#[test]
+fn verifier_failure_preserves_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("test.html");
+    let dest = dir.path().join("result.pdf");
+    fs::write(&input, "<html lang=en><title>Report</title><p>Body</p>").unwrap();
+    fs::write(&dest, b"previous").unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_fulgur"))
+        .arg("render")
+        .arg(input)
+        .args(["--engine", "raikiri", "--stream", "--pdf-ua", "--verapdf"])
+        .arg(dir.path().join("missing"))
+        .arg("-o")
+        .arg(&dest)
+        .output()
+        .unwrap();
+    assert_eq!(
+        result.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(fs::read(dest).unwrap(), b"previous");
+}
+
+#[test]
+#[ignore = "requires veraPDF"]
+fn checked_template() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("test.html");
+    let data = dir.path().join("test.json");
+    fs::write(
+        &input,
+        "<html lang=en><title>Report</title><p>{{ value }}</p>",
+    )
+    .unwrap();
+    fs::write(&data, r#"{"value":"Template"}"#).unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_fulgur"))
+        .arg("render")
+        .arg(input)
+        .arg("--data")
+        .arg(data)
+        .args(["--engine", "raikiri", "--stream", "--pdf-ua", "--verapdf"])
+        .arg(std::env::var_os("VERAPDF").unwrap_or_else(|| "verapdf".into()))
+        .args(["-o", "-"])
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(result.stdout.windows(12).any(|w| w == b"pdfuaid:part"));
+    let pdf = lopdf::Document::load_mem(&result.stdout).unwrap();
+    assert!(pdf.extract_text(&[1]).unwrap().contains("Template"));
+}
+
+#[test]
+#[ignore = "requires veraPDF"]
+fn checked_rejection_reports_rule_and_preserves_destination() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("test.html");
+    let dest = dir.path().join("test.pdf");
+    fs::write(
+        &input,
+        "<html lang=en><body><p>Missing title</p></body></html>",
+    )
+    .unwrap();
+    fs::write(&dest, b"previous").unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_fulgur"))
+        .arg("render")
+        .arg(input)
+        .args(["--engine", "raikiri", "--stream", "--pdf-ua", "--verapdf"])
+        .arg(std::env::var_os("VERAPDF").unwrap_or_else(|| "verapdf".into()))
+        .arg("-o")
+        .arg(&dest)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(!result.status.success(), "{stderr}");
+    assert_eq!(fs::read(dest).unwrap(), b"previous");
+    assert!(stderr.contains("PDF/UA-1 rule"), "{stderr}");
 }

@@ -98,7 +98,12 @@ If rendering fails, discard the incomplete stream. Regular files are published
 by renaming a temporary file on success. The streaming build expects a Yuba
 checkout at `../yuba` relative to the workspace root.
 Add `--tagged` for a logical structure tree with reading order and link
-annotations. Streaming requires a file and rejects `--stdin` and `--pdf-ua`.
+annotations. Streaming requires a file and rejects `--stdin`.
+For strict PDF/UA-1 validation, add `--pdf-ua --verapdf /path/to/verapdf`.
+The executable must be trusted. It reads a temporary copy of the candidate
+PDF at completion. Only successful validation publishes the conformance
+declaration and final index. With stdout, check the exit status before
+using the PDF. Authors must also check the reading order and descriptions.
 Put styles in the document head. Streaming
 ignores body style elements and fixed elements introduced after the first
 page is delivered. See the [streaming limitations](crates/fulgur-raikiri/README.md).
@@ -212,6 +217,7 @@ fulgur render --pdf-ua --language en -o report.pdf report.html
 | `--pdf-ua` | Enable PDF/UA-1 conformance (implies `--tagged` and `--bookmarks`) | false |
 | `--stdin` | Read HTML from stdin | false |
 | `--engine <ENGINE>` | Layout engine (`blitz` or experimental `raikiri`) | blitz |
+| `--verapdf` | Trusted veraPDF executable required with `--stream --pdf-ua` | unset |
 | `--stream` | Incrementally lay out HTML or MiniJinja output (Raikiri only) | false |
 
 ## Library Usage

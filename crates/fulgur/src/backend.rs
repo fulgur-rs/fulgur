@@ -143,7 +143,11 @@ fn raikiri_options(engine: &Engine) -> fulgur_raikiri::RenderOptions<'_> {
 }
 
 #[cfg(feature = "raikiri")]
-fn raikiri_renderer(engine: &Engine) -> Result<fulgur_raikiri::Renderer<'_>> {
+/// Prepare the Raikiri renderer with this engine’s fonts, assets and PDF settings.
+///
+/// # Errors
+/// Returns registration errors for invalid assets.
+pub fn raikiri_renderer(engine: &Engine) -> Result<fulgur_raikiri::Renderer<'_>> {
     Ok(fulgur_raikiri::Renderer::new(raikiri_options(engine))?
         .with_serialize_settings(engine.serialize_settings().clone()))
 }

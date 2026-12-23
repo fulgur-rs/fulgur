@@ -16,7 +16,7 @@ name = "fulgur"
 path = "src/main.rs"
 
 [features]
-raikiri = ["fulgur/raikiri"]
+raikiri = ["fulgur/verapdf"]
 
 [dependencies]
 fulgur = { version = "0.45.0", path = "../fulgur" }
