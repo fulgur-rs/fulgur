@@ -79,6 +79,11 @@ supply a trusted executable with `--verapdf /path/to/verapdf` and request
 `--pdf-ua` or `--pdf-a`. Without that explicit verifier the CLI rejects
 conformance requests before reading the input.
 
+Use `--pdf-compress-fonts` or set `PdfSettings::compress_fonts` to `true`
+to reduce the size of embedded outline fonts and Unicode maps. This option
+adds CPU work when fonts are finalized. Pages can still be emitted
+before the input ends. Page content compression is configured separately.
+
 For long documents with many unique resources, try
 `--pdf-image-cache-limit 256 --pdf-paint-cache-limit 256`. Each full index
 resets when a new entry arrives. Zero disables that index. The layout engine
@@ -282,6 +287,7 @@ fulgur render --pdf-ua --verapdf /path/to/verapdf --language en -o report.pdf re
 | `--bookmarks` | Generate PDF bookmarks (outline) from `h1`-`h6` headings | false |
 | `--tagged` | Enable Tagged PDF output (structure tree for accessibility) | false |
 | `--cmyk-profile` | CMYK ICC profile for retained ink samples | unset |
+| `--pdf-compress-fonts` | Compress embedded outline font subsets and Unicode maps. | off |
 | `--pdf-image-cache-limit N` | Limit image deduplication entries in the PDF writer. | unlimited |
 | `--pdf-paint-cache-limit N` | Limit entries in each PDF gradient, pattern and graphics state index. | unlimited |
 | `--pdf-version` | Select 1.4, 1.5, 1.6, 1.7 or 2.0. Checked output requires the version selected by the profiles. | 1.7 or profile default |

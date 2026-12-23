@@ -5256,7 +5256,7 @@ dependencies = [
 [[package]]
 name = "yuba"
 version = "0.1.0"
-source = "git+https://github.com/fulgur-rs/yuba.git?rev=892d189364343b92fb8ec6b87fd3cab186b145f5#892d189364343b92fb8ec6b87fd3cab186b145f5"
+source = "git+https://github.com/fulgur-rs/yuba.git?rev=f2795db3c1fbcc6eb4b12b5348642406fc636d31#f2795db3c1fbcc6eb4b12b5348642406fc636d31"
 dependencies = [
  "blake3",
  "flate2",

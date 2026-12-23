@@ -348,6 +348,10 @@ enum Commands {
         #[arg(long)]
         pdf_version: Option<fulgur::PdfVersion>,
 
+        /// Compress embedded outline fonts and Unicode maps at finalization.
+        #[arg(long)]
+        pdf_compress_fonts: bool,
+
         /// Limit PDF image deduplication entries (0 disables, default unlimited).
         #[arg(long, value_name = "N")]
         pdf_image_cache_limit: Option<usize>,
@@ -616,6 +620,7 @@ fn main() {
             engine: engine_choice,
             stream,
             pdf_version,
+            pdf_compress_fonts,
             pdf_image_cache_limit,
             pdf_paint_cache_limit,
             cmyk_profile,
@@ -775,11 +780,13 @@ fn main() {
 
             let mut builder = Engine::builder();
             if pdf_version.is_some()
+                || pdf_compress_fonts
                 || pdf_image_cache_limit.is_some()
                 || pdf_paint_cache_limit.is_some()
             {
                 builder = builder.pdf_settings(fulgur::PdfSettings {
                     version: pdf_version.unwrap_or_default(),
+                    compress_fonts: pdf_compress_fonts,
                     image_cache_limit: pdf_image_cache_limit,
                     paint_cache_limit: pdf_paint_cache_limit,
                     ..Default::default()

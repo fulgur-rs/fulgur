@@ -967,7 +967,7 @@ fn native_pdf_settings_deliver_complete_page_content_before_eof() {
         PdfVersion::V1_7,
         PdfVersion::V2_0,
     ] {
-        for flags in 0..32 {
+        for flags in 0..64 {
             check_early_settings(
                 flags & 1 != 0,
                 PdfSettings {
@@ -976,6 +976,7 @@ fn native_pdf_settings_deliver_complete_page_content_before_eof() {
                     no_device_cs: flags & 4 != 0,
                     compress_content_streams: flags & 8 != 0,
                     xmp_metadata: flags & 16 != 0,
+                    compress_fonts: flags & 32 != 0,
                     ..Default::default()
                 },
             );

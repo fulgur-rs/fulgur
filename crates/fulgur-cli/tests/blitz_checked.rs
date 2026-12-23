@@ -8,7 +8,7 @@ fn blitz_checked_template_and_combined_profiles() {
     let data = dir.path().join("data.json");
     fs::write(&input,"<!doctype html><html lang=en><title>Report</title><style>@page { size: A4; margin: 20mm; @bottom-center { content: 'Page ' counter(page); } }body{background:#eee}</style><body><h1>Title</h1><table><tr><th scope=col>Header</th></tr><tr><td>Value</td></tr></table><p>{{ value }}</p><p style='break-before:page'>End</p></html>").unwrap();
     fs::write(&data, r#"{"value":"Template"}"#).unwrap();
-    for extra in [&[][..], &["--pdf-a", "2a"][..]] {
+    for extra in [&[][..], &["--pdf-a", "2a", "--pdf-compress-fonts"][..]] {
         let result = Command::new(env!("CARGO_BIN_EXE_fulgur"))
             .arg("render")
             .arg(&input)

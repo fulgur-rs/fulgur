@@ -47,6 +47,9 @@ pub struct PdfSettings {
     pub ascii_compatible: bool,
     /// Compress page content streams.
     pub compress_content_streams: bool,
+    /// Compress embedded outline font subsets and ToUnicode maps at finalization.
+    /// Defaults to false and is independent of page content compression.
+    pub compress_fonts: bool,
     /// Maximum entries in the image deduplication index. Zero disables it.
     pub image_cache_limit: Option<usize>,
     /// Maximum entries per gradient, pattern and graphics state index.
@@ -66,6 +69,7 @@ impl Default for PdfSettings {
             version: PdfVersion::default(),
             ascii_compatible: false,
             compress_content_streams: true,
+            compress_fonts: false,
             image_cache_limit: None,
             paint_cache_limit: None,
             no_device_cs: false,
@@ -100,6 +104,7 @@ impl PdfSettings {
 
     fn configure<W: Write>(self, doc: &mut yuba::Document<W>) {
         doc.compress_content(self.compress_content_streams);
+        doc.compress_fonts(self.compress_fonts);
         doc.set_image_cache_limit(self.image_cache_limit);
         doc.set_paint_cache_limit(self.paint_cache_limit);
     }

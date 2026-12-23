@@ -147,6 +147,7 @@ fn checked_template() {
     let result = Command::new(env!("CARGO_BIN_EXE_fulgur"))
         .arg("render")
         .arg(input)
+        .arg("--pdf-compress-fonts")
         .arg("--data")
         .arg(data)
         .args(["--engine", "raikiri", "--stream", "--pdf-ua", "--verapdf"])

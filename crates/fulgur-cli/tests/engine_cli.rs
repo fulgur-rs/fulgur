@@ -603,3 +603,85 @@ fn checked_cmyk_jpeg_keeps_the_compressed_samples() {
         assert!(String::from_utf8_lossy(&out.stdout).contains("/DefaultCMYK [/ICCBased"));
     }
 }
+
+#[test]
+fn font_compression_is_opt_in_for_both_engines_and_streaming()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = TempDir::new().unwrap();
+    let input = dir.path().join("fonts.html");
+    std::fs::write(
+        &input,
+        r#"<!doctype html><meta charset="utf-8">
+        <style>body {font-family: 'Noto Sans JP'} p+p {break-before: page}</style>
+        <p>日本語</p><p>後続頁</p>"#,
+    )
+    .unwrap();
+    let font = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/.fonts/NotoSansJP-Regular.otf"
+    );
+    for mode in RENDER_MODES {
+        let mut baseline = None;
+        for compressed in [false, true] {
+            let mut args = vec!["render", input.to_str().unwrap(), "-o", "-", "--font", font];
+            args.extend_from_slice(mode);
+            if compressed {
+                args.push("--pdf-compress-fonts");
+            }
+            let output = run_cli(&args);
+            assert!(
+                output.status.success(),
+                "{args:?} {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let mut pdf = flpdf::Pdf::open_with_options(
+                std::io::Cursor::new(output.stdout),
+                flpdf::PdfOpenOptions {
+                    repair: false,
+                    ..Default::default()
+                },
+            )?;
+            assert_eq!(flpdf::pages::page_refs(&mut pdf)?.len(), 2);
+            let mut decoded = [Vec::new(), Vec::new()];
+            for (id, entry) in pdf.get_xref_table() {
+                if !matches!(entry, flpdf::XrefEntry::Uncompressed { .. }) {
+                    continue;
+                }
+                let object = pdf.get_object_handle(id);
+                if object.type_name()? != "dictionary" {
+                    continue;
+                }
+                for (key, streams) in [b"/FontFile3".as_slice(), b"/ToUnicode"]
+                    .into_iter()
+                    .zip(&mut decoded)
+                {
+                    let stream = object.try_get_key(key)?;
+                    if stream.try_is_null()? {
+                        continue;
+                    }
+                    let dict = stream.try_get_stream_dict()?;
+                    if compressed {
+                        assert_eq!(
+                            dict.try_get_key(b"/Filter")?.try_get_name()?,
+                            b"/FlateDecode",
+                            "{args:?}"
+                        );
+                    } else {
+                        assert!(!dict.try_has_key(b"/Filter")?, "{args:?}");
+                    }
+                    let data = stream.get_stream_data(flpdf::DecodeLevel::Generalized)?;
+                    assert!(!data.is_empty());
+                    streams.push(data);
+                }
+            }
+            assert!(decoded.iter().all(|s| !s.is_empty()), "{args:?}");
+            assert!(!pdf.any_warnings());
+            if let Some(plain) = &baseline {
+                assert!(plain == &decoded, "font streams changed with {args:?}");
+            } else {
+                baseline = Some(decoded);
+            }
+        }
+    }
+    Ok(())
+}
