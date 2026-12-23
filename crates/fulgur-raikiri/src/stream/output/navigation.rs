@@ -6,10 +6,7 @@ use crate::paint::{
     navigation::{Area, Href, PageLink},
 };
 use fulgur_core::{Error, Result, units::PX_TO_PT};
-use pdf_writer::{
-    Name, Rect, Str, TextStr,
-    types::{ActionType, AnnotationFlags, AnnotationType},
-};
+use pdf_writer::{Name, Rect, Str, types::ActionType};
 
 // External actions are final at page delivery, even before the structure tree.
 // Only mixed arrays need slots to keep their original annotation order.
@@ -29,23 +26,15 @@ pub(super) fn emit_ready(
                 continue;
             }
             if ready(&link) {
-                let quads = doc.version() >= (1, 6);
+                let (bounds, action) = annotation(height, &link, doc.version() >= (1, 6), None);
                 if let Some(index) = link.tag {
                     let tree = tags.as_deref_mut().ok_or_else(|| {
                         Error::PdfGeneration("missing link structure tree".into())
                     })?;
                     let (reserved, text) = tree.annotation_parent(doc, index)?;
-                    doc.add_reserved_annotation(
-                        &mut annotations,
-                        reserved,
-                        annotation(height, &link, quads, text, None),
-                    )?;
+                    doc.deferred_link(&mut annotations, None, bounds, text, reserved, action)?;
                 } else {
-                    doc.add_annotation(
-                        &mut annotations,
-                        None,
-                        annotation(height, &link, quads, None, None),
-                    )?;
+                    doc.deferred_link(&mut annotations, None, bounds, None, None, action)?;
                 }
             } else {
                 if i < last {
@@ -114,19 +103,15 @@ pub(super) fn links(
                 })
             })
             .transpose()?;
-        let write = annotation(
-            page.height(),
-            link,
-            doc.version() >= (1, 6),
+        let (bounds, action) = annotation(page.height(), link, doc.version() >= (1, 6), dest);
+        doc.deferred_link(
+            &mut annotations,
+            slots.get(i),
+            bounds,
             parent.and_then(|(_, name)| name.as_deref()),
-            dest,
-        );
-        let tag = parent.map(|(id, _)| id);
-        if let Some(slot) = slots.get(i) {
-            doc.fill_annotation(&mut annotations, slot, tag, write)?;
-        } else {
-            doc.add_annotation(&mut annotations, tag, write)?;
-        }
+            parent.map(|(id, _)| id),
+            action,
+        )?;
     }
     doc.finish_annotations(annotations)?;
     Ok(())
@@ -136,9 +121,11 @@ fn annotation<'a>(
     height: f32,
     link: &'a PageLink,
     quads: bool,
-    text: Option<&'a str>,
     dest: Option<pdf_writer::Ref>,
-) -> impl FnOnce(&mut pdf_writer::writers::Annotation<'_>) + 'a {
+) -> (
+    Rect,
+    impl FnOnce(&mut pdf_writer::writers::Annotation<'_>) + 'a,
+) {
     let PageLink { href, areas, .. } = link;
     let write_quads = quads && !matches!(areas.as_slice(), [Area::Rect(_)]);
     let (mut l, mut b, mut r, mut t) = (
@@ -156,14 +143,7 @@ fn annotation<'a>(
             t = t.max(y);
         }
     }
-    move |link| {
-        if let Some(text) = text {
-            link.contents(TextStr(text));
-        }
-        link.subtype(AnnotationType::Link)
-            .flags(AnnotationFlags::PRINT)
-            .rect(Rect::new(l, b, r, t))
-            .border(0., 0., 0., None);
+    (Rect::new(l, b, r, t), move |link| {
         if write_quads {
             link.quad_points(
                 areas
@@ -178,7 +158,7 @@ fn annotation<'a>(
         } else if let Href::External(uri) = href {
             action.action_type(ActionType::Uri).uri(Str(uri.as_bytes()));
         }
-    }
+    })
 }
 
 pub(super) fn outline(
