@@ -1282,6 +1282,7 @@ dependencies = [
 name = "fulgur-pdf"
 version = "0.45.0"
 dependencies = [
+ "fulgur-core",
  "yuba",
 ]
 

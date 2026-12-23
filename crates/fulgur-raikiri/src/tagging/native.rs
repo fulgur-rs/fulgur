@@ -1,9 +1,8 @@
 //! Capture semantics while each layout window is live. Keep source IDs,
 //! structure attributes and Yuba handles, never glyph runs or page DOMs.
 use super::{
-    ArtifactType, GeneratedKind, HashMap, HashSet, Ids, ListNumbering, NodeId, Page, PdfTag,
-    RunSource, TableHeaderScope, Target, accessible_name, classify, image_name,
-    is_decorative_image,
+    ArtifactType, GeneratedKind, HashMap, HashSet, Ids, NodeId, Page, PdfTag, RunSource, Target,
+    accessible_name, classify, image_name, is_decorative_image,
 };
 use crate::paint::surface::Op;
 use smallvec::SmallVec;
@@ -448,55 +447,12 @@ fn ordered(element: &mut Element) -> smallvec::IntoIter<[(Order, Item); 1]> {
 }
 
 fn convert(kind: &PdfTag) -> Element {
-    let role = match kind {
-        PdfTag::P => Role::P,
-        PdfTag::H { level } => match level {
-            1 => Role::H1,
-            2 => Role::H2,
-            3 => Role::H3,
-            4 => Role::H4,
-            5 => Role::H5,
-            _ => Role::H6,
-        },
-        PdfTag::Div => Role::Div,
-        PdfTag::Span => Role::Span,
-        PdfTag::Figure => Role::Figure,
-        PdfTag::L { numbering } => {
-            let mut element = Element::new(Role::L);
-            element.properties().tag.numbering = Some(match numbering {
-                ListNumbering::None => yuba::ListNumbering::None,
-                ListNumbering::Disc => yuba::ListNumbering::Disc,
-                ListNumbering::Circle => yuba::ListNumbering::Circle,
-                ListNumbering::Square => yuba::ListNumbering::Square,
-                ListNumbering::Decimal => yuba::ListNumbering::Decimal,
-                ListNumbering::LowerRoman => yuba::ListNumbering::LowerRoman,
-                ListNumbering::UpperRoman => yuba::ListNumbering::UpperRoman,
-                ListNumbering::LowerAlpha => yuba::ListNumbering::LowerAlpha,
-                ListNumbering::UpperAlpha => yuba::ListNumbering::UpperAlpha,
-            });
-            return element;
-        }
-        PdfTag::Lbl => Role::Lbl,
-        PdfTag::LBody => Role::LBody,
-        PdfTag::Li => Role::LI,
-        PdfTag::Table => Role::Table,
-        PdfTag::THead => Role::THead,
-        PdfTag::TBody => Role::TBody,
-        PdfTag::TFoot => Role::TFoot,
-        PdfTag::Tr => Role::TR,
-        PdfTag::Th { scope } => {
-            let mut element = Element::new(Role::TH);
-            element.properties().tag.scope = Some(match scope {
-                TableHeaderScope::Row => yuba::TableHeaderScope::Row,
-                TableHeaderScope::Column => yuba::TableHeaderScope::Column,
-                TableHeaderScope::Both => yuba::TableHeaderScope::Both,
-            });
-            return element;
-        }
-        PdfTag::Td => Role::TD,
-        PdfTag::Link => Role::Link,
-    };
-    Element::new(role)
+    let tag = fulgur_pdf::structure_tag(kind);
+    let mut element = Element::new(tag.role);
+    if tag.numbering.is_some() || tag.scope.is_some() {
+        element.properties().tag = tag;
+    }
+    element
 }
 
 #[cfg(test)]

@@ -10,4 +10,5 @@ publish = false
 description = "PDF output shared by fulgur layout backends"
 
 [dependencies]
+fulgur-core = { path = "../fulgur-core" }
 yuba = { path = "../../../yuba", default-features = false }
