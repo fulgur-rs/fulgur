@@ -4982,11 +4982,18 @@ mod tests {
     fn multiline_paragraph_break_after_page_pushes_next_sibling() {
         let html = r#"
             <html><body style="margin:0">
-              <p style="margin:0; line-height:20px; break-after:page">a<br>b<br>c</p>
+              <p id="p" style="margin:0; line-height:20px; break-after:page">a<br>b<br>c</p>
               <div style="height:30px">after</div>
             </body></html>
         "#;
         let mut doc = parse(html, 600.0);
+        let p_id = find_by_id(&doc, "p").expect("p#p");
+        let lines = collect_inline_line_metrics(doc.get_node(p_id).expect("p node"));
+        assert!(
+            lines.len() > 1,
+            "fixture must reach the multi-line inline-root branch: {} line(s)",
+            lines.len()
+        );
         let table_cs = blitz_adapter::extract_column_style_table(&doc, &[]);
         let table = run_pass_with_break_styles(doc.deref_mut(), 800.0_f32.as_px(), &table_cs);
         let after = fragments_with_height(&table, 30.0);
@@ -5003,10 +5010,17 @@ mod tests {
         let html = r#"
             <html><body style="margin:0">
               <div style="height:150px">spacer</div>
-              <p style="margin:0; line-height:20px">a<br>b<br>c<br>d</p>
+              <p id="p" style="margin:0; line-height:20px">a<br>b<br>c<br>d</p>
             </body></html>
         "#;
         let mut doc = parse(html, 600.0);
+        let p_id = find_by_id(&doc, "p").expect("p#p");
+        let lines = collect_inline_line_metrics(doc.get_node(p_id).expect("p node"));
+        assert!(
+            lines.len() > 1,
+            "fixture must reach the multi-line inline-root branch: {} line(s)",
+            lines.len()
+        );
         let table = run_pass(&mut doc, 200.0);
         let para = fragments_with_height(&table, 80.0);
         assert_eq!(para.len(), 1, "paragraph must not split: {table:?}");
