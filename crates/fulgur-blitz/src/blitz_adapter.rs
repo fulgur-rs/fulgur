@@ -438,7 +438,7 @@ fn parse_inner(
             source_cache: parley::fontique::SourceCache::new(Default::default()),
         };
         for data in font_data {
-            let blob: parley::fontique::Blob<u8> = (**data).clone().into();
+            let blob = parley::fontique::Blob::new(data.clone());
             ctx.collection.register_fonts(blob, None);
         }
         Some(ctx)

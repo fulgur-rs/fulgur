@@ -92,8 +92,7 @@ fn css_text_align_to_parley_alignment(
 pub struct ConvertContext<'a> {
     pub running_store: &'a RunningElementStore,
     pub assets: Option<&'a AssetBundle>,
-    /// Cache font data by (data pointer address, font index) to avoid redundant .to_vec() copies.
-    pub(crate) font_cache: HashMap<(usize, u32), Arc<Vec<u8>>>,
+    pub(crate) font_cache: FontCache<'a>,
     /// String-set entries from DOM walk, keyed by node_id for O(1) lookup.
     pub string_set_by_node: HashMap<usize, Vec<(String, String)>>,
     /// Counter operations from CounterPass, keyed by node_id for O(1) lookup.
@@ -132,20 +131,65 @@ pub struct ConvertContext<'a> {
     pub viewport_size_px: Option<(f32, f32)>,
 }
 
-impl ConvertContext<'_> {
-    /// Return a shared Arc for the given font data, caching by data pointer + index.
-    ///
-    /// Safety assumption: Parley font data pointers remain stable for the lifetime of
-    /// this ConvertContext (scoped to a single `dom_to_drawables` call). HashMap is used
-    /// (not BTreeMap) because this cache is lookup-only — iteration order does not
-    /// affect PDF output.
-    fn get_or_insert_font(&mut self, font: &parley::FontData) -> Arc<Vec<u8>> {
-        let key = (font.data.data().as_ptr() as usize, font.index);
-        Arc::clone(
-            self.font_cache
-                .entry(key)
-                .or_insert_with(|| Arc::new(font.data.data().to_vec())),
-        )
+/// Parley assigns an ID to each blob. Faces of a collection share
+/// the bytes even when their indices differ.
+#[derive(Default)]
+pub(crate) struct FontCache<'a> {
+    bundled: &'a [Arc<Vec<u8>>],
+    resolved: HashMap<u64, Arc<Vec<u8>>>,
+}
+
+impl<'a> FontCache<'a> {
+    pub(crate) fn new(bundled: &'a [Arc<Vec<u8>>]) -> Self {
+        Self {
+            bundled,
+            resolved: HashMap::new(),
+        }
+    }
+
+    fn resolve(&mut self, font: &parley::FontData) -> Arc<Vec<u8>> {
+        let blob = &font.data;
+        self.resolved
+            .entry(blob.id())
+            .or_insert_with(|| {
+                // Fontique erases the owner type. Recover the original Vec by
+                // slice identity only on the first run using this blob. System
+                // fonts may be memory mapped and need one owned Vec for the
+                // public ShapedGlyphRun representation.
+                let bytes = blob.data();
+                self.bundled
+                    .iter()
+                    .find(|data| std::ptr::eq(data.as_slice(), bytes))
+                    .cloned()
+                    .unwrap_or_else(|| Arc::new(bytes.to_vec()))
+            })
+            .clone()
+    }
+}
+
+#[cfg(test)]
+mod font_tests {
+    use super::FontCache;
+    use parley::{FontData, fontique::Blob};
+    use std::sync::Arc;
+
+    #[test]
+    fn distinct_faces_share_storage_and_unbundled_blobs_are_copied_once() {
+        let originals = [Arc::new(vec![1, 2]), Arc::new(vec![3, 4])];
+        let mut cache = FontCache::new(&originals);
+        let shared = Blob::new(originals[1].clone());
+        for index in [0, 1] {
+            let face = cache.resolve(&FontData::new(shared.clone(), index));
+            assert!(Arc::ptr_eq(&face, &originals[1]));
+        }
+        let external = Blob::from(vec![5, 6]);
+        let first = cache.resolve(&FontData::new(external.clone(), 0));
+        let second = cache.resolve(&FontData::new(external, 1));
+        assert_eq!(first.as_slice(), &[5, 6]);
+        assert!(Arc::ptr_eq(&first, &second));
+        let weak = Arc::downgrade(&first);
+        drop((first, second, cache));
+        assert!(weak.upgrade().is_none());
     }
 }
 
@@ -891,7 +935,7 @@ fn shape_paragraph_glyph_runs(
                 let run = glyph_run.run();
                 let font_ref = run.font();
                 let font_index = font_ref.index;
-                let font_arc = ctx.get_or_insert_font(font_ref);
+                let font_arc = ctx.font_cache.resolve(font_ref);
                 let font_size_parley = run.font_size();
                 let font_size = font_size_parley.as_px().in_pt();
 

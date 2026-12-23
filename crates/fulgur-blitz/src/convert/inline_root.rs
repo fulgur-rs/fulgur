@@ -475,7 +475,7 @@ pub(super) fn extract_paragraph(
                     let run = glyph_run.run();
                     let font_ref = run.font();
                     let font_index = font_ref.index;
-                    let font_arc = ctx.get_or_insert_font(font_ref);
+                    let font_arc = ctx.font_cache.resolve(font_ref);
                     let font_size_parley = run.font_size();
                     let font_size = font_size_parley.as_px().in_pt();
 

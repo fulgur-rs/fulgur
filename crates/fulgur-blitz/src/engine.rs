@@ -778,7 +778,7 @@ impl Engine {
         let mut convert_ctx = ConvertContext {
             running_store: &running_store,
             assets: self.assets.as_ref(),
-            font_cache: HashMap::new(),
+            font_cache: crate::convert::FontCache::new(fonts),
             string_set_by_node,
             counter_ops_by_node: counter_ops_map,
             bookmark_by_node,
@@ -1101,7 +1101,7 @@ impl Engine {
         let mut convert_ctx = ConvertContext {
             running_store: &running_store,
             assets: self.assets.as_ref(),
-            font_cache: HashMap::new(),
+            font_cache: crate::convert::FontCache::new(fonts),
             string_set_by_node: HashMap::new(),
             counter_ops_by_node: HashMap::new(),
             bookmark_by_node: HashMap::new(),
@@ -1204,7 +1204,7 @@ impl Engine {
         let mut convert_ctx = ConvertContext {
             running_store: &running_store,
             assets: self.assets.as_ref(),
-            font_cache: HashMap::new(),
+            font_cache: crate::convert::FontCache::new(fonts),
             string_set_by_node: HashMap::new(),
             counter_ops_by_node: HashMap::new(),
             bookmark_by_node: HashMap::new(),
@@ -2061,6 +2061,41 @@ mod tests {
         assert!(engine.system_fonts());
         assert!(!engine.has_template());
         assert!(!engine.has_custom_serialize_settings());
+    }
+
+    #[test]
+    fn bundled_font_storage_is_shared_with_yuba() {
+        use crate::paragraph::LineItem;
+        use std::sync::Arc;
+        let original = crate::test_fonts::noto_sans_regular_ttf();
+        let mut assets = AssetBundle::new();
+        assets.fonts.push(original.clone());
+        let engine = Engine::builder().assets(assets).system_fonts(false).build();
+        let layout = engine
+            .layout("<style>body{font-family:'Noto Sans'}</style><p>One</p><p>Two</p>")
+            .unwrap();
+        let mut pdf = engine
+            .pdf_settings()
+            .unwrap()
+            .start(std::io::sink())
+            .unwrap();
+        let mut faces = Vec::new();
+        for entry in layout.drawables.paragraphs.values() {
+            for item in entry.lines.iter().flat_map(|line| &line.items) {
+                let LineItem::Text(run) = item else { continue };
+                assert!(Arc::ptr_eq(&original, &run.font_data));
+                let id = pdf
+                    .register_font(run.font_data.clone(), run.font_index, &[])
+                    .unwrap();
+                assert!(std::ptr::eq(
+                    pdf.font_bytes(id).unwrap(),
+                    original.as_slice()
+                ));
+                faces.push(id);
+            }
+        }
+        assert!(faces.len() >= 2);
+        assert!(faces.iter().all(|id| *id == faces[0]));
     }
 
     #[test]
