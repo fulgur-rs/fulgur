@@ -568,6 +568,7 @@ impl<'a, W: Write> Sink<'a, '_, W> {
                         )?;
                     }
                 }
+                Op::FillStroke(path, style) => style.emit(&mut page, &path)?,
                 Op::Stroke(path, line) => line.emit(&mut page, path.as_ref())?,
                 Op::PathClip(path, rule) => {
                     stack.push(Frame::Clip);

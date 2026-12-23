@@ -65,7 +65,73 @@ pub(crate) struct Line {
     pub(in crate::paint) dash: Option<(Vec<f32>, f32)>,
 }
 
+/// A solid fill followed by its stroke. Keep SVG alpha at full precision
+/// and serialize opaque geometry just once, including for open subpaths.
+pub(crate) struct SolidPath {
+    pub(in crate::paint) color: CssColor,
+    pub(in crate::paint) rule: FillRule,
+    pub(in crate::paint) line: Line,
+    pub(in crate::paint) alpha: [yuba::geom::NormalizedF32; 2],
+}
+
+impl SolidPath {
+    pub(crate) fn emit<W: std::io::Write>(
+        self,
+        page: &mut yuba::Page<'_, W>,
+        path: &Path,
+    ) -> std::io::Result<()> {
+        let c = self.color;
+        let fill = paint::Fill {
+            color: paint::Color::Rgb(c.r, c.g, c.b),
+            rule: self.rule,
+        };
+        let stroke = self.line.style();
+        let [a, b] = self.alpha.map(|v| v.get());
+        if a == 1. && b == 1. {
+            return paint::fill_and_stroke_path(page.content(), path, fill, &stroke);
+        }
+        // Ghostscript treats B/B* as a knockout for translucent strokes.
+        // SVG requires the stroke to composite over the painted fill.
+        page.with_transparency(
+            yuba::Transparency {
+                fill: Some(a),
+                stroke: Some(b),
+                ..Default::default()
+            },
+            |page| {
+                paint::fill_path(page.content(), path, fill);
+                paint::stroke_path(page.content(), path, &stroke)
+            },
+        )
+    }
+}
+
 impl Surface<'_> {
+    pub(in crate::paint) fn fill_and_stroke(&mut self, path: Path, style: SolidPath) {
+        if let Some(ops) = &mut self.capture {
+            ops.push(Op::FillStroke(path, style));
+            return;
+        }
+        let surface = self.compatibility();
+        let [a, b] = style.alpha.map(super::compat_unit);
+        surface.set_fill(Some(krilla::paint::Fill {
+            rule: compat_rule(style.rule),
+            opacity: a,
+            ..fill(style.color)
+        }));
+        let outline = compat_path(&path);
+        if a.get() != 1. || b.get() != 1. {
+            surface.set_stroke(None);
+            surface.draw_path(&outline);
+            surface.set_fill(None);
+        }
+        let paint = fill(style.line.color).paint;
+        surface.set_stroke(Some(style.line.compatibility(paint, b)));
+        surface.draw_path(&outline);
+        surface.set_stroke(None);
+        surface.set_fill(None);
+    }
+
     pub(in crate::paint) fn fill_path(
         &mut self,
         path: impl Into<RecordedPath>,
@@ -176,7 +242,7 @@ impl Line {
         surface.set_stroke(None);
     }
 
-    pub(in crate::paint) fn compatibility(
+    pub(super) fn compatibility(
         self,
         paint: krilla::paint::Paint,
         opacity: krilla::num::NormalizedF32,

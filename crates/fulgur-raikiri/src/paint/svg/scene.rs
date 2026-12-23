@@ -9,12 +9,10 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::{Arc, Weak};
 
-use crate::paint::surface::{PlacedGlyph, Surface, Text, TextGradient, TextStroke, compat_unit};
+use crate::paint::surface::{PlacedGlyph, SolidPath, Surface, Text, TextGradient, TextStroke};
 use crate::paint::transform::matrix as transform;
 use fulgur_core::Result;
-use krilla::color::rgb;
 use krilla::image::Image;
-use krilla::paint::{Fill, FillRule, Paint};
 use raikiri_traits::vector as scene;
 use raikiri_traits::{DecodedImage, PaintTransform};
 use skrifa::MetadataProvider;
@@ -208,12 +206,16 @@ fn solid(paint: &scene::Paint, opacity: f32) -> Option<crate::paint::CssColor> {
     let scene::Paint::Color(c) = paint else {
         return None;
     };
-    Some(crate::paint::CssColor {
+    Some(css_color(*c, opacity))
+}
+
+fn css_color(c: raikiri_traits::PaintColor, opacity: f32) -> crate::paint::CssColor {
+    crate::paint::CssColor {
         r: byte(c.red),
         g: byte(c.green),
         b: byte(c.blue),
         a: byte(c.alpha * opacity),
-    })
+    }
 }
 
 fn gradient_layer(
@@ -266,18 +268,9 @@ fn resolve_gradient(
             scene::SpreadMethod::Repeat => yuba::GradientSpread::Repeat,
             _ => yuba::GradientSpread::Pad,
         },
-        stops.iter().map(|s| {
-            let c = s.color;
-            (
-                unit(s.offset),
-                crate::paint::CssColor {
-                    r: byte(c.red),
-                    g: byte(c.green),
-                    b: byte(c.blue),
-                    a: byte(c.alpha * opacity),
-                },
-            )
-        }),
+        stops
+            .iter()
+            .map(|s| (unit(s.offset), css_color(s.color, opacity))),
     )
 }
 
@@ -340,7 +333,7 @@ impl Pass {
     }
 }
 
-fn native_passes(
+fn path_passes(
     path: &Arc<yuba::geom::Path>,
     fill: Option<&scene::Fill>,
     stroke: Option<&scene::Stroke>,
@@ -430,7 +423,22 @@ fn path(surface: &mut Surface<'_>, shape: &scene::Path, current: PaintTransform)
                 surface.capture_gradient(Box::new(layer));
             }
         }
-    } else if surface.recording() {
+    } else if shape.paint_order == scene::PaintOrder::FillThenStroke
+        && let (Some(f), Some(s)) = (fill, stroke)
+        && let (scene::Paint::Color(fc), scene::Paint::Color(sc)) = (&f.paint, &s.paint)
+    {
+        let color = css_color(*fc, f.opacity);
+        let ink = css_color(*sc, s.opacity);
+        surface.fill_and_stroke(
+            path,
+            SolidPath {
+                color,
+                rule: native_rule(Some(f.rule)),
+                line: line_style(s, ink).ok_or_else(invalid_paint)?,
+                alpha: [unit(fc.alpha * f.opacity), unit(sc.alpha * s.opacity)],
+            },
+        );
+    } else {
         // Single solid passes can take ownership without allocating an Arc.
         if let (Some(f), None) = (fill, stroke)
             && let Some(color) = solid(&f.paint, f.opacity)
@@ -444,13 +452,11 @@ fn path(surface: &mut Surface<'_>, shape: &scene::Path, current: PaintTransform)
         } else {
             let path = Arc::new(path);
             let passes =
-                native_passes(&path, fill, stroke, shape.paint_order).ok_or_else(invalid_paint)?;
+                path_passes(&path, fill, stroke, shape.paint_order).ok_or_else(invalid_paint)?;
             for pass in passes.into_iter().flatten() {
                 pass.record(surface, &path);
             }
         }
-    } else {
-        replay_path(surface, &path, shape.paint_order, fill, stroke)?;
     }
     Ok(())
 }
@@ -473,59 +479,6 @@ fn clipped_outline(
 
 fn invalid_paint() -> fulgur_core::Error {
     fulgur_core::Error::PdfGeneration("invalid SVG gradient or stroke".into())
-}
-
-fn replay_path(
-    surface: &mut Surface<'_>,
-    path: &yuba::geom::Path,
-    order: scene::PaintOrder,
-    fill: Option<&scene::Fill>,
-    stroke: Option<&scene::Stroke>,
-) -> Result<()> {
-    let fill = if let Some(f) = fill {
-        let (paint, opacity) = replay_paint(&f.paint, f.opacity).ok_or_else(invalid_paint)?;
-        Some(Fill {
-            paint,
-            opacity,
-            rule: match f.rule {
-                scene::FillRule::EvenOdd => FillRule::EvenOdd,
-                _ => FillRule::NonZero,
-            },
-        })
-    } else {
-        None
-    };
-    let stroke = if let Some(s) = stroke {
-        let (paint, opacity) = replay_paint(&s.paint, s.opacity).ok_or_else(invalid_paint)?;
-        let line = line_style(s, crate::paint::CssColor::BLACK).ok_or_else(invalid_paint)?;
-        Some(line.compatibility(paint, opacity))
-    } else {
-        None
-    };
-    let surface = surface.compatibility();
-    let outline = crate::paint::surface::compat_path(path);
-    match (fill, stroke) {
-        (Some(fill), Some(stroke)) if order == scene::PaintOrder::StrokeThenFill => {
-            // Other painters leave their fill set, which the stroke pass would
-            // paint under the SVG's own fill.
-            surface.set_fill(None);
-            surface.set_stroke(Some(stroke));
-            surface.draw_path(&outline);
-            surface.set_stroke(None);
-            surface.set_fill(Some(fill));
-            surface.draw_path(&outline);
-            surface.set_fill(None);
-        }
-        (None, None) => {}
-        (fill, stroke) => {
-            surface.set_fill(fill);
-            surface.set_stroke(stroke);
-            surface.draw_path(&outline);
-            surface.set_fill(None);
-            surface.set_stroke(None);
-        }
-    }
-    Ok(())
 }
 
 /// Pushes the transform and the clip of `group` and returns how many pushes
@@ -958,17 +911,6 @@ fn unit(value: f32) -> NormalizedF32 {
 
 fn byte(value: f32) -> u8 {
     (value.clamp(0.0, 1.0) * 255.0).round() as u8
-}
-
-// Preserve the combined fill-and-stroke operation on immediate surfaces.
-// Both paths use the same gradient stops and normalized dash phases.
-fn replay_paint(paint: &scene::Paint, opacity: f32) -> Option<(Paint, krilla::num::NormalizedF32)> {
-    if let scene::Paint::Color(c) = paint {
-        let color = rgb::Color::new(byte(c.red), byte(c.green), byte(c.blue));
-        return Some((color.into(), compat_unit(unit(c.alpha * opacity))));
-    }
-    let gradient = resolve_gradient(paint, 1., PaintTransform::IDENTITY)?;
-    Some((gradient.compatibility(), compat_unit(unit(opacity))))
 }
 
 #[cfg(test)]

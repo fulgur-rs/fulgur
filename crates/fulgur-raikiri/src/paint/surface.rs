@@ -7,7 +7,9 @@ use yuba::geom::{NormalizedF32, Transform};
 mod line;
 mod raster;
 mod text;
-pub(super) use line::{Area, Line, clipped_style, compat_box, compat_path};
+#[cfg(test)]
+pub(super) use line::compat_path;
+pub(super) use line::{Area, Line, SolidPath, clipped_style, compat_box};
 pub(crate) use raster::RasterPlacement;
 pub(super) use text::legacy::LegacyFonts;
 pub(super) use text::{PlacedGlyph, Text, TextGradient, TextStroke};
@@ -279,6 +281,7 @@ pub(crate) enum Op {
     BeginMask,
     ApplyMask,
     Stroke(line::RecordedPath, Line),
+    FillStroke(yuba::geom::Path, SolidPath),
     PathClip(line::RecordedPath, yuba::paint::FillRule),
     Gradient(Box<super::gradient::Layer>),
     Opacity(NormalizedF32),

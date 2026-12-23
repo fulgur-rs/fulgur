@@ -2,6 +2,10 @@ use super::*;
 use crate::tests::{count, has_shading, operations_of};
 use krilla::page::PageSettings;
 use krilla::text::Font;
+use krilla::{
+    color::rgb,
+    paint::{Fill, FillRule},
+};
 use lopdf::content::Operation;
 use raikiri_traits::PaintColor;
 use raikiri_traits::vector::{

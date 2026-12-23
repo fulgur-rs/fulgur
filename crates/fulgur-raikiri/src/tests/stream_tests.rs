@@ -2459,6 +2459,31 @@ const SVG_STROKES: &str = r#"<style>@page{size:320px 200px;margin:0}body{margin:
 </svg>"#;
 
 #[test]
+fn svg_translucent_stroke_composites_over_even_odd_fill() {
+    let html = r#"<svg width="100" height="100"><path d="M5 5H95V95H5Z M20 20H80V80H20Z"
+        fill="green" fill-rule="evenodd" fill-opacity=".25" stroke="red" stroke-opacity=".75"/></svg>"#;
+    let bytes = via_writer(html, &Config::default(), Default::default());
+    let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+    let content = pdf.get_page_content(pdf.get_pages()[&1]);
+    let ops = String::from_utf8_lossy(&content);
+    assert!(!ops.lines().any(|op| op == "B*"), "{ops}");
+    assert!(
+        ops.find("\nf*\n").unwrap() < ops.find("\nS\n").unwrap(),
+        "{ops}"
+    );
+    assert_eq!(ops.lines().filter(|op| *op == "5 5 m").count(), 2, "{ops}");
+    assert!(
+        pdf.objects
+            .values()
+            .filter_map(|o| o.as_dict().ok())
+            .any(|d| {
+                d.get(b"ca").and_then(lopdf::Object::as_float).ok() == Some(0.25)
+                    && d.get(b"CA").and_then(lopdf::Object::as_float).ok() == Some(0.75)
+            })
+    );
+}
+
+#[test]
 fn writer_stream_svg_strokes() {
     let before = crate::paint::COMPAT_DOCUMENTS.get();
     let bytes = via_writer(SVG_STROKES, &Config::default(), Default::default());
@@ -2466,6 +2491,12 @@ fn writer_stream_svg_strokes() {
     let pdf = lopdf::Document::load_mem(&bytes).unwrap();
     let content = pdf.get_page_content(pdf.get_pages()[&1]);
     let ops = String::from_utf8_lossy(&content);
+    assert_eq!(ops.lines().filter(|op| *op == "B").count(), 1, "{ops}");
+    assert_eq!(ops.lines().filter(|op| *op == "S").count(), 2, "{ops}");
+    assert!(
+        ops.contains("\nS\n") && ops.find("\nS\n") < ops.find("\nf\n"),
+        "{ops}"
+    );
     for op in ["2 J", "2 j", "1 j", "1 J", " d\n"] {
         assert!(ops.contains(op), "{op} in {ops}");
     }
