@@ -2,7 +2,8 @@
 //! structure attributes and Yuba handles, never glyph runs or page DOMs.
 use super::{
     ArtifactType, GeneratedKind, HashMap, HashSet, Ids, ListNumbering, NodeId, Page, PdfTag,
-    RunSource, TableHeaderScope, Target, accessible_name, classify, index_ids, is_decorative_image,
+    RunSource, TableHeaderScope, Target, accessible_name, classify, image_name,
+    is_decorative_image,
 };
 use crate::paint::surface::Op;
 use smallvec::SmallVec;
@@ -70,7 +71,7 @@ pub(crate) struct Native {
     loose: HashMap<NodeId, usize>,
     repeats: HashSet<NodeId>,
     seen: HashSet<NodeId>,
-    ids: Option<Ids>,
+    ids: Ids,
 }
 impl Native {
     pub(crate) fn new(doc: &mut Document<impl Write>) -> io::Result<Self> {
@@ -84,11 +85,11 @@ impl Native {
             loose: HashMap::new(),
             repeats: HashSet::new(),
             seen: HashSet::new(),
-            ids: None,
+            ids: Ids::new(),
         })
     }
     pub(super) fn begin_page(&mut self, page: &Page<'_>) {
-        self.ids = None;
+        self.ids = Ids::new();
         self.repeats.extend(
             page.fragments()
                 .filter(|f| f.repeat().is_some())
@@ -97,7 +98,7 @@ impl Native {
     }
     pub(super) fn end_page(&mut self) {
         self.seen.extend(self.repeats.drain());
-        self.ids = None;
+        self.ids = Ids::new();
     }
     fn push(&mut self, parent: usize, order: Order, element: Element) -> usize {
         let index = self.elements.len();
@@ -128,16 +129,14 @@ impl Native {
         }
         for node in path.into_iter().rev() {
             if let Some(name) = dom.local_name(node)
-                && let Some(kind) = classify(page, dom, node, name)
+                && let Some(kind) = classify(page, dom, node, name, &self.ids)
             {
                 let mut element = convert(&kind);
                 if let Some(language) = dom.attr(node, "lang").filter(|s| !s.trim().is_empty()) {
                     element.properties().tag.language = Some(language.to_owned());
                 }
-                if matches!(kind, PdfTag::Figure)
-                    && let Some(alt) = dom.attr(node, "alt")
-                {
-                    element.properties().tag.alt = Some(alt.to_owned());
+                if matches!(kind, PdfTag::Figure) {
+                    element.properties().tag.alt = image_name(dom, node, &self.ids);
                 }
                 if matches!(kind, PdfTag::Th { .. } | PdfTag::Td) {
                     let span = |attr| {
@@ -153,18 +152,13 @@ impl Native {
                         tag.row_span = rows;
                     }
                 }
-                if matches!(kind, PdfTag::H { .. } | PdfTag::Link) {
-                    if dom.attr(node, "aria-labelledby").is_some() && self.ids.is_none() {
-                        self.ids = Some(index_ids(dom));
-                    }
-                    if let Some(name) =
-                        accessible_name(dom, node, self.ids.as_ref().unwrap_or(&Ids::new()))
-                    {
-                        if kind == PdfTag::Link {
-                            element.properties().link_name = Some(name);
-                        } else {
-                            element.properties().tag.title = Some(name);
-                        }
+                if matches!(kind, PdfTag::H { .. } | PdfTag::Link)
+                    && let Some(name) = accessible_name(dom, node, &self.ids)
+                {
+                    if kind == PdfTag::Link {
+                        element.properties().link_name = Some(name);
+                    } else {
+                        element.properties().tag.title = Some(name);
                     }
                 }
                 parent = self.push(parent, (node.0, 0, 0, 0), element);
@@ -194,7 +188,9 @@ impl Native {
                 }
                 _ => return decoration(),
             },
-            Target::Replaced(node) if is_decorative_image(dom, node) => return decoration(),
+            Target::Replaced(node) if is_decorative_image(dom, node, &self.ids) => {
+                return decoration();
+            }
             Target::Replaced(node) => (node, None, (0, 0)),
             Target::MarkerImage(owner) => (owner, Some(GeneratedKind::Marker), (0, 0)),
             Target::GeneratedImage(image) => {

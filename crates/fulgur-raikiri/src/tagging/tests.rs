@@ -1040,3 +1040,58 @@ fn native_stream_preserves_attributes_on_sparse_elements() {
     assert_eq!(head.get(b"ColSpan").unwrap().as_i64().unwrap(), 2);
     assert_eq!(cell(b"TD").get(b"RowSpan").unwrap().as_i64().unwrap(), 2);
 }
+
+#[test]
+fn image_accessible_names_follow_explicit_labelling() {
+    let image = "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'><rect width='8' height='8'/></svg>";
+    let html = format!(
+        r#"<html lang="en"><title>Report</title><p id="a">Chart</p><p id="b">one</p>
+        <p><img src="{image}" alt="Other" aria-label="Label" aria-labelledby="a missing b">
+        <a href="https://example.com/"><img src="{image}" aria-label="Series"></a>
+        <img src="{image}" alt="Fallback" aria-labelledby="missing" aria-label=" ">
+        <img src="{image}" alt="" aria-label="Explicit">
+        <img src="{image}" alt="" aria-labelledby="missing"></p></html>"#
+    );
+    for pdf in [
+        stream_pdf(&html),
+        tagged_pdf(&html, &tagged()),
+        tagged_pdf(&html, &Config::builder().pdf_ua(true).build()),
+    ] {
+        let mut names: Vec<_> = elements(&pdf, b"Figure")
+            .into_iter()
+            .map(|d| text(d, b"Alt"))
+            .collect();
+        names.sort();
+        assert_eq!(names, ["Chart one", "Explicit", "Fallback", "Series"]);
+        let page = pdf.get_dictionary(pdf.get_pages()[&1]).unwrap();
+        let annotations = page.get_deref(b"Annots", &pdf).unwrap().as_array().unwrap();
+        let link = resolve(&pdf, &annotations[0]).as_dict().unwrap();
+        assert_eq!(text(link, b"Contents"), "Series");
+    }
+}
+
+#[cfg(feature = "verapdf")]
+#[test]
+#[ignore = "requires veraPDF"]
+fn checked_ua_image_label_in_streamed_link() {
+    let image = "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'><rect width='8' height='8'/></svg>";
+    let html = format!(
+        r#"<html lang="en"><title>Report</title><p id="caption">Chart</p>
+        <p><a href="https://example.com/"><img src="{image}" aria-labelledby="caption"></a></p></html>"#
+    );
+    let program = std::env::var_os("VERAPDF").unwrap_or_else(|| "verapdf".into());
+    let renderer = crate::Renderer::new(Default::default())
+        .unwrap()
+        .with_verapdf(program, None);
+    let config = Config::builder().pdf_ua(true).build();
+    let before = crate::paint::COMPAT_DOCUMENTS.get();
+    let bytes = renderer
+        .render_generated_streaming(None, &config, |w| {
+            w.write_all(html.as_bytes())?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+    let pdf = Document::load_mem(&bytes).unwrap();
+    assert_eq!(text(elements(&pdf, b"Figure")[0], b"Alt"), "Chart");
+}

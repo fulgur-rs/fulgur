@@ -222,17 +222,34 @@ impl Tags {
     }
 }
 
-/// Whether `node` is an `<img>` with an empty `alt`.
-fn is_decorative_image(dom: DomView<'_>, node: NodeId) -> bool {
+/// An explicit accessible name overrides an otherwise decorative empty alt.
+fn is_decorative_image(dom: DomView<'_>, node: NodeId, ids: &Ids) -> bool {
     dom.local_name(node) == Some("img")
         && dom
             .attr(node, "alt")
             .is_some_and(|alt| alt.trim().is_empty())
+        && image_name(dom, node, ids).is_none()
+}
+
+fn image_name(dom: DomView<'_>, node: NodeId, ids: &Ids) -> Option<String> {
+    dom.attr(node, "aria-labelledby")
+        .and_then(|list| labelled_by(dom, ids, list))
+        .or_else(|| {
+            dom.attr(node, "aria-label")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        })
+        .or_else(|| {
+            dom.attr(node, "alt")
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_owned)
+        })
 }
 
 /// The accessible name of the link or heading `node`: the text of the
 /// elements its `aria-labelledby` refers to, else its text, else its
-/// `aria-label` or `title`, else the `alt` text of an image inside it.
+/// `aria-label` or `title`, else the accessible name of an image inside it.
 fn accessible_name(dom: DomView<'_>, node: NodeId, ids: &Ids) -> Option<String> {
     let nonempty = |text: &str| Some(text.trim().to_owned()).filter(|text| !text.is_empty());
     dom.attr(node, "aria-labelledby")
@@ -241,13 +258,14 @@ fn accessible_name(dom: DomView<'_>, node: NodeId, ids: &Ids) -> Option<String> 
         .or_else(|| nonempty(&dom.text_content(node)))
         .or_else(|| dom.attr(node, "aria-label").and_then(nonempty))
         .or_else(|| dom.attr(node, "title").and_then(nonempty))
-        .or_else(|| image_alt(dom, node, 0))
+        .or_else(|| image_alt(dom, node, ids, 0))
 }
 
 /// The text of the elements named by the space-separated ID list `ids`,
 /// joined with spaces, following accname §2C. IDs that match no element
 /// are skipped.
 fn labelled_by(dom: DomView<'_>, ids: &Ids, list: &str) -> Option<String> {
+    let ids = ids.get_or_init(|| index_ids(dom));
     let parts: Vec<String> = list
         .split_ascii_whitespace()
         .filter_map(|id| ids.get(id).copied())
@@ -258,12 +276,12 @@ fn labelled_by(dom: DomView<'_>, ids: &Ids, list: &str) -> Option<String> {
 }
 
 /// Element IDs to the first element in tree order that carries them.
-type Ids = HashMap<String, NodeId>;
+type Ids = std::cell::OnceCell<HashMap<String, NodeId>>;
 
 /// Index the element IDs of the document once, so that resolving
 /// `aria-labelledby` does not walk the whole tree for every reference.
-fn index_ids(dom: DomView<'_>) -> Ids {
-    let mut ids = Ids::new();
+fn index_ids(dom: DomView<'_>) -> HashMap<String, NodeId> {
+    let mut ids = HashMap::new();
     let mut stack = vec![dom.root()];
     while let Some(node) = stack.pop() {
         if dom.kind(node) == Some(NodeKind::Element)
@@ -278,7 +296,7 @@ fn index_ids(dom: DomView<'_>) -> Ids {
     ids
 }
 
-fn image_alt(dom: DomView<'_>, node: NodeId, depth: usize) -> Option<String> {
+fn image_alt(dom: DomView<'_>, node: NodeId, ids: &Ids, depth: usize) -> Option<String> {
     if depth >= MAX_DEPTH {
         return None;
     }
@@ -287,12 +305,15 @@ fn image_alt(dom: DomView<'_>, node: NodeId, depth: usize) -> Option<String> {
             return None;
         }
         if dom.local_name(child) == Some("img")
-            && let Some(alt) = dom.attr(child, "alt").map(str::trim)
-            && !alt.is_empty()
+            && let Some(alt) = image_name(dom, child, ids)
         {
-            return Some(alt.to_owned());
+            return Some(if alt.trim().len() == alt.len() {
+                alt
+            } else {
+                alt.trim().to_owned()
+            });
         }
-        image_alt(dom, child, depth + 1)
+        image_alt(dom, child, ids, depth + 1)
     })
 }
 
@@ -353,7 +374,6 @@ impl Structure {
         };
         if let Some(page) = document.page(0) {
             let dom = page.dom();
-            structure.ids = index_ids(dom);
             let mut counter = 0;
             structure.walk(&page, dom, dom.root(), None, 0, &mut counter);
         }
@@ -394,7 +414,7 @@ impl Structure {
         let visible =
             style.is_none_or(|style| matches!(style.visibility, ComputedVisibility::Visible));
         if let Some(name) = name
-            && let Some(tag) = classify(page, dom, node, name)
+            && let Some(tag) = classify(page, dom, node, name, &self.ids)
             // An invisible figure or heading would lack the `/Alt` or title
             // that PDF/UA requires, and has no content of its own to tag.
             && (visible || !matches!(tag, PdfTag::Figure | PdfTag::H { .. }))
@@ -405,7 +425,7 @@ impl Structure {
             child_parent = Some(element);
             match tag {
                 PdfTag::Figure => {
-                    self.elements[element].alt = dom.attr(node, "alt").map(str::to_owned);
+                    self.elements[element].alt = image_name(dom, node, &self.ids);
                 }
                 PdfTag::H { .. } => {
                     self.elements[element].title = accessible_name(dom, node, &self.ids);
@@ -479,10 +499,16 @@ impl Structure {
 /// The HTML mapping of [`classify_element`], refined by the element's
 /// attributes and computed style the same way as the Blitz backend, plus
 /// `<a href>` as `Link`.
-fn classify(page: &Page<'_>, dom: DomView<'_>, node: NodeId, name: &str) -> Option<PdfTag> {
-    // An image with an empty `alt` is decorative (HTML §4.8.4.4.4): it is
+fn classify(
+    page: &Page<'_>,
+    dom: DomView<'_>,
+    node: NodeId,
+    name: &str,
+    ids: &Ids,
+) -> Option<PdfTag> {
+    // An unnamed image with an empty `alt` is decorative (HTML §4.8.4.4.4): it is
     // painted as an artifact rather than tagged as a figure.
-    if is_decorative_image(dom, node) {
+    if is_decorative_image(dom, node, ids) {
         return None;
     }
     if name == "a" {
@@ -668,7 +694,7 @@ impl Tagger {
                 // already in the structure, or decorate it.
                 _ => return Mark::Artifact(ArtifactType::Layout),
             },
-            Target::Replaced(node) if is_decorative_image(dom, node) => {
+            Target::Replaced(node) if is_decorative_image(dom, node, &self.structure.ids) => {
                 return Mark::Artifact(ArtifactType::Layout);
             }
             Target::Replaced(node) => (node, Some(node)),

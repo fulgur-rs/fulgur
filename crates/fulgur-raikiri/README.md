@@ -198,8 +198,11 @@ annotations, and writes the structure tree. Metadata for structure elements,
 link names, and unresolved parent references grows with the number of
 elements and marked sequences. Text runs and drawing operations are released
 after each page. Only nodes encountered in the layout windows contribute to
-the structure. An accessible name that references a later window can fall
-back to the text available when the heading or link first appears.
+the structure. Images use the first available name from `aria-labelledby`,
+`aria-label`, and `alt`, in that order. An empty `alt` with no resolved
+ARIA name marks a decorative image. An accessible name that references a
+later window can fall back to the text available when the heading, link
+or image first appears.
 Tagged streaming requires native drawing support. Settings that require
 the compatibility renderer and unsupported drawing operations produce an
 error. Discard partial output on failure. PDF/UA streaming requires a verifier.
