@@ -1,12 +1,72 @@
 //! Emit external links with each page and resolve local targets after layout.
 use super::{Doc, Record};
 use crate::bookmarks::Entry;
-use crate::paint::{
-    Destinations,
-    navigation::{Area, Href, PageLink},
-};
+use crate::paint::navigation::{Area, Href, PageLink};
 use fulgur_core::{Error, Result, units::PX_TO_PT};
+use pdf_writer::Ref;
 use pdf_writer::{Name, Rect, Str, types::ActionType};
+
+// Only the final anchor index knows which targets exist and which
+// occurrence of a duplicate id wins. Keep each decoded name once.
+#[derive(Default)]
+pub(super) struct Targets(std::collections::HashMap<String, usize>);
+
+impl Targets {
+    fn intern(&mut self, name: String) -> usize {
+        let next = self.0.len();
+        *self.0.entry(name).or_insert(next)
+    }
+
+    pub(super) fn resolve(
+        self,
+        doc: &mut Doc<impl std::io::Write>,
+        pages: &[Record],
+        anchors: &raikiri_html::AnchorIndex,
+    ) -> Result<Vec<Option<Ref>>> {
+        // Preserve first-use order regardless of the hash seed.
+        let mut ordered = vec![None; self.0.len()];
+        for (name, index) in self.0 {
+            ordered[index] = anchors.get(&name);
+        }
+        ordered
+            .into_iter()
+            .map(|anchor| {
+                let Some(anchor) = anchor else {
+                    return Ok(None);
+                };
+                let target = pages
+                    .get(anchor.page_index as usize)
+                    .ok_or_else(|| Error::PdfGeneration("invalid target page".into()))?;
+                let Some((x, y)) = target
+                    .space
+                    .apply(anchor.point)
+                    .filter(|(x, y)| x.is_finite() && y.is_finite())
+                else {
+                    return Ok(None);
+                };
+                Ok(Some(doc.destination(
+                    target.id,
+                    yuba::Destination::Position {
+                        x: x * PX_TO_PT,
+                        y: target.height() - y * PX_TO_PT,
+                        zoom: None,
+                    },
+                )?))
+            })
+            .collect()
+    }
+}
+
+pub(super) struct PendingLink {
+    target: usize,
+    areas: Box<[Area]>,
+    tag: Option<usize>,
+}
+
+enum Action<'a> {
+    GoTo(Ref),
+    Uri(&'a str),
+}
 
 // External actions are final at page delivery, even before the structure tree.
 // Only mixed arrays need slots to keep their original annotation order.
@@ -15,18 +75,25 @@ pub(super) fn emit_ready(
     height: f32,
     mut annotations: yuba::DeferredAnnotations,
     links: Vec<PageLink>,
+    targets: &mut Targets,
     mut tags: Option<&mut super::Native>,
 ) -> Result<Option<Box<super::PendingLinks>>> {
     let ready = |link: &PageLink| matches!(link.href, Href::External(_));
     let mut slots = Vec::new();
-    let links = if let Some(last) = links.iter().rposition(ready) {
-        let mut pending = Vec::new();
-        for (i, link) in links.into_iter().enumerate() {
-            if link.areas.is_empty() {
-                continue;
-            }
-            if ready(&link) {
-                let (bounds, action) = annotation(height, &link, doc.version() >= (1, 6), None);
+    let last = links.iter().rposition(ready);
+    let mut pending = Vec::new();
+    for (i, link) in links.into_iter().enumerate() {
+        if link.areas.is_empty() {
+            continue;
+        }
+        match link.href {
+            Href::External(uri) => {
+                let (bounds, action) = annotation(
+                    height,
+                    &link.areas,
+                    doc.version() >= (1, 6),
+                    Action::Uri(&uri),
+                );
                 if let Some(index) = link.tag {
                     let tree = tags.as_deref_mut().ok_or_else(|| {
                         Error::PdfGeneration("missing link structure tree".into())
@@ -36,23 +103,25 @@ pub(super) fn emit_ready(
                 } else {
                     doc.deferred_link(&mut annotations, None, bounds, None, None, action)?;
                 }
-            } else {
-                if i < last {
+            }
+            Href::Internal(name) => {
+                if last.is_some_and(|last| i < last) {
                     slots.push(annotations.reserve_slot());
                 }
-                pending.push(link);
+                pending.push(PendingLink {
+                    target: targets.intern(name),
+                    areas: link.areas.into_boxed_slice(),
+                    tag: link.tag,
+                });
             }
         }
-        pending
-    } else {
-        links
-    };
-    if links.is_empty() {
+    }
+    if pending.is_empty() {
         doc.finish_annotations(annotations)?;
         Ok(None)
     } else {
         Ok(Some(Box::new(super::PendingLinks {
-            links,
+            links: pending.into_boxed_slice(),
             slots: slots.into_boxed_slice(),
             annotations,
         })))
@@ -61,7 +130,6 @@ pub(super) fn emit_ready(
 
 pub(super) fn links(
     doc: &mut Doc<impl std::io::Write>,
-    pages: &[Record],
     page: &Record,
     super::PendingLinks {
         links,
@@ -69,41 +137,26 @@ pub(super) fn links(
         mut annotations,
     }: super::PendingLinks,
     tags: &crate::tagging::native::Links,
-    dests: Destinations<'_>,
+    dests: &[Option<Ref>],
 ) -> Result<()> {
     for (i, link) in links.iter().enumerate() {
-        let PageLink {
-            href, areas, tag, ..
-        } = link;
-        if areas.is_empty() {
+        let Some(dest) = dests[link.target] else {
             continue;
-        }
-        let dest = if let Href::Internal(name) = href {
-            let Some((index, (x, y))) = dests.point(name) else {
-                continue;
-            };
-            let target = pages
-                .get(index)
-                .ok_or_else(|| Error::PdfGeneration("invalid target page".into()))?;
-            Some(doc.destination(
-                target.id,
-                yuba::Destination::Position {
-                    x: x * PX_TO_PT,
-                    y: target.height() - y * PX_TO_PT,
-                    zoom: None,
-                },
-            )?)
-        } else {
-            None
         };
-        let parent = tag
+        let parent = link
+            .tag
             .map(|i| {
                 tags.get(&i).ok_or_else(|| {
                     Error::PdfGeneration("missing internal link structure element".into())
                 })
             })
             .transpose()?;
-        let (bounds, action) = annotation(page.height(), link, doc.version() >= (1, 6), dest);
+        let (bounds, action) = annotation(
+            page.height(),
+            &link.areas,
+            doc.version() >= (1, 6),
+            Action::GoTo(dest),
+        );
         doc.deferred_link(
             &mut annotations,
             slots.get(i),
@@ -119,15 +172,14 @@ pub(super) fn links(
 
 fn annotation<'a>(
     height: f32,
-    link: &'a PageLink,
+    areas: &'a [Area],
     quads: bool,
-    dest: Option<pdf_writer::Ref>,
+    target: Action<'a>,
 ) -> (
     Rect,
     impl FnOnce(&mut pdf_writer::writers::Annotation<'_>) + 'a,
 ) {
-    let PageLink { href, areas, .. } = link;
-    let write_quads = quads && !matches!(areas.as_slice(), [Area::Rect(_)]);
+    let write_quads = quads && !matches!(areas, [Area::Rect(_)]);
     let (mut l, mut b, mut r, mut t) = (
         f32::INFINITY,
         f32::INFINITY,
@@ -153,10 +205,13 @@ fn annotation<'a>(
             );
         }
         let mut action = link.action();
-        if let Some(dest) = dest {
-            action.action_type(ActionType::GoTo).pair(Name(b"D"), dest);
-        } else if let Href::External(uri) = href {
-            action.action_type(ActionType::Uri).uri(Str(uri.as_bytes()));
+        match target {
+            Action::GoTo(dest) => {
+                action.action_type(ActionType::GoTo).pair(Name(b"D"), dest);
+            }
+            Action::Uri(uri) => {
+                action.action_type(ActionType::Uri).uri(Str(uri.as_bytes()));
+            }
         }
     })
 }

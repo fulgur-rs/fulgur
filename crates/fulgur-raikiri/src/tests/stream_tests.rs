@@ -5512,3 +5512,40 @@ fn check_early_annotations(tagged: bool) {
         );
     }
 }
+
+#[test]
+fn repeated_internal_targets_share_one_destination() {
+    let html = "<style>p{break-after:page}</style><p><a href='#end'>one</a> <a href='#missing'>missing</a> <a href='https://example.org'>outside</a> <a href='#end'>two</a></p><p><a href='#end'>three</a></p><div id='end'>end</div>";
+    for tagged in [false, true] {
+        let bytes = via_writer(
+            html,
+            &Config::builder().tagged(tagged).build(),
+            Default::default(),
+        );
+        let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+        let pages = pdf.get_pages();
+        let mut targets = Vec::new();
+        for (number, kinds) in [(1, &["GoTo", "URI", "GoTo"][..]), (2, &["GoTo"][..])] {
+            let page = pdf.get_dictionary(pages[&number]).unwrap();
+            let annotations = page.get_deref(b"Annots", &pdf).unwrap().as_array().unwrap();
+            assert_eq!(annotations.len(), kinds.len());
+            for (annotation, kind) in annotations.iter().zip(kinds) {
+                let link = pdf
+                    .get_dictionary(annotation.as_reference().unwrap())
+                    .unwrap();
+                assert_eq!(link.has(b"StructParent"), tagged);
+                let action = link.get(b"A").unwrap().as_dict().unwrap();
+                assert_eq!(
+                    action.get(b"S").unwrap().as_name().unwrap(),
+                    kind.as_bytes()
+                );
+                if *kind == "GoTo" {
+                    targets.push(action.get(b"D").unwrap().as_reference().unwrap());
+                }
+            }
+        }
+        assert_eq!(targets, [targets[0]; 3]);
+        let dest = pdf.get_object(targets[0]).unwrap().as_array().unwrap();
+        assert_eq!(dest[0].as_reference().unwrap(), pages[&3]);
+    }
+}

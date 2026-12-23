@@ -13,7 +13,7 @@ mod staging;
 mod tests;
 
 struct PendingLinks {
-    links: Vec<PageLink>,
+    links: Box<[navigation::PendingLink]>,
     slots: Box<[yuba::AnnotationSlot]>,
     annotations: yuba::DeferredAnnotations,
 }
@@ -161,6 +161,7 @@ impl<'a, 'u, W: Write> Sink<'a, 'u, W> {
             failure,
             jpeg_ids: Default::default(),
             pages: Vec::new(),
+            targets: Default::default(),
             margin_base: None,
             fonts: Default::default(),
             config,
@@ -180,6 +181,7 @@ pub(crate) struct Sink<'a, 'u, W: Write> {
     failure: Rc<RefCell<Option<Error>>>,
     jpeg_ids: std::collections::HashMap<(usize, bool), yuba::ImageId>,
     pages: Vec<Record>,
+    targets: navigation::Targets,
     margin_base: Option<url::Url>,
     fonts: crate::paint::PdfFonts,
     config: &'u Config,
@@ -292,6 +294,7 @@ impl<'a, W: Write> Sink<'a, '_, W> {
                 bounds.height * PX_TO_PT,
                 list,
                 links,
+                &mut self.targets,
                 self.tags.as_deref_mut(),
             )?,
             None => None,
@@ -340,24 +343,14 @@ impl<'a, W: Write> Sink<'a, '_, W> {
             .map(|tags| tags.finish(&mut self.doc))
             .transpose()?
             .unwrap_or_default();
-        let spaces: Vec<_> = self.pages.iter().map(|r| r.space).collect();
-        let destinations = Destinations {
-            anchors,
-            spaces: &spaces,
-        };
+        let destinations =
+            std::mem::take(&mut self.targets).resolve(&mut self.doc, &self.pages, anchors)?;
         for index in 0..self.pages.len() {
             let pending = self.pages[index].pending.take();
             let margin = self.pages[index].margin.take();
             let page = &self.pages[index];
             if let Some(links) = pending {
-                navigation::links(
-                    &mut self.doc,
-                    &self.pages,
-                    page,
-                    *links,
-                    &link_tags,
-                    destinations,
-                )?;
+                navigation::links(&mut self.doc, page, *links, &link_tags, &destinations)?;
             }
             if let Some(form) = margin {
                 let bounds = page.bounds;

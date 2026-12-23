@@ -244,6 +244,7 @@ impl PageSink for PdfSink<'_, '_> {
         self.margin_base = None;
         self.lang = None;
         self.pages.clear();
+        self.targets = Default::default();
         self.jpeg_ids.clear();
         self.outline = self
             .config
