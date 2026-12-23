@@ -14,30 +14,8 @@ use std::path::PathBuf;
 use fulgur::{AssetBundle, Engine};
 use tempfile::tempdir;
 
-/// Count `/Type /Page` objects (excluding the `/Type /Pages` page-tree
-/// root) directly from raw PDF bytes. Robust to whatever delimiter
-/// krilla emits after `/Type /Page` — unlike a fixed `"/Type /Page\n"`
-/// string match, which silently miscounts if the trailing byte ever
-/// changes. Mirrors the `page_count` helper used by the other
-/// pagination integration tests.
-fn page_count(pdf: &[u8]) -> usize {
-    let prefix = b"/Type /Page";
-    let mut count = 0;
-    let mut i = 0;
-    while i + prefix.len() < pdf.len() {
-        if &pdf[i..i + prefix.len()] == prefix {
-            // `/Type /Pages` (the tree root) has an alphanumeric next
-            // byte (`s`); a real page object is followed by a delimiter.
-            if !pdf[i + prefix.len()].is_ascii_alphanumeric() {
-                count += 1;
-            }
-            i += prefix.len();
-        } else {
-            i += 1;
-        }
-    }
-    count
-}
+mod support;
+use support::page_count;
 
 /// Concatenate every `ShapedGlyphRun` string across a paragraph's shaped
 /// lines — enough to identify a paragraph by its text content in the flat
@@ -1125,11 +1103,7 @@ fn render_v2_smoke_paragraph_multi_fragment_slice() {
     let engine = fulgur::engine::Engine::builder().build();
     let pdf = engine.render(&html).expect("v2 render");
     assert!(!pdf.is_empty());
-    // Multi-page sanity check: multiple `Type /Page` entries (one per
-    // page object) — without slicing, only the first fragment would
-    // emit any glyphs.
-    let pdf_str = String::from_utf8_lossy(&pdf);
-    let page_count = pdf_str.matches("/Type /Page\n").count();
+    let page_count = page_count(&pdf);
     assert!(
         page_count >= 2,
         "expected multi-page output, got {page_count} pages"
@@ -1279,8 +1253,7 @@ fn render_v2_smoke_split_block_uses_per_slice_height() {
     assert!(!pdf.is_empty());
     // Sanity: must produce a multi-page PDF (the box straddles page
     // bottom).
-    let pdf_str = String::from_utf8_lossy(&pdf);
-    let page_count = pdf_str.matches("/Type /Page\n").count();
+    let page_count = page_count(&pdf);
     assert!(
         page_count >= 2,
         "expected multi-page output for split block, got {page_count}",
@@ -1351,8 +1324,7 @@ fn render_v2_smoke_body_opacity_multi_page_content_survives() {
     assert!(!pdf.is_empty());
     // Sanity: must be multi-page (filler 800pt + tail 132pt > A4
     // content height of ~842pt).
-    let pdf_str = String::from_utf8_lossy(&pdf);
-    let page_count = pdf_str.matches("/Type /Page\n").count();
+    let page_count = page_count(&pdf);
     assert!(
         page_count >= 2,
         "expected multi-page output for body-opacity test, got {page_count}",
@@ -1416,8 +1388,7 @@ fn render_v2_smoke_split_opacity_block_uses_per_slice_height() {
     let pdf = engine.render(html).expect("v2 render");
     assert!(!pdf.is_empty());
     // Multi-page sanity.
-    let pdf_str = String::from_utf8_lossy(&pdf);
-    let page_count = pdf_str.matches("/Type /Page\n").count();
+    let page_count = page_count(&pdf);
     assert!(
         page_count >= 2,
         "expected multi-page output for split-opacity test, got {page_count}",
@@ -1453,8 +1424,7 @@ fn render_v2_smoke_split_overflow_clip_block_uses_per_slice_height() {
     assert!(!pdf.is_empty());
     // Multi-page sanity (filler 600pt + clip 300pt + 12pt margin
     // = 912pt > A4 ~842pt content height).
-    let pdf_str = String::from_utf8_lossy(&pdf);
-    let page_count = pdf_str.matches("/Type /Page\n").count();
+    let page_count = page_count(&pdf);
     assert!(
         page_count >= 2,
         "expected multi-page output for split-overflow-clip test, got {page_count}",
@@ -1491,8 +1461,7 @@ fn render_v2_smoke_html_opacity_multi_page_content_survives() {
     let pdf = engine.render(html).expect("v2 render");
     assert!(!pdf.is_empty());
     // Multi-page sanity.
-    let pdf_str = String::from_utf8_lossy(&pdf);
-    let page_count = pdf_str.matches("/Type /Page\n").count();
+    let page_count = page_count(&pdf);
     assert!(
         page_count >= 2,
         "expected multi-page output for html-opacity test, got {page_count}",
@@ -7008,4 +6977,14 @@ fn test_render_non_srgb_color_spaces_smoke() {
         .render(html)
         .expect("render non-sRGB colour spaces");
     assert!(!pdf.is_empty());
+}
+
+#[test]
+fn page_count_ignores_page_tokens_in_metadata() {
+    let pdf = Engine::builder()
+        .title("Example /Type /Page entry")
+        .build()
+        .render("<!doctype html><p>One page</p>")
+        .unwrap();
+    assert_eq!(page_count(&pdf), 1);
 }

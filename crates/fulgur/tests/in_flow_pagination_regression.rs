@@ -8,23 +8,8 @@
 
 use fulgur::Engine;
 
-fn page_count(pdf: &[u8]) -> usize {
-    let prefix = b"/Type /Page";
-    let mut count = 0usize;
-    let mut i = 0;
-    while i + prefix.len() < pdf.len() {
-        if &pdf[i..i + prefix.len()] == prefix {
-            let next = pdf[i + prefix.len()];
-            if !next.is_ascii_alphanumeric() {
-                count += 1;
-            }
-            i += prefix.len();
-        } else {
-            i += 1;
-        }
-    }
-    count
-}
+mod support;
+use support::page_count;
 
 #[test]
 fn in_flow_300vh_paginates_to_three_pages() {

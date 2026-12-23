@@ -29,6 +29,7 @@ fulgur-raikiri = { version = "0.45.0", path = "../fulgur-raikiri", default-featu
 rayon = { version = "1", optional = true }
 
 [dev-dependencies]
+flpdf = "0.10"
 fulgur-core = { version = "0.45.0", path = "../fulgur-core" }
 tempfile = "3.27.0"
 image = { version = "0.25", default-features = false, features = ["png"] }

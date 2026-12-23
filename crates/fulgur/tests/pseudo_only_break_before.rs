@@ -20,23 +20,8 @@ const TEST_PNG_1X1: &[u8] = &[
     0x44, 0xAE, 0x42, 0x60, 0x82,
 ];
 
-fn page_count(pdf: &[u8]) -> usize {
-    let prefix = b"/Type /Page";
-    let mut count = 0usize;
-    let mut i = 0;
-    while i + prefix.len() < pdf.len() {
-        if &pdf[i..i + prefix.len()] == prefix {
-            let next = pdf[i + prefix.len()];
-            if !next.is_ascii_alphanumeric() {
-                count += 1;
-            }
-            i += prefix.len();
-        } else {
-            i += 1;
-        }
-    }
-    count
-}
+mod support;
+use support::page_count;
 
 fn make_bundle_with_image() -> AssetBundle {
     let mut bundle = AssetBundle::default();

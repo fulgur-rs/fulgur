@@ -1176,6 +1176,7 @@ dependencies = [
 name = "fulgur"
 version = "0.45.0"
 dependencies = [
+ "flpdf",
  "fulgur-blitz",
  "fulgur-core",
  "fulgur-raikiri",

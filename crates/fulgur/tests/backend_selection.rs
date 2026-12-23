@@ -1,3 +1,5 @@
+mod support;
+
 use fulgur::{Backend, Engine, EngineExt};
 
 const BACKENDS: &[Backend] = &[
@@ -829,12 +831,7 @@ fn complete_layout_writers_preserve_late_styles_and_flush_before_eof() {
         assert!(sink.bytes == expected);
         let prefix = String::from_utf8_lossy(&sink.bytes[..sink.first_flush.unwrap()]);
         assert!(prefix.contains("endstream") && !prefix.contains("%%EOF"));
-        assert_eq!(
-            String::from_utf8_lossy(&sink.bytes)
-                .matches("/Type /Page\n")
-                .count(),
-            2
-        );
+        assert_eq!(support::page_count(&sink.bytes), 2);
         let mut template = Vec::new();
         engine
             .render_template_to_with(backend, &mut template)
