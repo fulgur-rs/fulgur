@@ -37,3 +37,4 @@ lopdf = "0.45"
 krilla = "0.7.0"
 parley = "0.6"
 serde_json = "1"
+skrifa.workspace = true

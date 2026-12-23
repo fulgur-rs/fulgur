@@ -169,6 +169,10 @@ fn raikiri_options(engine: &Engine) -> fulgur_raikiri::RenderOptions<'_> {
 /// Returns registration errors for invalid assets.
 pub fn raikiri_renderer(engine: &Engine) -> Result<fulgur_raikiri::Renderer<'_>> {
     let renderer = fulgur_raikiri::Renderer::new(raikiri_options(engine))?;
+    let renderer = match engine.svg_glyph_renderer() {
+        Some(callback) => renderer.with_svg_glyph_renderer(callback),
+        None => renderer,
+    };
     match engine.pdf_settings() {
         Some(settings) => Ok(renderer.with_pdf_settings(settings)),
         None => Ok(renderer.with_serialize_settings(engine.serialize_settings().clone())),

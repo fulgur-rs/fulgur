@@ -404,7 +404,12 @@ pub use error::{Error, Result};
 pub use fulgur_pdf::{PdfSettings, PdfVersion, Validation};
 pub use layout::{PageGeometry, PageLayout};
 pub use outline::build_outline;
-pub use yuba::{AssociationKind, Attachment, validation};
+pub use yuba::{AssociationKind, Attachment, svg::GlyphRenderer as SvgGlyphRenderer, validation};
+
+/// Drawing types for [EngineBuilder::svg_glyph_renderer].
+pub mod svg_glyph {
+    pub use yuba::{geom, paint, svg::Glyph};
+}
 
 /// Convert HTML to PDF with default settings.
 pub fn convert_html(html: &str) -> Result<Vec<u8>> {

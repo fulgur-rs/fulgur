@@ -74,6 +74,7 @@ pub struct Engine {
     template: Option<(String, String)>,
     data: Option<serde_json::Value>,
     output: Output,
+    glyph_renderer: Option<crate::SvgGlyphRenderer>,
     system_fonts: bool,
 }
 
@@ -140,6 +141,7 @@ impl Engine {
             data: None,
             output: Output::Native(Default::default(), OnceLock::new()),
             system_fonts: true,
+            glyph_renderer: None,
         }
     }
 
@@ -171,6 +173,11 @@ impl Engine {
             Output::Native(pdf, _) => Some(*pdf),
             Output::Legacy(..) => None,
         }
+    }
+
+    /// The configured OpenType SVG glyph callback for native PDF output.
+    pub fn svg_glyph_renderer(&self) -> Option<crate::SvgGlyphRenderer> {
+        self.glyph_renderer
     }
 
     fn cmyk_profile(&self) -> Option<&[u8]> {
@@ -225,6 +232,11 @@ impl Engine {
         if !self.config.pdf_ua && self.writer_settings().is_some() {
             self.render_to(html, &mut bytes)?;
         } else {
+            if self.glyph_renderer.is_some() {
+                return Err(crate::Error::Other(
+                    "custom SVG glyphs require native PDF output or checked validation".into(),
+                ));
+            }
             if self.cmyk_profile().is_some() {
                 return Err(crate::Error::Other(
                     "CMYK profiles require native PDF output or checked validation".into(),
@@ -256,7 +268,7 @@ impl Engine {
         }
         self.render_into(
             html,
-            crate::render::Output::Native(pdf, output, self.cmyk_profile()),
+            crate::render::Output::Native(pdf, output, self.cmyk_profile(), self.glyph_renderer),
         )
     }
 
@@ -299,7 +311,12 @@ impl Engine {
         };
         self.render_into(
             html,
-            crate::render::Output::Native(settings, target, self.cmyk_profile()),
+            crate::render::Output::Native(
+                settings,
+                target,
+                self.cmyk_profile(),
+                self.glyph_renderer,
+            ),
         )?;
         Ok(diagnostics)
     }
@@ -1593,6 +1610,7 @@ pub struct EngineBuilder {
     template: Option<(String, String)>,
     data: Option<serde_json::Value>,
     output: Output,
+    glyph_renderer: Option<crate::SvgGlyphRenderer>,
     system_fonts: bool,
 }
 
@@ -1704,6 +1722,14 @@ impl EngineBuilder {
         self
     }
 
+    /// Customize OpenType SVG glyphs for native PDF output on both backends.
+    /// Return the drawn bounds in font units or `Ok(None)` to use the default
+    /// renderer. An I/O error aborts generation. See [crate::svg_glyph].
+    pub fn svg_glyph_renderer(mut self, renderer: crate::SvgGlyphRenderer) -> Self {
+        self.glyph_renderer = Some(renderer);
+        self
+    }
+
     /// Select legacy output options, replacing any [Self::pdf_settings].
     pub fn serialize_settings(mut self, settings: SerializeSettings) -> Self {
         let pdf = native_settings(&settings);
@@ -1729,6 +1755,7 @@ impl EngineBuilder {
             data: self.data,
             output: self.output,
             system_fonts: self.system_fonts,
+            glyph_renderer: self.glyph_renderer,
         }
     }
 }
