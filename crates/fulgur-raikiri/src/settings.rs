@@ -185,27 +185,6 @@ impl Settings {
         })
     }
 
-    pub fn for_checked_output(&self, version: PdfVersion) -> Self {
-        // Never carry a document validator into individual page painters.
-        // Keep the color profile only when needed for replay.
-        let legacy = self
-            .legacy
-            .as_ref()
-            .filter(|s| s.cmyk_profile.is_some())
-            .map(|s| {
-                let mut s = s.clone();
-                s.configuration = Configuration::new_with_version(legacy_version(version));
-                s
-            });
-        Self {
-            pdf: PdfSettings {
-                version,
-                ..self.pdf
-            },
-            legacy,
-        }
-    }
-
     pub fn with_ua_validator(self) -> Result<Self> {
         let mut settings = self.into_legacy();
         settings.configuration =

@@ -65,8 +65,7 @@ pub struct Renderer<'a> {
     fonts: Option<raikiri_html::RenderFonts>,
     settings: Settings,
     glyph_renderer: Option<SvgGlyphRenderer>,
-    #[cfg(feature = "verapdf")]
-    verification: Option<(std::path::PathBuf, Option<validation::PdfA>)>,
+    verification: Option<stream::output::Verification<'a>>,
 }
 
 impl<'a> Renderer<'a> {
@@ -79,7 +78,6 @@ impl<'a> Renderer<'a> {
             fonts: assets::fonts(&options)?,
             settings: Default::default(),
             glyph_renderer: None,
-            #[cfg(feature = "verapdf")]
             verification: None,
             options,
         })
@@ -119,27 +117,12 @@ impl<'a> Renderer<'a> {
     #[cfg(feature = "verapdf")]
     #[must_use]
     pub fn with_verapdf(
-        mut self,
+        self,
         program: impl Into<std::path::PathBuf>,
         archive: Option<validation::PdfA>,
     ) -> Self {
-        self.verification = Some((program.into(), archive));
-        self
-    }
-
-    #[cfg(feature = "verapdf")]
-    fn strict_validation(&self) -> Result<Option<Validation<'static, validation::VeraPdf>>> {
-        self.verification
-            .as_ref()
-            .map(|(program, archive)| {
-                Ok(Validation {
-                    archive: *archive,
-                    mode: validation::Mode::Strict,
-                    verifier: validation::VeraPdf::new(program)?,
-                    attachments: Vec::new(),
-                })
-            })
-            .transpose()
+        let program = program.into();
+        self.with_verifier(archive, move || validation::VeraPdf::new(&program))
     }
 
     /// Render a file with the prepared fonts.
@@ -147,8 +130,7 @@ impl<'a> Renderer<'a> {
     /// # Errors
     /// Returns the errors of [`render_with_options`].
     pub fn render(&self, input: &Path, config: &Config) -> Result<Vec<u8>> {
-        #[cfg(feature = "verapdf")]
-        if let Some(check) = self.strict_validation()? {
+        if let Some(check) = self.strict_validation(config)? {
             return self
                 .render_checked(input, config, check)
                 .map(|(bytes, _)| bytes);
@@ -167,8 +149,7 @@ impl<'a> Renderer<'a> {
         base_dir: Option<&Path>,
         config: &Config,
     ) -> Result<Vec<u8>> {
-        #[cfg(feature = "verapdf")]
-        if let Some(check) = self.strict_validation()? {
+        if let Some(check) = self.strict_validation(config)? {
             return self
                 .render_html_checked(html, base_dir, config, check)
                 .map(|(bytes, _)| bytes);
@@ -182,8 +163,7 @@ impl<'a> Renderer<'a> {
     /// # Errors
     /// Returns the errors of [`render_streaming`].
     pub fn render_streaming(&self, input: &Path, config: &Config) -> Result<Vec<u8>> {
-        #[cfg(feature = "verapdf")]
-        if let Some(check) = self.strict_validation()? {
+        if let Some(check) = self.strict_validation(config)? {
             let mut bytes = Vec::new();
             self.render_checked_streaming_to(input, config, &mut bytes, check)?;
             return Ok(bytes);
@@ -202,8 +182,7 @@ impl<'a> Renderer<'a> {
         config: &Config,
         out: &mut dyn std::io::Write,
     ) -> Result<()> {
-        #[cfg(feature = "verapdf")]
-        if let Some(check) = self.strict_validation()? {
+        if let Some(check) = self.strict_validation(config)? {
             return self
                 .render_checked_streaming_to(input, config, out, check)
                 .map(|_| ());
@@ -227,8 +206,7 @@ impl<'a> Renderer<'a> {
         out: &mut dyn std::io::Write,
         produce: impl FnOnce(&mut dyn std::io::Write) -> Result<()>,
     ) -> Result<()> {
-        #[cfg(feature = "verapdf")]
-        if let Some(check) = self.strict_validation()? {
+        if let Some(check) = self.strict_validation(config)? {
             return self
                 .render_generated_checked_streaming_to(base_dir, config, out, check, produce)
                 .map(|_| ());
@@ -254,8 +232,7 @@ impl<'a> Renderer<'a> {
         config: &Config,
         produce: impl FnOnce(&mut dyn std::io::Write) -> Result<()>,
     ) -> Result<Vec<u8>> {
-        #[cfg(feature = "verapdf")]
-        if let Some(check) = self.strict_validation()? {
+        if let Some(check) = self.strict_validation(config)? {
             let mut bytes = Vec::new();
             self.render_generated_checked_streaming_to(
                 base_dir, config, &mut bytes, check, produce,

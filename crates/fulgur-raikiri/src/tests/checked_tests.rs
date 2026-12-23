@@ -200,6 +200,12 @@ fn archive_validator_stream_delivers_text_before_eof() {
 }
 
 fn check_early_delivery(renderer: Renderer<'_>, archive: Option<PdfA>) {
+    check_early_delivery_mode(&renderer, archive, Mode::Report);
+    let renderer = renderer.with_verifier(None, move || Ok(Reject(Vec::new(), archive)));
+    check_early_delivery_mode(&renderer, archive, Mode::Strict);
+}
+
+fn check_early_delivery_mode(renderer: &Renderer<'_>, archive: Option<PdfA>, mode: Mode) {
     use std::io::Read;
     let (mut reader, mut writer) = io::pipe().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
@@ -244,6 +250,20 @@ fn check_early_delivery(renderer: Renderer<'_>, archive: Option<PdfA>) {
         input.write_all(b"<p>End</p></body></html>")?;
         Ok(())
     };
+    if mode == Mode::Strict {
+        let before = crate::paint::COMPAT_DOCUMENTS.get();
+        let error = renderer
+            .render_generated_streaming_to(None, &config, &mut writer, produce)
+            .unwrap_err();
+        drop(writer);
+        let prefix = consumer.join().unwrap();
+        assert!(matches!(error, Error::Io(e) if e.get_ref().unwrap().is::<validation::Rejected>()));
+        assert!(!contains(&prefix, b"startxref"));
+        assert!(!contains(&prefix, b"pdfaid:part"));
+        assert!(!contains(&prefix, b"pdfuaid:part"));
+        assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+        return;
+    }
     let errors = renderer
         .render_generated_checked_streaming_to(None, &config, &mut writer, check, produce)
         .unwrap();
@@ -702,4 +722,97 @@ fn checked_profiles_reject_incompatible_inherited_targets_before_input() {
         assert!(result.is_err(), "{validator:?}");
         assert!(bytes.is_empty());
     }
+}
+
+#[test]
+fn verifier_factory_gates_each_api_and_never_retries_rejected_documents() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let (_dir, path) = input(HTML);
+    let calls = AtomicUsize::new(0);
+    let before = crate::paint::COMPAT_DOCUMENTS.get();
+    let renderer = Renderer::new(RenderOptions::default())
+        .unwrap()
+        .with_verifier(None, || {
+            calls.fetch_add(1, Ordering::Relaxed);
+            Ok(Reject::default())
+        });
+    let config = Config::builder().pdf_ua(true).build();
+    let produce = |out: &mut dyn Write| -> Result<()> {
+        out.write_all(HTML.as_bytes())?;
+        Ok(())
+    };
+    let mut file = vec![];
+    let mut generated = vec![];
+    for err in [
+        renderer.render(&path, &config).unwrap_err(),
+        renderer.render_html(HTML, None, &config).unwrap_err(),
+        renderer.render_streaming(&path, &config).unwrap_err(),
+        renderer
+            .render_generated_streaming(None, &config, produce)
+            .unwrap_err(),
+        renderer
+            .render_streaming_to(&path, &config, &mut file)
+            .unwrap_err(),
+        renderer
+            .render_generated_streaming_to(None, &config, &mut generated, produce)
+            .unwrap_err(),
+    ] {
+        let Error::Io(err) = err else { panic!("{err}") };
+        let rejection = err
+            .get_ref()
+            .unwrap()
+            .downcast_ref::<validation::Rejected>()
+            .unwrap();
+        assert_eq!(rejection.0[0].rule, "example");
+    }
+    for prefix in [file, generated] {
+        assert!(contains(&prefix, b"/Type /Page"));
+        assert!(!contains(&prefix, b"startxref"));
+        assert!(!contains(&prefix, b"pdfuaid:part"));
+    }
+    assert_eq!(calls.load(Ordering::Relaxed), 6);
+    let check = Validation {
+        archive: None,
+        attachments: vec![],
+        mode: Mode::Report,
+        verifier: Reject::default(),
+    };
+    let (bytes, diagnostics) = renderer
+        .render_html_checked(HTML, None, &config, check)
+        .unwrap();
+    assert_eq!(diagnostics.len(), 1);
+    assert!(bytes.ends_with(b"%%EOF\n"));
+    assert_eq!(calls.load(Ordering::Relaxed), 6);
+    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+}
+
+#[test]
+fn verifier_factory_errors_precede_input_and_output() {
+    let mut out = vec![];
+    let renderer = Renderer::new(RenderOptions::default())
+        .unwrap()
+        .with_verifier(Some(PdfA::A2b), || -> io::Result<Reject> {
+            Err(io::ErrorKind::PermissionDenied.into())
+        });
+    let err = renderer
+        .render_generated_streaming_to(None, &Config::default(), &mut out, |_| {
+            panic!("consumed input")
+        })
+        .unwrap_err();
+    assert!(matches!(err, Error::Io(e) if e.kind() == io::ErrorKind::PermissionDenied));
+    assert!(out.is_empty());
+    let renderer = renderer.with_verifier(Some(PdfA::A1b), || -> io::Result<Reject> {
+        panic!("created verifier for incompatible profiles")
+    });
+    assert!(
+        renderer
+            .render_generated_streaming_to(
+                None,
+                &Config::builder().pdf_ua(true).build(),
+                &mut out,
+                |_| panic!("consumed input")
+            )
+            .is_err()
+    );
+    assert!(out.is_empty());
 }

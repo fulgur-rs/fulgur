@@ -135,14 +135,17 @@ embedded file. The optional `verapdf` feature provides
 and invokes the supplied veraPDF executable for each profile.
 
 To keep existing Vec and writer calls, configure the renderer once with
-`renderer.with_verapdf(program, Some(PdfA::A2u))`. Use a trusted executable
-path. The six ordinary render methods then require strict validation on
+`renderer.with_verifier(Some(PdfA::A2u), create)`. The factory returns
+a fresh trusted `validation::Verifier` for each document. This works with
+default features. With the `verapdf` feature, use
+`renderer.with_verapdf(program, Some(PdfA::A2u))` for a trusted executable.
+The six ordinary render methods then require strict validation on
 every call. For PDF/UA-1 alone, pass `None` and enable `Config::pdf_ua`.
 A PDF/A profile in serialization settings carries over to checked output.
 Conflicting profiles or missing targets fail before any PDF bytes are sent.
 If the verifier fails, discard partial output. There is no unchecked retry.
 Methods with `checked` in their name use the explicit `Validation` argument
-instead of the renderer's veraPDF defaults.
+instead of the renderer's verifier factory.
 
 With the `verapdf` feature, the following example returns a validated
 PDF/A-2u document from a completed layout.
@@ -227,7 +230,7 @@ Backgrounds, borders, text decorations, column rules and margin boxes
 are artifacts, as are the
 repeated copies of table headers and `position: fixed` boxes after the page
 that first shows them. For `Config::pdf_ua`, the standard methods use Krilla
-unless the renderer is configured with `with_verapdf`. The checked methods
+unless the renderer has a verifier factory. The checked methods
 use Yuba and the supplied verifier.
 In both cases PDF/UA implies tagging and bookmarks. The title and language
 come from `Config`, falling back to `<title>` and `<html lang>`. Strict

@@ -4,6 +4,7 @@ use super::*;
 use crate::tagging::{ArtifactType, margin_group, native::Native};
 mod checked;
 pub use checked::Validation;
+pub(crate) use checked::Verification;
 mod navigation;
 use pdf_writer::{Rect, Ref};
 type Doc<W> = yuba::Document<W>;
@@ -44,7 +45,7 @@ enum Frame {
     Group(yuba::Transparency, Matrix),
 }
 
-use crate::Settings;
+use crate::{PdfSettings, Settings};
 use fulgur_core::units::PX_TO_PT;
 
 pub(crate) fn render(
@@ -130,9 +131,7 @@ fn check_glyph_renderer(settings: &Settings) -> Result<()> {
     Ok(())
 }
 
-fn document<W: Write>(out: W, settings: &Settings) -> Result<Doc<W>> {
-    check_glyph_renderer(settings)?;
-    let settings = settings.pdf;
+fn document<W: Write>(out: W, settings: PdfSettings) -> Result<Doc<W>> {
     let mut doc = if settings.ascii_compatible {
         yuba::Document::new_ascii(out, settings.version.numbers())?
     } else {
@@ -158,7 +157,9 @@ impl<'a, 'u, W: Write> Sink<'a, 'u, W> {
         out: W,
         failure: Rc<RefCell<Option<Error>>>,
     ) -> Result<Self> {
-        let doc = document(out, &settings)?;
+        check_glyph_renderer(&settings)?;
+        let settings = settings.pdf;
+        let doc = document(out, settings)?;
         Self::with_document(
             resources,
             document_url,
@@ -174,7 +175,7 @@ impl<'a, 'u, W: Write> Sink<'a, 'u, W> {
         resources: &'a RenderResources<'a>,
         document_url: &'u url::Url,
         config: &'u Config,
-        settings: Settings,
+        settings: PdfSettings,
         glyph_renderer: Option<crate::SvgGlyphRenderer>,
         mut doc: Doc<W>,
         failure: Rc<RefCell<Option<Error>>>,
@@ -206,7 +207,7 @@ pub(super) struct Sink<'a, 'u, W: Write> {
     tags: Option<Box<Native>>,
     pub(super) resources: &'a RenderResources<'a>,
     document_url: &'u url::Url,
-    settings: Settings,
+    settings: PdfSettings,
     glyph_renderer: Option<crate::SvgGlyphRenderer>,
     doc: Doc<W>,
     failure: Rc<RefCell<Option<Error>>>,
@@ -351,7 +352,7 @@ impl<'a, W: Write> Sink<'a, '_, W> {
         anchors: &raikiri_html::AnchorIndex,
         margins: BTreeMap<u32, Vec<MarginBox>>,
     ) -> Result<W> {
-        let xmp = self.settings.pdf.xmp_metadata;
+        let xmp = self.settings.xmp_metadata;
         self.finalize(anchors, margins, |doc, metadata| {
             Ok(doc.finish_with_metadata(metadata, xmp, |_| {})?)
         })

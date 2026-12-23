@@ -18,6 +18,83 @@ pub struct Validation<'f, V> {
     pub attachments: Vec<(crate::Attachment<'f>, &'f mut dyn std::io::Read)>,
 }
 
+// Only renderer-wide factories need dynamic dispatch. Per-call Validation
+// keeps its concrete verifier and may borrow non-static state.
+trait FinishVerifier: Write {
+    fn finish(self: Box<Self>, targets: Targets) -> std::io::Result<Vec<Diagnostic>>;
+}
+
+impl<V: Verifier> FinishVerifier for V {
+    fn finish(self: Box<Self>, targets: Targets) -> std::io::Result<Vec<Diagnostic>> {
+        (*self).verify(targets)
+    }
+}
+
+impl Verifier for Box<dyn FinishVerifier + '_> {
+    fn verify(self, targets: Targets) -> std::io::Result<Vec<Diagnostic>> {
+        self.finish(targets)
+    }
+}
+
+type CreateVerifier<'a> =
+    dyn Fn() -> std::io::Result<Box<dyn FinishVerifier + 'a>> + Send + Sync + 'a;
+
+pub(crate) struct Verification<'a> {
+    archive: Option<PdfA>,
+    create: Box<CreateVerifier<'a>>,
+}
+
+impl<'a> crate::Renderer<'a> {
+    /// Require strict Yuba validation on every ordinary rendering method.
+    /// The factory must provide a fresh, trusted [Verifier] per document.
+    /// It must check all requested profiles and report an error if validation
+    /// cannot be completed. It receives the candidate before its final
+    /// metadata and index are released to the destination.
+    ///
+    /// Set PDF/A here or inherit it from the serialization settings. Enable
+    /// PDF/UA-1 through the document config. At least one profile is required.
+    /// This replaces a previous factory. Explicit checked methods always use
+    /// the [Validation] supplied by the caller.
+    ///
+    /// ```
+    /// use fulgur_raikiri::{Renderer, validation::{PdfA, Verifier}};
+    /// fn reports<V: Verifier + 'static>(
+    ///     create: impl Fn() -> std::io::Result<V> + Send + Sync + 'static,
+    /// ) -> fulgur_core::Result<Renderer<'static>> {
+    ///     Ok(Renderer::new(Default::default())?.with_verifier(Some(PdfA::A2u), create))
+    /// }
+    /// ```
+    #[must_use]
+    pub fn with_verifier<V: Verifier + 'a>(
+        mut self,
+        archive: Option<PdfA>,
+        create: impl Fn() -> std::io::Result<V> + Send + Sync + 'a,
+    ) -> Self {
+        self.verification = Some(Verification {
+            archive,
+            create: Box::new(move || Ok(Box::new(create()?))),
+        });
+        self
+    }
+
+    pub(crate) fn strict_validation(
+        &self,
+        config: &Config,
+    ) -> Result<Option<Validation<'static, impl Verifier + 'a>>> {
+        let Some(factory) = &self.verification else {
+            return Ok(None);
+        };
+        let mut archive = factory.archive;
+        self.checked_settings(config, &mut archive)?;
+        Ok(Some(Validation {
+            archive,
+            mode: Mode::Strict,
+            verifier: (factory.create)()?,
+            attachments: Vec::new(),
+        }))
+    }
+}
+
 impl crate::Renderer<'_> {
     /// Stream a file with validated conformance declarations.
     ///
@@ -161,7 +238,11 @@ impl crate::Renderer<'_> {
         })
     }
 
-    fn checked_settings(&self, config: &Config, requested: &mut Option<PdfA>) -> Result<Settings> {
+    fn checked_settings(
+        &self,
+        config: &Config,
+        requested: &mut Option<PdfA>,
+    ) -> Result<PdfSettings> {
         crate::validate_render(config)?;
         let settings = self.render_settings(config)?;
         if let Some(profile) = settings.archive() {
@@ -185,7 +266,10 @@ impl crate::Renderer<'_> {
         if targets.requires_tagging() && !config.effective_tagging() {
             return Err(Error::Other("PDF/A level A requires tagging".into()));
         }
-        Ok(settings.for_checked_output(version))
+        Ok(PdfSettings {
+            version,
+            ..settings.pdf
+        })
     }
 }
 
@@ -200,7 +284,7 @@ impl<'a, 'u, 'w, 'f, V: Verifier> Checked<'a, 'u, 'w, 'f, V> {
         document_url: &'u url::Url,
         config: &'u Config,
         renderer: &crate::Renderer<'_>,
-        settings: Settings,
+        settings: PdfSettings,
         out: &'w mut dyn Write,
         check: Validation<'f, V>,
     ) -> Result<Self> {
@@ -209,8 +293,8 @@ impl<'a, 'u, 'w, 'f, V: Verifier> Checked<'a, 'u, 'w, 'f, V> {
             ua1: config.pdf_ua,
         };
         let mut doc = yuba::Document::new_checked(out, targets, check.verifier)?;
-        doc.compress_content(settings.pdf.compress_content_streams);
-        if settings.pdf.no_device_cs && targets.archive.is_none() {
+        doc.compress_content(settings.compress_content_streams);
+        if settings.no_device_cs && targets.archive.is_none() {
             doc.use_srgb()?;
         }
         let sink = Sink::with_document(
