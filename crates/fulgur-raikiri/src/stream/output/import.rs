@@ -155,7 +155,9 @@ pub(super) fn page(
         .map_err(err)?;
     let build = |p: &mut pdf_writer::writers::Page<'_>| {
         p.media_box(bounds).contents_array(streams);
-        attrs.apply(p);
+        if let Some(angle) = attrs.rotation {
+            p.rotate(angle as i32);
+        }
         let mut res = p.resources();
         refs.pairs(&mut res, &resources);
         if xobjects.is_some() || attrs.margin.is_some() {

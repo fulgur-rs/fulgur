@@ -33,13 +33,6 @@ struct Attributes {
     annotations: bool,
     margin: Option<Ref>,
 }
-impl Attributes {
-    fn apply(self, page: &mut pdf_writer::writers::Page<'_>) {
-        if let Some(r) = self.rotation {
-            page.rotate(r as i32);
-        }
-    }
-}
 use crate::paint::surface::Op;
 use yuba::geom::Transform as Matrix;
 enum PageOutput {
@@ -470,7 +463,9 @@ impl<'a, W: Write> Sink<'a, '_, W> {
         let mut gradients = gradients.into_iter();
         let mut fonts = fonts.into_iter();
         let height = bounds.height * PX_TO_PT;
-        let mut page = self.doc.start_page(bounds.width * PX_TO_PT, height)?;
+        let settings = yuba::PageSettings::new(Rect::new(0., 0., bounds.width * PX_TO_PT, height))
+            .with_rotation(attrs.rotation);
+        let mut page = self.doc.start_page_with(settings)?;
         if let Some(margin) = attrs.margin {
             if self.tags.is_some() {
                 page.begin_artifact(yuba::ArtifactType::Pagination)?;
@@ -684,7 +679,7 @@ impl<'a, W: Write> Sink<'a, '_, W> {
                 .annotations
                 .then(|| page.defer_annotations())
                 .transpose()?;
-            Ok((page.finish_with(|p| attrs.apply(p))?, annotations))
+            Ok((page.finish_with(|_| {})?, annotations))
         }
     }
 }
