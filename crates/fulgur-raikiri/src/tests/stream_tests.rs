@@ -4479,34 +4479,7 @@ fn gradient_composite_glyphs_stay_native_with_tags() {
         "<html lang=en><title>Report</title><style>@page{size:240px 120px;margin:0}body{margin:0;font:72px/1.5 'Noto Sans';color:blue}</style>ABA</html>",
     );
     for mode in [9, 10, 11, 12] {
-        let mut data = colr_fixture(true);
-        let offset = u32::from_be_bytes(data[20..24].try_into().unwrap()) as usize;
-        let glyph = data[offset + 44..offset + 50].to_vec();
-        let mut paint = vec![32, 0, 0, 8, mode, 0, 0, 19];
-        if mode == 10 {
-            paint.swap(3, 7);
-        }
-        // Quarter-red on top of a half-transparent red-to-foreground gradient.
-        paint.extend(&glyph);
-        paint.extend([2, 0, 0, 0x10, 0]);
-        paint.extend(&glyph);
-        paint.extend([4, 0, 0, 16]);
-        paint.extend(
-            // Keep both endpoint colors visible after adding red.
-            [160u16, 0, 440, 0, 160, 1000]
-                .into_iter()
-                .flat_map(u16::to_be_bytes),
-        );
-        paint.push(0);
-        paint.extend(
-            [2u16, 0, 0, 0x2000, 0x4000, 0xffff, 0x2000]
-                .into_iter()
-                .flat_map(u16::to_be_bytes),
-        );
-        data[offset + 44..offset + 44 + paint.len()].copy_from_slice(&paint);
-        data[24..28].copy_from_slice(&((44 + paint.len()) as u32).to_be_bytes());
-        let mut assets = fulgur_core::AssetBundle::new();
-        assets.add_font_bytes(data).unwrap();
+        let assets = gradient_composite_font(mode, false);
         let renderer = Renderer::new(RenderOptions {
             assets: Some(&assets),
             system_fonts: false,
@@ -4542,6 +4515,86 @@ fn gradient_composite_glyphs_stay_native_with_tags() {
             }
             assert!(red > 30 && blue > 30, "mode {mode}, red {red}, blue {blue}");
         }
+    }
+}
+
+fn gradient_composite_font(mode: u8, mixed: bool) -> fulgur_core::AssetBundle {
+    let mut data = colr_fixture(true);
+    let offset = u32::from_be_bytes(data[20..24].try_into().unwrap()) as usize;
+    let glyph = data[offset + 44..offset + 50].to_vec();
+    let mut paint = vec![32, 0, 0, 8, mode, 0, 0, 19];
+    if mode == 10 {
+        paint.swap(3, 7);
+    }
+    // Quarter-red on top of a half-transparent red-to-foreground gradient.
+    paint.extend(&glyph);
+    paint.extend([2, 0, 0, 0x10, 0]);
+    if mixed {
+        // Place the gradient over a second red layer with 1/8 opacity.
+        paint.extend([32, 0, 0, 19, 3, 0, 0, 8]);
+        paint.extend(&glyph);
+        paint.extend([2, 0, 0, 0x08, 0]);
+    }
+    paint.extend(&glyph);
+    paint.extend([4, 0, 0, 16]);
+    paint.extend(
+        // Keep both endpoint colors visible after adding red.
+        [160u16, 0, 440, 0, 160, 1000]
+            .into_iter()
+            .flat_map(u16::to_be_bytes),
+    );
+    paint.push(0);
+    paint.extend(
+        [2u16, 0, 0, 0x2000, 0x4000, 0xffff, 0x2000]
+            .into_iter()
+            .flat_map(u16::to_be_bytes),
+    );
+    data[offset + 44..offset + 44 + paint.len()].copy_from_slice(&paint);
+    data[24..28].copy_from_slice(&((44 + paint.len()) as u32).to_be_bytes());
+    let mut assets = fulgur_core::AssetBundle::new();
+    assets.add_font_bytes(data).unwrap();
+    assets
+}
+
+#[cfg(feature = "verapdf")]
+#[test]
+#[ignore = "requires veraPDF, qpdf and Poppler"]
+fn checked_composite_glyphs_keep_structure_and_alpha() {
+    let (dir, path) = input(
+        "<html lang=en><title>Report</title><style>@page{size:240px 120px;margin:0}body{margin:0;font:72px/1.5 'Noto Sans';color:blue}</style><p style='margin:0'>ABA</p></html>",
+    );
+    let before = crate::paint::COMPAT_DOCUMENTS.get();
+    for (mode, green) in [(9, 112), (10, 112), (11, 127), (12, 64)] {
+        let assets = gradient_composite_font(mode, mode < 11);
+        let renderer = Renderer::new(RenderOptions {
+            assets: Some(&assets),
+            system_fonts: false,
+            ..Default::default()
+        })
+        .unwrap()
+        .with_verapdf(
+            std::env::var_os("VERAPDF").unwrap_or_else(|| "verapdf".into()),
+            Some(validation::PdfA::A2u),
+        );
+        let mut pdf = Vec::new();
+        renderer
+            .render_streaming_to(&path, &Config::builder().pdf_ua(true).build(), &mut pdf)
+            .unwrap();
+        assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+        let parsed = lopdf::Document::load_mem(&pdf).unwrap();
+        assert!(parsed.catalog().unwrap().has(b"StructTreeRoot"));
+        assert_eq!(
+            page_text(&parsed, 1).split_whitespace().collect::<String>(),
+            "ABA"
+        );
+        let raster = raster_pdf(dir.path(), &pdf, 240, 120);
+        let count = raster
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .filter(|pixel| pixel[1].abs_diff(green) <= 4)
+            .count();
+        assert!(count > 300, "mode {mode} matched {count} pixels");
     }
 }
 
