@@ -551,7 +551,7 @@ mod tests {
     }
 
     #[test]
-    fn engine_renders_with_added_font_embedded() {
+    fn engine_renders_with_added_font_embedded() -> Result<(), lopdf::Error> {
         let mut engine = Engine::new();
         engine
             .add_font(noto_sans_regular())
@@ -561,36 +561,32 @@ mod tests {
         // (DejaVuSerif など) が選ばれ、登録した Noto Sans が使われない。
         // NotoSans-Regular.ttf の name table の family 名は "Noto Sans"。
         let html = "<style>body { font-family: 'Noto Sans'; }</style>\
-                    <h1>Hello World</h1>";
+                    <p>Hello World</p>";
         let pdf = engine.render(html).expect("render should succeed");
         assert_eq!(&pdf[..4], b"%PDF", "PDF magic missing");
 
-        // フォントが PDF に embed されたことを font dictionary から検証する。
-        // krilla は font subset を出力し `<prefix>+<FontName>` の形で
-        // `BaseFont` を書き出すので、subset prefix に関係なく "Noto" が
-        // 含まれることだけ確認する。
-        // 文字列復元検証 (lopdf::extract_text や fulgur::inspect) は
-        // krilla の ToUnicode CMap を lopdf 0.40 がパースできず使えなかった。
-        let doc = lopdf::Document::load_mem(&pdf).expect("PDF parses");
-        let mut found_noto = false;
-        for obj in doc.objects.values() {
-            let lopdf::Object::Dictionary(dict) = obj else {
-                continue;
-            };
-            if let Ok(name_obj) = dict.get(b"BaseFont")
-                && let Ok(name_bytes) = name_obj.as_name()
-                && let Ok(s) = std::str::from_utf8(name_bytes)
-                && s.contains("Noto")
-            {
-                found_noto = true;
-                break;
-            }
-        }
-        assert!(
-            found_noto,
-            "Noto font not embedded in rendered PDF (size: {} bytes)",
-            pdf.len()
-        );
+        // Check the font reachable from the page, including its actual
+        // program and character mapping. A BaseFont name alone could also
+        // describe an unembedded font.
+        let doc = lopdf::Document::load_mem(&pdf)?;
+        let fonts = doc.get_page_fonts(doc.get_pages()[&1])?;
+        let noto = fonts
+            .values()
+            .find(|font| {
+                font.get(b"BaseFont")
+                    .and_then(lopdf::Object::as_name)
+                    .is_ok_and(|name| name.ends_with(b"+NotoSans-Regular"))
+            })
+            .expect("page uses the bundled Noto Sans Regular subset");
+        let descendant = noto.get(b"DescendantFonts")?.as_array()?;
+        let cid = doc.get_dictionary(descendant[0].as_reference()?)?;
+        let descriptor = cid.get_deref(b"FontDescriptor", &doc)?.as_dict()?;
+        let program = descriptor.get_deref(b"FontFile2", &doc)?.as_stream()?;
+        assert!(!program.content.is_empty());
+        assert!(noto.has(b"ToUnicode"));
+        let text = doc.extract_text(&[1])?;
+        assert_eq!(text.split_whitespace().collect::<String>(), "HelloWorld");
+        Ok(())
     }
 
     #[test]
@@ -991,8 +987,7 @@ mod tests {
     /// Returns true when the PDF catalog's /Outlines tree has at least one entry.
     ///
     /// A PDF with bookmarks has `/Root → /Outlines → /First` pointing to the
-    /// first outline item. When bookmarks are disabled krilla omits the Outlines
-    /// entry entirely, so the absence of /First is the reliable signal.
+    /// first outline item. An absent or empty tree has no such reference.
     fn has_pdf_outlines(doc: &lopdf::Document) -> bool {
         // Use ? inside a closure to avoid separate `return false` lines that
         // llvm-cov would mark uncovered (the error paths are valid but untested
