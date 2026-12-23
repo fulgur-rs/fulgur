@@ -1295,6 +1295,7 @@ dependencies = [
  "raikiri-traits",
  "rayon",
  "skrifa 0.50.0",
+ "smallvec",
  "tempfile",
  "tiny-skia 0.12.0",
  "url",

@@ -5,6 +5,7 @@ use super::{
     RunSource, TableHeaderScope, Target, accessible_name, classify, index_ids, is_decorative_image,
 };
 use crate::paint::surface::Op;
+use smallvec::SmallVec;
 use std::io::{self, Write};
 use yuba::{Document, Role, Tag, TagId};
 
@@ -30,18 +31,33 @@ enum Item {
     Element(usize),
     Content(yuba::ContentId),
 }
+// A paragraph usually has a single marked sequence and no metadata.
+// Keep its first child inline, allocating attributes only on demand.
+type Items = SmallVec<[(Order, Item); 1]>;
 struct Element {
+    role: Role,
+    items: Items,
+    properties: Option<Box<Properties>>,
+}
+struct Properties {
     tag: Tag,
-    items: Vec<(Order, Item)>,
     link_name: Option<String>,
 }
 impl Element {
-    fn new(tag: Tag) -> Self {
+    fn new(role: Role) -> Self {
         Self {
-            tag,
-            items: Vec::new(),
-            link_name: None,
+            role,
+            items: Items::new(),
+            properties: None,
         }
+    }
+    fn properties(&mut self) -> &mut Properties {
+        self.properties.get_or_insert_with(|| {
+            Box::new(Properties {
+                tag: Tag::new(self.role),
+                link_name: None,
+            })
+        })
     }
 }
 
@@ -61,7 +77,7 @@ impl Native {
         let root = doc.tag(None, Tag::new(Role::Document))?;
         Ok(Self {
             root,
-            elements: vec![Element::new(Tag::new(Role::Document))],
+            elements: vec![Element::new(Role::Document)],
             containers: HashMap::new(),
             labels: HashMap::new(),
             spans: HashMap::new(),
@@ -83,9 +99,9 @@ impl Native {
         self.seen.extend(self.repeats.drain());
         self.ids = None;
     }
-    fn push(&mut self, parent: usize, order: Order, tag: Tag) -> usize {
+    fn push(&mut self, parent: usize, order: Order, element: Element) -> usize {
         let index = self.elements.len();
-        self.elements.push(Element::new(tag));
+        self.elements.push(element);
         self.elements[parent]
             .items
             .push((order, Item::Element(index)));
@@ -94,7 +110,13 @@ impl Native {
     fn container(&mut self, page: &Page<'_>, source: NodeId) -> usize {
         let dom = page.dom();
         let mut path = Vec::new();
-        let mut cursor = Some(source);
+        // Text leaves share their parent's structure element. Keep their
+        // source order on marks without indexing every text node.
+        let mut cursor = if dom.kind(source) == Some(super::NodeKind::Text) {
+            dom.parent(source)
+        } else {
+            Some(source)
+        };
         let mut parent = 0;
         while let Some(node) = cursor {
             if let Some(&id) = self.containers.get(&node) {
@@ -108,13 +130,14 @@ impl Native {
             if let Some(name) = dom.local_name(node)
                 && let Some(kind) = classify(page, dom, node, name)
             {
-                let mut tag = convert(&kind);
-                tag.language = dom
-                    .attr(node, "lang")
-                    .filter(|s| !s.trim().is_empty())
-                    .map(str::to_owned);
-                if matches!(kind, PdfTag::Figure) {
-                    tag.alt = dom.attr(node, "alt").map(str::to_owned);
+                let mut element = convert(&kind);
+                if let Some(language) = dom.attr(node, "lang").filter(|s| !s.trim().is_empty()) {
+                    element.properties().tag.language = Some(language.to_owned());
+                }
+                if matches!(kind, PdfTag::Figure)
+                    && let Some(alt) = dom.attr(node, "alt")
+                {
+                    element.properties().tag.alt = Some(alt.to_owned());
                 }
                 if matches!(kind, PdfTag::Th { .. } | PdfTag::Td) {
                     let span = |attr| {
@@ -123,27 +146,32 @@ impl Native {
                             .filter(|&n| n > 0)
                             .unwrap_or(1)
                     };
-                    tag.col_span = span("colspan");
-                    tag.row_span = span("rowspan");
+                    let (cols, rows) = (span("colspan"), span("rowspan"));
+                    if (cols, rows) != (1, 1) {
+                        let tag = &mut element.properties().tag;
+                        tag.col_span = cols;
+                        tag.row_span = rows;
+                    }
                 }
-                let mut link_name = None;
                 if matches!(kind, PdfTag::H { .. } | PdfTag::Link) {
                     if dom.attr(node, "aria-labelledby").is_some() && self.ids.is_none() {
                         self.ids = Some(index_ids(dom));
                     }
-                    let name = accessible_name(dom, node, self.ids.as_ref().unwrap_or(&Ids::new()));
-                    if kind == PdfTag::Link {
-                        link_name = name;
-                    } else {
-                        tag.title = name;
+                    if let Some(name) =
+                        accessible_name(dom, node, self.ids.as_ref().unwrap_or(&Ids::new()))
+                    {
+                        if kind == PdfTag::Link {
+                            element.properties().link_name = Some(name);
+                        } else {
+                            element.properties().tag.title = Some(name);
+                        }
                     }
                 }
-                parent = self.push(parent, (node.0, 0, 0, 0), tag);
-                self.elements[parent].link_name = link_name;
+                parent = self.push(parent, (node.0, 0, 0, 0), element);
                 if kind == PdfTag::Li {
-                    let label = self.push(parent, (0, 0, 0, 0), Tag::new(Role::Lbl));
+                    let label = self.push(parent, (0, 0, 0, 0), Element::new(Role::Lbl));
                     self.labels.insert(node, label);
-                    parent = self.push(parent, (1, 0, 0, 0), Tag::new(Role::LBody));
+                    parent = self.push(parent, (1, 0, 0, 0), Element::new(Role::LBody));
                 }
             }
             self.containers.insert(node, parent);
@@ -152,7 +180,7 @@ impl Native {
     }
     pub(crate) fn link(&mut self, page: &Page<'_>, owner: NodeId) -> Option<usize> {
         let index = self.container(page, owner);
-        (self.elements[index].tag.role == Role::Link).then_some(index)
+        (self.elements[index].role == Role::Link).then_some(index)
     }
     pub(super) fn mark(&mut self, page: &Page<'_>, target: Target<'_, '_>) -> Op {
         use yuba::ArtifactType as Artifact;
@@ -199,7 +227,7 @@ impl Native {
             id = if let Some(&p) = self.loose.get(&source) {
                 p
             } else {
-                let p = self.push(0, (source.0, 0, 0, 0), Tag::new(Role::P));
+                let p = self.push(0, (source.0, 0, 0, 0), Element::new(Role::P));
                 self.loose.insert(source, p);
                 p
             };
@@ -223,12 +251,12 @@ impl Native {
                     id = if let Some(&span) = self.spans.get(&(source, kind)) {
                         span
                     } else {
-                        let span = self.push(id, order, Tag::new(Role::Span));
+                        let span = self.push(id, order, Element::new(Role::Span));
                         self.spans.insert((source, kind), span);
                         span
                     };
                 }
-                self.elements[id].tag.alt = Some(alt);
+                self.elements[id].properties().tag.alt = Some(alt);
             }
         }
         Op::Mark(id, order)
@@ -238,28 +266,36 @@ impl Native {
             .items
             .push((key, Item::Content(content)));
     }
+    // Drop all DOM lookup tables before allocating the PDF structure tree.
+    fn into_tree(self) -> (TagId, Vec<Element>) {
+        (self.root, self.elements)
+    }
     pub(crate) fn finish(self, doc: &mut Document<impl Write>) -> io::Result<Links> {
-        let Self {
-            root, mut elements, ..
-        } = self;
+        let (root, mut elements) = self.into_tree();
         let mut links = Links::new();
         // Emit depth-first so wide sibling lists do not require a second
         // set of live Yuba elements. Link tags stay open for annotations.
-        let mut stack = vec![(0, root, ordered(&mut elements[0]))];
+        let mut stack = vec![(None, root, ordered(&mut elements[0]))];
         while let Some((_, parent, items)) = stack.last_mut() {
             match items.next() {
                 Some((_, Item::Content(content))) => doc.attach_tag(parent, &content)?,
                 Some((_, Item::Element(child))) => {
                     let element = &mut elements[child];
-                    let role = element.tag.role;
-                    let tag = std::mem::replace(&mut element.tag, Tag::new(role));
+                    let Properties { tag, link_name } = match element.properties.take() {
+                        Some(p) => *p,
+                        None => Properties {
+                            tag: Tag::new(element.role),
+                            link_name: None,
+                        },
+                    };
+                    let link = (element.role == Role::Link).then_some((child, link_name));
                     let id = doc.tag(Some(parent), tag)?;
-                    stack.push((child, id, ordered(element)));
+                    stack.push((link, id, ordered(element)));
                 }
                 None => {
-                    let (i, id, _) = stack.pop().unwrap();
-                    if elements[i].tag.role == Role::Link {
-                        links.insert(i, (id, elements[i].link_name.take()));
+                    let (link, id, _) = stack.pop().unwrap();
+                    if let Some((index, name)) = link {
+                        links.insert(index, (id, name));
                     } else {
                         doc.close_tag(&id)?;
                     }
@@ -270,7 +306,7 @@ impl Native {
     }
 }
 
-fn ordered(element: &mut Element) -> std::vec::IntoIter<(Order, Item)> {
+fn ordered(element: &mut Element) -> smallvec::IntoIter<[(Order, Item); 1]> {
     let mut items = std::mem::take(&mut element.items);
     if !items.is_sorted_by_key(|(order, _)| *order) {
         items.sort_by_key(|(order, _)| *order);
@@ -278,7 +314,7 @@ fn ordered(element: &mut Element) -> std::vec::IntoIter<(Order, Item)> {
     items.into_iter()
 }
 
-fn convert(kind: &PdfTag) -> Tag {
+fn convert(kind: &PdfTag) -> Element {
     let role = match kind {
         PdfTag::P => Role::P,
         PdfTag::H { level } => match level {
@@ -293,8 +329,8 @@ fn convert(kind: &PdfTag) -> Tag {
         PdfTag::Span => Role::Span,
         PdfTag::Figure => Role::Figure,
         PdfTag::L { numbering } => {
-            let mut tag = Tag::new(Role::L);
-            tag.numbering = Some(match numbering {
+            let mut element = Element::new(Role::L);
+            element.properties().tag.numbering = Some(match numbering {
                 ListNumbering::None => yuba::ListNumbering::None,
                 ListNumbering::Disc => yuba::ListNumbering::Disc,
                 ListNumbering::Circle => yuba::ListNumbering::Circle,
@@ -305,7 +341,7 @@ fn convert(kind: &PdfTag) -> Tag {
                 ListNumbering::LowerAlpha => yuba::ListNumbering::LowerAlpha,
                 ListNumbering::UpperAlpha => yuba::ListNumbering::UpperAlpha,
             });
-            return tag;
+            return element;
         }
         PdfTag::Lbl => Role::Lbl,
         PdfTag::LBody => Role::LBody,
@@ -316,16 +352,28 @@ fn convert(kind: &PdfTag) -> Tag {
         PdfTag::TFoot => Role::TFoot,
         PdfTag::Tr => Role::TR,
         PdfTag::Th { scope } => {
-            let mut tag = Tag::new(Role::TH);
-            tag.scope = Some(match scope {
+            let mut element = Element::new(Role::TH);
+            element.properties().tag.scope = Some(match scope {
                 TableHeaderScope::Row => yuba::TableHeaderScope::Row,
                 TableHeaderScope::Column => yuba::TableHeaderScope::Column,
                 TableHeaderScope::Both => yuba::TableHeaderScope::Both,
             });
-            return tag;
+            return element;
         }
         PdfTag::Td => Role::TD,
         PdfTag::Link => Role::Link,
     };
-    Tag::new(role)
+    Element::new(role)
+}
+
+#[cfg(test)]
+mod storage_tests {
+    use super::*;
+    #[test]
+    fn one_child_and_default_attributes_stay_inline() {
+        let mut e = Element::new(Role::P);
+        e.items.push(((7, 0, 0, 0), Item::Element(3)));
+        assert!(!e.items.spilled());
+        assert!(e.properties.is_none());
+    }
 }

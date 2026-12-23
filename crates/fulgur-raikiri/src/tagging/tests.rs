@@ -1015,3 +1015,28 @@ fn native_stream_after_inside_unclassified_inline() {
     let html = r#"<style>b::after{content:url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'><rect width='8' height='8'/></svg>")}</style><p><b>bold</b> next</p>"#;
     assert_eq!(paragraph_leaves(&stream_pdf(html)), "TIT");
 }
+
+#[test]
+fn native_stream_preserves_attributes_on_sparse_elements() {
+    let pdf = stream_pdf(
+        "<p>Plain</p><p lang=fr>Bonjour</p><p>Plain again</p>\
+        <table><tr><th scope=col colspan=2>Header</th></tr>\
+        <tr><td rowspan=2>Left</td><td>Right</td></tr><tr><td>More</td></tr></table>",
+    );
+    let paragraphs = elements(&pdf, b"P");
+    assert_eq!(paragraphs.iter().filter(|p| p.has(b"Lang")).count(), 1);
+    let translated = paragraphs.iter().find(|p| p.has(b"Lang")).unwrap();
+    assert_eq!(text(translated, b"Lang"), "fr");
+    let cell = |key: &[u8]| {
+        let cells = elements(&pdf, key);
+        let with_attrs: Vec<_> = cells.iter().filter_map(|c| c.get(b"A").ok()).collect();
+        assert_eq!(with_attrs.len(), 1);
+        resolve(&pdf, &with_attrs[0].as_array().unwrap()[0])
+            .as_dict()
+            .unwrap()
+    };
+    let head = cell(b"TH");
+    assert_eq!(head.get(b"Scope").unwrap().as_name().unwrap(), b"Column");
+    assert_eq!(head.get(b"ColSpan").unwrap().as_i64().unwrap(), 2);
+    assert_eq!(cell(b"TD").get(b"RowSpan").unwrap().as_i64().unwrap(), 2);
+}
