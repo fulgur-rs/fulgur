@@ -225,6 +225,10 @@ impl Engine {
             .unwrap_or(&[])
     }
 
+    fn uses_writer(&self) -> bool {
+        self.verification.is_some() || (!self.config.pdf_ua && self.writer_settings().is_some())
+    }
+
     /// Render HTML string to PDF bytes.
     /// If an AssetBundle is set, its CSS will be injected as a `<style>` block.
     /// When GCPM constructs (margin boxes, running elements) are detected in the CSS,
@@ -240,8 +244,7 @@ impl Engine {
     /// fixed-width placeholders.
     pub fn render(&self, html: &str) -> Result<Vec<u8>> {
         let mut bytes = Vec::new();
-        if self.verification.is_some() || (!self.config.pdf_ua && self.writer_settings().is_some())
-        {
+        if self.uses_writer() {
             self.render_to(html, &mut bytes)?;
         } else {
             // The old serializer has a single validator slot. Selecting
@@ -1106,8 +1109,20 @@ impl Engine {
         )
     }
 
-    /// Render an HTML string to a PDF file.
+    /// Render HTML to a file. On native targets, writer-compatible settings
+    /// stream pages to disk. New files are published by rename. Overwrites
+    /// preserve existing links and copy from private storage after rendering.
+    /// A pipe or device can receive a partial PDF on failure.
+    ///
+    /// # Errors
+    /// Propagates rendering, validation, temporary storage and output errors.
     pub fn render_file(&self, html: &str, path: impl AsRef<Path>) -> Result<()> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.uses_writer() {
+            return fulgur_pdf::output::layout_file_output(path.as_ref(), |out| {
+                self.render_to(html, out)
+            });
+        }
         let pdf = self.render(html)?;
         std::fs::write(path, pdf)?;
         Ok(())

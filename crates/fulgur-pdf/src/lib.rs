@@ -1,5 +1,7 @@
 //! Shared PDF output for fulgur layout backends.
 mod glyph;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod output;
 mod tagging;
 mod validation;
 pub use glyph::{GlyphRun, ShapedGlyph};

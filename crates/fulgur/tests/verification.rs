@@ -457,3 +457,123 @@ fn unchecked_ua_never_overwrites_an_archive_request() {
         assert!(out.is_empty());
     }
 }
+
+#[test]
+fn file_output_checks_destination_before_render_and_discards_rejected_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let count = Arc::new(AtomicUsize::new(0));
+    let calls = count.clone();
+    let engine = Engine::builder()
+        .pdf_ua(true)
+        .verifier(Some(PdfA::A2a), move || {
+            calls.fetch_add(1, Ordering::Relaxed);
+            Ok(Reject::default())
+        })
+        .build();
+    let path = dir.path().join("report.pdf");
+    assert!(
+        engine
+            .render_file(HTML, dir.path().join("missing/report.pdf"))
+            .is_err()
+    );
+    assert_eq!(count.load(Ordering::Relaxed), 0);
+    assert!(engine.render_file(HTML, &path).is_err());
+    assert_eq!(count.load(Ordering::Relaxed), 1);
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    std::fs::write(&path, b"original").unwrap();
+    assert!(engine.render_file(HTML, &path).is_err());
+    assert_eq!(count.load(Ordering::Relaxed), 2);
+    assert_eq!(std::fs::read(&path).unwrap(), b"original");
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn file_output_matches_writer_and_preserves_existing_links() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("report.pdf");
+    let link = dir.path().join("copy.pdf");
+    let engine = Engine::builder().build();
+    engine.render_file(HTML, &path).unwrap();
+    let mut out = Vec::new();
+    engine.render_to(HTML, &mut out).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), out);
+    std::fs::hard_link(&path, &link).unwrap();
+    let replacement = "<p>replacement</p>";
+    engine.render_file(replacement, &path).unwrap();
+    assert_eq!(
+        std::fs::read(&link).unwrap(),
+        engine.render(replacement).unwrap()
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn render_file_delivers_page_body_to_fifo_even_when_validation_rejects_the_tail() {
+    for symlink in [false, true] {
+        check_rejected_fifo(symlink);
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn check_rejected_fifo(symlink: bool) {
+    use std::io::Read;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("pages");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success()
+    );
+    // Opening both ends on Linux lets the reader finish even if the renderer
+    // fails before it opens the pipe.
+    let guard = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    let mut reader = std::fs::File::open(&path).unwrap();
+    let received = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes).unwrap();
+        bytes
+    });
+    let engine = Engine::builder()
+        .pdf_ua(true)
+        .verifier(Some(PdfA::A2a), || Ok(Reject::default()))
+        .build();
+    let dest = if symlink {
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        link
+    } else {
+        path
+    };
+    let result = engine.render_file(HTML, &dest);
+    drop(guard);
+    let bytes = received.join().unwrap();
+    assert!(result.is_err());
+    let prefix = String::from_utf8_lossy(&bytes);
+    assert!(prefix.starts_with("%PDF-") && prefix.contains("endstream"));
+    assert!(!prefix.contains("startxref") && !prefix.contains("pdfuaid:part"));
+}
+
+#[cfg(unix)]
+#[test]
+fn ordinary_file_output_follows_dangling_and_existing_symlinks() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("target.pdf");
+    let link = dir.path().join("alias.pdf");
+    std::os::unix::fs::symlink("target.pdf", &link).unwrap();
+    let engine = Engine::builder().build();
+    for input in [HTML, "<p>updated</p>"] {
+        engine.render_file(input, &link).unwrap();
+        assert!(link.is_symlink());
+        assert_eq!(
+            std::fs::read(&target).unwrap(),
+            engine.render(input).unwrap()
+        );
+    }
+}

@@ -2,7 +2,10 @@ use clap::{Parser, Subcommand, ValueEnum};
 use fulgur::asset::AssetBundle;
 use fulgur::config::{Margin, PageSize};
 use fulgur::engine::Engine;
-use fulgur::{Backend, EngineExt};
+use fulgur::{
+    Backend, EngineExt,
+    output::{buffered_output, layout_file_output, stream_file_output},
+};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -567,77 +570,6 @@ fn parse_margin(s: &str) -> Margin {
             Margin::default()
         }
     }
-}
-
-/// Buffer small PDF writes but honor explicit page flushes. On failure do
-/// not let BufWriter retry a failed write in Drop.
-fn buffered_output(
-    dst: &mut dyn std::io::Write,
-    render: impl FnOnce(&mut dyn std::io::Write) -> fulgur::Result<()>,
-) -> fulgur::Result<()> {
-    use std::io::{BufWriter, Write};
-    let mut out = BufWriter::with_capacity(64 * 1024, dst);
-    let result = render(&mut out).and_then(|()| out.flush().map_err(Into::into));
-    let _ = out.into_parts();
-    result
-}
-
-/// Ordinary overwrites historically follow links and preserve the inode.
-/// Stage those bytes privately until rendering succeeds. New files can use
-/// the same rename as incremental output, without a second copy.
-fn layout_file_output(
-    path: &Path,
-    render: impl FnOnce(&mut dyn std::io::Write) -> fulgur::Result<()>,
-) -> fulgur::Result<()> {
-    use std::io::{Seek, Write};
-    match path.symlink_metadata() {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return stream_file_output(path, render);
-        }
-        Err(error) => return Err(error.into()),
-        Ok(meta) if !meta.is_file() && !meta.is_symlink() => {
-            let mut out = std::fs::OpenOptions::new().write(true).open(path)?;
-            return buffered_output(&mut out, render);
-        }
-        Ok(_) => {}
-    }
-    let mut staged = tempfile::tempfile()?;
-    buffered_output(&mut staged, render)?;
-    staged.rewind()?;
-    let mut dst = std::fs::File::create(path)?;
-    std::io::copy(&mut staged, &mut dst)?;
-    Ok(dst.flush()?)
-}
-
-/// A failed render must neither truncate an existing destination nor publish
-/// a prefix. Never put an intermediate PDF through a second rendering pass.
-fn stream_file_output(
-    path: &Path,
-    render: impl FnOnce(&mut dyn std::io::Write) -> fulgur::Result<()>,
-) -> fulgur::Result<()> {
-    use std::io::Write;
-    if let Ok(meta) = path.symlink_metadata() {
-        if meta.is_symlink() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "stream output must not replace a symbolic link",
-            )
-            .into());
-        }
-        if !meta.is_file() {
-            let mut out = std::fs::OpenOptions::new().write(true).open(path)?;
-            render(&mut out)?;
-            return Ok(out.flush()?);
-        }
-    }
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
-    buffered_output(temp.as_file_mut(), render)?;
-    temp.persist(path).map_err(|e| e.error)?;
-    Ok(())
 }
 
 fn main() {

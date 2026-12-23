@@ -401,6 +401,8 @@ pub use asset::AssetBundle;
 pub use config::{Config, ConfigBuilder, Margin, PageSize};
 pub use engine::{Engine, EngineBuilder, LayoutOutput};
 pub use error::{Error, Result};
+#[cfg(not(target_arch = "wasm32"))]
+pub use fulgur_pdf::output;
 pub use fulgur_pdf::{PdfSettings, PdfVersion, Validation, Verification};
 pub use layout::{PageGeometry, PageLayout};
 pub use outline::build_outline;
