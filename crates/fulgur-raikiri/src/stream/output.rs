@@ -21,7 +21,7 @@ struct Record {
     id: Ref,
     bounds: PaintRect,
     pending: Option<Box<PendingLinks>>,
-    margin: Option<Ref>,
+    margin: Option<yuba::DeferredForm>,
     space: RootSpace,
 }
 impl Record {
@@ -30,10 +30,10 @@ impl Record {
     }
 }
 #[derive(Default, Clone, Copy)]
-struct Attributes {
+struct Attributes<'a> {
     rotation: Option<i64>,
     annotations: bool,
-    margin: Option<Ref>,
+    margin: Option<&'a yuba::DeferredForm>,
 }
 use crate::paint::surface::Op;
 use yuba::geom::Transform as Matrix;
@@ -331,7 +331,7 @@ impl<'a, W: Write> Sink<'a, '_, W> {
                 outline.add_headings(page, collector);
             }
         }
-        let margin = deferred.then(|| self.doc.reserve()).transpose()?;
+        let margin = deferred.then(|| self.doc.reserve_form()).transpose()?;
         self.emit_page(page, painter, links, rotation, margin)?;
         Ok(PageOutput::Written)
     }
@@ -342,14 +342,14 @@ impl<'a, W: Write> Sink<'a, '_, W> {
         painter: Painter<'_>,
         links: Vec<PageLink>,
         rotation: Option<i64>,
-        margin: Option<Ref>,
+        margin: Option<yuba::DeferredForm>,
     ) -> Result<()> {
         let bounds = page.geometry().page_box;
         let annotations = !links.is_empty();
         let attrs = Attributes {
             rotation,
             annotations,
-            margin,
+            margin: margin.as_ref(),
         };
         let (id, annotations) = self.write_paint(bounds, painter, attrs, None)?;
         if self.pages.is_empty() {
@@ -402,6 +402,7 @@ impl<'a, W: Write> Sink<'a, '_, W> {
         };
         for index in 0..self.pages.len() {
             let pending = self.pages[index].pending.take();
+            let margin = self.pages[index].margin.take();
             let page = &self.pages[index];
             if let Some(links) = pending {
                 navigation::links(
@@ -413,7 +414,7 @@ impl<'a, W: Write> Sink<'a, '_, W> {
                     destinations,
                 )?;
             }
-            if let Some(form) = page.margin {
+            if let Some(form) = margin {
                 let bounds = page.bounds;
                 let boxes = margins.remove(&(index as u32)).unwrap_or_default();
                 let mut painter = self.painter(self.margin_base.as_ref());
@@ -465,8 +466,8 @@ impl<'a, W: Write> Sink<'a, '_, W> {
         &mut self,
         bounds: PaintRect,
         mut painter: Painter<'_>,
-        attrs: Attributes,
-        form: Option<Ref>,
+        attrs: Attributes<'_>,
+        form: Option<yuba::DeferredForm>,
     ) -> Result<(Ref, Option<yuba::DeferredAnnotations>)> {
         painter.check_fonts()?;
         let Some(ops) = painter.capture.take() else {
@@ -475,13 +476,7 @@ impl<'a, W: Write> Sink<'a, '_, W> {
                     "native SVG glyph callback cannot be replayed on a compatibility page".into(),
                 ));
             }
-            return import::page(
-                &mut self.doc,
-                painter.finish(None)?,
-                Rect::new(0., 0., bounds.width * PX_TO_PT, bounds.height * PX_TO_PT),
-                attrs,
-                form,
-            );
+            return import::page(&mut self.doc, painter.finish(None)?, attrs, form);
         };
         drop(painter);
         let mut images = std::collections::HashMap::new();
@@ -532,7 +527,7 @@ impl<'a, W: Write> Sink<'a, '_, W> {
             if self.tags.is_some() {
                 page.begin_artifact(yuba::ArtifactType::Pagination)?;
             }
-            page.draw_form("FulgurMarginBoxes", margin)?;
+            page.draw_deferred_form("FulgurMarginBoxes", margin)?;
             if self.tags.is_some() {
                 page.end_mark()?;
             }
@@ -718,8 +713,7 @@ impl<'a, W: Write> Sink<'a, '_, W> {
             return Err(Error::PdfGeneration("unclosed graphics state".into()));
         }
         if let Some(id) = form {
-            page.finish_as_form(id)?;
-            Ok((id, None))
+            Ok((page.finish_deferred_form(id)?, None))
         } else {
             let annotations = attrs
                 .annotations

@@ -1129,6 +1129,15 @@ fn via_writer(html: &str, config: &Config, settings: krilla::SerializeSettings) 
 
 #[test]
 fn writer_stream_navigation() {
+    check_writer_navigation("");
+}
+
+#[test]
+fn writer_stream_navigation_on_imported_page() {
+    check_writer_navigation(REPLAY_MARK);
+}
+
+fn check_writer_navigation(mark: &str) {
     let css = "<title>Report</title><style>@page {size:300px 200px;margin:40px;page-orientation:rotate-right;@bottom-center {content: counter(page) ' of ' counter(pages)}} body,h1,h2,p{margin:0} p{break-after:page}</style>";
     let html = long_input(css, 4, |i| match i {
         0 => "<h1>Start</h1><p><a href='#end'>read</a> <a href='#missing'>missing</a></p>".into(),
@@ -1136,7 +1145,13 @@ fn writer_stream_navigation() {
         _ => format!("<p>page {i}</p>"),
     });
     let config = Config::builder().bookmarks(true).build();
+    let html = html.replace("missing</a>", &format!("missing</a>{mark}"));
+    let before = crate::paint::COMPAT_DOCUMENTS.get();
     let bytes = via_writer(&html, &config, Default::default());
+    assert_eq!(
+        crate::paint::COMPAT_DOCUMENTS.get() - before,
+        usize::from(!mark.is_empty())
+    );
     let pdf = lopdf::Document::load_mem(&bytes).unwrap();
     let pages = pdf.get_pages();
     assert_eq!(pages.len(), 5);
