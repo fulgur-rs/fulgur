@@ -845,3 +845,51 @@ fn verifier_factory_errors_precede_input_and_output() {
     );
     assert!(out.is_empty());
 }
+
+#[test]
+#[ignore = "requires veraPDF"]
+fn checked_stream_css_opacity_verapdf() {
+    let (_dir, path) = input(
+        "<html lang='en'><head><title>Report</title></head><body><div style='opacity:0.5;background:red'>Body</div><p style='break-before:page'>End</p></body></html>",
+    );
+    let renderer = Renderer::new(RenderOptions::default()).unwrap();
+    for archive in [PdfA::A1b, PdfA::A2b] {
+        let mut out = Vec::new();
+        let verifier = validation::VeraPdf::new(
+            std::env::var_os("VERAPDF").unwrap_or_else(|| "verapdf".into()),
+        )
+        .unwrap();
+        let errors = renderer
+            .render_checked_streaming_to(
+                &path,
+                &Config::builder().build(),
+                &mut out,
+                Validation {
+                    attachments: vec![],
+                    archive: Some(archive),
+                    mode: Mode::Report,
+                    verifier,
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            lopdf::Document::load_mem(&out).unwrap().get_pages().len(),
+            2
+        );
+        assert_eq!(contains(&out, b"pdfaid:part"), archive == PdfA::A2b);
+        if archive == PdfA::A1b {
+            for rule in [
+                "6.4-3",
+                "6.4-5",
+                "6.4-6",
+                "yuba.transparency-group",
+                "yuba.fill-opacity",
+                "yuba.stroke-opacity",
+            ] {
+                assert!(errors.iter().any(|e| e.rule == rule), "{errors:?}");
+            }
+        } else {
+            assert!(errors.is_empty(), "{errors:?}");
+        }
+    }
+}
