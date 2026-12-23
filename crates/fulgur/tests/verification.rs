@@ -809,3 +809,70 @@ fn checked_ua_notes_and_reference_links() {
         assert_eq!(text.matches("/S /Note").count(), 2, "{backend:?}");
     }
 }
+
+#[test]
+fn native_language_overrides_follow_structure() {
+    let html = "<!doctype html><html lang=en><title>Report</title><body>
+        <section lang=fr><p>Bonjour</p><p lang=es-419>Hola</p></section>
+        <aside role=doc-footnote lang=de>Hallo</aside><p lang=''>Hello</p></body></html>";
+    let engine = Engine::builder().tagged(true).build();
+    for &backend in BACKENDS {
+        let bytes = engine.render_html_with(backend, html).unwrap();
+        let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+        let mut overrides: Vec<_> = pdf
+            .objects
+            .values()
+            .filter_map(|obj| {
+                let dict = obj.as_dict().ok()?;
+                let role = dict.get(b"S").ok()?.as_name().ok()?;
+                let lang = dict.get(b"Lang").ok()?.as_str().ok()?;
+                Some((role, lang))
+            })
+            .collect();
+        overrides.sort_unstable();
+        assert_eq!(
+            overrides,
+            [
+                (b"Div".as_slice(), b"fr".as_slice()),
+                (b"Note", b"de"),
+                (b"P", b"es-419")
+            ],
+            "{backend:?}"
+        );
+    }
+}
+
+#[cfg(feature = "blitz-verapdf")]
+#[test]
+#[ignore = "requires veraPDF"]
+fn invalid_structure_language_prevents_ua_publication() {
+    let engine = Engine::builder()
+        .pdf_ua(true)
+        .verapdf(
+            std::env::var_os("VERAPDF").unwrap_or_else(|| "verapdf".into()),
+            None,
+        )
+        .build();
+    let html = "<html lang=en><title>Report</title><body><p>First</p><p style='break-before:page' lang='fr_FR'>Bonjour</p></body></html>";
+    for &backend in BACKENDS {
+        let mut bytes = Vec::new();
+        let result = engine.render_html_to_with(backend, html, &mut bytes);
+        let Err(fulgur::Error::Io(error)) = result else {
+            panic!("{backend:?}: {result:?}");
+        };
+        let rejected = error
+            .get_ref()
+            .unwrap()
+            .downcast_ref::<fulgur::validation::Rejected>()
+            .unwrap();
+        for rule in ["7.2-29", "yuba.tag-language"] {
+            assert!(
+                rejected.0.iter().any(|d| d.rule == rule),
+                "{backend:?} {rejected:?}"
+            );
+        }
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(text.contains("endstream"));
+        assert!(!text.contains("pdfuaid:part") && !text.contains("startxref"));
+    }
+}

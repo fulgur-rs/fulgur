@@ -130,6 +130,7 @@ impl NativeTags {
                     .filter(|id| matches!(drawables.semantics[*id].tag, super::PdfTag::Tr))
                     .count()
             });
+            tag.language = drawables.tag_languages.get(&node).cloned();
             tag.alt = semantic.alt_text.clone();
             let entry = self.nodes.remove(&node).unwrap_or_default();
             tag.title = entry.title;

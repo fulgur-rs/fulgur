@@ -574,6 +574,9 @@ fn walk_semantics(
             };
 
             let is_li = matches!(tag, crate::tagging::PdfTag::Li);
+            if let Some(language) = get_attr(elem, "lang").filter(|s| !s.trim().is_empty()) {
+                out.tag_languages.insert(node_id, language.to_owned());
+            }
             let note = fulgur_pdf::is_document_note(&tag, get_attr(elem, "role"));
             if note && !is_li {
                 out.note_nodes.insert(node_id);
