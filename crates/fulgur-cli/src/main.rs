@@ -498,13 +498,53 @@ fn parse_margin(s: &str) -> Margin {
     }
 }
 
+/// Buffer small PDF writes but honor explicit page flushes. On failure do
+/// not let BufWriter retry a failed write in Drop.
+fn buffered_output(
+    dst: &mut dyn std::io::Write,
+    render: impl FnOnce(&mut dyn std::io::Write) -> fulgur::Result<()>,
+) -> fulgur::Result<()> {
+    use std::io::{BufWriter, Write};
+    let mut out = BufWriter::with_capacity(64 * 1024, dst);
+    let result = render(&mut out).and_then(|()| out.flush().map_err(Into::into));
+    let _ = out.into_parts();
+    result
+}
+
+/// Ordinary overwrites historically follow links and preserve the inode.
+/// Stage those bytes privately until rendering succeeds. New files can use
+/// the same rename as incremental output, without a second copy.
+fn layout_file_output(
+    path: &Path,
+    render: impl FnOnce(&mut dyn std::io::Write) -> fulgur::Result<()>,
+) -> fulgur::Result<()> {
+    use std::io::{Seek, Write};
+    match path.symlink_metadata() {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return stream_file_output(path, render);
+        }
+        Err(error) => return Err(error.into()),
+        Ok(meta) if !meta.is_file() && !meta.is_symlink() => {
+            let mut out = std::fs::OpenOptions::new().write(true).open(path)?;
+            return buffered_output(&mut out, render);
+        }
+        Ok(_) => {}
+    }
+    let mut staged = tempfile::tempfile()?;
+    buffered_output(&mut staged, render)?;
+    staged.rewind()?;
+    let mut dst = std::fs::File::create(path)?;
+    std::io::copy(&mut staged, &mut dst)?;
+    Ok(dst.flush()?)
+}
+
 /// A failed render must neither truncate an existing destination nor publish
 /// a prefix. Never put an intermediate PDF through a second rendering pass.
 fn stream_file_output(
     path: &Path,
     render: impl FnOnce(&mut dyn std::io::Write) -> fulgur::Result<()>,
 ) -> fulgur::Result<()> {
-    use std::io::{BufWriter, Write};
+    use std::io::Write;
     if let Ok(meta) = path.symlink_metadata() {
         if meta.is_symlink() {
             return Err(std::io::Error::new(
@@ -524,10 +564,7 @@ fn stream_file_output(
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     let mut temp = tempfile::NamedTempFile::new_in(parent)?;
-    let mut out = BufWriter::with_capacity(64 * 1024, temp.as_file_mut());
-    let result = render(&mut out).and_then(|()| out.flush().map_err(Into::into));
-    let _ = out.into_parts();
-    result?;
+    buffered_output(temp.as_file_mut(), render)?;
     temp.persist(path).map_err(|e| e.error)?;
     Ok(())
 }
@@ -824,13 +861,28 @@ fn main() {
                 iso
             };
 
-            if stream || verapdf.is_some() {
+            let native_layout = !stream
+                && verapdf.is_none()
+                && !pdf_ua
+                && (engine_choice == EngineChoice::Raikiri || !engine.config().effective_tagging());
+            if stream || verapdf.is_some() || native_layout {
                 let render = |out: &mut dyn std::io::Write| {
                     #[cfg(feature = "raikiri")]
                     if let Some(program) = verapdf.as_ref() {
                         return checked_render(
                             &engine, &source, stream, program, pdf_a, &attach, out,
                         );
+                    }
+                    if native_layout {
+                        return match &source {
+                            RenderInput::Html(html) => {
+                                engine.render_html_to_with(backend, html, out)
+                            }
+                            RenderInput::Template => engine.render_template_to_with(backend, out),
+                            RenderInput::File(_) => {
+                                unreachable!("full layout uses in-memory input")
+                            }
+                        };
                     }
                     match source {
                         RenderInput::File(path) => {
@@ -847,7 +899,9 @@ fn main() {
                     let mut out = stdout_isolator.as_ref().expect("stdout isolated above");
                     #[cfg(not(unix))]
                     let mut out = std::io::stdout().lock();
-                    render(&mut out)
+                    buffered_output(&mut out, render)
+                } else if native_layout {
+                    layout_file_output(&output, render)
                 } else {
                     stream_file_output(&output, render)
                 };
@@ -1025,6 +1079,23 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ordinary_output_preserves_existing_file_on_late_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("before.pdf");
+        std::fs::write(&path, b"old").unwrap();
+        let error = layout_file_output(&path, |out| {
+            out.write_all(b"partial")?;
+            out.flush()?;
+            Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe).into())
+        })
+        .unwrap_err();
+        assert!(
+            matches!(error, fulgur::Error::Io(ref e) if e.kind() == std::io::ErrorKind::BrokenPipe)
+        );
+        assert_eq!(std::fs::read(path).unwrap(), b"old");
+    }
 
     fn approx(a: f32, b: f32) -> bool {
         (a - b).abs() < 0.01

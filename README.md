@@ -125,7 +125,12 @@ using the PDF. Authors must also check the reading order and descriptions.
 Put styles in the document head. Streaming
 ignores body style elements and fixed elements introduced after the first
 page is delivered. See the [streaming limitations](crates/fulgur-raikiri/README.md).
-Omit `--stream` for the default whole-document layout.
+Omit `--stream` for the default whole-document layout. Ordinary Blitz
+and Raikiri output goes to a writer after layout. Blitz tagging and
+legacy validation without an external verifier still collect PDF bytes in memory. When overwriting an
+existing regular file in ordinary mode, the CLI stages output on disk before
+copying into the original file to preserve permissions and links. New files
+are published by rename. Check the exit status before using stdout.
 
 For Rust, enable the `raikiri` feature on `fulgur` and import `EngineExt`.
 Use `engine.render_streaming_with(Backend::Raikiri, path)` with a `&Path`
@@ -141,13 +146,15 @@ fn main() -> fulgur::Result<()> {
     let html = "<p>Invoice</p>";
     let pages = engine.page_layout_with(Backend::Raikiri, html)?;
     println!("{} pages", pages.page_count());
-    let pdf = engine.render_html_with(Backend::Raikiri, html)?;
-    std::fs::write("invoice.pdf", pdf)?;
+    let mut file = std::fs::File::create("invoice.pdf")?;
+    engine.render_html_to_with(Backend::Raikiri, html, &mut file)?;
     Ok(())
 }
 ```
 
-Use `render_template_with` for registered templates and `render_batch_with`
+Both backends accept `render_html_to_with` and `render_template_to_with`
+for complete layouts. Discard partial output on error. For a byte vector
+use `render_html_with` or `render_template_with`. Use `render_batch_with`
 for multiple HTML documents. Batch results follow input order. The existing
 `Engine::render` and `Engine::layout` methods continue to use Blitz.
 

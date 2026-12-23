@@ -447,3 +447,54 @@ fn pdf_version_rejects_conflicting_profiles_before_input() {
         assert!(error.contains("requires PDF"), "{error}");
     }
 }
+
+#[test]
+fn full_layout_stdout_template_and_existing_file_agree() {
+    let dir = TempDir::new().unwrap();
+    let input = dir.path().join("doc.html");
+    let data = dir.path().join("data.json");
+    let output = dir.path().join("doc.pdf");
+    let alias = dir.path().join("alias.pdf");
+    std::fs::write(&data, r#"{"name":"Second"}"#).unwrap();
+    std::fs::write(&input,"<!doctype html><body><p>First</p><p>{{name}}</p><style>p+p{break-before:page}</style></body>").unwrap();
+    std::fs::write(&output, "previous").unwrap();
+    std::fs::hard_link(&output, &alias).unwrap();
+    for engine in [
+        "blitz",
+        #[cfg(feature = "raikiri")]
+        "raikiri",
+    ] {
+        let render = |dest: &str| {
+            run_cli(&[
+                "render",
+                input.to_str().unwrap(),
+                "--engine",
+                engine,
+                "--creation-date",
+                "2020-01-01T00:00:00Z",
+                "--data",
+                data.to_str().unwrap(),
+                "-o",
+                dest,
+            ])
+        };
+        let pipe = render("-");
+        assert!(
+            pipe.status.success(),
+            "{}",
+            String::from_utf8_lossy(&pipe.stderr)
+        );
+        assert!(pipe.stdout.starts_with(b"%PDF-"));
+        let pdf = lopdf::Document::load_mem(&pipe.stdout).unwrap();
+        assert_eq!(pdf.get_pages().len(), 2);
+        assert!(pdf.extract_text(&[2]).unwrap().contains("Second"));
+        let file = render(output.to_str().unwrap());
+        assert!(
+            file.status.success(),
+            "{}",
+            String::from_utf8_lossy(&file.stderr)
+        );
+        assert!(file.stdout.is_empty());
+        assert!(std::fs::read(&alias).unwrap() == pipe.stdout);
+    }
+}
