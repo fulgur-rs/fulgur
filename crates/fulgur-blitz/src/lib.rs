@@ -390,6 +390,7 @@ pub mod paragraph;
 pub mod render;
 pub mod schema;
 mod stroke;
+mod surface;
 pub mod svg;
 pub mod tagging;
 pub mod template;

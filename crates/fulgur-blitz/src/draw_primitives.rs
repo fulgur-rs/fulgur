@@ -74,6 +74,17 @@ impl DestinationRegistry {
         ));
     }
 
+    pub(crate) fn names_by_page(&self) -> BTreeMap<usize, Vec<&str>> {
+        let mut result = BTreeMap::new();
+        for (id, (page, _, _)) in &self.entries {
+            result
+                .entry(*page)
+                .or_insert_with(Vec::new)
+                .push(id.as_str());
+        }
+        result
+    }
+
     /// Look up a recorded anchor. Returns `(page_idx, x, y)`.
     pub fn get(&self, id: &str) -> Option<(usize, crate::units::Pt, crate::units::Pt)> {
         self.entries.get(id).copied()
@@ -655,10 +666,9 @@ impl Default for TagCollector {
     }
 }
 
-/// Wrapper around Krilla Surface for drawing commands.
-/// This decouples drawable payloads from Krilla's concrete Surface type.
+/// Page drawing target and optional structure collectors.
 pub struct Canvas<'a, 'b> {
-    pub surface: &'a mut krilla::surface::Surface<'b>,
+    pub surface: &'a mut dyn crate::surface::Surface<'b>,
     pub bookmark_collector: Option<&'a mut BookmarkCollector>,
     pub link_collector: Option<&'a mut LinkCollector>,
     pub tag_collector: Option<&'a mut TagCollector>,
@@ -697,9 +707,7 @@ pub fn draw_with_opacity(
     }
     let needs_opacity = opacity < 1.0;
     if needs_opacity {
-        let nf =
-            krilla::num::NormalizedF32::new(opacity).unwrap_or(krilla::num::NormalizedF32::ONE);
-        canvas.surface.push_opacity(nf);
+        canvas.surface.opacity(opacity);
     }
     f(canvas);
     if needs_opacity {
@@ -1096,6 +1104,10 @@ impl BookmarkCollector {
             level,
             label,
         });
+    }
+
+    pub(crate) fn drain_page(&mut self) -> impl Iterator<Item = BookmarkEntry> + '_ {
+        self.entries.drain(..)
     }
 
     pub fn into_entries(self) -> Vec<BookmarkEntry> {

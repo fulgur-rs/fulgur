@@ -34,5 +34,15 @@ pub fn write_line(line: &ShapedLine, out: impl Write) -> io::Result<()> {
 The baseline uses PDF points with the origin at the bottom left. Each run
 applies its own horizontal offset and RGBA color. Its font bytes are shared
 with layout. This low-level call paints glyphs only. The caller handles
-images, decorations, links and tags. `Engine::render` still uses the
-existing full-document renderer.
+images, decorations, links and tags.
+
+## Writing a document
+
+`Engine::render_to(html, &mut writer)` lays out the complete HTML input,
+then writes finished pages to a non-seekable destination. Discard the
+partial PDF if the call fails. The writer currently rejects tagged output
+and custom legacy serializer settings before writing any bytes.
+
+`Engine::render` collects the same output in a byte vector for ordinary
+documents. It retains the legacy renderer for tagging and custom legacy
+settings.

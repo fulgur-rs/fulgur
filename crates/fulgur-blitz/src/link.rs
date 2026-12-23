@@ -120,6 +120,52 @@ pub(crate) fn emit_link_annotations(
     annot_ids
 }
 
+pub(crate) fn emit_native<W: std::io::Write>(
+    page: &mut yuba::Page<'_, W>,
+    height: f32,
+    version: crate::PdfVersion,
+    links: impl Iterator<Item = LinkOccurrence>,
+    registry: &DestinationRegistry,
+) -> std::io::Result<()> {
+    let mut points = Vec::new();
+    for occurrence in links {
+        let target = match &occurrence.target {
+            LinkTarget::External(uri) => yuba::LinkTarget::Uri(uri),
+            LinkTarget::Internal(name) if registry.get(name).is_some() => {
+                yuba::LinkTarget::Named(name)
+            }
+            LinkTarget::Internal(_) => continue,
+        };
+        let description = occurrence.alt_text.as_deref();
+        points.clear();
+        for q in occurrence.quads {
+            let [a, b, c, d] = q.points.map(|[x, y]| [x, height - y]);
+            let cross = (b[0] - a[0]) * (d[1] - a[1]) - (b[1] - a[1]) * (d[0] - a[0]);
+            let quad = if cross < 0. {
+                [b, a, d, c]
+            } else {
+                [a, b, c, d]
+            };
+            if version >= crate::PdfVersion::V1_6 {
+                points.push(quad);
+            } else {
+                let mut rect = yuba::PageBox::new(a[0], a[1], a[0], a[1]);
+                for [x, y] in quad {
+                    rect.x1 = rect.x1.min(x);
+                    rect.y1 = rect.y1.min(y);
+                    rect.x2 = rect.x2.max(x);
+                    rect.y2 = rect.y2.max(y);
+                }
+                page.link(rect, target, description, None)?;
+            }
+        }
+        if !points.is_empty() {
+            page.link_quads(&points, target, description, None)?;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;

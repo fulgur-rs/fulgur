@@ -3,7 +3,7 @@
 #[cfg(test)]
 use std::sync::Arc;
 
-use krilla::mask::{Mask, MaskType};
+use crate::surface::Surface;
 
 use crate::draw_primitives::{
     BackgroundLayer, BgBox, BgClip, BgImageContent, BgLengthPercentage, BgRepeat, BgSize,
@@ -122,23 +122,10 @@ fn draw_single_box_shadow(
         return;
     };
 
-    canvas.surface.push_clip_path(
-        &crate::stroke::legacy_path(&clip_path),
-        &krilla::paint::FillRule::EvenOdd,
-    );
-
-    let [r, g, b, a] = shadow.color;
-    canvas.surface.set_fill(Some(krilla::paint::Fill {
-        paint: krilla::color::rgb::Color::new(r, g, b).into(),
-        opacity: krilla::num::NormalizedF32::new(a as f32 / 255.0)
-            .unwrap_or(krilla::num::NormalizedF32::ONE),
-        rule: Default::default(),
-    }));
-    canvas.surface.set_stroke(None);
     canvas
         .surface
-        .draw_path(&crate::stroke::legacy_path(&shadow_path));
-
+        .clip(&clip_path, yuba::paint::FillRule::EvenOdd);
+    canvas.surface.fill(&shadow_path, shadow.color);
     canvas.surface.pop();
 }
 
@@ -195,7 +182,7 @@ fn draw_blur_box_shadow(
         spread,
     );
 
-    let mask_stops = blur_stops_mask(shadow.color[3], 16);
+    let mask_stops = blur_stops(shadow.color[3], 16);
     let shadow_a = shadow.color[3] as f32 / 255.0;
     let center_luma = (shadow_a * 255.0).round().clamp(0.0, 255.0) as u8;
 
@@ -209,167 +196,131 @@ fn draw_blur_box_shadow(
     let r_bl_y = r_inner[3][1];
 
     // Build luminosity mask stream: 9-slice grayscale gradient
-    let mask = {
-        let mut stream_builder = canvas.surface.stream_builder();
-        {
-            let mut ms = stream_builder.surface();
-
-            // Center: solid gray = shadow alpha (fully opaque within shadow shape)
-            let center_color =
-                krilla::color::rgb::Color::new(center_luma, center_luma, center_luma);
-            let center_path = if style.has_radius() {
-                crate::draw_primitives::build_rounded_rect_path(ix, iy, iw, ih, &r_inner)
-            } else {
-                build_rect_path(ix, iy, iw, ih)
-            };
-            if let Some(path) = center_path {
-                ms.set_fill(Some(krilla::paint::Fill {
-                    paint: center_color.into(),
-                    opacity: krilla::num::NormalizedF32::ONE,
-                    rule: Default::default(),
-                }));
-                ms.set_stroke(None);
-                ms.draw_path(&crate::stroke::legacy_path(&path));
-                ms.set_fill(None);
-            }
-
-            // Top edge
-            draw_edge_strip(
-                &mut ms,
-                ix + r_tl_x,
-                oy,
-                iw - r_tl_x - r_tr_x,
-                blur,
-                ix + r_tl_x,
-                iy,
-                ix + r_tl_x,
-                oy,
-                &mask_stops,
-            );
-            // Bottom edge
-            draw_edge_strip(
-                &mut ms,
-                ix + r_bl_x,
-                iy + ih,
-                iw - r_bl_x - r_br_x,
-                blur,
-                ix + r_bl_x,
-                iy + ih,
-                ix + r_bl_x,
-                iy + ih + blur,
-                &mask_stops,
-            );
-            // Left edge
-            draw_edge_strip(
-                &mut ms,
-                ox,
-                iy + r_tl_y,
-                blur,
-                ih - r_tl_y - r_bl_y,
-                ix,
-                iy + r_tl_y,
-                ox,
-                iy + r_tl_y,
-                &mask_stops,
-            );
-            // Right edge
-            draw_edge_strip(
-                &mut ms,
-                ix + iw,
-                iy + r_tr_y,
-                blur,
-                ih - r_tr_y - r_br_y,
-                ix + iw,
-                iy + r_tr_y,
-                ix + iw + blur,
-                iy + r_tr_y,
-                &mask_stops,
-            );
-
-            // TL corner
-            draw_corner_patch(
-                &mut ms,
-                ix + r_tl_x,
-                iy + r_tl_y,
-                r_tl_x.max(r_tl_y),
-                blur,
-                ox,
-                oy,
-                blur + r_tl_x,
-                blur + r_tl_y,
-                &mask_stops,
-            );
-            // TR corner
-            draw_corner_patch(
-                &mut ms,
-                ix + iw - r_tr_x,
-                iy + r_tr_y,
-                r_tr_x.max(r_tr_y),
-                blur,
-                ix + iw - r_tr_x,
-                oy,
-                blur + r_tr_x,
-                blur + r_tr_y,
-                &mask_stops,
-            );
-            // BR corner
-            draw_corner_patch(
-                &mut ms,
-                ix + iw - r_br_x,
-                iy + ih - r_br_y,
-                r_br_x.max(r_br_y),
-                blur,
-                ix + iw - r_br_x,
-                iy + ih - r_br_y,
-                blur + r_br_x,
-                blur + r_br_y,
-                &mask_stops,
-            );
-            // BL corner
-            draw_corner_patch(
-                &mut ms,
-                ix + r_bl_x,
-                iy + ih - r_bl_y,
-                r_bl_x.max(r_bl_y),
-                blur,
-                ox,
-                iy + ih - r_bl_y,
-                blur + r_bl_x,
-                blur + r_bl_y,
-                &mask_stops,
-            );
-
-            ms.finish();
-        }
-        Mask::new(stream_builder.finish(), MaskType::Luminosity)
-    };
-
     let Some(clip_path) = build_shadow_evenodd_clip(ox, oy, ow, oh, x, y, w, h, style) else {
         return;
     };
-    canvas.surface.push_clip_path(
-        &crate::stroke::legacy_path(&clip_path),
-        &krilla::paint::FillRule::EvenOdd,
-    );
-    canvas.surface.push_mask(mask);
-
-    // Fill outer rect with solid shadow colour; mask provides the blur falloff
+    let Some(path) = build_rect_path(ox, oy, ow, oh) else {
+        return;
+    };
+    canvas
+        .surface
+        .clip(&clip_path, yuba::paint::FillRule::EvenOdd);
     let [r, g, b, _] = shadow.color;
-    if let Some(outer_path) = build_rect_path(ox, oy, ow, oh) {
-        canvas.surface.set_fill(Some(krilla::paint::Fill {
-            paint: krilla::color::rgb::Color::new(r, g, b).into(),
-            opacity: krilla::num::NormalizedF32::ONE,
-            rule: Default::default(),
-        }));
-        canvas.surface.set_stroke(None);
-        canvas
-            .surface
-            .draw_path(&crate::stroke::legacy_path(&outer_path));
-        canvas.surface.set_fill(None);
-    }
+    canvas.surface.shadow(&path, [r, g, b, 255], &mut |ms| {
+        let center_path = if style.has_radius() {
+            crate::draw_primitives::build_rounded_rect_path(ix, iy, iw, ih, &r_inner)
+        } else {
+            build_rect_path(ix, iy, iw, ih)
+        };
+        if let Some(path) = center_path {
+            ms.fill(&path, [center_luma, center_luma, center_luma, 255]);
+        }
+        draw_edge_strip(
+            ms,
+            ix + r_tl_x,
+            oy,
+            iw - r_tl_x - r_tr_x,
+            blur,
+            ix + r_tl_x,
+            iy,
+            ix + r_tl_x,
+            oy,
+            &mask_stops,
+        );
+        // Bottom edge
+        draw_edge_strip(
+            ms,
+            ix + r_bl_x,
+            iy + ih,
+            iw - r_bl_x - r_br_x,
+            blur,
+            ix + r_bl_x,
+            iy + ih,
+            ix + r_bl_x,
+            iy + ih + blur,
+            &mask_stops,
+        );
+        // Left edge
+        draw_edge_strip(
+            ms,
+            ox,
+            iy + r_tl_y,
+            blur,
+            ih - r_tl_y - r_bl_y,
+            ix,
+            iy + r_tl_y,
+            ox,
+            iy + r_tl_y,
+            &mask_stops,
+        );
+        // Right edge
+        draw_edge_strip(
+            ms,
+            ix + iw,
+            iy + r_tr_y,
+            blur,
+            ih - r_tr_y - r_br_y,
+            ix + iw,
+            iy + r_tr_y,
+            ix + iw + blur,
+            iy + r_tr_y,
+            &mask_stops,
+        );
 
-    canvas.surface.pop(); // pop mask
-    canvas.surface.pop(); // pop clip
+        // TL corner
+        draw_corner_patch(
+            ms,
+            ix + r_tl_x,
+            iy + r_tl_y,
+            r_tl_x.max(r_tl_y),
+            blur,
+            ox,
+            oy,
+            blur + r_tl_x,
+            blur + r_tl_y,
+            &mask_stops,
+        );
+        // TR corner
+        draw_corner_patch(
+            ms,
+            ix + iw - r_tr_x,
+            iy + r_tr_y,
+            r_tr_x.max(r_tr_y),
+            blur,
+            ix + iw - r_tr_x,
+            oy,
+            blur + r_tr_x,
+            blur + r_tr_y,
+            &mask_stops,
+        );
+        // BR corner
+        draw_corner_patch(
+            ms,
+            ix + iw - r_br_x,
+            iy + ih - r_br_y,
+            r_br_x.max(r_br_y),
+            blur,
+            ix + iw - r_br_x,
+            iy + ih - r_br_y,
+            blur + r_br_x,
+            blur + r_br_y,
+            &mask_stops,
+        );
+        // BL corner
+        draw_corner_patch(
+            ms,
+            ix + r_bl_x,
+            iy + ih - r_bl_y,
+            r_bl_x.max(r_bl_y),
+            blur,
+            ox,
+            iy + ih - r_bl_y,
+            blur + r_bl_x,
+            blur + r_bl_y,
+            &mask_stops,
+        );
+    });
+    canvas.surface.pop();
 }
 
 /// Draw a rectangular strip filled with a LinearGradient.
@@ -379,7 +330,7 @@ fn draw_blur_box_shadow(
 /// `(gx2, gy2)` is the transparent (bg) end (stop offset=1).
 #[allow(clippy::too_many_arguments)]
 fn draw_edge_strip(
-    surface: &mut krilla::surface::Surface<'_>,
+    surface: &mut dyn Surface<'_>,
     rx: f32,
     ry: f32,
     rw: f32,
@@ -388,7 +339,7 @@ fn draw_edge_strip(
     gy1: f32,
     gx2: f32,
     gy2: f32,
-    stops: &[krilla::paint::Stop],
+    stops: &[(f32, [u8; 4])],
 ) {
     if rw <= 0.0 || rh <= 0.0 || stops.len() < 2 {
         return;
@@ -400,24 +351,12 @@ fn draw_edge_strip(
     pb.push_rect(rect);
     let Some(path) = pb.finish() else { return };
 
-    let lg = krilla::paint::LinearGradient {
-        x1: gx1,
-        y1: gy1,
-        x2: gx2,
-        y2: gy2,
-        transform: krilla::geom::Transform::default(),
-        spread_method: krilla::paint::SpreadMethod::Pad,
-        stops: stops.to_vec(),
-        anti_alias: false,
-    };
-    surface.set_fill(Some(krilla::paint::Fill {
-        paint: lg.into(),
-        opacity: krilla::num::NormalizedF32::ONE,
-        rule: Default::default(),
-    }));
-    surface.set_stroke(None);
-    surface.draw_path(&crate::stroke::legacy_path(&path));
-    surface.set_fill(None);
+    surface.gradient(
+        &path,
+        yuba::Gradient::Linear([gx1, gy1, gx2, gy2]),
+        Default::default(),
+        stops,
+    );
 }
 
 /// Draw one corner patch of a blurred shadow using a RadialGradient.
@@ -427,7 +366,7 @@ fn draw_edge_strip(
 /// `(patch_x, patch_y, patch_w, patch_h)` is the rectangular bounding patch.
 #[allow(clippy::too_many_arguments)]
 fn draw_corner_patch(
-    surface: &mut krilla::surface::Surface<'_>,
+    surface: &mut dyn Surface<'_>,
     cx: f32,
     cy: f32,
     r_corner: f32,
@@ -436,7 +375,7 @@ fn draw_corner_patch(
     patch_y: f32,
     patch_w: f32,
     patch_h: f32,
-    stops: &[krilla::paint::Stop],
+    stops: &[(f32, [u8; 4])],
 ) {
     let r_outer = r_corner + blur;
     if patch_w <= 0.0 || patch_h <= 0.0 || r_outer <= 0.0 || stops.len() < 2 {
@@ -449,26 +388,12 @@ fn draw_corner_patch(
     pb.push_rect(rect);
     let Some(path) = pb.finish() else { return };
 
-    let rg = krilla::paint::RadialGradient {
-        fx: cx,
-        fy: cy,
-        fr: r_corner,
-        cx,
-        cy,
-        cr: r_outer,
-        transform: krilla::geom::Transform::default(),
-        spread_method: krilla::paint::SpreadMethod::Pad,
-        stops: stops.to_vec(),
-        anti_alias: false,
-    };
-    surface.set_fill(Some(krilla::paint::Fill {
-        paint: rg.into(),
-        opacity: krilla::num::NormalizedF32::ONE,
-        rule: Default::default(),
-    }));
-    surface.set_stroke(None);
-    surface.draw_path(&crate::stroke::legacy_path(&path));
-    surface.set_fill(None);
+    surface.gradient(
+        &path,
+        yuba::Gradient::Radial([cx, cy, r_corner, cx, cy, r_outer]),
+        Default::default(),
+        stops,
+    );
 }
 
 /// Expand border radii by `spread`. Negative `spread` clamps to zero per CSS spec
@@ -537,14 +462,7 @@ fn draw_background_color(
     };
 
     if let Some(path) = path {
-        canvas.surface.set_fill(Some(krilla::paint::Fill {
-            paint: krilla::color::rgb::Color::new(bg[0], bg[1], bg[2]).into(),
-            opacity: krilla::num::NormalizedF32::new(bg[3] as f32 / 255.0)
-                .unwrap_or(krilla::num::NormalizedF32::ONE),
-            rule: Default::default(),
-        }));
-        canvas.surface.set_stroke(None);
-        canvas.surface.draw_path(&crate::stroke::legacy_path(&path));
+        canvas.surface.fill(&path, *bg);
     }
 }
 
@@ -577,11 +495,9 @@ fn draw_background_layer(
     let Some(clip_path) = clip_path else {
         return;
     };
-    canvas.surface.push_clip_path(
-        &crate::stroke::legacy_path(&clip_path),
-        &krilla::paint::FillRule::default(),
-    );
-
+    canvas
+        .surface
+        .clip(&clip_path, yuba::paint::FillRule::NonZero);
     let (img_w, img_h) = match &layer.content {
         BgImageContent::LinearGradient { .. }
         | BgImageContent::RadialGradient { .. }
@@ -805,40 +721,12 @@ fn draw_background_layer(
             }
         }
         BgImageContent::Raster { data, format } => {
-            let Some(image) = crate::draw_primitives::decode_raster(*format, data) else {
-                canvas.surface.pop();
-                return;
-            };
-            for (tx, ty, tw, th) in &tiles {
-                let Some(size) = krilla::geom::Size::from_wh(*tw, *th) else {
-                    continue;
-                };
-                let transform = krilla::geom::Transform::from_translate(*tx, *ty);
-                canvas.surface.push_transform(&transform);
-                canvas.surface.draw_image(image.clone(), size);
-                canvas.surface.pop();
-            }
+            canvas.surface.images(data, *format, &tiles);
         }
         BgImageContent::Svg { tree } => {
-            use krilla_svg::{SurfaceExt, SvgSettings};
-            for (tx, ty, tw, th) in &tiles {
-                let Some(size) = krilla::geom::Size::from_wh(*tw, *th) else {
-                    continue;
-                };
-                let transform = krilla::geom::Transform::from_translate(*tx, *ty);
-                canvas.surface.push_transform(&transform);
-                if canvas
-                    .surface
-                    .draw_svg(tree, size, SvgSettings::default())
-                    .is_none()
-                {
-                    log::warn!("failed to draw SVG background tile");
-                }
-                canvas.surface.pop();
-            }
+            canvas.surface.svgs(tree, &tiles);
         }
     }
-
     canvas.surface.pop();
 }
 
@@ -1053,11 +941,11 @@ fn expand_interpolation_hints(stops: Vec<ResolvedStop>) -> Vec<(f32, [u8; 4])> {
 ///      端点合成し正規化する (CSS Images 3 §3.5.1; fulgur-n3zk)
 ///
 /// `line_length <= 0` の場合は length stop が解決不能なので None。
-fn resolve_gradient_stops(
+fn resolve_stops(
     stops: &[crate::draw_primitives::GradientStop],
     line_length: Px,
     repeating: bool,
-) -> Option<Vec<krilla::paint::Stop>> {
+) -> Option<Vec<(f32, [u8; 4])>> {
     use crate::draw_primitives::GradientStopPosition;
 
     if stops.len() < 2 {
@@ -1186,16 +1074,16 @@ fn resolve_gradient_stops(
         return None;
     }
 
-    Some(
-        renormalized
-            .into_iter()
-            .map(|(p, rgba)| krilla::paint::Stop {
-                offset: krilla::num::NormalizedF32::new(p).expect("renormalize guarantees [0, 1]"),
-                color: krilla::color::rgb::Color::new(rgba[0], rgba[1], rgba[2]).into(),
-                opacity: crate::draw_primitives::alpha_to_opacity(rgba[3]),
-            })
-            .collect(),
-    )
+    Some(renormalized)
+}
+
+#[cfg(test)]
+fn resolve_gradient_stops(
+    stops: &[crate::draw_primitives::GradientStop],
+    line_length: Px,
+    repeating: bool,
+) -> Option<Vec<krilla::paint::Stop>> {
+    resolve_stops(stops, line_length, repeating).map(|s| crate::surface::legacy_stops(&s))
 }
 
 /// `repeating-linear-gradient` / `repeating-radial-gradient` の周期展開。
@@ -1258,7 +1146,15 @@ fn expand_repeating_stops(stops: Vec<(f32, [u8; 4])>) -> Option<Vec<(f32, [u8; 4
     for k in -backward..=forward {
         let shift = (k as f32) * period;
         for &(p, rgba) in &stops {
-            out.push((p + shift, rgba));
+            // Adjacent periods share the same edge, even when f32 addition
+            // rounds their endpoints in opposite directions.
+            let position = if p == p_last {
+                p_first + (k + 1) as f32 * period
+            } else {
+                p + shift
+            };
+            let position = out.last().map_or(position, |last| position.max(last.0));
+            out.push((position, rgba));
         }
     }
 
@@ -1277,7 +1173,7 @@ fn expand_repeating_stops(stops: Vec<(f32, [u8; 4])>) -> Option<Vec<(f32, [u8; 4
 /// (CSS Images §3.1).
 #[allow(clippy::too_many_arguments)]
 fn draw_linear_gradient(
-    surface: &mut krilla::surface::Surface<'_>,
+    surface: &mut dyn Surface<'_>,
     angle_rad: f32,
     stops: &[crate::draw_primitives::GradientStop],
     repeating: bool,
@@ -1317,42 +1213,18 @@ fn draw_linear_gradient(
     // `px / line_length` で fraction 化するので、line_length も CSS px に揃える。
     // (例: 400px box → length = 300pt → px 換算で 400 → 50px / 400 = 0.125)
     let length_px = length.as_pt().in_px();
-    let Some(krilla_stops) = resolve_gradient_stops(stops, length_px, repeating) else {
+    let Some(colors) = resolve_stops(stops, length_px, repeating) else {
         return;
     };
 
-    let lg = krilla::paint::LinearGradient {
-        x1,
-        y1,
-        x2,
-        y2,
-        transform: krilla::geom::Transform::default(),
-        spread_method: krilla::paint::SpreadMethod::Pad,
-        stops: krilla_stops,
-        anti_alias: false,
-    };
-
-    surface.set_fill(Some(krilla::paint::Fill {
-        paint: lg.into(),
-        rule: Default::default(),
-        opacity: krilla::num::NormalizedF32::ONE,
-    }));
-    surface.set_stroke(None);
-
-    // Per CSS Images §3, the gradient image has the size of the positioning
-    // (origin) area; areas inside `clip` but outside `origin` should be
-    // transparent for this layer. With `SpreadMethod::Pad`, painting the
-    // clip rect would extend the first/last stop colors as solid bands into
-    // those areas. Draw the origin rect — the caller's already-pushed
-    // clip_path bounds it, so what's rendered is `origin ∩ clip`, which is
-    // the spec-correct visible region.
-    let Some(rect_path) = build_rect_path(ox, oy, ow, oh) else {
-        surface.set_fill(None);
-        return;
-    };
-    surface.draw_path(&crate::stroke::legacy_path(&rect_path));
-    // Don't leak the gradient paint to the next draw on this surface.
-    surface.set_fill(None);
+    if let Some(path) = build_rect_path(ox, oy, ow, oh) {
+        surface.gradient(
+            &path,
+            yuba::Gradient::Linear([x1, y1, x2, y2]),
+            Default::default(),
+            &colors,
+        );
+    }
 }
 
 /// Draw a CSS radial-gradient over the origin rect.
@@ -1361,7 +1233,7 @@ fn draw_linear_gradient(
 /// `RadialGradient` (円のみサポート) に楕円を transform で表現する。
 #[allow(clippy::too_many_arguments)]
 fn draw_radial_gradient(
-    surface: &mut krilla::surface::Surface<'_>,
+    surface: &mut dyn Surface<'_>,
     shape: crate::draw_primitives::RadialGradientShape,
     size: &crate::draw_primitives::RadialGradientSize,
     position_x: &BgLengthPercentage,
@@ -1452,7 +1324,7 @@ fn draw_radial_gradient(
     // rx は pt 単位 (ow/oh が pt) なので、`LengthPx` (CSS px) との比較のために
     // CSS px に揃える。
     let rx_px = rx.as_pt().in_px();
-    let Some(krilla_stops) = resolve_gradient_stops(stops, rx_px, repeating) else {
+    let Some(colors) = resolve_stops(stops, rx_px, repeating) else {
         return;
     };
 
@@ -1473,37 +1345,19 @@ fn draw_radial_gradient(
         if !scale_y.is_finite() || !ty.is_finite() {
             return;
         }
-        krilla::geom::Transform::from_row(1.0, 0.0, 0.0, scale_y, 0.0, ty)
+        yuba::geom::Transform::from_row(1.0, 0.0, 0.0, scale_y, 0.0, ty)
     } else {
-        krilla::geom::Transform::default()
+        yuba::geom::Transform::default()
     };
 
-    let rg = krilla::paint::RadialGradient {
-        fx: cx,
-        fy: cy,
-        fr: 0.0,
-        cx,
-        cy,
-        cr: rx, // 円半径 (楕円は transform で表現)
-        transform,
-        spread_method: krilla::paint::SpreadMethod::Pad,
-        stops: krilla_stops,
-        anti_alias: false,
-    };
-
-    surface.set_fill(Some(krilla::paint::Fill {
-        paint: rg.into(),
-        rule: Default::default(),
-        opacity: krilla::num::NormalizedF32::ONE,
-    }));
-    surface.set_stroke(None);
-
-    let Some(rect_path) = build_rect_path(ox, oy, ow, oh) else {
-        surface.set_fill(None);
-        return;
-    };
-    surface.draw_path(&crate::stroke::legacy_path(&rect_path));
-    surface.set_fill(None);
+    if let Some(path) = build_rect_path(ox, oy, ow, oh) {
+        surface.gradient(
+            &path,
+            yuba::Gradient::Radial([cx, cy, 0., cx, cy, rx]),
+            transform,
+            &colors,
+        );
+    }
 }
 
 /// Draw a CSS conic-gradient as N=360 triangular path wedges, sampling color
@@ -1515,7 +1369,7 @@ fn draw_radial_gradient(
 /// path が減り、見た目の境界 AA も同色 wedge 間で消失する。
 #[allow(clippy::too_many_arguments)]
 fn draw_conic_gradient(
-    surface: &mut krilla::surface::Surface<'_>,
+    surface: &mut dyn Surface<'_>,
     from_angle_rad: f32,
     position_x: &BgLengthPercentage,
     position_y: &BgLengthPercentage,
@@ -1539,11 +1393,7 @@ fn draw_conic_gradient(
     let Some(origin_clip) = build_rect_path(ox, oy, ow, oh) else {
         return;
     };
-    surface.push_clip_path(
-        &crate::stroke::legacy_path(&origin_clip),
-        &krilla::paint::FillRule::default(),
-    );
-
+    surface.clip(&origin_clip, yuba::paint::FillRule::NonZero);
     let cx = ox + resolve_point(position_x, ow);
     let cy = oy + resolve_point(position_y, oh);
 
@@ -1556,6 +1406,17 @@ fn draw_conic_gradient(
     let last = normalized.last().unwrap().0;
     let period = (last - first).max(1e-6);
 
+    if surface.legacy().is_none() && !repeating && normalized.iter().all(|(p, _)| p.is_finite()) {
+        let colors = renormalize_stops_to_unit_range(normalized);
+        surface.gradient(
+            &origin_clip,
+            yuba::Gradient::Sweep([cx, cy, from_angle_rad.to_degrees() - 90.]),
+            Default::default(),
+            &colors,
+        );
+        surface.pop();
+        return;
+    }
     const N: usize = 360;
 
     // 各 wedge の中点角度 (CSS fraction) で色をサンプル。repeating 時は
@@ -1583,8 +1444,6 @@ fn draw_conic_gradient(
         })
         .collect();
 
-    surface.set_stroke(None);
-
     let mut i = 0usize;
     while i < N {
         let color = colors[i];
@@ -1605,16 +1464,9 @@ fn draw_conic_gradient(
             i = j;
             continue;
         };
-        surface.set_fill(Some(krilla::paint::Fill {
-            paint: krilla::color::rgb::Color::new(color[0], color[1], color[2]).into(),
-            rule: Default::default(),
-            opacity: crate::draw_primitives::alpha_to_opacity(color[3]),
-        }));
-        surface.draw_path(&crate::stroke::legacy_path(&path));
-
+        surface.fill(&path, color);
         i = j;
     }
-    surface.set_fill(None);
     surface.pop();
 }
 
@@ -1762,52 +1614,14 @@ fn sample_conic_color(stops: &[(f32, [u8; 4])], t: f32) -> [u8; 4] {
 
 /// uniform-grid 検出時の Tiling Pattern 描画ヘルパー。
 ///
-/// 1. `surface.stream_builder().surface()` で sub-surface を取得し、
-///    `paint_in_cell` クロージャで gradient を `(0, 0, tile_w, tile_h)` に描画。
-/// 2. `Pattern { stream, transform: Translate(origin), width: step_x, height: step_y }`
-///    を構築 (PDF /Matrix · /XStep · /YStep に対応)。
-/// 3. `set_fill(pattern)` + `draw_path(union_rect)` で塗りつぶし。
-///    既存の `clip_path` がレイヤーの可視領域を bound する。
-///
-/// Krilla の `Pattern` は `Cacheable` なので、同じ stream / transform / step を持つ
-/// Pattern は resource 層で dedupe される (`grid` 全体で 1 個の Pattern resource)。
 fn draw_gradient_tiling_pattern(
     canvas: &mut Canvas<'_, '_>,
     grid: UniformGrid,
-    paint_in_cell: impl FnOnce(&mut krilla::surface::Surface<'_>, f32, f32),
+    mut paint_in_cell: impl FnMut(&mut dyn Surface<'_>, f32, f32),
 ) {
-    let mut sb = canvas.surface.stream_builder();
-    {
-        let mut ps = sb.surface();
-        paint_in_cell(&mut ps, grid.cell.0, grid.cell.1);
-        ps.finish();
-    }
-    let stream = sb.finish();
-
-    let pattern = krilla::paint::Pattern {
-        stream,
-        transform: krilla::geom::Transform::from_translate(grid.origin.0, grid.origin.1),
-        width: grid.step.0,
-        height: grid.step.1,
-    };
-
-    canvas.surface.set_fill(Some(krilla::paint::Fill {
-        paint: pattern.into(),
-        rule: Default::default(),
-        opacity: krilla::num::NormalizedF32::ONE,
-    }));
-    canvas.surface.set_stroke(None);
-
-    let total_w = grid.step.0 * grid.count.0 as f32;
-    let total_h = grid.step.1 * grid.count.1 as f32;
-    let Some(rect_path) = build_rect_path(grid.origin.0, grid.origin.1, total_w, total_h) else {
-        canvas.surface.set_fill(None);
-        return;
-    };
-    canvas
-        .surface
-        .draw_path(&crate::stroke::legacy_path(&rect_path));
-    canvas.surface.set_fill(None);
+    canvas.surface.tile(grid, &mut |surface| {
+        paint_in_cell(surface, grid.cell.0, grid.cell.1)
+    });
 }
 
 /// `BgLengthPercentage` を origin rect 内の点座標に変換 (radial 中心位置用)。
@@ -2190,17 +2004,27 @@ fn compute_tile_positions_slow(
 
 /// 一様タイルグリッドのジオメトリ。
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct UniformGrid {
+pub struct UniformGrid {
     /// グリッドの最小座標 — ソート後の `(xs[0], ys[0])` であり、
     /// `tiles[0].0..1` ではない (入力順序に依存しない)。
-    origin: (f32, f32),
+    pub origin: (f32, f32),
     /// セル (タイル) のサイズ。
-    cell: (f32, f32),
+    pub cell: (f32, f32),
     /// グリッドのステップ (cell + 任意の gap)。`cell == step` で repeat / round、
     /// `step > cell` で space (タイル間 gap あり)。
-    step: (f32, f32),
+    pub step: (f32, f32),
     /// X 方向のタイル数, Y 方向のタイル数。`count.0 * count.1 == tiles.len()`。
     count: (usize, usize),
+}
+impl UniformGrid {
+    pub(crate) fn rect(self) -> Option<yuba::geom::Rect> {
+        yuba::geom::Rect::from_xywh(
+            self.origin.0,
+            self.origin.1,
+            self.step.0 * self.count.0 as f32,
+            self.step.1 * self.count.1 as f32,
+        )
+    }
 }
 
 /// 全タイルが (cell サイズ一致 + ステップ一様 + count.x×count.y == tiles.len()) を
@@ -4547,7 +4371,7 @@ fn blur_edge_alpha(t: f32) -> f32 {
 /// Luminosity = `blur_alpha(t) × shadow_alpha` encoded as gray (white = opaque,
 /// black = transparent). All stops have `opacity = ONE`; the mask, not the stop
 /// opacity, controls transparency.
-fn blur_stops_mask(shadow_alpha_byte: u8, n: usize) -> Vec<krilla::paint::Stop> {
+fn blur_stops(shadow_alpha_byte: u8, n: usize) -> Vec<(f32, [u8; 4])> {
     assert!(n >= 2);
     let shadow_a = shadow_alpha_byte as f32 / 255.0;
     (0..n)
@@ -4556,14 +4380,13 @@ fn blur_stops_mask(shadow_alpha_byte: u8, n: usize) -> Vec<krilla::paint::Stop> 
             let luma = (blur_edge_alpha(t) * shadow_a * 255.0)
                 .round()
                 .clamp(0.0, 255.0) as u8;
-            krilla::paint::Stop {
-                offset: krilla::num::NormalizedF32::new(t)
-                    .unwrap_or(krilla::num::NormalizedF32::ONE),
-                color: krilla::color::rgb::Color::new(luma, luma, luma).into(),
-                opacity: krilla::num::NormalizedF32::ONE,
-            }
+            (t, [luma, luma, luma, 255])
         })
         .collect()
+}
+#[cfg(test)]
+fn blur_stops_mask(a: u8, n: usize) -> Vec<krilla::paint::Stop> {
+    crate::surface::legacy_stops(&blur_stops(a, n))
 }
 
 #[cfg(test)]

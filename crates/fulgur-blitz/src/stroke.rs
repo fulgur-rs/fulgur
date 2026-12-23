@@ -7,7 +7,7 @@ use yuba::{
 };
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Stroke {
+pub struct Stroke {
     pub rgb: [u8; 3],
     pub width: f32,
     pub opacity: yuba::geom::NormalizedF32,
@@ -95,10 +95,16 @@ impl<W: Write> StrokeTarget for PageStrokes<'_, '_, W> {
 
 impl StrokeTarget for Canvas<'_, '_> {
     fn stroke(&mut self, path: &Path, line: Stroke) {
+        self.surface.line(path, line);
+    }
+}
+
+impl StrokeTarget for krilla::surface::Surface<'_> {
+    fn stroke(&mut self, path: &Path, line: Stroke) {
         use krilla::paint::{LineCap, StrokeDash};
         let [r, g, b] = line.rgb;
-        self.surface.set_fill(None);
-        self.surface.set_stroke(Some(krilla::paint::Stroke {
+        self.set_fill(None);
+        self.set_stroke(Some(krilla::paint::Stroke {
             paint: krilla::color::rgb::Color::new(r, g, b).into(),
             width: line.width,
             line_cap: if line.round {
@@ -113,8 +119,8 @@ impl StrokeTarget for Canvas<'_, '_> {
             }),
             ..Default::default()
         }));
-        self.surface.draw_path(&legacy_path(path));
-        self.surface.set_stroke(None);
+        self.draw_path(&legacy_path(path));
+        self.set_stroke(None);
     }
 }
 

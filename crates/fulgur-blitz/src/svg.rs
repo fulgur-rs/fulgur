@@ -71,24 +71,15 @@ impl SvgRender {
         _avail_height: crate::units::Pt,
     ) {
         use crate::draw_primitives::draw_with_opacity;
-        use krilla_svg::{SurfaceExt, SvgSettings};
 
         if !self.visible {
             return;
         }
         draw_with_opacity(canvas, self.opacity, |canvas| {
-            let Some(size) = krilla::geom::Size::from_wh(self.width, self.height) else {
-                return;
-            };
-            let transform = krilla::geom::Transform::from_translate(x.to_f32(), y.to_f32());
-            canvas.surface.push_transform(&transform);
-            // draw_svg returns Option<()>; None means the tree was malformed.
-            // We silently skip rather than panic, matching ImageRender's behavior
-            // when krilla::image::Image::from_* returns Err.
-            let _ = canvas
-                .surface
-                .draw_svg(&self.tree, size, SvgSettings::default());
-            canvas.surface.pop();
+            canvas.surface.svg(
+                &self.tree,
+                [x.to_f32(), y.to_f32(), self.width, self.height],
+            );
         });
     }
 }

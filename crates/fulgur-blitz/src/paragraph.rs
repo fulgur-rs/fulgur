@@ -547,6 +547,8 @@ impl RunRegionTracker {
         use krilla::tagging::{ContentTag, SpanTag};
         let id = canvas
             .surface
+            .legacy()
+            .expect("legacy tag collector")
             .start_tagged(ContentTag::Span(SpanTag::empty()));
         canvas.in_marked_content = true;
         self.open_span_ptr = Some(new_span_ptr);
@@ -559,7 +561,11 @@ impl RunRegionTracker {
         let Some(span_ptr) = self.open_span_ptr.take() else {
             return;
         };
-        canvas.surface.end_tagged();
+        canvas
+            .surface
+            .legacy()
+            .expect("legacy tag collector")
+            .end_tagged();
         canvas.in_marked_content = false;
         let id = self
             .open_identifier
@@ -639,57 +645,59 @@ pub fn draw_shaped_lines(
                     if let Some(tracker) = run_region.as_mut() {
                         tracker.transition_to(canvas, link_span_ptr(run.link.as_ref()));
                     }
-                    let Some(font) = fonts.resolve(&run.font_data, run.font_index) else {
-                        continue;
-                    };
-
-                    // Convert shaped glyphs to Krilla glyphs
-                    // Values are already normalized (/ font_size) in convert.rs
-                    let krilla_glyphs: Vec<krilla::text::KrillaGlyph> = run
-                        .glyphs
-                        .iter()
-                        .map(|g| krilla::text::KrillaGlyph {
-                            glyph_id: krilla::text::GlyphId::new(g.id),
-                            text_range: g.text_range.clone(),
-                            x_advance: g.x_advance,
-                            x_offset: g.x_offset,
-                            y_offset: g.y_offset,
-                            y_advance: 0.0,
-                            location: None,
-                        })
-                        .collect();
-
-                    if krilla_glyphs.is_empty() {
+                    if run.glyphs.is_empty() {
                         continue;
                     }
+                    if let Some(surface) = canvas.surface.legacy() {
+                        let Some(font) = fonts.resolve(&run.font_data, run.font_index) else {
+                            continue;
+                        };
 
-                    // Set text color
-                    let fill = krilla::paint::Fill {
-                        paint: krilla::color::rgb::Color::new(
-                            run.color[0],
-                            run.color[1],
-                            run.color[2],
-                        )
-                        .into(),
-                        opacity: krilla::num::NormalizedF32::new(run.color[3] as f32 / 255.0)
-                            .unwrap_or(krilla::num::NormalizedF32::ONE),
-                        rule: Default::default(),
-                    };
-                    canvas.surface.set_fill(Some(fill));
+                        // Convert shaped glyphs to Krilla glyphs
+                        // Values are already normalized (/ font_size) in convert.rs
+                        let krilla_glyphs: Vec<krilla::text::KrillaGlyph> = run
+                            .glyphs
+                            .iter()
+                            .map(|g| krilla::text::KrillaGlyph {
+                                glyph_id: krilla::text::GlyphId::new(g.id),
+                                text_range: g.text_range.clone(),
+                                x_advance: g.x_advance,
+                                x_offset: g.x_offset,
+                                y_offset: g.y_offset,
+                                y_advance: 0.0,
+                                location: None,
+                            })
+                            .collect();
 
-                    let start = krilla::geom::Point::from_xy(
-                        (x + run.x_offset).to_f32(),
-                        baseline_y.to_f32(),
-                    );
-                    canvas.surface.draw_glyphs(
-                        start,
-                        &krilla_glyphs,
-                        font,
-                        &run.text,
-                        run.font_size.to_f32(),
-                        false,
-                    );
+                        // Set text color
+                        let fill = krilla::paint::Fill {
+                            paint: krilla::color::rgb::Color::new(
+                                run.color[0],
+                                run.color[1],
+                                run.color[2],
+                            )
+                            .into(),
+                            opacity: krilla::num::NormalizedF32::new(run.color[3] as f32 / 255.0)
+                                .unwrap_or(krilla::num::NormalizedF32::ONE),
+                            rule: Default::default(),
+                        };
+                        surface.set_fill(Some(fill));
 
+                        let start = krilla::geom::Point::from_xy(
+                            (x + run.x_offset).to_f32(),
+                            baseline_y.to_f32(),
+                        );
+                        surface.draw_glyphs(
+                            start,
+                            &krilla_glyphs,
+                            font,
+                            &run.text,
+                            run.font_size.to_f32(),
+                            false,
+                        );
+                    } else {
+                        canvas.surface.text(run, [x.to_f32(), baseline_y.to_f32()]);
+                    }
                     // After the glyphs are drawn, record a link rect if this
                     // run was emitted under an <a href>. Width mirrors the
                     // decoration-span computation in `draw_line_decorations`
@@ -717,24 +725,16 @@ pub fn draw_shaped_lines(
                         continue;
                     }
                     crate::draw_primitives::draw_with_opacity(canvas, img.opacity, |canvas| {
-                        let Some(image) =
-                            crate::draw_primitives::decode_raster(img.format, &img.data)
-                        else {
-                            return;
-                        };
-                        let Some(size) =
-                            krilla::geom::Size::from_wh(img.width.to_f32(), img.height.to_f32())
-                        else {
-                            return;
-                        };
-                        let img_y = y + img.computed_y;
-                        let transform = krilla::geom::Transform::from_translate(
-                            (x + img.x_offset).to_f32(),
-                            img_y.to_f32(),
+                        canvas.surface.image(
+                            &img.data,
+                            img.format,
+                            [
+                                (x + img.x_offset).to_f32(),
+                                (y + img.computed_y).to_f32(),
+                                img.width.to_f32(),
+                                img.height.to_f32(),
+                            ],
                         );
-                        canvas.surface.push_transform(&transform);
-                        canvas.surface.draw_image(image, size);
-                        canvas.surface.pop();
                     });
 
                     // Record a rect for this image if it sits under an <a>.
@@ -806,7 +806,7 @@ pub fn draw_shaped_lines(
                             + content_frag.y.in_pt().to_f32();
                         let off_x = ox.to_f32() - geo_x_pt;
                         let off_y = oy.to_f32() - geo_y_pt;
-                        let transform = krilla::geom::Transform::from_translate(off_x, off_y);
+
                         let link_affine = crate::draw_primitives::Affine2D::translation(
                             off_x.as_pt(),
                             off_y.as_pt(),
@@ -815,7 +815,7 @@ pub fn draw_shaped_lines(
                             if let Some(lc) = canvas.link_collector.as_deref_mut() {
                                 lc.push_transform(link_affine);
                             }
-                            canvas.surface.push_transform(&transform);
+                            canvas.surface.transform(link_affine);
                             crate::render::dispatch_inline_box_content(
                                 canvas,
                                 content_id,

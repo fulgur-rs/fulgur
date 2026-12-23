@@ -16,7 +16,7 @@ categories = ["text-processing"]
 parallel = ["dep:rayon"]
 
 [dependencies]
-yuba = { path = "../../../yuba", default-features = false }
+yuba = { path = "../../../yuba", default-features = false, features = ["svg"] }
 fulgur-pdf = { path = "../fulgur-pdf" }
 fulgur-core = { version = "0.45.0", path = "../fulgur-core" }
 rayon = { version = "1", optional = true }

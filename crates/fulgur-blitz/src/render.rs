@@ -35,22 +35,78 @@ pub fn render_v2(
     anchor_map: Option<&AnchorMap>,
     implicit_href_by_page: &BTreeMap<usize, String>,
 ) -> Result<Vec<u8>> {
-    let mut document = if config.effective_tagging() {
-        let configuration = if config.pdf_ua {
-            Configuration::new_with(Validator::UA1, serialize_settings.configuration.version())
-                .ok_or_else(|| Error::Other("PDF/UA-1 requires PDF 1.7 or earlier".into()))?
-        } else {
-            serialize_settings.configuration
-        };
-        krilla::Document::new_with(SerializeSettings {
-            enable_tagging: true,
-            configuration,
-            ..serialize_settings
-        })
-    } else {
-        krilla::Document::new_with(serialize_settings)
-    };
+    let mut bytes = Vec::new();
+    render_document(
+        config,
+        geometry,
+        drawables,
+        gcpm,
+        running_store,
+        font_data,
+        system_fonts,
+        string_set_by_node,
+        html_title,
+        Output::Legacy(&serialize_settings, &mut bytes),
+        anchor_map,
+        implicit_href_by_page,
+    )?;
+    Ok(bytes)
+}
 
+pub(crate) enum Output<'a> {
+    Legacy(&'a SerializeSettings, &'a mut Vec<u8>),
+    Native(crate::PdfSettings, &'a mut dyn std::io::Write),
+}
+
+enum Document<'a> {
+    Legacy(Box<krilla::Document>, &'a mut Vec<u8>),
+    Native(
+        Box<yuba::Document<&'a mut dyn std::io::Write>>,
+        crate::PdfSettings,
+    ),
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_document(
+    config: &Config,
+    geometry: &crate::pagination_layout::PaginationGeometryTable,
+    drawables: &Drawables,
+    gcpm: &GcpmContext,
+    running_store: &RunningElementStore,
+    font_data: &[Arc<Vec<u8>>],
+    system_fonts: bool,
+    string_set_by_node: &HashMap<usize, Vec<(String, String)>>,
+    html_title: Option<String>,
+    output: Output<'_>,
+    anchor_map: Option<&AnchorMap>,
+    implicit_href_by_page: &BTreeMap<usize, String>,
+) -> Result<()> {
+    let mut document = match output {
+        Output::Native(settings, out) => Document::Native(Box::new(settings.start(out)?), settings),
+        Output::Legacy(settings, out) => {
+            let serialize_settings = settings.clone();
+            let document = if config.effective_tagging() {
+                let configuration = if config.pdf_ua {
+                    Configuration::new_with(
+                        Validator::UA1,
+                        serialize_settings.configuration.version(),
+                    )
+                    .ok_or_else(|| Error::Other("PDF/UA-1 requires PDF 1.7 or earlier".into()))?
+                } else {
+                    serialize_settings.configuration
+                };
+                krilla::Document::new_with(SerializeSettings {
+                    enable_tagging: true,
+                    configuration,
+                    ..serialize_settings
+                })
+            } else {
+                krilla::Document::new_with(serialize_settings)
+            };
+
+            Document::Legacy(Box::new(document), out)
+        }
+    };
     let mut bookmark_collector = if config.effective_bookmarks() {
         Some(crate::draw_primitives::BookmarkCollector::new())
     } else {
@@ -124,6 +180,11 @@ pub fn render_v2(
     // margin box — the paint order would otherwise let the visible text
     // and the clickable URI disagree. Margin-box occurrences are emitted
     // unclipped so `@page @bottom-*` anchors remain clickable.
+    let mut anchors = if matches!(document, Document::Native(..)) {
+        dest_registry.names_by_page()
+    } else {
+        BTreeMap::new()
+    };
     let mut body_link_collector = crate::draw_primitives::LinkCollector::new();
     let mut margin_link_collector = crate::draw_primitives::LinkCollector::new();
 
@@ -196,21 +257,16 @@ pub fn render_v2(
             config,
             drawables.root_dir_rtl,
         );
-        let settings = krilla::page::PageSettings::from_wh(page_size.width, page_size.height)
-            .ok_or_else(|| Error::PdfGeneration("Invalid page dimensions".into()))?;
         let content_area = resolved_content_area(page_size, resolved_margin);
-        let mut page = document.start_page_with(settings);
         if let Some(c) = bookmark_collector.as_mut() {
             c.set_current_page(page_idx);
         }
         body_link_collector.set_current_page(page_idx);
         margin_link_collector.set_current_page(page_idx);
-        let page_has_margin_box_paint;
-        {
-            let mut surface = page.surface();
+        let mut paint = |surface: &mut dyn crate::surface::Surface<'_>| {
             {
                 let mut canvas = crate::draw_primitives::Canvas {
-                    surface: &mut surface,
+                    surface,
                     bookmark_collector: bookmark_collector.as_mut(),
                     link_collector: Some(&mut body_link_collector),
                     tag_collector: tag_collector.as_mut(),
@@ -301,7 +357,7 @@ pub fn render_v2(
             // occurrences do not get clipped to the body content area
             // (they live in the margin strips by design).
             let mut margin_canvas = crate::draw_primitives::Canvas {
-                surface: &mut surface,
+                surface,
                 bookmark_collector: None,
                 link_collector: Some(&mut margin_link_collector),
                 tag_collector: None,
@@ -319,68 +375,132 @@ pub fn render_v2(
                 page_content_width,
                 anchor_map,
             );
-            page_has_margin_box_paint = any_margin_box_painted;
-        }
-        // Body occurrences are clipped to the content area rect ONLY
-        // when at least one `@page` margin box actually painted on
-        // this page — that's the only scenario where a later-painted
-        // margin box could visually cover a body link and leave the
-        // click target out of sync with the visible text. When no
-        // margin box painted, nothing overlays the body layer, and
-        // clipping would drop visible body-drawn page furniture
-        // (`position: fixed; bottom: 0` page numbers, `margin-top`
-        // overflow into the strip, etc.) making it unclickable
-        // without any security benefit. `content_area` is the same
-        // rect the body background clamp and the margin-box renderer
-        // used earlier this iteration — see `resolved_content_area`.
-        let raw_body_page = body_link_collector.take_page(page_idx);
-        let body_per_page = if page_has_margin_box_paint {
-            crate::link::clip_body_occurrences_to_content_area(raw_body_page, &content_area)
-        } else {
-            raw_body_page
+            let page_has_margin_box_paint = any_margin_box_painted;
+            // Body occurrences are clipped to the content area rect ONLY
+            // when at least one `@page` margin box actually painted on
+            // this page — that's the only scenario where a later-painted
+            // margin box could visually cover a body link and leave the
+            // click target out of sync with the visible text. When no
+            // margin box painted, nothing overlays the body layer, and
+            // clipping would drop visible body-drawn page furniture
+            // (`position: fixed; bottom: 0` page numbers, `margin-top`
+            // overflow into the strip, etc.) making it unclickable
+            // without any security benefit. `content_area` is the same
+            // rect the body background clamp and the margin-box renderer
+            // used earlier this iteration — see `resolved_content_area`.
+            let raw_body_page = body_link_collector.take_page(page_idx);
+            let body_per_page = if page_has_margin_box_paint {
+                crate::link::clip_body_occurrences_to_content_area(raw_body_page, &content_area)
+            } else {
+                raw_body_page
+            };
+            let margin_per_page = margin_link_collector.take_page(page_idx);
+            (body_per_page, margin_per_page)
         };
-        let margin_per_page = margin_link_collector.take_page(page_idx);
-        // Only span_ptrs that are wired into the struct tree via
-        // ParagraphRunItem::LinkContent entries should use add_tagged_annotation;
-        // others fall back to add_annotation so that Krilla's invariant
-        // (every tagged annotation appears in the tag tree) is not violated for
-        // link types not yet wired (e.g. InlineBox links).
-        let wired_ptrs = tag_collector.as_ref().map(|tc| tc.wired_link_span_ptrs());
-        for (ptr, id) in crate::link::emit_link_annotations(
-            &mut page,
-            &body_per_page,
-            &dest_registry,
-            wired_ptrs.as_ref(),
-        ) {
-            link_annot_ids.entry(ptr).or_default().push(id);
-        }
-        for (ptr, id) in crate::link::emit_link_annotations(
-            &mut page,
-            &margin_per_page,
-            &dest_registry,
-            wired_ptrs.as_ref(),
-        ) {
-            link_annot_ids.entry(ptr).or_default().push(id);
+        match &mut document {
+            Document::Legacy(doc, _) => {
+                let settings =
+                    krilla::page::PageSettings::from_wh(page_size.width, page_size.height)
+                        .ok_or_else(|| Error::PdfGeneration("Invalid page dimensions".into()))?;
+                let mut page = doc.start_page_with(settings);
+                let (body, margin) = paint(&mut page.surface());
+                let wired_ptrs = tag_collector.as_ref().map(|tc| tc.wired_link_span_ptrs());
+                for links in [body, margin] {
+                    for (ptr, id) in crate::link::emit_link_annotations(
+                        &mut page,
+                        &links,
+                        &dest_registry,
+                        wired_ptrs.as_ref(),
+                    ) {
+                        link_annot_ids.entry(ptr).or_default().push(id);
+                    }
+                }
+            }
+            Document::Native(doc, settings) => {
+                let h = page_size.height;
+                let mut page = doc.start_page(page_size.width, h)?;
+                let mut target = crate::surface::Native::new(&mut page, page_size.width, h)?;
+                let (body, margin) = paint(&mut target);
+                target.finish()?;
+                if let Some(names) = anchors.remove(&page_idx) {
+                    for name in names {
+                        if let Some((_, x, y)) = dest_registry.get(name) {
+                            page.destination(
+                                name,
+                                yuba::Destination::Position {
+                                    x: x.to_f32(),
+                                    y: h - y.to_f32(),
+                                    zoom: None,
+                                },
+                            )?;
+                        }
+                    }
+                }
+                crate::link::emit_native(
+                    &mut page,
+                    h,
+                    settings.version,
+                    body.into_iter().chain(margin),
+                    &dest_registry,
+                )?;
+                let id = page.finish_with(|_| {})?;
+                if let Some(c) = bookmark_collector.as_mut() {
+                    for b in c.drain_page() {
+                        doc.bookmark(
+                            i32::from(b.level),
+                            b.label,
+                            false,
+                            id,
+                            yuba::Destination::Position {
+                                x: 0.,
+                                y: h - b.y_pt.to_f32(),
+                                zoom: None,
+                            },
+                        )?;
+                    }
+                }
+                doc.flush()?;
+            }
         }
     }
 
-    if let Some(tc) = tag_collector {
-        let mut tree = TagTree::new().with_lang(config.lang.clone());
-        build_struct_tree(tc, drawables, &link_annot_ids, &mut tree);
-        document.set_tag_tree(tree);
-    }
+    match document {
+        Document::Legacy(mut document, out) => {
+            if let Some(tc) = tag_collector {
+                let mut tree = TagTree::new().with_lang(config.lang.clone());
+                build_struct_tree(tc, drawables, &link_annot_ids, &mut tree);
+                document.set_tag_tree(tree);
+            }
 
-    if let Some(c) = bookmark_collector {
-        let entries = c.into_entries();
-        if !entries.is_empty() {
-            document.set_outline(crate::outline::build_outline(&entries));
+            if let Some(c) = bookmark_collector {
+                let entries = c.into_entries();
+                if !entries.is_empty() {
+                    document.set_outline(crate::outline::build_outline(&entries));
+                }
+            }
+
+            document.set_metadata(build_metadata(config, html_title.as_deref()));
+            *out = document
+                .finish()
+                .map_err(|e| Error::PdfGeneration(format!("{e:?}")))?;
+        }
+        Document::Native(doc, settings) => {
+            let metadata = yuba::Metadata {
+                title: config.title.as_deref().or(html_title.as_deref()),
+                authors: &config.authors,
+                description: config.description.as_deref(),
+                keywords: &config.keywords,
+                language: config.lang.as_deref(),
+                creator: config.creator.as_deref(),
+                producer: config.producer.as_deref(),
+                created: config.creation_date.as_deref().and_then(|s| s.parse().ok()),
+                ..Default::default()
+            };
+            doc.finish_with_metadata(&metadata, settings.xmp_metadata, |_| {})?
+                .flush()?;
         }
     }
-
-    document.set_metadata(build_metadata(config, html_title.as_deref()));
-    document
-        .finish()
-        .map_err(|e| Error::PdfGeneration(format!("{e:?}")))
+    Ok(())
 }
 
 /// Phase 4 v2 per-page draw dispatcher. Walks every `(node_id,
@@ -1041,6 +1161,8 @@ fn try_start_tagged(
             use krilla::tagging::{ContentTag, SpanTag};
             let id = canvas
                 .surface
+                .legacy()
+                .expect("legacy tag collector")
                 .start_tagged(ContentTag::Span(SpanTag::empty()));
             Some((node_id, semantic.tag.clone(), id, None))
         }
@@ -1052,6 +1174,8 @@ fn try_start_tagged(
             use krilla::tagging::{ContentTag, SpanTag};
             let id = canvas
                 .surface
+                .legacy()
+                .expect("legacy tag collector")
                 .start_tagged(ContentTag::Span(SpanTag::empty()));
             Some((node_id, semantic.tag.clone(), id, heading_title))
         }
@@ -1061,6 +1185,8 @@ fn try_start_tagged(
             use krilla::tagging::{ContentTag, SpanTag};
             let id = canvas
                 .surface
+                .legacy()
+                .expect("legacy tag collector")
                 .start_tagged(ContentTag::Span(SpanTag::empty()));
             Some((lbody_id, crate::tagging::PdfTag::LBody, id, None))
         }
@@ -1092,7 +1218,11 @@ fn finish_tagged(
     )>,
 ) {
     if let Some((record_id, tag, id, heading_title)) = tag_info {
-        canvas.surface.end_tagged();
+        canvas
+            .surface
+            .legacy()
+            .expect("legacy tag collector")
+            .end_tagged();
         canvas.in_marked_content = false;
         canvas
             .tag_collector
@@ -1538,7 +1668,7 @@ fn draw_under_transform(
     if let Some(lc) = canvas.link_collector.as_deref_mut() {
         lc.push_transform(full);
     }
-    canvas.surface.push_transform(&full.to_krilla());
+    canvas.surface.transform(full);
 
     // Dispatch the wrapper's own payload first (the same NodeId
     // carries both the transform and its inner content), before
@@ -1940,10 +2070,9 @@ fn draw_under_clip(
                 total_width,
                 total_height,
             ) {
-            canvas.surface.push_clip_path(
-                &crate::stroke::legacy_path(&clip_path),
-                &krilla::paint::FillRule::default(),
-            );
+            canvas
+                .surface
+                .clip(&clip_path, yuba::paint::FillRule::NonZero);
             true
         } else {
             false
@@ -2604,7 +2733,6 @@ fn paint_multicol_rule_for_page(
             );
         }
     }
-    canvas.surface.set_stroke(None);
 }
 
 /// Build a stroke for a visible column rule.
@@ -2656,19 +2784,14 @@ fn draw_image_inner_paint(
     if !entry.visible {
         return;
     }
-    let Some(image) = decode_image_for_v2(entry) else {
-        return;
-    };
-    let Some(size) = krilla::geom::Size::from_wh(entry.width.to_f32(), entry.height.to_f32())
-    else {
-        return;
-    };
-    let transform = krilla::geom::Transform::from_translate(x, y);
-    canvas.surface.push_transform(&transform);
-    canvas.surface.draw_image(image, size);
-    canvas.surface.pop();
+    canvas.surface.image(
+        &entry.image_data,
+        entry.format,
+        [x, y, entry.width.to_f32(), entry.height.to_f32()],
+    );
 }
 
+#[cfg(test)]
 fn decode_image_for_v2(entry: &crate::drawables::ImageEntry) -> Option<krilla::image::Image> {
     crate::draw_primitives::decode_raster(entry.format, &entry.image_data)
 }
@@ -2695,20 +2818,12 @@ fn draw_svg_inner_paint(
     x: f32,
     y: f32,
 ) {
-    use krilla_svg::{SurfaceExt, SvgSettings};
-    if !entry.visible {
-        return;
+    if entry.visible {
+        canvas.surface.svg(
+            &entry.tree,
+            [x, y, entry.width.to_f32(), entry.height.to_f32()],
+        );
     }
-    let Some(size) = krilla::geom::Size::from_wh(entry.width.to_f32(), entry.height.to_f32())
-    else {
-        return;
-    };
-    let transform = krilla::geom::Transform::from_translate(x, y);
-    canvas.surface.push_transform(&transform);
-    let _ = canvas
-        .surface
-        .draw_svg(&entry.tree, size, SvgSettings::default());
-    canvas.surface.pop();
 }
 
 /// Block draw: emits background / border / box-shadow for the
@@ -2990,10 +3105,9 @@ fn draw_under_clip_table(
             total_width,
             total_height,
         ) {
-            canvas.surface.push_clip_path(
-                &crate::stroke::legacy_path(&clip_path),
-                &krilla::paint::FillRule::default(),
-            );
+            canvas
+                .surface
+                .clip(&clip_path, yuba::paint::FillRule::NonZero);
             true
         } else {
             false
@@ -3357,6 +3471,8 @@ fn draw_list_item_marker_tagged(
     let marker_tag_id = can_open_marker_tag.then(|| {
         let id = canvas
             .surface
+            .legacy()
+            .expect("legacy tag collector")
             .start_tagged(krilla::tagging::ContentTag::Span(
                 krilla::tagging::SpanTag::empty(),
             ));
@@ -3367,7 +3483,11 @@ fn draw_list_item_marker_tagged(
     draw_list_item_marker(canvas, li, x, y);
 
     if let (Some(lid), Some(id)) = (lbl_id, marker_tag_id) {
-        canvas.surface.end_tagged();
+        canvas
+            .surface
+            .legacy()
+            .expect("legacy tag collector")
+            .end_tagged();
         canvas.in_marked_content = false;
         canvas
             .tag_collector

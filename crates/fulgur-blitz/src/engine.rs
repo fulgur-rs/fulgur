@@ -181,6 +181,34 @@ impl Engine {
     /// `CounterPass::with_anchor_map` substitute real values instead of
     /// fixed-width placeholders.
     pub fn render(&self, html: &str) -> Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        if !self.config.effective_tagging() && self.pdf_settings().is_some() {
+            self.render_to(html, &mut bytes)?;
+        } else {
+            self.render_into(
+                html,
+                crate::render::Output::Legacy(self.serialize_settings(), &mut bytes),
+            )?;
+        }
+        Ok(bytes)
+    }
+
+    /// Lay out the complete HTML input and write each finished page to a
+    /// forward-only sink. The sink may contain a partial PDF on error.
+    /// Tagged output and custom legacy serializer settings are unsupported.
+    pub fn render_to(&self, html: &str, output: &mut dyn std::io::Write) -> Result<()> {
+        let pdf = self.pdf_settings().ok_or_else(|| {
+            crate::Error::Other("custom legacy settings cannot be streamed".into())
+        })?;
+        if self.config.effective_tagging() {
+            return Err(crate::Error::Other(
+                "Blitz writer does not yet support tagged output".into(),
+            ));
+        }
+        self.render_into(html, crate::render::Output::Native(pdf, output))
+    }
+
+    fn render_into(&self, html: &str, output: crate::render::Output<'_>) -> Result<()> {
         // Pass 1: layout only. `layout_to_drawables` parses the full GCPM
         // context (AssetBundle, `<link>`-loaded stylesheets, inline `<style>`
         // blocks) and reports `needs_pass_two` based on that parsed view, so
@@ -192,7 +220,7 @@ impl Engine {
         // 2-pass loop; the final PDF serialization happens exactly once.
         let pass1 = self.layout_to_drawables(html, None)?;
         if !pass1.needs_pass_two {
-            return self.render_artifacts(pass1, None);
+            return self.render_artifacts(pass1, None, output);
         }
         // Pass 2: re-lay-out with the pass-1 AnchorMap so `target-*` resolvers
         // substitute resolved values instead of fixed-width placeholders, then
@@ -202,7 +230,7 @@ impl Engine {
             ..
         } = pass1;
         let pass2 = self.layout_to_drawables(html, Some(&anchor_map))?;
-        self.render_artifacts(pass2, Some(&anchor_map))
+        self.render_artifacts(pass2, Some(&anchor_map), output)
     }
 
     /// Run the full parse → style → layout → convert pipeline for a single
@@ -822,7 +850,8 @@ impl Engine {
         &self,
         artifacts: LayoutArtifacts,
         anchor_map: Option<&AnchorMap>,
-    ) -> Result<Vec<u8>> {
+        output: crate::render::Output<'_>,
+    ) -> Result<()> {
         let LayoutArtifacts {
             drawables,
             pagination_geometry,
@@ -878,7 +907,7 @@ impl Engine {
                 ));
             }
         }
-        crate::render::render_v2(
+        crate::render::render_document(
             &config,
             &pagination_geometry,
             &drawables,
@@ -888,7 +917,7 @@ impl Engine {
             self.system_fonts,
             &string_set_for_render,
             html_title,
-            self.serialize_settings().clone(),
+            output,
             anchor_map,
             &implicit_href_map,
         )
