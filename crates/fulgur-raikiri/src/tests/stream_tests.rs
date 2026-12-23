@@ -1352,8 +1352,9 @@ fn writer_stream_plain_pages_skip_compatibility_document() {
 
 // The two circles have equal radii but distinct centers.
 const EQUAL_RADIUS: &str = "<svg width='4' height='4'><defs><radialGradient id='probe' fx='100%' fr='50%' spreadMethod='repeat'><stop stop-color='red'/><stop offset='1' stop-color='blue'/></radialGradient></defs><rect width='4' height='4' fill='url(#probe)'/></svg>";
-// A decreasing radius still exercises replay after earlier native operations.
-const REPLAY_MARK: &str = "<svg width='4' height='4'><defs><radialGradient id='probe' fx='100%' fr='75%' spreadMethod='repeat'><stop stop-color='red'/><stop offset='1' stop-color='blue'/></radialGradient></defs><rect width='4' height='4' fill='url(#probe)'/></svg>";
+const DECREASING_RADIUS: &str = "<svg width='4' height='4'><defs><radialGradient id='probe' fx='100%' fr='75%' spreadMethod='repeat'><stop stop-color='red'/><stop offset='1' stop-color='blue'/></radialGradient></defs><rect width='4' height='4' fill='url(#probe)'/></svg>";
+// Coincident circles exercise the remaining degenerate-paint adapter.
+const REPLAY_MARK: &str = "<svg width='4' height='4'><defs><radialGradient id='probe' fx='50%' fr='50%' spreadMethod='repeat'><stop stop-color='red'/><stop offset='1' stop-color='blue'/></radialGradient></defs><rect width='4' height='4' fill='url(#probe)'/></svg>";
 
 #[test]
 fn ascii_replay_preserves_filters_on_deferred_margins() {
@@ -3543,22 +3544,47 @@ fn tangent_focus_pixels_use_the_svg_object_bounds() {
 }
 
 #[test]
-fn equal_radius_spread_is_native_in_tagged_output() {
+fn radial_spread_is_native_in_tagged_output() {
     let before = crate::paint::COMPAT_DOCUMENTS.get();
     let config = Config::builder().tagged(true).build();
-    for spread in ["repeat", "reflect"] {
-        let svg = EQUAL_RADIUS.replace("repeat", spread);
-        let html = format!("<p>Before{svg}After</p>");
-        for bytes in [
-            via_writer(&html, &config, Default::default()),
-            render_html(&html, None, &config).unwrap(),
-        ] {
-            let pdf = lopdf::Document::load_mem(&bytes).unwrap();
-            assert!(has_shading(&pdf, 3));
-            assert!(pdf.catalog().unwrap().has(b"StructTreeRoot"));
-            let text = page_text(&pdf, 1);
-            assert!(text.contains("Before") && text.contains("After"));
+    for gradient in [EQUAL_RADIUS, DECREASING_RADIUS] {
+        for spread in ["repeat", "reflect"] {
+            let svg = gradient.replace("repeat", spread);
+            let html = format!("<p>Before{svg}After</p>");
+            for bytes in [
+                via_writer(&html, &config, Default::default()),
+                render_html(&html, None, &config).unwrap(),
+            ] {
+                let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+                assert!(has_shading(&pdf, 3));
+                assert!(pdf.catalog().unwrap().has(b"StructTreeRoot"));
+                let text = page_text(&pdf, 1);
+                assert!(text.contains("Before") && text.contains("After"));
+            }
         }
     }
     assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+}
+
+#[test]
+#[ignore = "requires qpdf and Poppler"]
+fn shrinking_radial_svg_uses_the_later_circle() {
+    let svg = DECREASING_RADIUS
+        .replace("width='4'", "width='160'")
+        .replace("height='4'", "height='100'");
+    for (spread, blue) in [("repeat", 191u8), ("reflect", 64)] {
+        let html = format!(
+            "<style>@page{{size:160px 100px;margin:0}}body{{margin:0}}svg{{display:block}}</style>{}",
+            svg.replace("repeat", spread)
+        );
+        let (_, pixels, _) = shading_rasters(&html, 160, 100, 0);
+        // The later intersection on the center line is t=(280-x)/120.
+        for (x, expected) in [(70, blue), (130, 255 - blue)] {
+            let [r, g, b] = pixels.as_chunks::<3>().0[50 * 160 + x];
+            assert!(
+                b.abs_diff(expected) < 10 && r.abs_diff(255 - expected) < 10 && g == 0,
+                "x={x} {r} {g} {b}"
+            );
+        }
+    }
 }

@@ -161,7 +161,8 @@ impl Resolved {
         }
         if spread != GradientSpread::Pad
             && let Gradient::Radial([x, y, r, x1, y1, r1]) = shape
-            && (r1 < r || (r1 == r && (r == 0. || (x, y) == (x1, y1))))
+            && r1 == r
+            && (r == 0. || (x, y) == (x1, y1))
         {
             return None;
         }
