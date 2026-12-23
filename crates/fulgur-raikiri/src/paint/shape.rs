@@ -1,10 +1,9 @@
 //! Box geometry: border-box rectangles with rounded corners, inset to the
 //! padding and content edges, and the PDF paths that outline them.
 
-use super::text_clip::PathSink;
-use krilla::geom::{Path, PathBuilder};
 use raikiri_html::PaintRect;
 use raikiri_html::computed::ComputedBorderRadius;
+use yuba::geom::{Path, PathBuilder};
 
 /// Lengths for the four sides of a box, in px.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -225,7 +224,7 @@ impl RoundedRect {
     /// Append one clockwise subpath, starting at the top-left curve's end.
     /// Inner ellipses retain their radii and are cropped at opposite edges
     /// (CSS Backgrounds 3 §4.2). An empty intersection appends nothing.
-    pub(super) fn append_to<B: PathSink + ?Sized>(&self, builder: &mut B) {
+    pub(super) fn append_to(&self, builder: &mut PathBuilder) {
         if self.is_empty() {
             return;
         }
@@ -365,12 +364,6 @@ impl RoundedRect {
         Some(paths)
     }
 
-    pub(super) fn native_path(&self) -> Option<yuba::geom::Path> {
-        let mut builder = yuba::geom::PathBuilder::new();
-        self.append_to(&mut builder);
-        builder.finish()
-    }
-
     /// The outline of this shape, or `None` when it is empty.
     pub(super) fn path(&self) -> Option<Path> {
         let mut builder = PathBuilder::new();
@@ -440,7 +433,7 @@ fn clip_convex_polygon(polygon: Vec<[f64; 2]>, a: [f64; 2], b: [f64; 2]) -> Vec<
 pub(super) fn ring(outer: &RoundedRect, inner: &RoundedRect) -> Option<yuba::geom::Path> {
     let mut builder = yuba::geom::PathBuilder::new();
     outer.append_to(&mut builder);
-    if !outer.is_empty() {
+    if !builder.is_empty() {
         inner.append_to(&mut builder);
     }
     builder.finish()

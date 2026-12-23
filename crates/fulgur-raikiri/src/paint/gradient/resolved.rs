@@ -326,7 +326,7 @@ impl Layer {
         use std::borrow::Cow;
         let (path, rule) = match &self.area {
             Area::Box(shape) => {
-                let Some(path) = shape.native_path() else {
+                let Some(path) = shape.path() else {
                     return Ok(());
                 };
                 (Cow::Owned(path), yuba::paint::FillRule::NonZero)

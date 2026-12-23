@@ -13,7 +13,7 @@ use crate::paint::surface::{PlacedGlyph, Surface, Text, TextGradient, TextStroke
 use crate::paint::transform::matrix as transform;
 use fulgur_core::Result;
 use krilla::color::rgb;
-use krilla::geom::{Path, PathBuilder, Point};
+use krilla::geom::Point;
 use krilla::image::Image;
 use krilla::paint::{
     Fill, FillRule, LineCap, LineJoin, LinearGradient, Paint, RadialGradient, SpreadMethod, Stop,
@@ -346,27 +346,12 @@ impl Pass {
     }
 }
 
-fn native_path(
-    surface: &mut Surface<'_>,
-    shape: &scene::Path,
+fn native_passes(
+    path: &Arc<yuba::geom::Path>,
     fill: Option<&scene::Fill>,
     stroke: Option<&scene::Stroke>,
-) -> Option<()> {
-    let path = native_outline(&shape.segments, PaintTransform::IDENTITY)?;
-    // The common solid, single-pass cases do not need shared ownership.
-    if let (Some(f), None) = (fill, stroke)
-        && let Some(color) = solid(&f.paint, f.opacity)
-    {
-        surface.fill_path(path, native_rule(Some(f.rule)), color);
-        return Some(());
-    }
-    if let (None, Some(s)) = (fill, stroke)
-        && let Some(color) = solid(&s.paint, s.opacity)
-    {
-        surface.stroke(path, line_style(s, color)?);
-        return Some(());
-    }
-    let path = Arc::new(path);
+    order: scene::PaintOrder,
+) -> Option<[Option<Pass>; 2]> {
     // Resolve both paints before recording either so replay cannot
     // duplicate one pass of a partially supported shape.
     let fill = match fill {
@@ -409,26 +394,25 @@ fn native_path(
         }),
         None => None,
     };
-    let passes = if shape.paint_order == scene::PaintOrder::StrokeThenFill {
+    Some(if order == scene::PaintOrder::StrokeThenFill {
         [stroke, fill]
     } else {
         [fill, stroke]
-    };
-    for pass in passes.into_iter().flatten() {
-        pass.record(surface, &path);
-    }
-    Some(())
+    })
 }
 
 fn path(surface: &mut Surface<'_>, shape: &scene::Path, current: PaintTransform) -> Result<()> {
     let fill = visible_fill(&shape.fill);
     let stroke = visible_stroke(&shape.stroke);
+    if fill.is_none() && stroke.is_none() {
+        return Ok(());
+    }
+    let Some(path) = outline(&shape.segments, PaintTransform::IDENTITY) else {
+        return Ok(());
+    };
     if let Some(line) = stroke.filter(|s| s.join == scene::LineJoin::MiterClip) {
         // PDF miter joins bevel the entire tip above the limit. Fill a
         // clipped outline instead, retaining the original gradient space.
-        let Some(path) = native_outline(&shape.segments, PaintTransform::IDENTITY) else {
-            return Ok(());
-        };
         let outline = clipped_outline(&path, line, current)?;
         let fill = fill.map(|f| (path, &f.paint, f.opacity, native_rule(Some(f.rule))));
         let stroke = Some((
@@ -453,8 +437,29 @@ fn path(surface: &mut Surface<'_>, shape: &scene::Path, current: PaintTransform)
                 surface.capture_gradient(Box::new(layer));
             }
         }
+    } else if surface.recording() {
+        // Single solid passes can take ownership without allocating an Arc.
+        if let (Some(f), None) = (fill, stroke)
+            && let Some(color) = solid(&f.paint, f.opacity)
+        {
+            surface.fill_path(path, native_rule(Some(f.rule)), color);
+        } else if let (None, Some(s)) = (fill, stroke)
+            && let Some(color) = solid(&s.paint, s.opacity)
+            && let Some(line) = line_style(s, color)
+        {
+            surface.stroke(path, line);
+        } else {
+            let path = Arc::new(path);
+            if let Some(passes) = native_passes(&path, fill, stroke, shape.paint_order) {
+                for pass in passes.into_iter().flatten() {
+                    pass.record(surface, &path);
+                }
+            } else {
+                replay_path(surface, &path, shape.paint_order, fill, stroke);
+            }
+        }
     } else {
-        paint_path(surface, shape, fill, stroke);
+        replay_path(surface, &path, shape.paint_order, fill, stroke);
     }
     Ok(())
 }
@@ -475,24 +480,19 @@ fn clipped_outline(
     )?)
 }
 
-fn paint_path(
+fn replay_path(
     surface: &mut Surface<'_>,
-    shape: &scene::Path,
+    path: &yuba::geom::Path,
+    order: scene::PaintOrder,
     fill: Option<&scene::Fill>,
     stroke: Option<&scene::Stroke>,
 ) {
-    if (fill.is_none() && stroke.is_none())
-        || (surface.recording() && native_path(surface, shape, fill, stroke).is_some())
-    {
-        return;
-    }
-    let Some(outline) = outline(&shape.segments, PaintTransform::IDENTITY) else {
-        return;
-    };
+    let surface = surface.compatibility();
+    let outline = crate::paint::surface::compat_path(path);
     let fill = fill.map(|fill| krilla_fill(fill, PaintTransform::IDENTITY));
     let stroke = stroke.and_then(|stroke| krilla_stroke(stroke, PaintTransform::IDENTITY, 1.0));
     match (fill, stroke) {
-        (Some(fill), Some(stroke)) if shape.paint_order == scene::PaintOrder::StrokeThenFill => {
+        (Some(fill), Some(stroke)) if order == scene::PaintOrder::StrokeThenFill => {
             // Other painters leave their fill set, which the stroke pass would
             // paint under the SVG's own fill.
             surface.set_fill(None);
@@ -528,17 +528,7 @@ fn push_frame(surface: &mut Surface<'_>, group: &scene::Group) -> usize {
     pushed
 }
 
-/// A Krilla path along `segments` with `to_space` applied to every point.
-fn outline(segments: &[scene::PathSegment], to_space: PaintTransform) -> Option<Path> {
-    let mut builder = PathBuilder::new();
-    append(&mut builder, segments, to_space)?;
-    builder.finish()
-}
-
-fn native_outline(
-    segments: &[scene::PathSegment],
-    to_space: PaintTransform,
-) -> Option<yuba::geom::Path> {
+fn outline(segments: &[scene::PathSegment], to_space: PaintTransform) -> Option<yuba::geom::Path> {
     let mut builder = yuba::geom::PathBuilder::new();
     append(&mut builder, segments, to_space)?;
     builder.finish()
@@ -552,7 +542,7 @@ fn native_rule(rule: Option<scene::FillRule>) -> yuba::paint::FillRule {
 }
 
 fn append(
-    builder: &mut impl crate::paint::text_clip::PathSink,
+    builder: &mut yuba::geom::PathBuilder,
     segments: &[scene::PathSegment],
     to_space: PaintTransform,
 ) -> Option<()> {
@@ -603,9 +593,7 @@ fn clip_covers_nothing(clip: &scene::ClipPath) -> bool {
 
 fn has_shape(group: &scene::Group) -> bool {
     group.children.iter().any(|node| match node {
-        scene::Node::Path(shape) => {
-            native_outline(&shape.segments, PaintTransform::IDENTITY).is_some()
-        }
+        scene::Node::Path(shape) => outline(&shape.segments, PaintTransform::IDENTITY).is_some(),
         scene::Node::Group(inner) => has_shape(inner),
         _ => false,
     })
@@ -618,10 +606,8 @@ fn push_clip(surface: &mut Surface<'_>, clip: &scene::ClipPath) -> usize {
     let mut pushed = 0;
     let mut link = Some(clip);
     while let Some(current) = link {
-        let single =
-            single_shape(&current.root, current.transform).and_then(|(to_space, shape)| {
-                Some((native_outline(&shape.segments, to_space)?, shape))
-            });
+        let single = single_shape(&current.root, current.transform)
+            .and_then(|(to_space, shape)| Some((outline(&shape.segments, to_space)?, shape)));
         if let Some((area, shape)) = single {
             let rule = native_rule(shape.fill.as_ref().map(|fill| fill.rule));
             surface.clip(area, rule);
@@ -686,7 +672,7 @@ fn clip_group(surface: &mut Surface<'_>, group: &scene::Group) {
 }
 
 fn clip_path(surface: &mut Surface<'_>, shape: &scene::Path) {
-    if let Some(path) = native_outline(&shape.segments, PaintTransform::IDENTITY) {
+    if let Some(path) = outline(&shape.segments, PaintTransform::IDENTITY) {
         surface.fill_path(
             path,
             native_rule(shape.fill.as_ref().map(|fill| fill.rule)),

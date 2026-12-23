@@ -148,22 +148,51 @@ fn producer_fragmentainer_clip_is_applied_before_its_opacity_group() {
         PaintEvent::PopOpacity,
         PaintEvent::PopClip,
     ];
+    let draw = |surface: &mut Surface<'_>| {
+        paint_ordered(
+            surface,
+            &page,
+            &events,
+            &[],
+            order::plan(&events, &[], |run| page.text_run_opacity_group(run)).unwrap(),
+            &mut FontCache::default(),
+            &mut svg::SvgCache::default(),
+            &mut raster::RasterCache::for_tests(resources.image_pixel_source_ref()),
+            &mut crate::tagging::Tags::disabled(),
+            None,
+        )
+        .unwrap();
+    };
+    let mut recorded = Some(Vec::new());
+    let mut native = Surface::record(
+        || panic!("unexpected page replay"),
+        &mut recorded,
+        Default::default(),
+    );
+    draw(&mut native);
+    native.finish();
+    let ops = recorded.unwrap();
+    let [
+        surface::Op::BoxClip(clip),
+        surface::Op::Opacity(alpha),
+        surface::Op::Solid(_),
+        surface::Op::Pop,
+        surface::Op::Pop,
+    ] = ops.as_slice()
+    else {
+        panic!("expected one clipped opacity group");
+    };
+    assert_eq!(alpha.get(), 0.5);
+    let mut content = pdf_writer::Content::new();
+    clip.emit(&mut content);
+    assert_eq!(
+        String::from_utf8_lossy(&content.finish()).trim(),
+        "q\n20 20 10 10 re\nW\nn"
+    );
     let mut pdf = krilla::Document::new();
     let mut pdf_page = pdf.start_page_with(PageSettings::from_wh(100.0, 100.0).unwrap());
     let mut surface = Surface::new(pdf_page.surface());
-    paint_ordered(
-        &mut surface,
-        &page,
-        &events,
-        &[],
-        order::plan(&events, &[], |run| page.text_run_opacity_group(run)).unwrap(),
-        &mut FontCache::default(),
-        &mut svg::SvgCache::default(),
-        &mut raster::RasterCache::for_tests(resources.image_pixel_source_ref()),
-        &mut crate::tagging::Tags::disabled(),
-        None,
-    )
-    .unwrap();
+    draw(&mut surface);
     surface.finish();
     pdf_page.finish();
     let parsed = lopdf::Document::load_mem(&pdf.finish().unwrap()).unwrap();
@@ -193,9 +222,9 @@ fn producer_fragmentainer_clip_is_applied_before_its_opacity_group() {
             vec![30.0, 80.0],
             vec![30.0, 70.0],
             vec![20.0, 70.0],
-            vec![20.0, 80.0]
         ]
     );
+    assert_eq!(before_clip.last().unwrap().operator, "h");
     assert_eq!(
         content
             .operations

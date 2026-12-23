@@ -19,7 +19,7 @@ impl Area {
         &self,
     ) -> Option<(krilla::geom::Path, krilla::paint::FillRule)> {
         Some(match self {
-            Self::Box(shape) => (shape.path()?, krilla::paint::FillRule::NonZero),
+            Self::Box(shape) => (compat_box(*shape)?, krilla::paint::FillRule::NonZero),
             Self::Outline(path, rule) => (compat_path(path), compat_rule(*rule)),
         })
     }
@@ -228,8 +228,41 @@ fn compat_rule(rule: FillRule) -> krilla::paint::FillRule {
     }
 }
 
+// Straight tiles and image slices need no intermediate path.
+pub(in crate::paint) fn compat_box(shape: crate::paint::RoundedRect) -> Option<krilla::geom::Path> {
+    if shape.is_empty() {
+        return None;
+    }
+    if shape.is_rounded() {
+        return Some(compat_path(&shape.path()?));
+    }
+    let mut b = krilla::geom::PathBuilder::new();
+    b.push_rect(krilla::geom::Rect::from_xywh(
+        shape.x,
+        shape.y,
+        shape.width,
+        shape.height,
+    )?);
+    b.finish()
+}
+
+pub(super) fn replay_box_clip(
+    surface: &mut krilla::surface::Surface<'_>,
+    clip: crate::paint::clip::Clip,
+) {
+    // An empty clip must hide all subsequent marks until the matching pop.
+    let path = compat_box(clip.shape).unwrap_or_else(|| {
+        let mut b = krilla::geom::PathBuilder::new();
+        b.move_to(0., 0.);
+        b.line_to(0., 0.);
+        b.close();
+        b.finish().expect("constant empty clip")
+    });
+    surface.push_clip_path(&path, &krilla::paint::FillRule::NonZero);
+}
+
 // Both builders use tiny-skia-path. Only convert on the compatibility path.
-fn compat_path(path: &Path) -> krilla::geom::Path {
+pub(in crate::paint) fn compat_path(path: &Path) -> krilla::geom::Path {
     let mut b = krilla::geom::PathBuilder::new();
     for segment in path.segments() {
         match segment {

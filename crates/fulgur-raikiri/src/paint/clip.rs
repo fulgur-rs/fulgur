@@ -13,7 +13,6 @@
 
 use super::shape::RoundedRect;
 use super::surface::Surface;
-use krilla::geom::Path;
 
 use raikiri_html::{NodeId, Page, PaintClip, PaintRect};
 use std::collections::HashMap;
@@ -110,12 +109,6 @@ pub(crate) struct Clip {
     pub(super) shape: RoundedRect,
 }
 impl Clip {
-    pub(super) fn path(self) -> Path {
-        self.shape
-            .path()
-            .or_else(empty_path)
-            .expect("constant empty clip path")
-    }
     pub(crate) fn emit(self, content: &mut pdf_writer::Content) {
         content.save_state();
         let r = self.shape;
@@ -130,7 +123,7 @@ impl Clip {
                 content.rect(0., 0., 0., 0.);
             }
             content.clip_nonzero().end_path();
-        } else if let Some(path) = r.native_path() {
+        } else if let Some(path) = r.path() {
             yuba::paint::clip_path(content, &path, yuba::paint::FillRule::NonZero);
         } else {
             content.rect(0., 0., 0., 0.).clip_nonzero().end_path();
@@ -167,16 +160,6 @@ fn clip_shape(clip: PaintClip, bounds: PaintRect) -> RoundedRect {
         )
     };
     RoundedRect::rect(x, y, width, height)
-}
-
-/// A path that encloses nothing: the clip of a box with an empty padding
-/// box, which hides everything inside it.
-fn empty_path() -> Option<Path> {
-    let mut builder = krilla::geom::PathBuilder::new();
-    builder.move_to(0.0, 0.0);
-    builder.line_to(0.0, 0.0);
-    builder.close();
-    builder.finish()
 }
 
 /// The clips currently pushed on a surface, outermost first. Moving from

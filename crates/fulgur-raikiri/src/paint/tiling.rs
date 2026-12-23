@@ -91,7 +91,9 @@ fn draw_pattern(
     [width, height]: [f32; 2],
     draw_tile: &mut dyn FnMut(&mut Surface<'_>),
 ) {
-    let Some(tiles) = area.path() else { return };
+    let Some(tiles) = super::surface::compat_box(area) else {
+        return;
+    };
     let mut builder = surface.stream_builder();
     {
         let mut cell = builder.surface();

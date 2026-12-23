@@ -5,8 +5,6 @@
 //! inner corners of the padding box. Corner curves come from the shared
 //! outer and inner rounded rectangles, so every style follows them.
 
-#[cfg(test)]
-use super::fill;
 use super::shape::{Edges, RoundedRect, Slice, polygon};
 use super::surface::{Line, Surface};
 use raikiri_dom::paint_rules::{CollapsedCorners, CornerOwner};
@@ -246,7 +244,7 @@ pub(super) fn paint_borders(
     }
 
     let mut partition_inner = inner;
-    if !inner.is_empty() && inner.native_path().is_none() {
+    if !inner.is_empty() && inner.path().is_none() {
         // A vanished curved padding shape leaves the entire outer shape as
         // border area; join the side partitions at the inner box's center.
         partition_inner.x += partition_inner.width * 0.5;
@@ -286,7 +284,7 @@ pub(super) fn paint_column_rule(surface: &mut Surface<'_>, rule: &raikiri_html::
         height: rule.rect.height,
         radii: [[0.0; 2]; 4],
     };
-    let Some(clip) = visible.native_path() else {
+    let Some(clip) = visible.path() else {
         return;
     };
     surface.clip(clip, FillRule::NonZero);
@@ -424,10 +422,7 @@ fn paint_side(
             if outer.is_rounded() {
                 // The dashes follow the corner curves; the ring keeps the
                 // strokes of a wider neighbor out of this side's area.
-                let mut builder = PathBuilder::new();
-                outer.append_to(&mut builder);
-                inner.append_to(&mut builder);
-                let Some(area) = builder.finish() else {
+                let Some(area) = super::shape::ring(outer, inner) else {
                     return;
                 };
                 surface.clip(area, FillRule::EvenOdd);
@@ -486,7 +481,7 @@ fn dash_stroke(side: Side, dash: f32, gap: f32) -> Line {
 /// for four identical sides and, clipped, for one side.
 fn stroke_rounded(surface: &mut Surface<'_>, outer: &RoundedRect, widths: Edges, side: Side) {
     let center = outer.inset(widths.scale(0.5));
-    let Some(path) = center.native_path() else {
+    let Some(path) = center.path() else {
         return;
     };
     // Fit a whole number of dashes or dots around the closed outline, so

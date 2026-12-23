@@ -103,22 +103,16 @@ fn fitting_scale_bounds_the_rounded_area() {
     assert!(fitting_scale(1.0, 1.0, -5.0).is_nan());
 }
 
-/// Glyph outlines arrive as TrueType quadratics or CFF cubics, so both
-/// path sinks take every segment kind.
+/// Glyph outlines arrive as TrueType quadratics or CFF cubics.
 #[test]
-fn path_sinks_take_every_segment_kind() {
-    fn draw<B: crate::paint::text_clip::PathSink>(sink: &mut B) {
-        sink.move_to(0.0, 0.0);
-        sink.line_to(10.0, 0.0);
-        sink.quad_to(10.0, 10.0, 0.0, 10.0);
-        sink.cubic_to(-5.0, 7.0, -5.0, 3.0, 0.0, 0.0);
-        sink.close();
-    }
-    let mut skia = yuba::geom::PathBuilder::new();
-    draw(&mut skia);
-    let path: tiny_skia::Path = skia.finish().expect("a path");
+fn shadow_paths_support_every_segment_kind() {
+    let mut sink = yuba::geom::PathBuilder::new();
+    sink.move_to(0.0, 0.0);
+    sink.line_to(10.0, 0.0);
+    sink.quad_to(10.0, 10.0, 0.0, 10.0);
+    sink.cubic_to(-5.0, 7.0, -5.0, 3.0, 0.0, 0.0);
+    sink.close();
+    let path: tiny_skia::Path = sink.finish().expect("a path");
     assert_eq!(path.verbs().len(), 5);
-    let mut krilla = krilla::geom::PathBuilder::new();
-    draw(&mut krilla);
-    assert!(krilla.finish().is_some());
+    let _ = crate::paint::surface::compat_path(&path);
 }

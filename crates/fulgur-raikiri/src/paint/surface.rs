@@ -1,15 +1,13 @@
 //! Record operations supported by Yuba. Materialize a compatibility page
 //! on the first other operation. Track pushes so errors can unwind safely.
 
-use krilla::geom::Path;
 use krilla::mask::Mask;
-use krilla::paint::FillRule;
 use raikiri_html::image_geometry::BackgroundTiles;
 use yuba::geom::{NormalizedF32, Transform};
 
 mod line;
 mod text;
-pub(super) use line::{Area, Line, clipped_style};
+pub(super) use line::{Area, Line, clipped_style, compat_box, compat_path};
 pub(super) use text::{PlacedGlyph, Text, TextGradient, TextStroke};
 
 fn compat_size(size: yuba::geom::Size) -> krilla::geom::Size {
@@ -111,7 +109,7 @@ impl<'a> Surface<'a> {
                 Op::PathClip(path, rule) => line::replay_clip(surface, path.as_ref(), rule),
                 Op::Gradient(layer) => layer.replay(surface),
                 Op::Opacity(alpha) => surface.push_opacity(compat_unit(alpha)),
-                Op::BoxClip(clip) => surface.push_clip_path(&clip.path(), &FillRule::NonZero),
+                Op::BoxClip(clip) => line::replay_box_clip(surface, clip),
                 Op::FilledPath(path, rule, color) => {
                     line::replay_fill(surface, path.as_ref(), rule, color)
                 }
@@ -170,8 +168,7 @@ impl<'a> Surface<'a> {
         if let Some(Some(ops)) = &mut self.capture {
             ops.push(Op::BoxClip(*clip));
         } else {
-            self.compatibility()
-                .push_clip_path(&clip.path(), &FillRule::NonZero);
+            line::replay_box_clip(self.compatibility(), *clip);
         }
         self.open += 1;
     }
@@ -297,9 +294,6 @@ impl<'a> Surface<'a> {
     pub(crate) fn set_stroke(&mut self, stroke: Option<krilla::paint::Stroke>) {
         self.compatibility().set_stroke(stroke)
     }
-    pub(crate) fn draw_path(&mut self, path: &Path) {
-        self.compatibility().draw_path(path)
-    }
     pub(crate) fn draw_image(&mut self, image: krilla::image::Image, size: yuba::geom::Size) {
         self.compatibility().draw_image(image, compat_size(size))
     }
@@ -320,45 +314,43 @@ impl<'a> Surface<'a> {
     }
 }
 
-/// Keep the geometry until the final backend is known. This avoids
-/// allocating two sets of Bezier paths for a rounded background or border.
+/// Keep box parameters in the page recording. Build curves only at paint time.
 pub(crate) struct SolidBox {
     outer: super::RoundedRect,
     inner: Option<super::RoundedRect>,
     color: super::CssColor,
 }
 impl SolidBox {
-    fn append(&self, builder: &mut impl super::text_clip::PathSink) {
-        self.outer.append_to(builder);
-        if let Some(inner) = self.inner {
-            inner.append_to(builder);
+    fn path(&self) -> Option<yuba::geom::Path> {
+        match &self.inner {
+            Some(inner) => super::shape::ring(&self.outer, inner),
+            None => self.outer.path(),
         }
     }
+
     fn replay(self, surface: &mut krilla::surface::Surface<'_>) {
-        let mut builder = krilla::geom::PathBuilder::new();
-        self.append(&mut builder);
-        if let Some(path) = builder.finish() {
-            let mut fill = super::fill(self.color);
-            if self.inner.is_some() {
-                fill.rule = FillRule::EvenOdd;
-            }
-            surface.set_fill(Some(fill));
-            surface.draw_path(&path);
+        if let Some(path) = self.path() {
+            line::replay_fill(surface, &path, self.rule(), self.color);
         }
     }
+
+    fn rule(&self) -> yuba::paint::FillRule {
+        if self.inner.is_some() {
+            yuba::paint::FillRule::EvenOdd
+        } else {
+            yuba::paint::FillRule::NonZero
+        }
+    }
+
     pub(crate) fn alpha(&self) -> u8 {
         self.color.a
     }
     pub(crate) fn emit(self, content: &mut pdf_writer::Content) {
-        use yuba::paint::{Color, Fill, FillRule, fill_path, fill_rects};
+        use yuba::paint::{Color, Fill, fill_path, fill_rects};
         let c = self.color;
         let fill = Fill {
             color: Color::Rgb(c.r, c.g, c.b),
-            rule: if self.inner.is_some() {
-                FillRule::EvenOdd
-            } else {
-                FillRule::NonZero
-            },
+            rule: self.rule(),
         };
         // A square-cornered border is two rectangles in one even-odd fill.
         // No control points or heap-backed paths are needed.
@@ -379,9 +371,7 @@ impl SolidBox {
                 }
             }
         }
-        let mut builder = yuba::geom::PathBuilder::new();
-        self.append(&mut builder);
-        if let Some(path) = builder.finish() {
+        if let Some(path) = self.path() {
             fill_path(content, &path, fill);
         }
     }

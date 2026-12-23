@@ -5015,3 +5015,37 @@ fn svg_text_miter_clip_paints_in_requested_order() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires qpdf and Poppler"]
+fn sharp_rectangular_shadows_keep_their_holes_and_offsets() {
+    let (dir, _) = input("");
+    let html = "<style>@page{size:120px 100px;margin:0}body{margin:20px}div{width:60px;height:50px;box-shadow:10px 8px blue,inset 6px 5px red}</style><div></div>";
+    let before = crate::paint::COMPAT_DOCUMENTS.get();
+    let bytes = via_writer(
+        html,
+        &Config::builder().tagged(true).build(),
+        Default::default(),
+    );
+    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+    let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+    let content = pdf.get_page_content(pdf.get_pages()[&1]);
+    let ops = lopdf::content::Content::decode(&content)
+        .unwrap()
+        .operations;
+    assert!(
+        ops.windows(3)
+            .any(|w| w[0].operator == "re" && w[1].operator == "re" && w[2].operator == "f*")
+    );
+    let pixels = raster_pdf(dir.path(), &bytes, 120, 100);
+    for (x, y, rgb) in [
+        (23, 45, [255, 0, 0]),
+        (50, 22, [255, 0, 0]),
+        (50, 45, [255; 3]),
+        (85, 45, [0, 0, 255]),
+        (50, 75, [0, 0, 255]),
+        (95, 45, [255; 3]),
+    ] {
+        assert_eq!(pixels.as_chunks::<3>().0[y * 120 + x], rgb, "{x} {y}");
+    }
+}

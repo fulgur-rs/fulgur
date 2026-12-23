@@ -130,9 +130,12 @@ fn draw(
         let (area_x, area_y, area_w, area_h) = part.area;
         // Raikiri only returns non-empty parts of a non-empty image, with a
         // bounded number of tiles each.
-        let Some(area) =
-            RoundedRect::rect(area_x as f32, area_y as f32, area_w as f32, area_h as f32).path()
-        else {
+        let Some(area) = super::surface::compat_box(RoundedRect::rect(
+            area_x as f32,
+            area_y as f32,
+            area_w as f32,
+            area_h as f32,
+        )) else {
             continue;
         };
         surface.push_clip_path(&area, &FillRule::NonZero);
@@ -154,9 +157,12 @@ fn draw_tile(
     image_size: Size,
 ) {
     let (src_x, src_y, src_w, src_h) = part.source;
-    let Some(source_rect) =
-        RoundedRect::rect(src_x as f32, src_y as f32, src_w as f32, src_h as f32).path()
-    else {
+    let Some(source_rect) = super::surface::compat_box(RoundedRect::rect(
+        src_x as f32,
+        src_y as f32,
+        src_w as f32,
+        src_h as f32,
+    )) else {
         return;
     };
     let [a, b, c, d, e, f] = tile_matrix(part);
@@ -287,7 +293,7 @@ impl Border {
                     }
                 }
                 tiling::Layout::Pattern { area, step } => {
-                    if let Some(path) = area.native_path() {
+                    if let Some(path) = area.path() {
                         let cell =
                             PageBox::new(0., 0., part.tile_width as f32, part.tile_height as f32);
                         let pattern = page.create_pattern(

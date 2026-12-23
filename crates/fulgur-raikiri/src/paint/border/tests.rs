@@ -40,13 +40,16 @@ fn content(rule: Option<&raikiri_html::ColumnRule>) -> Vec<u8> {
         paint_column_rule(&mut surface, rule);
     }
     // Subsequent content must remain drawable without an invalid rule's clip.
-    surface.set_fill(Some(fill(CssColor {
-        r: 0,
-        g: 0,
-        b: 255,
-        a: 255,
-    })));
-    surface.draw_path(&RoundedRect::rect(70.0, 70.0, 10.0, 10.0).path().unwrap());
+    surface.solid_box(
+        RoundedRect::rect(70.0, 70.0, 10.0, 10.0),
+        None,
+        CssColor {
+            r: 0,
+            g: 0,
+            b: 255,
+            a: 255,
+        },
+    );
     surface.finish();
     page.finish();
     let parsed = lopdf::Document::load_mem(&pdf.finish().unwrap()).unwrap();

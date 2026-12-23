@@ -70,7 +70,7 @@ fn paint_box(
 ) -> Result<()> {
     let rect = margin_box.rect;
     let outer = RoundedRect::rect(rect.x, rect.y, rect.width, rect.height);
-    let Some(border_box) = outer.native_path() else {
+    let Some(border_box) = outer.path() else {
         return Ok(());
     };
     let borders = edges(margin_box.border_widths());

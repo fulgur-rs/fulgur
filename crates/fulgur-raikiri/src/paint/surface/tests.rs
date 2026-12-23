@@ -1,12 +1,12 @@
 use super::*;
-use krilla::geom::PathBuilder;
 use krilla::mask::MaskType;
 use krilla::page::PageSettings;
-use krilla::paint::Fill;
+use yuba::geom::{Path, PathBuilder, Rect};
+use yuba::paint::FillRule;
 
 fn clip() -> Path {
     let mut builder = PathBuilder::new();
-    builder.push_rect(krilla::geom::Rect::from_xywh(0.0, 0.0, 10.0, 10.0).unwrap());
+    builder.push_rect(Rect::from_xywh(0.0, 0.0, 10.0, 10.0).unwrap());
     builder.finish().unwrap()
 }
 
@@ -29,10 +29,7 @@ fn a_surface_with_every_push_closed_finishes() {
     let mut page = pdf.start_page_with(PageSettings::from_wh(20.0, 20.0).unwrap());
     let mut surface = Surface::new(page.surface());
     surface.push_transform(&Transform::identity());
-    surface.clip(
-        yuba::geom::PathBuilder::from_rect(yuba::geom::Rect::from_xywh(0., 0., 10., 10.).unwrap()),
-        yuba::paint::FillRule::NonZero,
-    );
+    surface.clip(clip(), FillRule::NonZero);
     surface.pop();
     surface.pop();
     surface.finish();
@@ -46,14 +43,10 @@ fn unwind_closes_every_kind_of_push() {
     let mut page = pdf.start_page_with(PageSettings::from_wh(20.0, 20.0).unwrap());
     let mut surface = Surface::new(page.surface());
     surface.push_transform(&Transform::identity());
-    surface.clip(
-        yuba::geom::PathBuilder::from_rect(yuba::geom::Rect::from_xywh(0., 0., 10., 10.).unwrap()),
-        yuba::paint::FillRule::NonZero,
-    );
+    surface.clip(clip(), FillRule::NonZero);
     surface.push_opacity(NormalizedF32::new(0.5).unwrap());
     surface.push_mask(mask());
-    surface.set_fill(Some(Fill::default()));
-    surface.draw_path(&clip());
+    surface.fill_path(clip(), FillRule::NonZero, crate::paint::CssColor::BLACK);
     // Krilla panics when a surface with an open push is dropped.
     surface.unwind();
     surface.finish();

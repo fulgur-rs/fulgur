@@ -2,7 +2,6 @@
 //! Backgrounds 4 §2.6): the background is painted only inside the glyphs
 //! of the element's text.
 
-use krilla::geom::PathBuilder;
 use raikiri_html::{DomView, GeneratedBox, NodeId, PaintTransform, PositionedGlyphRun, RunSource};
 use skrifa::instance::{LocationRef, NormalizedCoord, Size};
 use skrifa::outline::{DrawSettings, OutlinePen};
@@ -102,39 +101,6 @@ pub(super) fn append_run(pen: &mut Pen, run: &PositionedGlyphRun<'_>, oblique: b
     }
     pen.glyph = None;
 }
-
-/// A path builder the outlines are collected into.
-pub(super) trait PathSink {
-    fn move_to(&mut self, x: f32, y: f32);
-    fn line_to(&mut self, x: f32, y: f32);
-    fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32);
-    fn cubic_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32);
-    fn close(&mut self);
-}
-
-macro_rules! path_sink {
-    ($builder:ty) => {
-        impl PathSink for $builder {
-            fn move_to(&mut self, x: f32, y: f32) {
-                self.move_to(x, y);
-            }
-            fn line_to(&mut self, x: f32, y: f32) {
-                self.line_to(x, y);
-            }
-            fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
-                self.quad_to(x1, y1, x, y);
-            }
-            fn cubic_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
-                self.cubic_to(x1, y1, x2, y2, x, y);
-            }
-            fn close(&mut self) {
-                self.close();
-            }
-        }
-    };
-}
-path_sink!(PathBuilder);
-path_sink!(yuba::geom::PathBuilder);
 
 /// Collects outlines in px: the font's y-up coordinates are flipped and
 /// offset to the glyph origin `(x, y)`, slanted by `skew` and turned by
