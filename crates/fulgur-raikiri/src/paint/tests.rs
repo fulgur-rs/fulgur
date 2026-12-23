@@ -1,10 +1,7 @@
 use super::*;
-#[cfg(feature = "legacy")]
-use krilla::page::PageSettings;
 use raikiri_html::{LayoutConfig, LayoutOptions, LayoutStatus, PageDefaults, RenderResources};
 
 #[test]
-#[cfg(feature = "legacy")]
 fn legacy_pages_keep_inline_svg_root_opacity() {
     // The legacy painter has no opacity groups, so the SVG must keep its root
     // opacity instead of leaving it to a PushOpacity event.
@@ -23,9 +20,9 @@ fn legacy_pages_keep_inline_svg_root_opacity() {
         panic!("expected completed layout")
     };
     let page = layout.page(0).unwrap();
-    let mut pdf = krilla::Document::new();
-    let mut pdf_page = pdf.start_page_with(PageSettings::from_wh(100.0, 100.0).unwrap());
-    let mut surface = Surface::new(pdf_page.surface());
+    let mut ops = Vec::new();
+    let size = (100.0, 100.0);
+    let mut surface = Surface::record(&mut ops);
     let mut fonts = FontCache::default();
     let mut svg = svg::SvgCache::default();
     let mut raster = raster::RasterCache::for_tests(resources.image_pixel_source_ref());
@@ -42,8 +39,7 @@ fn legacy_pages_keep_inline_svg_root_opacity() {
     )
     .unwrap();
     surface.finish();
-    pdf_page.finish();
-    let parsed = lopdf::Document::load_mem(&pdf.finish().unwrap()).unwrap();
+    let parsed = lopdf::Document::load_mem(&crate::stream::output::test_page(size, ops)).unwrap();
     assert!(
         parsed
             .objects
@@ -54,7 +50,6 @@ fn legacy_pages_keep_inline_svg_root_opacity() {
 }
 
 #[test]
-#[cfg(feature = "legacy")]
 fn legacy_pages_keep_inline_svg_vectors() {
     let resources = RenderResources::new();
     let document = raikiri_html::parse_html_with_resources(
@@ -71,9 +66,9 @@ fn legacy_pages_keep_inline_svg_vectors() {
         panic!("expected completed layout")
     };
     let page = layout.page(0).unwrap();
-    let mut pdf = krilla::Document::new();
-    let mut pdf_page = pdf.start_page_with(PageSettings::from_wh(100.0, 100.0).unwrap());
-    let mut surface = Surface::new(pdf_page.surface());
+    let mut ops = Vec::new();
+    let size = (100.0, 100.0);
+    let mut surface = Surface::record(&mut ops);
     let mut fonts = FontCache::default();
     let mut svg = svg::SvgCache::default();
     let mut raster = raster::RasterCache::for_tests(resources.image_pixel_source_ref());
@@ -90,8 +85,7 @@ fn legacy_pages_keep_inline_svg_vectors() {
     )
     .unwrap();
     surface.finish();
-    pdf_page.finish();
-    let bytes = pdf.finish().unwrap();
+    let bytes = crate::stream::output::test_page(size, ops);
     let parsed = lopdf::Document::load_mem(&bytes).unwrap();
     let page_id = *parsed.get_pages().values().next().unwrap();
     let content = lopdf::content::Content::decode(&parsed.get_page_content(page_id)).unwrap();
@@ -118,11 +112,9 @@ fn legacy_pages_keep_inline_svg_vectors() {
     }));
 }
 
-#[cfg(feature = "legacy")]
 mod raster_tests;
 
 #[test]
-#[cfg(feature = "legacy")]
 fn producer_fragmentainer_clip_is_applied_before_its_opacity_group() {
     let resources = RenderResources::new();
     let document = raikiri_html::parse_html_with_resources(
@@ -191,13 +183,12 @@ fn producer_fragmentainer_clip_is_applied_before_its_opacity_group() {
         String::from_utf8_lossy(&content.finish()).trim(),
         "q\n20 20 10 10 re\nW\nn"
     );
-    let mut pdf = krilla::Document::new();
-    let mut pdf_page = pdf.start_page_with(PageSettings::from_wh(100.0, 100.0).unwrap());
-    let mut surface = Surface::new(pdf_page.surface());
+    let mut ops = Vec::new();
+    let size = (100.0, 100.0);
+    let mut surface = Surface::record(&mut ops);
     draw(&mut surface);
     surface.finish();
-    pdf_page.finish();
-    let parsed = lopdf::Document::load_mem(&pdf.finish().unwrap()).unwrap();
+    let parsed = lopdf::Document::load_mem(&crate::stream::output::test_page(size, ops)).unwrap();
     let page_id = *parsed.get_pages().values().next().unwrap();
     let content = lopdf::content::Content::decode(&parsed.get_page_content(page_id)).unwrap();
     let before_clip: Vec<_> = content
@@ -205,28 +196,20 @@ fn producer_fragmentainer_clip_is_applied_before_its_opacity_group() {
         .iter()
         .take_while(|operation| operation.operator != "W")
         .collect();
-    let vertices: Vec<_> = before_clip
-        .iter()
-        .filter(|operation| matches!(operation.operator.as_str(), "m" | "l"))
-        .map(|operation| {
-            operation
-                .operands
-                .iter()
-                .map(|value| value.as_float().unwrap())
-                .collect::<Vec<_>>()
-        })
-        .collect();
-    // PDF coordinates grow upwards from the bottom of the 100pt page.
+    let rect = before_clip.last().unwrap();
+    assert_eq!(rect.operator, "re");
     assert_eq!(
-        vertices,
-        [
-            vec![20.0, 80.0],
-            vec![30.0, 80.0],
-            vec![30.0, 70.0],
-            vec![20.0, 70.0],
-        ]
+        rect.operands
+            .iter()
+            .map(|v| v.as_float().unwrap())
+            .collect::<Vec<_>>(),
+        [20., 20., 10., 10.]
     );
-    assert_eq!(before_clip.last().unwrap().operator, "h");
+    let matrix = matrix_before(&content.operations, "W");
+    assert_eq!(
+        [matrix.sx, matrix.sy, matrix.tx, matrix.ty],
+        [1., -1., 0., 100.]
+    );
     assert_eq!(
         content
             .operations
@@ -272,7 +255,6 @@ fn producer_fragmentainer_clip_is_applied_before_its_opacity_group() {
 }
 
 #[test]
-#[cfg(feature = "legacy")]
 fn legacy_pages_skip_the_background_given_to_the_canvas() {
     let resources = RenderResources::new();
     let document = raikiri_html::parse_html_with_resources(
@@ -295,9 +277,9 @@ fn legacy_pages_skip_the_background_given_to_the_canvas() {
     // The body paints its own box only when it did not give its background
     // to the canvas.
     let fill_count = |canvas_owner: Option<NodeId>| {
-        let mut pdf = krilla::Document::new();
-        let mut pdf_page = pdf.start_page_with(PageSettings::from_wh(100.0, 100.0).unwrap());
-        let mut surface = Surface::new(pdf_page.surface());
+        let mut ops = Vec::new();
+        let size = (100.0, 100.0);
+        let mut surface = Surface::record(&mut ops);
         let mut fonts = FontCache::default();
         let mut svg = svg::SvgCache::default();
         let mut raster = raster::RasterCache::for_tests(resources.image_pixel_source_ref());
@@ -314,8 +296,8 @@ fn legacy_pages_skip_the_background_given_to_the_canvas() {
         )
         .unwrap();
         surface.finish();
-        pdf_page.finish();
-        let parsed = lopdf::Document::load_mem(&pdf.finish().unwrap()).unwrap();
+        let parsed =
+            lopdf::Document::load_mem(&crate::stream::output::test_page(size, ops)).unwrap();
         let id = *parsed.get_pages().get(&1).unwrap();
         lopdf::content::Content::decode(&parsed.get_page_content(id))
             .unwrap()
@@ -401,7 +383,6 @@ fn the_root_transform_wrapper_of_a_paint_order_is_left_to_the_caller() {
 }
 
 #[test]
-#[cfg(feature = "legacy")]
 fn measured_cell_lines_paint_their_original_text_and_wrap_positions() {
     use raikiri_dom::{Document, StandaloneAlign, StandaloneStyle};
     let fonts = raikiri_html::FontCollectionBuilder::new()
@@ -417,11 +398,11 @@ fn measured_cell_lines_paint_their_original_text_and_wrap_positions() {
         font_size: 10.0,
         ..Default::default()
     };
-    let mut pdf = krilla::Document::new();
-    let mut page = pdf.start_page_with(PageSettings::from_wh(100.0, 100.0).unwrap());
+    let mut ops = Vec::new();
+    let size = (100.0, 100.0);
     let mut fonts = FontCache::default();
     let mut top = 0.0;
-    draw_page(Surface::new(page.surface()), |surface| {
+    draw_page(Surface::record(&mut ops), |surface| {
         for (i, (value, lines)) in [("ii ii", 1), ("WW WW", 2)].into_iter().enumerate() {
             let text = doc
                 .shape_standalone_text(value, &style, Some(29.0), StandaloneAlign::Start)
@@ -441,8 +422,7 @@ fn measured_cell_lines_paint_their_original_text_and_wrap_positions() {
         Ok(())
     })
     .unwrap();
-    page.finish();
-    let bytes = pdf.finish().unwrap();
+    let bytes = crate::stream::output::test_page(size, ops);
     let parsed = lopdf::Document::load_mem(&bytes).unwrap();
     assert_eq!(
         parsed
@@ -455,7 +435,6 @@ fn measured_cell_lines_paint_their_original_text_and_wrap_positions() {
 }
 
 #[test]
-#[cfg(feature = "legacy")]
 fn replacement_cell_runs_keep_the_sample_page_borders_and_header() {
     use raikiri_dom::{Document, StandaloneAlign, StandaloneStyle};
     let fonts = raikiri_html::FontCollectionBuilder::new()
@@ -491,6 +470,7 @@ fn replacement_cell_runs_keep_the_sample_page_borders_and_header() {
     let targets = LinkTargets {
         base_url: None,
         document_url: &url,
+        #[cfg(feature = "legacy")]
         anchors: None,
     };
     let style = StandaloneStyle {
@@ -503,12 +483,8 @@ fn replacement_cell_runs_keep_the_sample_page_borders_and_header() {
     let mut painted = 0;
     let mut sample_paths = None;
     for (name, layout) in [("sample", &sample), ("normal", &actual)] {
-        let mut pdf = LegacyPainter::new(
-            &resources,
-            Default::default(),
-            url.clone(),
-            Tags::disabled(),
-        );
+        let mut recorded = Vec::new();
+        let mut pdf = Painter::native(&resources, url.clone(), &Default::default());
         for page in layout.pages() {
             let mut runs = Vec::new();
             for original in page.text_runs() {
@@ -533,8 +509,9 @@ fn replacement_cell_runs_keep_the_sample_page_borders_and_header() {
                 }
             }
             pdf.page_with_runs(&page, &[], &targets, &runs).unwrap();
+            recorded.push((page_size(&page), std::mem::take(&mut pdf.ops)));
         }
-        let bytes = pdf.finish(None).unwrap();
+        let bytes = crate::stream::output::test_pages(recorded);
         let parsed = lopdf::Document::load_mem(&bytes).unwrap();
         let pages = parsed.get_pages().keys().copied().collect::<Vec<_>>();
         assert!(pages.len() > 2);
@@ -577,7 +554,6 @@ fn replacement_cell_runs_keep_the_sample_page_borders_and_header() {
 }
 
 #[test]
-#[cfg(feature = "legacy")]
 fn html_and_svg_use_one_pdf_font_instance() {
     let fonts = raikiri_html::FontCollectionBuilder::new()
         .font_bytes(
@@ -605,18 +581,14 @@ fn html_and_svg_use_one_pdf_font_instance() {
     let targets = LinkTargets {
         base_url: None,
         document_url: &url,
+        #[cfg(feature = "legacy")]
         anchors: None,
     };
-    let mut painter = LegacyPainter::new(
-        &resources,
-        Default::default(),
-        url.clone(),
-        Tags::disabled(),
-    );
+    let mut painter = Painter::native(&resources, url.clone(), &Default::default());
     painter
         .page(&layout.page(0).unwrap(), &[], &targets)
         .unwrap();
-    assert_eq!(painter.state.fonts.instances.len(), 1);
+
     assert!(std::sync::Arc::ptr_eq(
         &painter.state.fonts.instances.0,
         &painter.state.svg.fonts.0
@@ -625,13 +597,27 @@ fn html_and_svg_use_one_pdf_font_instance() {
         &painter.state.fonts.instances.0,
         &painter.state.raster.fonts.0
     ));
-    let pdf = lopdf::Document::load_mem(&painter.finish(None).unwrap()).unwrap();
+    let pdf = lopdf::Document::load_mem(&crate::stream::output::test_page(
+        page_size(&layout.page(0).unwrap()),
+        painter.into_ops().unwrap(),
+    ))
+    .unwrap();
     let text = pdf.extract_text(&[1]).unwrap();
+    assert_eq!(
+        pdf.objects
+            .values()
+            .filter(|v| v
+                .as_dict()
+                .and_then(|d| d.get(b"Subtype"))
+                .and_then(|v| v.as_name())
+                .is_ok_and(|v| v == b"Type0"))
+            .count(),
+        1
+    );
     assert!(text.contains("ABC") && text.contains("XYZ"), "{text}");
 }
 
 #[test]
-#[cfg(feature = "legacy")]
 fn joined_script_slices_preserve_source_ranges_and_pen_positions() {
     let fonts = raikiri_html::FontCollectionBuilder::new()
         .font_bytes(
@@ -659,16 +645,16 @@ fn joined_script_slices_preserve_source_ranges_and_pen_positions() {
     let targets = LinkTargets {
         base_url: None,
         document_url: &url,
+        #[cfg(feature = "legacy")]
         anchors: None,
     };
-    let mut pdf = LegacyPainter::new(
-        &resources,
-        Default::default(),
-        url.clone(),
-        Tags::disabled(),
-    );
+    let mut pdf = Painter::native(&resources, url.clone(), &Default::default());
     pdf.page(&page, &[], &targets).unwrap();
-    let parsed = lopdf::Document::load_mem(&pdf.finish(None).unwrap()).unwrap();
+    let parsed = lopdf::Document::load_mem(&crate::stream::output::test_page(
+        page_size(&page),
+        pdf.into_ops().unwrap(),
+    ))
+    .unwrap();
     let content = parsed.get_page_content(parsed.get_pages()[&1]);
     let ops = lopdf::content::Content::decode(&content)
         .unwrap()
@@ -719,7 +705,6 @@ fn joined_script_slices_preserve_source_ranges_and_pen_positions() {
 }
 
 #[test]
-#[cfg(feature = "legacy")]
 fn unmapped_text_run_still_paints_via_legacy_fallback() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("input.html");
@@ -745,9 +730,9 @@ fn unmapped_text_run_still_paints_via_legacy_fallback() {
         .is_none()
     );
 
-    let mut pdf = krilla::Document::new();
-    let mut pdf_page = pdf.start_page_with(PageSettings::from_wh(100.0, 100.0).unwrap());
-    let mut surface = Surface::new(pdf_page.surface());
+    let mut ops = Vec::new();
+    let size = (100.0, 100.0);
+    let mut surface = Surface::record(&mut ops);
     paint_body(
         &mut surface,
         &page,
@@ -761,8 +746,7 @@ fn unmapped_text_run_still_paints_via_legacy_fallback() {
     )
     .unwrap();
     surface.finish();
-    pdf_page.finish();
-    let parsed = lopdf::Document::load_mem(&pdf.finish().unwrap()).unwrap();
+    let parsed = lopdf::Document::load_mem(&crate::stream::output::test_page(size, ops)).unwrap();
     assert_eq!(parsed.extract_text(&[1]).unwrap().trim(), "Hello");
 }
 
@@ -834,7 +818,6 @@ fn vertical_glyphs_land_where_the_run_places_them() {
 }
 
 #[test]
-#[cfg(feature = "legacy")]
 fn vertical_glyphs_under_a_singular_turn_are_not_drawn() {
     let (_, layout) = vertical_layout("ABC");
     let page = layout.page(0).unwrap();
@@ -842,13 +825,12 @@ fn vertical_glyphs_under_a_singular_turn_are_not_drawn() {
     run.glyph_transform = Some(PaintTransform::new(0.0, 0.0, 0.0, 0.0, 0.0, 0.0));
     assert!(vertical_pdf_glyphs(&run).is_none());
     // Painting such a run draws nothing and does not fail.
-    let mut pdf = krilla::Document::new();
-    let mut pdf_page = pdf.start_page_with(PageSettings::from_wh(100.0, 100.0).unwrap());
-    let mut surface = Surface::new(pdf_page.surface());
+    let mut ops = Vec::new();
+    let size = (100.0, 100.0);
+    let mut surface = Surface::record(&mut ops);
     paint_glyph_run(&mut surface, &run, &mut FontCache::default());
     surface.finish();
-    pdf_page.finish();
-    pdf.finish().unwrap();
+    crate::stream::output::test_page(size, ops);
 }
 
 #[test]
@@ -922,7 +904,6 @@ fn sideways_outlines_turn_about_their_origin() {
 }
 
 #[test]
-#[cfg(feature = "legacy")]
 fn vertical_text_paints_its_text_and_shadow() {
     let (resources, layout) = vertical_layout(
         "<p style='text-shadow:2px 2px #f00'>吾輩は猫 ABC</p>\
@@ -932,18 +913,18 @@ fn vertical_text_paints_its_text_and_shadow() {
     let targets = LinkTargets {
         base_url: None,
         document_url: &url,
+        #[cfg(feature = "legacy")]
         anchors: None,
     };
-    let mut painter = LegacyPainter::new(
-        &resources,
-        Default::default(),
-        url.clone(),
-        Tags::disabled(),
-    );
+    let mut painter = Painter::native(&resources, url.clone(), &Default::default());
     painter
         .page(&layout.page(0).unwrap(), &[], &targets)
         .unwrap();
-    let pdf = lopdf::Document::load_mem(&painter.finish(None).unwrap()).unwrap();
+    let pdf = lopdf::Document::load_mem(&crate::stream::output::test_page(
+        page_size(&layout.page(0).unwrap()),
+        painter.into_ops().unwrap(),
+    ))
+    .unwrap();
     let text: String = pdf
         .extract_text(&[1])
         .unwrap()
@@ -999,4 +980,32 @@ fn colr_cached_foreground_survives_a_mixed_run() {
     checked.record(1, blue, true);
     assert!(!checked.needs_check(1, blue));
     assert!(checked.needs_check(1, red));
+}
+
+fn page_size(page: &Page<'_>) -> (f32, f32) {
+    let b = page.geometry().page_box;
+    (b.width * PX_TO_PT, b.height * PX_TO_PT)
+}
+
+fn matrix_before(
+    operations: &[lopdf::content::Operation],
+    operator: &str,
+) -> yuba::geom::Transform {
+    use yuba::geom::Transform;
+    let mut matrix = Transform::identity();
+    let mut stack = Vec::new();
+    for op in operations {
+        match op.operator.as_str() {
+            name if name == operator => return matrix,
+            "q" => stack.push(matrix),
+            "Q" => matrix = stack.pop().unwrap(),
+            "cm" => {
+                let [a, b, c, d, e, f]: [f32; 6] =
+                    std::array::from_fn(|i| op.operands[i].as_float().unwrap());
+                matrix = matrix.pre_concat(Transform::from_row(a, b, c, d, e, f));
+            }
+            _ => {}
+        }
+    }
+    panic!("missing {operator}")
 }

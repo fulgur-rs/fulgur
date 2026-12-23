@@ -290,7 +290,7 @@ impl<'a, W: Write> Sink<'a, '_, W> {
             annotations,
             margin: margin.as_ref().map(|(form, kind)| (form, *kind)),
         };
-        let (id, annotations) = self.write_paint(bounds, painter, attrs, None)?;
+        let (id, annotations) = self.write_paint(bounds, painter.into_ops()?, attrs, None)?;
         let pending = match annotations {
             Some(list) => navigation::emit_ready(
                 &mut self.doc,
@@ -360,7 +360,12 @@ impl<'a, W: Write> Sink<'a, '_, W> {
                 let boxes = margins.remove(&(index as u32)).unwrap_or_default();
                 let mut painter = self.painter(self.margin_base.as_ref());
                 painter.margin_form(&boxes)?;
-                self.write_paint(bounds, painter, Attributes::default(), Some(form))?;
+                self.write_paint(
+                    bounds,
+                    painter.into_ops()?,
+                    Attributes::default(),
+                    Some(form),
+                )?;
             }
         }
         if self.pages.is_empty() {
@@ -399,11 +404,10 @@ impl<'a, W: Write> Sink<'a, '_, W> {
     fn write_paint(
         &mut self,
         bounds: PaintRect,
-        painter: Painter<'_>,
+        ops: Vec<Op>,
         attrs: Attributes<'_>,
         form: Option<yuba::DeferredForm>,
     ) -> Result<(Ref, Option<yuba::DeferredAnnotations>)> {
-        let ops = painter.into_ops()?;
         let mut images = std::collections::HashMap::new();
         // All image Arcs come from the already recorded ops. No new allocation
         // can enter this list and reuse an earlier image's address during replay.
@@ -692,4 +696,36 @@ fn begin_artifact<W: Write>(
         }
         _ => page.begin_artifact(PdfArtifact::Pagination),
     }
+}
+
+#[cfg(test)]
+pub(crate) fn test_page(size: (f32, f32), ops: Vec<Op>) -> Vec<u8> {
+    test_pages([(size, ops)])
+}
+
+#[cfg(test)]
+pub(crate) fn test_pages(pages: impl IntoIterator<Item = ((f32, f32), Vec<Op>)>) -> Vec<u8> {
+    let resources = crate::images::Resources {
+        inner: RenderResources::new(),
+        cmyk_profile: None,
+        originals: &Default::default(),
+    };
+    let config = Config::default();
+    let url = url::Url::parse("file:///paint.html").unwrap();
+    let mut sink = Sink::new(
+        &resources,
+        &url,
+        &config,
+        Default::default(),
+        None,
+        Vec::new(),
+        Default::default(),
+    )
+    .unwrap();
+    for ((w, h), ops) in pages {
+        let bounds = PaintRect::new(0., 0., w / PX_TO_PT, h / PX_TO_PT);
+        sink.write_paint(bounds, ops, Attributes::default(), None)
+            .unwrap();
+    }
+    sink.doc.finish().unwrap()
 }

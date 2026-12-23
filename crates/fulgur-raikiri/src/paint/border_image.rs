@@ -193,7 +193,7 @@ fn draw_tile(
     surface.pop();
 }
 
-#[cfg(all(test, feature = "legacy"))]
+#[cfg(test)]
 mod tests;
 
 /// Map a rectangle in the original image onto one tile at the origin.

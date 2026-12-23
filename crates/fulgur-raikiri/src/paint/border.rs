@@ -614,5 +614,5 @@ fn darken(color: CssColor) -> CssColor {
     }
 }
 
-#[cfg(all(test, feature = "legacy"))]
+#[cfg(test)]
 mod tests;
