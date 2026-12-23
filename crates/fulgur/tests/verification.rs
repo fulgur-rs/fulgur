@@ -209,3 +209,41 @@ fn legacy_cmyk_is_never_silently_dropped_by_native_output() {
         assert!(out.is_empty());
     }
 }
+
+#[cfg(feature = "blitz-verapdf")]
+#[test]
+#[ignore = "requires veraPDF"]
+fn skipped_heading_on_a_later_page_prevents_ua_publication() {
+    let engine = Engine::builder()
+        .pdf_ua(true)
+        .verapdf(
+            std::env::var_os("VERAPDF").unwrap_or_else(|| "verapdf".into()),
+            None,
+        )
+        .build();
+    let html = "<!doctype html><html lang=en><title>Report</title><body><h1>Report</h1><h3 style='break-before:page'>Skipped</h3></body></html>";
+    for &backend in BACKENDS {
+        let mut out = Vec::new();
+        let result = engine.render_html_to_with(backend, html, &mut out);
+        let Err(fulgur::Error::Io(error)) = result else {
+            panic!("{backend:?}: {result:?}");
+        };
+        let rejected = error
+            .get_ref()
+            .unwrap()
+            .downcast_ref::<fulgur::validation::Rejected>()
+            .unwrap();
+        for rule in ["7.4.2-1", "yuba.heading-level"] {
+            assert!(
+                rejected
+                    .0
+                    .iter()
+                    .any(|d| d.rule == rule && d.profile == Profile::Ua1),
+                "{backend:?}: {rejected:?}"
+            );
+        }
+        let text = String::from_utf8_lossy(&out);
+        assert_eq!(text.matches("/Type /Page\n").count(), 2);
+        assert!(!text.contains("pdfuaid:part") && !text.contains("startxref"));
+    }
+}
