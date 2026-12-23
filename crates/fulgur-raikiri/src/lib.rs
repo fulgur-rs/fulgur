@@ -65,6 +65,8 @@ pub struct Renderer<'a> {
     fonts: Option<raikiri_html::RenderFonts>,
     settings: Settings,
     glyph_renderer: Option<SvgGlyphRenderer>,
+    #[cfg(feature = "verapdf")]
+    verification: Option<(std::path::PathBuf, Option<validation::PdfA>)>,
 }
 
 impl<'a> Renderer<'a> {
@@ -77,6 +79,8 @@ impl<'a> Renderer<'a> {
             fonts: assets::fonts(&options)?,
             settings: Default::default(),
             glyph_renderer: None,
+            #[cfg(feature = "verapdf")]
+            verification: None,
             options,
         })
     }
@@ -105,11 +109,50 @@ impl<'a> Renderer<'a> {
         self
     }
 
+    /// Require strict veraPDF validation on every ordinary render call.
+    /// Supply a trusted executable path independent of the input document.
+    /// Select PDF/A here or in serialization settings, or enable PDF/UA
+    /// through the document config. Missing targets and conflicts are errors.
+    /// Each call uses a fresh verifier and never retries without validation.
+    /// Explicit checked methods take their own [Validation] instead.
+    /// Discard partial output after any error.
+    #[cfg(feature = "verapdf")]
+    #[must_use]
+    pub fn with_verapdf(
+        mut self,
+        program: impl Into<std::path::PathBuf>,
+        archive: Option<validation::PdfA>,
+    ) -> Self {
+        self.verification = Some((program.into(), archive));
+        self
+    }
+
+    #[cfg(feature = "verapdf")]
+    fn strict_validation(&self) -> Result<Option<Validation<'static, validation::VeraPdf>>> {
+        self.verification
+            .as_ref()
+            .map(|(program, archive)| {
+                Ok(Validation {
+                    archive: *archive,
+                    mode: validation::Mode::Strict,
+                    verifier: validation::VeraPdf::new(program)?,
+                    attachments: Vec::new(),
+                })
+            })
+            .transpose()
+    }
+
     /// Render a file with the prepared fonts.
     ///
     /// # Errors
     /// Returns the errors of [`render_with_options`].
     pub fn render(&self, input: &Path, config: &Config) -> Result<Vec<u8>> {
+        #[cfg(feature = "verapdf")]
+        if let Some(check) = self.strict_validation()? {
+            return self
+                .render_checked(input, config, check)
+                .map(|(bytes, _)| bytes);
+        }
         validate_render(config)?;
         render_source(Source::File(input), config, self)
     }
@@ -124,6 +167,12 @@ impl<'a> Renderer<'a> {
         base_dir: Option<&Path>,
         config: &Config,
     ) -> Result<Vec<u8>> {
+        #[cfg(feature = "verapdf")]
+        if let Some(check) = self.strict_validation()? {
+            return self
+                .render_html_checked(html, base_dir, config, check)
+                .map(|(bytes, _)| bytes);
+        }
         validate_render(config)?;
         render_source(Source::Html { html, base_dir }, config, self)
     }
@@ -133,6 +182,12 @@ impl<'a> Renderer<'a> {
     /// # Errors
     /// Returns the errors of [`render_streaming`].
     pub fn render_streaming(&self, input: &Path, config: &Config) -> Result<Vec<u8>> {
+        #[cfg(feature = "verapdf")]
+        if let Some(check) = self.strict_validation()? {
+            let mut bytes = Vec::new();
+            self.render_checked_streaming_to(input, config, &mut bytes, check)?;
+            return Ok(bytes);
+        }
         stream::validate_stream(config)?;
         stream::render_prepared(input, config, self)
     }
@@ -147,6 +202,12 @@ impl<'a> Renderer<'a> {
         config: &Config,
         out: &mut dyn std::io::Write,
     ) -> Result<()> {
+        #[cfg(feature = "verapdf")]
+        if let Some(check) = self.strict_validation()? {
+            return self
+                .render_checked_streaming_to(input, config, out, check)
+                .map(|_| ());
+        }
         stream::validate_stream(config)?;
         let mut file = std::fs::File::open(input)?;
         stream::output::render(Source::File(input), config, self, out, |dest| {
@@ -166,6 +227,12 @@ impl<'a> Renderer<'a> {
         out: &mut dyn std::io::Write,
         produce: impl FnOnce(&mut dyn std::io::Write) -> Result<()>,
     ) -> Result<()> {
+        #[cfg(feature = "verapdf")]
+        if let Some(check) = self.strict_validation()? {
+            return self
+                .render_generated_checked_streaming_to(base_dir, config, out, check, produce)
+                .map(|_| ());
+        }
         stream::validate_stream(config)?;
         stream::output::render(
             Source::Html { html: "", base_dir },
@@ -187,6 +254,14 @@ impl<'a> Renderer<'a> {
         config: &Config,
         produce: impl FnOnce(&mut dyn std::io::Write) -> Result<()>,
     ) -> Result<Vec<u8>> {
+        #[cfg(feature = "verapdf")]
+        if let Some(check) = self.strict_validation()? {
+            let mut bytes = Vec::new();
+            self.render_generated_checked_streaming_to(
+                base_dir, config, &mut bytes, check, produce,
+            )?;
+            return Ok(bytes);
+        }
         stream::validate_stream(config)?;
         stream::render_generated(Source::Html { html: "", base_dir }, config, self, produce)
     }

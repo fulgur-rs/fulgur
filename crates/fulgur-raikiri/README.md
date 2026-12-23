@@ -136,6 +136,16 @@ embedded file. The optional `verapdf` feature provides
 `validation::VeraPdf`, which spools the candidate to a temporary file
 and invokes the supplied veraPDF executable for each profile.
 
+To keep existing Vec and writer calls, configure the renderer once with
+`renderer.with_verapdf(program, Some(PdfA::A2u))`. Use a trusted executable
+path. The six ordinary render methods then require strict validation on
+every call. For PDF/UA-1 alone, pass `None` and enable `Config::pdf_ua`.
+A PDF/A profile in serialization settings carries over to checked output.
+Conflicting profiles or missing targets fail before any PDF bytes are sent.
+If the verifier fails, discard partial output. There is no unchecked retry.
+Methods with `checked` in their name use the explicit `Validation` argument
+instead of the renderer's veraPDF defaults.
+
 With the `verapdf` feature, the following example returns a validated
 PDF/A-2u document from a completed layout.
 
@@ -191,8 +201,7 @@ the structure. An accessible name that references a later window can fall
 back to the text available when the heading or link first appears.
 Tagged streaming requires native drawing support. Settings that require
 the compatibility renderer and unsupported drawing operations produce an
-error. Discard partial output on failure. PDF/UA validation remains available
-in whole-document rendering.
+error. Discard partial output on failure. PDF/UA streaming requires a verifier.
 
 Raikiri comes from its crates.io releases (`raikiri-html`, `raikiri-net`,
 `raikiri-traits`). The `raikiri` feature of `fulgur` and

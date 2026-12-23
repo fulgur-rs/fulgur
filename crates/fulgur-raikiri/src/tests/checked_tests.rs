@@ -525,3 +525,76 @@ fn archive_validator_stream_rejects_conflicting_profiles_before_writing() {
     assert!(err.to_string().contains("conflicting PDF/A"), "{err}");
     assert!(out.is_empty());
 }
+
+#[cfg(feature = "verapdf")]
+#[test]
+#[ignore = "requires veraPDF"]
+fn strict_renderer_validates_every_entry_point() {
+    let (_dir, path) = input(HTML);
+    let before = crate::paint::COMPAT_DOCUMENTS.get();
+    let renderer = Renderer::new(RenderOptions::default())
+        .unwrap()
+        .with_verapdf(
+            std::env::var_os("VERAPDF").unwrap_or_else(|| "verapdf".into()),
+            Some(PdfA::A2b),
+        );
+    let config = Config::builder().pdf_ua(true).build();
+    let produce = |out: &mut dyn Write| -> Result<()> {
+        out.write_all(HTML.as_bytes())?;
+        Ok(())
+    };
+    let mut file = Vec::new();
+    renderer
+        .render_streaming_to(&path, &config, &mut file)
+        .unwrap();
+    let mut generated = Vec::new();
+    renderer
+        .render_generated_streaming_to(None, &config, &mut generated, produce)
+        .unwrap();
+    for data in [
+        file,
+        generated,
+        renderer.render(&path, &config).unwrap(),
+        renderer.render_html(HTML, None, &config).unwrap(),
+        renderer.render_streaming(&path, &config).unwrap(),
+        renderer
+            .render_generated_streaming(None, &config, produce)
+            .unwrap(),
+    ] {
+        assert!(contains(&data, b"pdfaid:part"));
+        assert!(contains(&data, b"pdfuaid:part"));
+        assert_eq!(
+            lopdf::Document::load_mem(&data).unwrap().get_pages().len(),
+            2
+        );
+    }
+    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+}
+
+#[cfg(feature = "verapdf")]
+#[test]
+fn strict_renderer_never_retries_when_verification_fails() {
+    let (dir, path) = input(HTML);
+    let before = crate::paint::COMPAT_DOCUMENTS.get();
+    let renderer = Renderer::new(RenderOptions::default())
+        .unwrap()
+        .with_verapdf(dir.path().join("missing"), None);
+    let mut out = Vec::new();
+    assert!(
+        renderer
+            .render_streaming_to(&path, &Config::builder().build(), &mut out)
+            .is_err()
+    );
+    assert!(out.is_empty());
+    let config = Config::builder().pdf_ua(true).build();
+    assert!(
+        renderer
+            .render_streaming_to(&path, &config, &mut out)
+            .is_err()
+    );
+    assert!(!out.is_empty());
+    assert!(!contains(&out, b"startxref"));
+    assert!(!contains(&out, b"pdfuaid:part"));
+    assert!(renderer.render(&path, &config).is_err());
+    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+}
