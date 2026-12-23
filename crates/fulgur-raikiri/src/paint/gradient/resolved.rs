@@ -23,9 +23,9 @@ impl Resolved {
         let transform = crate::paint::surface::compat_transform(self.transform);
         // The compatibility renderer repeats the original angular range
         // itself and has a smaller budget for interpolated samples.
-        let (source, start_angle, end_angle, repeat) = if let Some((raw, repeat)) = self.sweep {
+        let (mut source, start_angle, end_angle, repeat) = if let Some((raw, repeat)) = self.sweep {
             let visible = if repeat { ALL } else { (0., 1.) };
-            let line = ColorLine::resolve(&raw, None, visible, MAX_SWEEP_STOPS, false)
+            let line = ColorLine::resolve(&raw, None, visible, MAX_SWEEP_STOPS, Extent::Period)
                 .expect("resolved sweep has at least two stops");
             (line.stops, line.start * 360., line.end * 360., repeat)
         } else if self.interval.is_some() {
@@ -35,6 +35,23 @@ impl Resolved {
         } else {
             (self.stops, 0., 360., false)
         };
+        // Only the compatibility renderer needs positive-length
+        // segments at CSS hard edges.
+        if source.windows(2).any(|w| w[0].offset == w[1].offset) {
+            let step = (1e-3 / source.len() as f32).min(1e-5);
+            let mut lower = 0.;
+            for s in &mut source {
+                let offset = s.offset.get().max(lower);
+                s.offset = NormalizedF32::new(offset).unwrap_or(NormalizedF32::ONE);
+                lower = offset + step;
+            }
+            let mut upper = 1.;
+            for s in source.iter_mut().rev() {
+                let offset = s.offset.get().min(upper);
+                s.offset = NormalizedF32::new(offset).unwrap_or(NormalizedF32::ZERO);
+                upper = offset - step;
+            }
+        }
         let stops = source
             .into_iter()
             .map(|s| {
@@ -192,7 +209,18 @@ impl Layer {
     }
 
     pub(super) fn paint(self, surface: &mut Surface<'_>) {
-        if surface.recording() && self.gradient.supported() {
+        // Degenerate gradients can reduce to a constant. Avoid registering
+        // a shading when the area can be painted directly.
+        if matches!(self.placement, Placement::Fill)
+            && let [a, b] = self.gradient.stops.as_slice()
+            && a.color == b.color
+            && a.color.a == 255
+        {
+            match self.area {
+                Area::Box(shape) => surface.solid_box(shape, None, a.color),
+                Area::Outline(path, rule) => surface.fill_path(path, rule, a.color),
+            }
+        } else if surface.recording() && self.gradient.supported() {
             surface.capture_gradient(Box::new(self));
         } else {
             self.replay(surface.compatibility());

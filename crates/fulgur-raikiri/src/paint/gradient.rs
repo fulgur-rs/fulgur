@@ -274,7 +274,13 @@ fn radial_paint(
         .map(|(x, y)| ((x - px) / rx).hypot((y - py) / ry))
         .fold(0.0, f32::max);
     let repeat = gradient.repeating.then_some((0.0, reach));
-    let line = ColorLine::new(&stops, repeat, (0.0, f32::INFINITY))?;
+    let line = ColorLine::resolve(
+        &stops,
+        repeat,
+        (0.0, f32::INFINITY),
+        usize::MAX,
+        Extent::Pad(reach),
+    )?;
     let (cx, cy) = (area.x + px, area.y + py);
     // Scale y by `ry / rx` about the center.
     let scale = ry / rx;
@@ -369,7 +375,7 @@ fn conic_paint(
         gradient.repeating.then_some(turn),
         turn,
         usize::MAX,
-        true,
+        Extent::Turn,
     )?;
     let (cx, cy) = (area.x + px, area.y + py);
     Some(Resolved {
@@ -569,6 +575,15 @@ const MAX_REPEATED_STOPS: usize = 4096;
 // Krilla 0.7 trims longer PostScript sweeps by index, losing authored stops.
 const MAX_SWEEP_STOPS: usize = 97;
 
+enum Extent {
+    /// Extend a hard edge into the painted area, up to the farthest corner.
+    Pad(f32),
+    /// A sweep mesh must span a full turn.
+    Turn,
+    /// Keep one exact period for the repeating function.
+    Period,
+}
+
 impl ColorLine {
     /// CSS Images 3 §3.4.3 stop fix-up, then a remap of the stops to the
     /// span between the first and the last one, since PDF stop offsets
@@ -587,7 +602,7 @@ impl ColorLine {
     /// interpolates color and opacity separately, reproduces interpolation
     /// in premultiplied alpha (CSS Images 4 §3.4.4, CSS Color 4 §12.3).
     fn new(stops: &[ColorStop], repeat: Option<(f32, f32)>, visible: (f32, f32)) -> Option<Self> {
-        Self::resolve(stops, repeat, visible, usize::MAX, false)
+        Self::resolve(stops, repeat, visible, usize::MAX, Extent::Pad(1.))
     }
 
     fn resolve(
@@ -595,7 +610,7 @@ impl ColorLine {
         repeat: Option<(f32, f32)>,
         visible: (f32, f32),
         limit: usize,
-        pad_to_visible: bool,
+        extent: Extent,
     ) -> Option<Self> {
         if stops.len() < 2 {
             return None;
@@ -613,7 +628,7 @@ impl ColorLine {
                 // Preserve one period including hints and alpha samples.
                 // Reduce the phase before converting to f32 so distant
                 // authored stops do not round to identical offsets.
-                let mut line = Self::new(stops, None, ALL)?;
+                let mut line = Self::resolve(stops, None, ALL, limit, Extent::Period)?;
                 let phase = (first - from).rem_euclid(period);
                 let extent = to - from;
                 line.interval = Some((phase / extent) as f32..((phase + period) / extent) as f32);
@@ -646,47 +661,53 @@ impl ColorLine {
             fixed = expanded;
             colors = expanded_colors;
         }
-        (fixed, colors) = trim_below(&fixed, &colors, visible.0);
-        (fixed, colors) = trim_above(&fixed, &colors, visible.1);
-        if pad_to_visible {
-            if fixed[0] > visible.0 {
-                fixed.insert(0, visible.0);
-                colors.insert(0, colors[0]);
-            }
-            if *fixed.last()? < visible.1 {
-                fixed.push(visible.1);
-                colors.push(*colors.last()?);
-            }
+        if fixed[0] < visible.0 {
+            (fixed, colors) = trim_below(&fixed, &colors, visible.0);
         }
-        (fixed, colors) = premultiplied(&fixed, &colors, limit);
-        let (mut start, mut end) = (fixed[0], fixed[fixed.len() - 1]);
+        if *fixed.last()? > visible.1 {
+            (fixed, colors) = trim_above(&fixed, &colors, visible.1);
+        }
+        if colors.iter().any(|color| color.a != colors[0].a) {
+            (fixed, colors) = premultiplied(&fixed, &colors, limit);
+        }
+        let last = fixed.len() - 1;
+        let (mut start, mut end) = (fixed[0], fixed[last]);
+        match extent {
+            Extent::Turn => (start, end) = visible,
+            Extent::Pad(reach) => {
+                // PDF allows repeated interior offsets but needs a single
+                // color at each endpoint. Make visible jumps interior.
+                if fixed.get(1) == Some(&start) {
+                    start = start.min(0.);
+                }
+                if last > 0 && fixed[last - 1] == end {
+                    end = end.max(reach);
+                }
+            }
+            Extent::Period => {}
+        }
         if end <= start {
-            // Every stop at one point: a hard edge from the first color to
-            // the last, on a segment just long enough to hold it.
-            start -= 1e-4;
-            end += 1e-4;
+            return Some(Self::flat(if end <= 0. { colors[last] } else { colors[0] }));
         }
         let span = end - start;
-        let mut offsets: Vec<f32> = fixed
-            .iter()
-            .map(|position| ((position - start) / span).clamp(0.0, 1.0))
-            .collect();
-        // Stops at one position make a hard edge; give each a distinct
-        // offset so every stitched segment has a length.
-        let step = (1e-3 / offsets.len() as f32).min(1e-5);
-        for index in 1..offsets.len() {
-            offsets[index] = offsets[index].max(offsets[index - 1] + step);
+        let mut stops = Vec::with_capacity(
+            fixed.len() + usize::from(start < fixed[0]) + usize::from(end > fixed[last]),
+        );
+        stops.push(stop(0., colors[0]));
+        for (position, color) in fixed.into_iter().zip(colors.iter().copied()) {
+            let t = (position - start) / span;
+            if t <= 0. {
+                stops[0].color = color;
+            } else if t >= 1. {
+                stops.push(stop(1., color));
+                break;
+            } else {
+                stops.push(stop(t, color));
+            }
         }
-        let mut limit = 1.0;
-        for offset in offsets.iter_mut().rev() {
-            *offset = offset.min(limit);
-            limit = *offset - step;
+        if stops.last()?.offset != NormalizedF32::ONE {
+            stops.push(stop(1., colors[last]));
         }
-        let stops = offsets
-            .iter()
-            .zip(&colors)
-            .map(|(offset, color)| stop(*offset, *color))
-            .collect();
         Some(Self {
             start,
             end,
@@ -759,9 +780,6 @@ fn premultiplied(
     colors: &[CssColor],
     limit: usize,
 ) -> (Vec<f32>, Vec<CssColor>) {
-    if colors.iter().all(|color| color.a == colors[0].a) {
-        return (positions.to_vec(), colors.to_vec());
-    }
     let transparent = colors.iter().filter(|c| c.a == 0).count();
     let available = limit.saturating_sub(1 + transparent);
     let alpha_steps = (available / (colors.len() - 1)).clamp(1, usize::from(ALPHA_STEPS)) as u8;
@@ -939,7 +957,8 @@ mod tests {
                     },
                 })
                 .collect();
-            let line = ColorLine::resolve(&stops, None, ALL, MAX_SWEEP_STOPS, false).unwrap();
+            let line =
+                ColorLine::resolve(&stops, None, ALL, MAX_SWEEP_STOPS, Extent::Period).unwrap();
             assert!(line.stops.len() > stops.len());
             assert!(line.stops.len() <= MAX_SWEEP_STOPS);
             for stop in &stops {
@@ -1033,7 +1052,29 @@ mod tests {
     }
 
     #[test]
-    fn coincident_stops_get_distinct_offsets_inside_the_domain() {
+    fn css_hard_edges_preserve_exact_interior_offsets() {
+        let red = CssColor {
+            r: 255,
+            g: 0,
+            b: 0,
+            a: 255,
+        };
+        for offsets in [[0., 0.5, 0.5, 1.], [0., 0.5, 0.500001, 1.]] {
+            let mut stops = solid_stops(offsets, red);
+            stops[2].color.b = 255;
+            let line = ColorLine::new(&stops, None, ALL).unwrap();
+            assert_eq!(
+                line.stops
+                    .iter()
+                    .map(|s| s.offset.get())
+                    .collect::<Vec<_>>(),
+                offsets
+            );
+        }
+    }
+
+    #[test]
+    fn coincident_final_stops_extend_to_the_visible_edge() {
         let red = CssColor {
             r: 255,
             g: 0,
@@ -1042,11 +1083,7 @@ mod tests {
         };
         let line = ColorLine::new(&solid_stops([0.0, 0.2, 0.2], red), None, ALL).unwrap();
         let offsets: Vec<f32> = line.stops.iter().map(|stop| stop.offset.get()).collect();
-        assert!(
-            offsets.windows(2).all(|pair| pair[0] < pair[1]),
-            "{offsets:?}"
-        );
-        assert_eq!(offsets[2], 1.0);
+        assert_eq!(offsets, [0., 0.2, 0.2, 1.]);
     }
 
     #[test]

@@ -885,8 +885,8 @@ fn gradient_box(
     (pdf, operations, coords)
 }
 
-/// The stop colors of a shading's function, in 0-255: the start color of
-/// each stitched segment and the end color of the last one.
+/// The stop colors of a shading's function, in 0-255: include both sides
+/// of a discontinuity between adjacent stitched segments.
 fn stop_colors(pdf: &lopdf::Document, shading: &lopdf::Dictionary) -> Vec<[u8; 3]> {
     let resolve = |object: &lopdf::Object| -> lopdf::Dictionary {
         match object {
@@ -906,8 +906,14 @@ fn stop_colors(pdf: &lopdf::Document, shading: &lopdf::Dictionary) -> Vec<[u8; 3
         Ok(functions) => functions.as_array().unwrap().iter().map(resolve).collect(),
         Err(_) => vec![function],
     };
-    let mut colors: Vec<[u8; 3]> = parts.iter().map(|part| color(part, b"C0")).collect();
-    colors.push(color(parts.last().unwrap(), b"C1"));
+    let mut colors = Vec::new();
+    for part in &parts {
+        let start = color(part, b"C0");
+        if colors.last() != Some(&start) {
+            colors.push(start);
+        }
+        colors.push(color(part, b"C1"));
+    }
     colors
 }
 
@@ -972,11 +978,19 @@ fn linear_gradient_stop_positions_move_the_shading_ends() {
     let (pdf, _, coords) =
         gradient_box("background-image: linear-gradient(to right, red 50%, blue 50%)");
     let coords = coords.unwrap();
-    assert!(coords[0] < 150.0 && coords[2] > 150.0, "{coords:?}");
-    assert!(coords[2] - coords[0] < 0.1, "{coords:?}");
-    let colors = stop_colors(&pdf, shadings(&pdf)[0]);
-    assert_eq!(colors.first(), Some(&[255, 0, 0]));
-    assert_eq!(colors.last(), Some(&[0, 0, 255]));
+    assert_close(&coords, &[20., 35., 280., 35.]);
+    let shading = shadings(&pdf)[0];
+    let function = pdf
+        .dereference(shading.get(b"Function").unwrap())
+        .unwrap()
+        .1
+        .as_dict()
+        .unwrap();
+    assert_eq!(floats(function.get(b"Bounds").unwrap()), [0.5]);
+    assert_eq!(
+        stop_colors(&pdf, shading),
+        [[255, 0, 0], [255, 0, 0], [0, 0, 255], [0, 0, 255]]
+    );
     // A calc() of a percentage and a length: 10% + 20px and 90% - 20px.
     let (_, _, coords) = gradient_box(
         "background-image: linear-gradient(to right, red calc(10% + 20px), blue calc(90% - 20px))",
@@ -997,13 +1011,10 @@ fn gradient_stops_resolve_currentcolor() {
 
 #[test]
 fn zero_length_repeating_gradient_draws_its_last_color() {
-    let (pdf, _, _) =
+    let (pdf, operations, _) =
         gradient_box("background-image: repeating-linear-gradient(red 10px, blue 10px)");
-    let colors = stop_colors(&pdf, shadings(&pdf)[0]);
-    assert!(
-        colors.iter().all(|color| *color == [0, 0, 255]),
-        "{colors:?}"
-    );
+    assert!(shadings(&pdf).is_empty());
+    assert!(fill_colors(&operations).contains(&[0, 0, 255]));
 }
 
 #[test]
@@ -1088,12 +1099,9 @@ fn radial_gradient_explicit_sizes_and_positions() {
 fn degenerate_radial_gradients_draw_their_last_color() {
     // A zero-size ending shape (CSS Images 3 §3.2.3): flat stops of the
     // last color.
-    let (pdf, _, _) = gradient_box("background-image: radial-gradient(circle 0px, red, blue)");
-    let colors = stop_colors(&pdf, shadings(&pdf)[0]);
-    assert!(
-        colors.iter().all(|color| *color == [0, 0, 255]),
-        "{colors:?}"
-    );
+    let (pdf, ops, _) = gradient_box("background-image: radial-gradient(circle 0px, red, blue)");
+    assert!(shadings(&pdf).is_empty());
+    assert!(fill_colors(&ops).contains(&[0, 0, 255]));
     // Its alpha is kept: half-transparent blue gets an opacity shading;
     // a transparent last color draws nothing.
     let (pdf, _) = operations(&format!(
@@ -1109,8 +1117,7 @@ fn degenerate_radial_gradients_draw_their_last_color() {
         gradient_box("background-image: radial-gradient(circle 0px, red, transparent)");
     assert!(shadings(&pdf).is_empty());
     assert_eq!(count(&operations, "f"), 0);
-    // Every stop before the center, where no radius reaches: one stop,
-    // which Krilla draws as a plain color.
+    // Every stop before the center, where no radius reaches: only the last color remains.
     let (pdf, operations, _) =
         gradient_box("background-image: radial-gradient(red -20px, blue -10px)");
     assert!(shadings(&pdf).is_empty());

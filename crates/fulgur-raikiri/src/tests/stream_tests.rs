@@ -4507,3 +4507,52 @@ fn gradient_atop_glyphs_stay_native_with_tags() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires Poppler and qpdf"]
+fn css_hard_edges_keep_native_shading_and_tags() {
+    let html = r#"<style>@page{size:200px 160px;margin:0}body{margin:0}div{height:40px}
+    #a{background:linear-gradient(to right,red 40%,blue 40%)}
+    #b{background:radial-gradient(circle 40px,red 50%,blue 50%)}
+    #c{background:conic-gradient(red 50%,blue 50%)}
+    #d{background:repeating-linear-gradient(to right,rgba(255,0,0,.5) 0px,rgba(255,0,0,.5) 10px,blue 10px,blue 20px)}</style>
+    <div id="a"></div><div id="b"></div><div id="c"></div><div id="d"></div>"#;
+    let before = crate::paint::COMPAT_DOCUMENTS.get();
+    let bytes = via_writer(
+        html,
+        &Config::builder().tagged(true).build(),
+        Default::default(),
+    );
+    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+    let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+    assert!(pdf.catalog().unwrap().has(b"StructTreeRoot"));
+    let dir = tempfile::tempdir().unwrap();
+    let raster = raster_pdf(dir.path(), &bytes, 200, 160);
+    for x in [8, 11, 18, 21, 188, 191] {
+        let i = (200 * 140 + x) * 3;
+        let pixel = &raster[i..i + 3];
+        if x % 20 < 10 {
+            assert!(
+                matches!(pixel, [255, 126..=129, 126..=129]),
+                "{x}: {pixel:?}"
+            );
+        } else {
+            assert_eq!(pixel, [0, 0, 255], "{x}");
+        }
+    }
+    for (x, y, red) in [
+        (78, 20, true),
+        (81, 20, false),
+        (118, 60, true),
+        (121, 60, false),
+        (130, 110, true),
+        (70, 110, false),
+    ] {
+        let i = (200 * y + x) * 3;
+        assert_eq!(
+            &raster[i..i + 3],
+            if red { &[255, 0, 0] } else { &[0, 0, 255] },
+            "{x},{y}"
+        );
+    }
+}
