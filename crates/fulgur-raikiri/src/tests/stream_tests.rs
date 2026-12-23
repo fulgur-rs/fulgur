@@ -3858,3 +3858,119 @@ fn writer_stream_nested_colr_sweep() {
     data[24..28].copy_from_slice(&(44 + paint.len() as u32).to_be_bytes());
     check_stream_color_font(data);
 }
+
+#[test]
+#[ignore = "requires qpdf and Poppler"]
+fn writer_stream_styled_color_glyphs() {
+    let html = r#"<style>@page{size:240px 320px;margin:0}body{margin:0}</style>
+<svg width="230" height="310">
+<defs><linearGradient id="g"><stop stop-color="blue"/><stop offset="1" stop-color="green"/></linearGradient></defs>
+<g font-family="Noto Sans" font-size="60">
+<text x="10" y="60" fill="none" stroke="blue" stroke-width="3">AB</text>
+<text x="10" y="120" fill="lime" stroke="blue" stroke-width="3">AB</text>
+<text x="10" y="180" fill="lime" stroke="blue" stroke-width="3" paint-order="stroke">AB</text>
+<text x="10" y="240" fill="url(#g)" stroke="blue" stroke-width="3">AB</text>
+<text x="10" y="300" fill="none" stroke="url(#g)" stroke-width="3">AB</text>
+</g></svg>"#;
+    let mut colr = fulgur_core::AssetBundle::new();
+    colr.add_font_bytes(colr_fixture(true)).unwrap();
+    for assets in [&colr, &svg_font_assets()] {
+        let options = RenderOptions {
+            assets: Some(assets),
+            system_fonts: false,
+            ..Default::default()
+        };
+        let (_, new, pdf) = shading_rasters_with_options(html, 240, 320, 0, options);
+        let text = lopdf::Document::load_mem(&pdf)
+            .unwrap()
+            .extract_text(&[1])
+            .unwrap();
+        assert_eq!(text.split_whitespace().collect::<String>(), "ABABABABAB");
+        for row in 0..5 {
+            let pixels = &new.as_chunks::<3>().0[row * 60 * 240..(row + 1) * 60 * 240];
+            let red = pixels.iter().filter(|p| **p == [255, 0, 0]).count();
+            let ink = pixels
+                .as_chunks::<240>()
+                .0
+                .iter()
+                .flat_map(|line| &line[50..100])
+                .filter(|p| **p != [255; 3])
+                .count();
+            assert!(red > 250 && ink > 180, "row {row} red {red} ink {ink}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires Noto Color Emoji, qpdf and Poppler"]
+fn writer_stream_styled_bitmap_emoji() {
+    let html = r#"<!doctype html><meta charset="utf-8"><style>@page{size:240px 120px;margin:0}body{margin:0}</style>
+<svg width="230" height="100"><defs><linearGradient id="g"><stop stop-color="blue"/><stop offset="1" stop-color="green"/></linearGradient></defs>
+<g font-family="Noto Color Emoji" font-size="48">
+<text x="5" y="65" stroke="blue" fill="none">😀</text>
+<text x="80" y="65" stroke="url(#g)" fill="none">😀</text>
+<text x="155" y="65" stroke="blue" fill="url(#g)" paint-order="stroke">😀</text>
+</g></svg>"#;
+    let (_, pixels, pdf) = shading_rasters(html, 240, 120, 0);
+    assert!(pdf.windows(6).any(|w| w == b"/Type3"));
+    for x in [5, 80, 155] {
+        let colored = pixels
+            .as_chunks::<3>()
+            .0
+            .as_chunks::<240>()
+            .0
+            .iter()
+            .flat_map(|line| &line[x..x + 65])
+            .filter(|rgb| rgb[0].abs_diff(rgb[2]) > 60)
+            .count();
+        assert!(colored > 500, "x={x} {colored}");
+    }
+}
+
+#[test]
+#[ignore = "requires qpdf and Poppler"]
+fn writer_stream_colr_stroke_foreground() {
+    for v1 in [false, true] {
+        let mut data = colr_fixture(v1);
+        let base = u32::from_be_bytes(data[20..24].try_into().unwrap()) as usize;
+        let palette = base + if v1 { 51 } else { 22 };
+        data[palette..palette + 2].copy_from_slice(&u16::MAX.to_be_bytes());
+        let mut assets = fulgur_core::AssetBundle::new();
+        assets.add_font_bytes(data).unwrap();
+        let html = r#"<style>@page{size:240px 120px;margin:0}body{margin:0}</style>
+<svg width="230" height="100"><defs><linearGradient id="g"><stop stop-color="blue"/><stop offset="1" stop-color="lime"/></linearGradient></defs>
+<g font-family="Noto Sans" font-size="72">
+<text x="5" y="80" fill="none" stroke="url(#g)">A</text>
+<text x="95" y="80" fill="none" stroke="blue" stroke-opacity=".5">A</text>
+</g></svg>"#;
+        let (_, pixels, _) = shading_rasters_with_options(
+            html,
+            240,
+            120,
+            0,
+            RenderOptions {
+                assets: Some(&assets),
+                system_fonts: false,
+                ..Default::default()
+            },
+        );
+        let count = |x: usize, predicate: fn(&[u8; 3]) -> bool| {
+            pixels
+                .as_chunks::<3>()
+                .0
+                .as_chunks::<240>()
+                .0
+                .iter()
+                .flat_map(|line| &line[x..x + 60])
+                .filter(|p| predicate(p))
+                .count()
+        };
+        let green = count(5, |[r, g, b]| *r < 20 && g > b);
+        let blue = count(5, |[r, g, b]| *r < 20 && b > g);
+        let half = count(95, |[r, g, b]| r == g && r.abs_diff(127) < 3 && *b == 255);
+        assert!(
+            green > 100 && blue > 100 && half > 250,
+            "{green} {blue} {half}"
+        );
+    }
+}

@@ -99,7 +99,7 @@ impl Surface<'_> {
         .map(|run| (Cow::Owned(run.text), run.glyphs))
     }
 
-    pub(in crate::paint) fn capture_placed(&mut self, run: Text) -> Option<Text> {
+    pub(in crate::paint) fn capture_placed(&mut self, mut run: Text) -> Option<Text> {
         let Some(Some(ops)) = &mut self.capture else {
             return Some(run);
         };
@@ -113,10 +113,8 @@ impl Surface<'_> {
         }
         use skrifa::raw::TableProvider;
         if let Ok(face) = skrifa::FontRef::from_index(run.data.as_ref().as_ref(), run.index) {
-            let styled = run.stroke.is_some() || run.gradient.is_some();
-            let mut compatibility = styled && (face.svg().is_ok() || face.sbix().is_ok());
+            let mut compatibility = false;
             if let Ok(colr) = face.colr() {
-                compatibility |= styled;
                 match colr.version() {
                     0 => compatibility |= face.cpal().is_err(),
                     1 => {
@@ -126,7 +124,7 @@ impl Surface<'_> {
                             run.index,
                             &run.axes,
                             &run.glyphs,
-                            run.color,
+                            run.foreground(),
                         ) {
                             if e.kind() != std::io::ErrorKind::Unsupported {
                                 // Never replay a rejected run on a later switch.
@@ -145,9 +143,17 @@ impl Surface<'_> {
                 // Only bitmap-only Type 3 banks reserve code zero.
                 let bitmap_only =
                     face.glyf().is_err() && face.cff().is_err() && face.cff2().is_err();
-                compatibility |= face.cblc().is_err()
-                    || styled
-                    || (bitmap_only && run.glyphs.iter().any(|g| g.id == 0));
+                compatibility |=
+                    face.cblc().is_err() || (bitmap_only && run.glyphs.iter().any(|g| g.id == 0));
+                // A bitmap has no contour to stroke. Render its intrinsic
+                // colors once, using the visible paint's opacity or mask.
+                if bitmap_only && !compatibility {
+                    let stroke = run.stroke.take();
+                    if let Some(stroke) = stroke.filter(|s| !s.fill) {
+                        run.color = stroke.line.color;
+                        run.gradient = stroke.gradient;
+                    }
+                }
             }
             if compatibility {
                 self.complex();
@@ -160,6 +166,15 @@ impl Surface<'_> {
 }
 
 impl Text {
+    fn foreground(&self) -> CssColor {
+        if let Some(stroke) = &self.stroke
+            && (!stroke.fill || self.gradient.is_some())
+        {
+            return stroke.line.color;
+        }
+        self.color
+    }
+
     pub(super) fn replay(
         self,
         surface: &mut krilla::surface::Surface<'_>,
@@ -231,10 +246,12 @@ impl Text {
         gradients: &mut impl Iterator<Item = GradientIds>,
         ctm: yuba::geom::Transform,
     ) -> Result<()> {
+        let fg = self.foreground();
+        page.set_glyph_foreground([fg.r, fg.g, fg.b]);
         if self.gradient.is_some() || self.stroke.as_ref().is_some_and(|s| s.gradient.is_some()) {
             return self.draw_gradient(page, font, gradients, ctm);
         }
-        let alpha = self.color.a;
+        let alpha = fg.a;
         let line_alpha = self
             .stroke
             .as_ref()
@@ -319,13 +336,30 @@ impl Text {
             let Some(s) = stroke else {
                 return Ok(());
             };
-            let alpha = s.line.color.a;
+            let color = s.line.color;
+            let alpha = color.a;
             let style = s.line.style();
             let draw = |page: &mut yuba::Page<'_, W>, ink: yuba::GlyphStroke<'_>| {
-                page.content()
-                    .save_state()
-                    .transform([1., 0., 0., -1., 0., 0.]);
-                page.stroke_glyph_outlines(font, self.size, self.glyphs().map(|(_, g)| g), ink)?;
+                page.content().save_state();
+                // COLR foreground layers inherit the nonstroking paint.
+                if !has_fill {
+                    match ink {
+                        yuba::GlyphStroke::Pattern(_, pattern) => page.set_fill_pattern(pattern)?,
+                        yuba::GlyphStroke::Solid(_) => {
+                            let [r, g, b] =
+                                [color.r, color.g, color.b].map(|v| f32::from(v) / 255.);
+                            page.content().set_fill_rgb(r, g, b);
+                        }
+                    }
+                }
+                page.content().transform([1., 0., 0., -1., 0., 0.]);
+                page.stroke_mixed_glyph_outlines(
+                    font,
+                    self.size,
+                    self.glyphs().map(|(_, g)| g),
+                    ink,
+                    !has_fill,
+                )?;
                 if !has_fill {
                     page.draw_invisible_clustered_glyphs(font, self.size, self.glyphs())?;
                 }
@@ -353,8 +387,8 @@ impl Text {
     }
 
     fn draw<W: Write>(mut self, page: &mut yuba::Page<'_, W>, font: yuba::FontId) -> Result<()> {
-        page.set_glyph_foreground([self.color.r, self.color.g, self.color.b]);
-        let [r, g, b] = [self.color.r, self.color.g, self.color.b].map(|v| f32::from(v) / 255.);
+        let fg = self.foreground();
+        let [r, g, b] = [fg.r, fg.g, fg.b].map(|v| f32::from(v) / 255.);
         page.content()
             .save_state()
             .set_fill_rgb(r, g, b)
@@ -364,11 +398,12 @@ impl Text {
         if let Some(stroke) = stroke {
             let style = stroke.line.style();
             if stroke.first {
-                page.stroke_glyph_outlines(
+                page.stroke_mixed_glyph_outlines(
                     font,
                     self.size,
                     glyphs.clone().map(|(_, g)| g),
                     &style,
+                    false,
                 )?;
                 page.draw_clustered_glyphs(font, self.size, glyphs)?;
             } else {
