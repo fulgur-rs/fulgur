@@ -135,7 +135,7 @@ fn group_paintable(group: &scene::Group) -> bool {
     group.children.iter().all(|node| match node {
         scene::Node::Group(group) => group_paintable(group),
         scene::Node::Text(run) => {
-            run.stroke.is_none()
+            visible_stroke(&run.stroke).is_none()
                 || run
                     .glyphs
                     .iter()
@@ -188,6 +188,23 @@ fn node(surface: &mut Surface<'_>, node: &scene::Node, assets: &mut SceneAssets)
         _ => {}
     }
     Ok(())
+}
+
+// SVG 2 §14.2.3.2 leaves the surface untouched for coincident circles.
+// Discard only this pass. A separate fill or stroke can still be visible.
+fn coincident(paint: &scene::Paint) -> bool {
+    matches!(paint, scene::Paint::RadialGradient(g)
+        if g.focal == g.center && g.focal_radius == g.radius)
+}
+
+fn visible_fill(fill: &Option<scene::Fill>) -> Option<&scene::Fill> {
+    fill.as_ref().filter(|f| !coincident(&f.paint))
+}
+
+fn visible_stroke(stroke: &Option<scene::Stroke>) -> Option<&scene::Stroke> {
+    stroke
+        .as_ref()
+        .filter(|s| s.width > 0. && !coincident(&s.paint))
 }
 
 fn solid(paint: &scene::Paint, opacity: f32) -> Option<crate::paint::CssColor> {
@@ -322,17 +339,21 @@ impl Pass {
     }
 }
 
-fn native_path(surface: &mut Surface<'_>, shape: &scene::Path) -> Option<()> {
+fn native_path(
+    surface: &mut Surface<'_>,
+    shape: &scene::Path,
+    fill: Option<&scene::Fill>,
+    stroke: Option<&scene::Stroke>,
+) -> Option<()> {
     let path = native_outline(&shape.segments, PaintTransform::IDENTITY)?;
-    let stroke = shape.stroke.as_ref().filter(|s| s.width > 0.);
     // The common solid, single-pass cases do not need shared ownership.
-    if let (Some(f), None) = (&shape.fill, stroke)
+    if let (Some(f), None) = (fill, stroke)
         && let Some(color) = solid(&f.paint, f.opacity)
     {
         surface.fill_path(path, native_rule(Some(f.rule)), color);
         return Some(());
     }
-    if let (None, Some(s)) = (&shape.fill, stroke)
+    if let (None, Some(s)) = (fill, stroke)
         && let Some(color) = solid(&s.paint, s.opacity)
     {
         surface.stroke(path, line_style(s, color)?);
@@ -341,7 +362,7 @@ fn native_path(surface: &mut Surface<'_>, shape: &scene::Path) -> Option<()> {
     let path = Arc::new(path);
     // Resolve both paints before recording either so replay cannot
     // duplicate one pass of a partially supported shape.
-    let fill = match &shape.fill {
+    let fill = match fill {
         Some(f) => {
             let rule = native_rule(Some(f.rule));
             Some(match solid(&f.paint, f.opacity) {
@@ -393,20 +414,18 @@ fn native_path(surface: &mut Surface<'_>, shape: &scene::Path) -> Option<()> {
 }
 
 fn path(surface: &mut Surface<'_>, shape: &scene::Path) {
-    if surface.recording() && native_path(surface, shape).is_some() {
+    let fill = visible_fill(&shape.fill);
+    let stroke = visible_stroke(&shape.stroke);
+    if (fill.is_none() && stroke.is_none())
+        || (surface.recording() && native_path(surface, shape, fill, stroke).is_some())
+    {
         return;
     }
     let Some(outline) = outline(&shape.segments, PaintTransform::IDENTITY) else {
         return;
     };
-    let fill = shape
-        .fill
-        .as_ref()
-        .map(|fill| krilla_fill(fill, PaintTransform::IDENTITY));
-    let stroke = shape
-        .stroke
-        .as_ref()
-        .and_then(|stroke| krilla_stroke(stroke, PaintTransform::IDENTITY, 1.0));
+    let fill = fill.map(|fill| krilla_fill(fill, PaintTransform::IDENTITY));
+    let stroke = stroke.and_then(|stroke| krilla_stroke(stroke, PaintTransform::IDENTITY, 1.0));
     match (fill, stroke) {
         (Some(fill), Some(stroke)) if shape.paint_order == scene::PaintOrder::StrokeThenFill => {
             // Other painters leave their fill set, which the stroke pass would
@@ -622,7 +641,7 @@ fn text(surface: &mut Surface<'_>, run: &scene::TextRun, assets: &mut SceneAsset
     if run.glyphs.is_empty()
         || run.font_size.is_nan()
         || run.font_size <= 0.0
-        || (run.fill.is_none() && run.stroke.is_none())
+        || (visible_fill(&run.fill).is_none() && visible_stroke(&run.stroke).is_none())
     {
         return;
     }
@@ -721,7 +740,7 @@ fn text_style(
         gradient: None,
         stroke: None,
     };
-    let stroke = run.stroke.as_ref().filter(|s| s.width > 0.);
+    let stroke = visible_stroke(&run.stroke);
     let mut bounds = None;
     let mut gradient = |paint: &scene::Paint, opacity: f32| {
         let paint = resolve_gradient(paint, opacity, inverse)?;
@@ -733,7 +752,8 @@ fn text_style(
             bounds: bounds?,
         }))
     };
-    if let Some(f) = &run.fill {
+    let fill = visible_fill(&run.fill);
+    if let Some(f) = fill {
         if let Some(c) = solid(&f.paint, f.opacity) {
             style.color = c;
         } else {
@@ -754,8 +774,8 @@ fn text_style(
         }
         style.stroke = Some(Box::new(TextStroke {
             line,
-            fill: run.fill.is_some(),
-            first: run.fill.is_some() && run.paint_order == scene::PaintOrder::StrokeThenFill,
+            fill: fill.is_some(),
+            first: fill.is_some() && run.paint_order == scene::PaintOrder::StrokeThenFill,
             gradient: if color.is_none() {
                 Some(gradient(&s.paint, s.opacity)?)
             } else {
@@ -847,11 +867,9 @@ fn text_batch(
     };
     // Paints and widths are in the space of the run, and Krilla draws in the
     // space of the glyphs.
-    let fill = run.fill.as_ref().map(|fill| krilla_fill(fill, inverse));
-    let stroke = run
-        .stroke
-        .as_ref()
-        .and_then(|stroke| krilla_stroke(stroke, inverse, width_scale));
+    let fill = visible_fill(&run.fill).map(|fill| krilla_fill(fill, inverse));
+    let stroke =
+        visible_stroke(&run.stroke).and_then(|stroke| krilla_stroke(stroke, inverse, width_scale));
     if moved {
         surface.push_transform(&transform(linear));
     }

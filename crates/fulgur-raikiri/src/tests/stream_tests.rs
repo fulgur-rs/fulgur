@@ -1353,8 +1353,9 @@ fn writer_stream_plain_pages_skip_compatibility_document() {
 // The two circles have equal radii but distinct centers.
 const EQUAL_RADIUS: &str = "<svg width='4' height='4'><defs><radialGradient id='probe' fx='100%' fr='50%' spreadMethod='repeat'><stop stop-color='red'/><stop offset='1' stop-color='blue'/></radialGradient></defs><rect width='4' height='4' fill='url(#probe)'/></svg>";
 const DECREASING_RADIUS: &str = "<svg width='4' height='4'><defs><radialGradient id='probe' fx='100%' fr='75%' spreadMethod='repeat'><stop stop-color='red'/><stop offset='1' stop-color='blue'/></radialGradient></defs><rect width='4' height='4' fill='url(#probe)'/></svg>";
-// Coincident circles exercise the remaining degenerate-paint adapter.
-const REPLAY_MARK: &str = "<svg width='4' height='4'><defs><radialGradient id='probe' fx='50%' fr='50%' spreadMethod='repeat'><stop stop-color='red'/><stop offset='1' stop-color='blue'/></radialGradient></defs><rect width='4' height='4' fill='url(#probe)'/></svg>";
+// Trigger prefix replay only in the unit-test build.
+const REPLAY_MARK: &str = "<svg width='4' height='4' data-test-replay='true'><rect width='4' height='4' fill='red'/></svg>";
+const COINCIDENT: &str = "<svg width='4' height='4'><defs><radialGradient id='probe' fx='50%' fr='50%' spreadMethod='repeat'><stop stop-color='red'/><stop offset='1' stop-color='blue'/></radialGradient></defs><rect width='4' height='4' fill='url(#probe)'/></svg>";
 
 #[test]
 fn ascii_replay_preserves_filters_on_deferred_margins() {
@@ -3587,4 +3588,77 @@ fn shrinking_radial_svg_uses_the_later_circle() {
             );
         }
     }
+}
+
+#[test]
+fn coincident_svg_circles_skip_only_the_gradient_in_tagged_output() {
+    let before = crate::paint::COMPAT_DOCUMENTS.get();
+    let config = Config::builder().tagged(true).build();
+    for spread in ["pad", "repeat", "reflect"] {
+        for paint in ["fill", "stroke"] {
+            let svg = COINCIDENT.replace("repeat", spread).replace(
+                "fill='url",
+                &format!(
+                    "{}='lime' {paint}='url",
+                    if paint == "stroke" { "fill" } else { "stroke" }
+                ),
+            );
+            let html = format!("<p>Before{svg}After</p>");
+            for bytes in [
+                via_writer(&html, &config, Default::default()),
+                render_html(&html, None, &config).unwrap(),
+            ] {
+                let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+                assert!(!has_shading(&pdf, 3));
+                assert!(pdf.catalog().unwrap().has(b"StructTreeRoot"));
+                let text = page_text(&pdf, 1);
+                assert!(text.contains("Before") && text.contains("After"));
+            }
+        }
+    }
+    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+}
+
+#[test]
+#[ignore = "requires qpdf and Poppler"]
+fn coincident_svg_gradient_leaves_the_background_and_sibling_pass_intact() {
+    let html = r#"<style>@page{size:160px 100px;margin:0}body{margin:0}svg{display:block}</style>
+    <svg width='160' height='100'><defs><radialGradient id='g' fr='50%' spreadMethod='repeat'>
+    <stop stop-color='red'/><stop offset='1' stop-color='blue'/></radialGradient></defs>
+    <rect width='160' height='100' fill='yellow'/>
+    <rect x='10' y='10' width='60' height='80' fill='url(#g)' stroke='lime' stroke-width='10'/>
+    <rect x='90' y='10' width='60' height='80' fill='lime' stroke='url(#g)' stroke-width='10'/>
+    </svg>"#;
+    let (batch, stream, _) = shading_rasters(html, 160, 100, 0);
+    for raster in [batch, stream] {
+        let row = &raster.as_chunks::<3>().0[50 * 160..];
+        assert_eq!(row[10], [0, 255, 0]);
+        assert_eq!(row[40], [255, 255, 0]);
+        assert_eq!(row[87], [255, 255, 0]);
+        assert_eq!(row[92], [0, 255, 0]);
+    }
+}
+
+#[test]
+fn coincident_svg_text_preserves_the_visible_pass_once() {
+    let html = r#"<svg width="300" height="140">
+    <defs><radialGradient id="g" fr="50%" spreadMethod="reflect"><stop stop-color="red"/><stop offset="1" stop-color="blue"/></radialGradient></defs>
+    <text x="5" y="25" fill="url(#g)">Hidden</text>
+    <text x="5" y="60" fill="url(#g)" stroke="green">Stroke</text>
+    <text x="5" y="95" fill="green" stroke="url(#g)" paint-order="stroke">Fill</text>
+    </svg>"#;
+    let bytes = via_writer(
+        html,
+        &Config::builder().tagged(true).build(),
+        Default::default(),
+    );
+    let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+    assert!(!has_shading(&pdf, 3));
+    assert_eq!(
+        pdf.extract_text(&[1])
+            .unwrap()
+            .split_whitespace()
+            .collect::<String>(),
+        "StrokeFill"
+    );
 }
