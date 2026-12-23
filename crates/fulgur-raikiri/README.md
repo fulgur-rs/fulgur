@@ -106,8 +106,10 @@ pads or repeats the specified stops over one turn. Rendering can differ
 near the center and the edge. Uniform grids of five
 or more gradient tiles use a PDF tiling pattern. Smaller or irregular grids
 place tiles individually. Background layers clipped to text
-or the border ring share one outline per box. Uniform raster grids above 64 tiles use one
-pattern. Both kinds of regular background grids release the coordinates
+or the border ring share one outline per box. Uniform raster and SVG grids above 64 tiles use one
+pattern. Vector SVG backgrounds keep a single vector cell, including
+its gradients and opacity groups. Explicit raster rendering still uses
+pixels. Regular background grids release the coordinates
 as soon as the pattern is recorded. Irregular grids retain their axes
 and return an error if they require over 100,000 individual draws.
 On pages the writer can split individual raster draws every 1,024 tiles.

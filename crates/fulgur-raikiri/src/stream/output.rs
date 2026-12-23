@@ -38,7 +38,15 @@ struct Attributes<'a> {
 use crate::paint::surface::Op;
 use yuba::geom::Transform as Matrix;
 
+struct TileFrame {
+    pattern: crate::paint::tiling::TilePattern,
+    ctm: Matrix,
+    pattern_ctm: Matrix,
+    viewport: Rect,
+}
+
 enum Frame {
+    Tile(Box<TileFrame>),
     Clip,
     Transform(Matrix, Matrix),
     MaskSource(Rect, Matrix),
@@ -485,6 +493,7 @@ impl<'a, W: Write> Sink<'a, '_, W> {
         // A pattern matrix is relative to the beginning of its content
         // stream (page or form), including the page's initial Y flip.
         let mut pattern_ctm = Matrix::from_row(1., 0., 0., -1., 0., height);
+        let mut viewport = Rect::new(0., 0., bounds.width * PX_TO_PT, height);
         let mut groups = 0usize;
         for op in ops {
             match op {
@@ -501,6 +510,22 @@ impl<'a, W: Write> Sink<'a, '_, W> {
                     image(page, pixels, true)
                 })?,
                 Op::Gradient(layer) => layer.emit(&mut page, pattern_ctm)?,
+                Op::BeginTile(pattern) => {
+                    let cell = pattern.bounds();
+                    page.begin_group(cell)?;
+                    stack.push(Frame::Tile(Box::new(TileFrame {
+                        pattern,
+                        ctm,
+                        pattern_ctm,
+                        viewport,
+                    })));
+                    // Nested masks and opacity groups cover the cell in local
+                    // coordinates. Its pattern matrix already carries the page flip.
+                    viewport = cell;
+                    ctm = Matrix::identity();
+                    pattern_ctm = Matrix::identity();
+                    groups += 1;
+                }
                 Op::Opacity(alpha) if alpha.get() == 1. => {
                     stack.push(Frame::Clip);
                     page.content().save_state();
@@ -511,8 +536,13 @@ impl<'a, W: Write> Sink<'a, '_, W> {
                     let bbox = ctm
                         .invert()
                         .and_then(|inverse| {
-                            yuba::geom::Rect::from_xywh(0., 0., bounds.width * PX_TO_PT, height)?
-                                .transform(inverse)
+                            yuba::geom::Rect::from_ltrb(
+                                viewport.x1,
+                                viewport.y1,
+                                viewport.x2,
+                                viewport.y2,
+                            )?
+                            .transform(inverse)
                         })
                         .ok_or_else(|| {
                             Error::PdfGeneration("invalid opacity group transform".into())
@@ -606,6 +636,13 @@ impl<'a, W: Write> Sink<'a, '_, W> {
                         .pop()
                         .ok_or_else(|| Error::PdfGeneration("unmatched graphics pop".into()))?
                     {
+                        Frame::Tile(frame) => {
+                            ctm = frame.ctm;
+                            pattern_ctm = frame.pattern_ctm;
+                            viewport = frame.viewport;
+                            groups -= 1;
+                            frame.pattern.finish(&mut page, pattern_ctm)?;
+                        }
                         Frame::MaskSource(..) => {
                             return Err(Error::PdfGeneration("unfinished mask".into()));
                         }

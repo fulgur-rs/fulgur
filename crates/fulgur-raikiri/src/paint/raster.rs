@@ -85,10 +85,9 @@ pub(super) fn krilla_image(pixels: &DecodedImage, interpolate: bool) -> Result<I
     .map_err(Error::PdfGeneration)
 }
 
-/// The most tiles of one layer drawn as vector content. Each tile repeats the
-/// drawing operations of the scene, where an image is drawn by reference, so
-/// a layer with more tiles than this is drawn as pixels.
-const MAX_VECTOR_TILES: usize = 64;
+/// Above this threshold, reuse a single vector cell on regular grids.
+/// Irregular grids keep the raster fallback to avoid expanding the scene.
+const DIRECT_VECTOR_TILES: usize = 64;
 
 /// How the SVG images of an element are drawn: the choice of the element that
 /// owns them and the layout's raster scale.
@@ -362,7 +361,6 @@ impl<'a> RasterCache<'a> {
         let count = tiles.x.len().saturating_mul(tiles.y.len());
         let svg = layer.svg;
         if svg.rendering == SvgRendering::Vector
-            && count <= MAX_VECTOR_TILES
             && let Some(scene) = source.get_vector(
                 &url,
                 &ImageVectorRequest::new(ImageRasterSize {
@@ -372,10 +370,23 @@ impl<'a> RasterCache<'a> {
             )
             && scene::paintable(&scene)
         {
-            area.clip(surface);
-            let result = self.draw_tiles(surface, (&tiles.x, &tiles.y), &scene, size);
-            surface.pop();
-            return result;
+            if count <= DIRECT_VECTOR_TILES {
+                area.clip(surface);
+                let result = self.draw_tiles(surface, (&tiles.x, &tiles.y), &scene, size);
+                surface.pop();
+                return result;
+            }
+            if let super::tiling::Grid::Pattern(pattern) = super::tiling::Grid::new(
+                tiles.x.as_slice(),
+                tiles.y.as_slice(),
+                tiles.width,
+                tiles.height,
+            )? {
+                area.clip(surface);
+                let result = surface.tile(pattern, |cell| self.draw_tile(cell, &scene, size));
+                surface.pop();
+                return result;
+            }
         }
         let Some(pixels) =
             self.sized_pixels(&url, size.width() * svg.scale, size.height() * svg.scale)

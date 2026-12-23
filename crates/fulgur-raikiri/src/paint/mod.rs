@@ -24,7 +24,7 @@ mod svg;
 mod text_clip;
 use std::borrow::Cow;
 use surface::PlacedGlyph;
-mod tiling;
+pub(crate) mod tiling;
 mod transform;
 
 use crate::orientation::Rotations;
@@ -598,6 +598,10 @@ fn draw_page<'s, T>(
     } else {
         surface.pop();
     }
+    finish_surface(surface, drawn)
+}
+
+fn finish_surface<T>(mut surface: Surface<'_>, drawn: Result<T>) -> Result<T> {
     let paint_error = surface.paint_error.take();
     let missing_font = surface.missing_font;
     surface.finish();

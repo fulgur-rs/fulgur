@@ -5111,14 +5111,24 @@ fn sharp_rectangular_shadows_keep_their_holes_and_offsets() {
 
 #[test]
 #[ignore = "requires qpdf and Poppler"]
-fn dense_raster_pattern_obeys_offset_orientation_and_group_clip() {
+fn dense_svg_patterns_obey_offset_orientation_and_group_clip() {
     let html = "<style>@page{size:200px 160px;margin:0}body{margin:0}div{width:160px;height:120px;background:url(tile.svg) 4px 2px/16px 12px repeat;transform:translate(12px,10px);opacity:.5}</style><div></div>";
     let (dir, path) = input(html);
     std::fs::write(dir.path().join("tile.svg"), r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="12"><rect width="16" height="6" fill="red"/><rect y="6" width="16" height="6" fill="blue"/></svg>"#).unwrap();
     let before = crate::paint::COMPAT_DOCUMENTS.get();
     let renderer = Renderer::new(RenderOptions::default()).unwrap();
-    for (tagged, mark) in [(false, ""), (true, ""), (false, SVG_MARK)] {
-        std::fs::write(&path, format!("{html}{mark}")).unwrap();
+    for (tagged, mark, raster) in [
+        (false, "", false),
+        (true, "", false),
+        (false, SVG_MARK, false),
+        (false, "", true),
+    ] {
+        let mode = if raster {
+            "<style>div{--raikiri-svg-rendering:raster}</style>"
+        } else {
+            ""
+        };
+        std::fs::write(&path, format!("{mode}{html}{mark}")).unwrap();
         let config = Config::builder().tagged(tagged).build();
         let mut bytes = Vec::new();
         renderer
@@ -5126,6 +5136,12 @@ fn dense_raster_pattern_obeys_offset_orientation_and_group_clip() {
             .unwrap();
         assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
         assert!(String::from_utf8_lossy(&bytes).contains("/PatternType 1"));
+        if mark.is_empty() {
+            assert_eq!(
+                String::from_utf8_lossy(&bytes).contains("/Subtype /Image"),
+                raster
+            );
+        }
         let pixels = raster_pdf(dir.path(), &bytes, 200, 160);
         for (x, y, want) in [
             (5, 15, [255; 3]),
@@ -5140,5 +5156,38 @@ fn dense_raster_pattern_obeys_offset_orientation_and_group_clip() {
                 "{x} {y} {rgb:?}"
             );
         }
+    }
+}
+
+#[test]
+#[ignore = "requires qpdf and Poppler"]
+fn vector_tile_keeps_gradient_and_nested_opacity_in_cell_space() {
+    let html = "<style>@page{size:240px 200px;margin:0}body{margin:0}div{margin-left:40px;width:180px;height:160px;background:url(tile.svg) 0 0/20px 16px repeat}</style><div></div>";
+    let (dir, path) = input(html);
+    std::fs::write(dir.path().join("tile.svg"), r#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="16"><defs><linearGradient id="g"><stop stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient></defs><g opacity=".5"><rect width="20" height="16" fill="url(#g)"/><rect width="20" height="4" fill="lime"/></g></svg>"#).unwrap();
+    let renderer = Renderer::new(RenderOptions::default()).unwrap();
+    let mut bytes = Vec::new();
+    renderer
+        .render_streaming_to(&path, &Config::builder().tagged(true).build(), &mut bytes)
+        .unwrap();
+    let raw = String::from_utf8_lossy(&bytes);
+    assert_eq!(raw.matches("/PatternType 1").count(), 1);
+    assert_eq!(raw.matches("/ShadingType 2").count(), 1);
+    assert!(!raw.contains("/Subtype /Image"));
+    let pixels = raster_pdf(dir.path(), &bytes, 240, 200);
+    let sample = |x: usize, y: usize| pixels.as_chunks::<3>().0[y * 240 + x];
+    assert_eq!(sample(35, 10), [255; 3]);
+    for (x, y) in [(40, 0), (180, 128)] {
+        let [r, g, b] = sample(x + 10, y + 2);
+        assert!(
+            r.abs_diff(127) < 5 && g == 255 && b.abs_diff(127) < 5,
+            "{r} {g} {b}"
+        );
+        let left = sample(x + 3, y + 10);
+        let right = sample(x + 16, y + 10);
+        assert!(
+            left[0] > 210 && left[2] < 170 && right[2] > 210 && right[0] < 170,
+            "{left:?} {right:?}"
+        );
     }
 }

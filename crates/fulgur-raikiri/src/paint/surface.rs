@@ -92,6 +92,31 @@ impl<'a> Surface<'a> {
         self.open += 1;
     }
 
+    /// Record one cell inline so its resources are registered in drawing order.
+    pub(super) fn tile(
+        &mut self,
+        pattern: super::tiling::TilePattern,
+        draw: impl FnOnce(&mut Surface<'_>) -> fulgur_core::Result<()>,
+    ) -> fulgur_core::Result<()> {
+        if let Some(ops) = &mut self.capture {
+            ops.push(Op::BeginTile(pattern));
+            self.open += 1;
+            let result = draw(self);
+            self.pop();
+            return result;
+        }
+        let mut result = Ok(());
+        pattern.replay_cell(self.compatibility(), |cell| {
+            let mut tile = Surface::new(cell);
+            let drawn = draw(&mut tile);
+            if drawn.is_err() {
+                tile.unwind();
+            }
+            result = super::finish_surface(tile, drawn);
+        });
+        result
+    }
+
     pub(super) fn capture_border(&mut self, border: super::border_image::Border) {
         self.mark_op(Op::Border(Box::new(border)));
     }
@@ -279,6 +304,7 @@ pub(crate) enum Op {
     EndMark,
     Border(Box<super::border_image::Border>),
     BeginMask,
+    BeginTile(super::tiling::TilePattern),
     ApplyMask,
     Stroke(line::RecordedPath, Line),
     FillStroke(yuba::geom::Path, SolidPath),

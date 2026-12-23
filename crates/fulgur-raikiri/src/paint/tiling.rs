@@ -133,6 +133,20 @@ pub(crate) struct TilePattern {
 }
 
 impl TilePattern {
+    pub(crate) fn bounds(&self) -> yuba::PageBox {
+        yuba::PageBox::new(0., 0., self.cell[0], self.cell[1])
+    }
+
+    pub(crate) fn finish<W: std::io::Write>(
+        self,
+        page: &mut yuba::Page<'_, W>,
+        ctm: yuba::geom::Transform,
+    ) -> std::io::Result<()> {
+        let pattern =
+            page.end_group_as_pattern(self.step, ctm.pre_translate(self.area.x(), self.area.y()))?;
+        page.fill_pattern_rect(&pattern, self.area)
+    }
+
     pub(super) fn emit<W: std::io::Write>(
         &self,
         page: &mut yuba::Page<'_, W>,
@@ -140,7 +154,7 @@ impl TilePattern {
         draw: impl FnOnce(&mut yuba::Page<'_, W>) -> std::io::Result<()>,
     ) -> std::io::Result<()> {
         let pattern = page.create_pattern(
-            yuba::PageBox::new(0., 0., self.cell[0], self.cell[1]),
+            self.bounds(),
             self.step,
             ctm.pre_translate(self.area.x(), self.area.y()),
             draw,
@@ -153,6 +167,13 @@ impl TilePattern {
         surface: &mut Surface<'_>,
         draw_tile: &mut dyn FnMut(&mut Surface<'_>),
     ) {
+        self.replay_cell(surface, |mut cell| {
+            draw_tile(&mut cell);
+            cell.finish();
+        });
+    }
+
+    pub(super) fn replay_cell(&self, surface: &mut Surface<'_>, draw: impl FnOnce(Surface<'_>)) {
         let [width, height] = self.step;
         let area = RoundedRect::rect(
             self.area.x(),
@@ -164,11 +185,7 @@ impl TilePattern {
             return;
         };
         let mut builder = surface.stream_builder();
-        {
-            let mut cell = builder.surface();
-            draw_tile(&mut cell);
-            cell.finish();
-        }
+        draw(builder.surface());
         let pattern = Pattern {
             stream: builder.finish(),
             transform: Transform::from_translate(area.x, area.y),
