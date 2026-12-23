@@ -120,8 +120,7 @@ With `--data`, MiniJinja writes expanded HTML directly to layout. The
 template source and JSON data still need to fit in memory.
 With `-o -`, the first final page is flushed to stdout during layout.
 If rendering fails, discard the incomplete stream. Regular files are published
-by renaming a temporary file on success. The streaming build expects a Yuba
-checkout at `../yuba` relative to the workspace root.
+by renaming a temporary file on success.
 Add `--tagged` for a logical structure tree with reading order and link
 annotations. Streaming requires a file and rejects `--stdin`.
 Blitz and Raikiri both support strict validation. Only Raikiri supports

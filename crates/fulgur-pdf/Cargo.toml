@@ -11,7 +11,7 @@ description = "PDF output shared by fulgur layout backends"
 
 [dependencies]
 fulgur-core = { path = "../fulgur-core" }
-yuba = { path = "../../../yuba", default-features = false }
+yuba = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 tempfile = "3"

@@ -26,7 +26,7 @@ bytes = "1"
 data-url = "0.3"
 bytemuck = { version = "1", features = ["derive"] }
 fulgur-pdf = { path = "../fulgur-pdf" }
-yuba = { path = "../../../yuba", default-features = false, features = ["svg"] }
+yuba = { workspace = true, features = ["svg"] }
 pdf-writer = "0.14"
 rayon = "1"
 raikiri-dom = "0.0.18"
