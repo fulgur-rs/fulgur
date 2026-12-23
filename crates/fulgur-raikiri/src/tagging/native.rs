@@ -43,6 +43,8 @@ struct Element {
 struct Properties {
     tag: Tag,
     link_name: Option<String>,
+    reserved: Option<Box<yuba::AnnotationTag>>,
+    pending_link: bool,
 }
 impl Element {
     fn new(role: Role) -> Self {
@@ -57,6 +59,8 @@ impl Element {
             Box::new(Properties {
                 tag: Tag::new(self.role),
                 link_name: None,
+                reserved: None,
+                pending_link: false,
             })
         })
     }
@@ -273,9 +277,32 @@ impl Native {
         }
         parent
     }
-    pub(crate) fn link(&mut self, page: &Page<'_>, owner: NodeId) -> Option<usize> {
+    pub(crate) fn link(&mut self, page: &Page<'_>, owner: NodeId, deferred: bool) -> Option<usize> {
         let index = self.container(page, owner);
-        (self.elements[index].role == Role::Link).then_some(index)
+        let element = &mut self.elements[index];
+        if element.role != Role::Link {
+            return None;
+        }
+        if deferred {
+            element.properties().pending_link = true;
+        }
+        Some(index)
+    }
+
+    // All fragments of a link share one future structure element.
+    pub(crate) fn annotation_parent(
+        &mut self,
+        doc: &mut Document<impl Write>,
+        index: usize,
+    ) -> io::Result<(&mut yuba::AnnotationTag, Option<&str>)> {
+        let properties = self.elements[index].properties();
+        if properties.reserved.is_none() {
+            properties.reserved = Some(Box::new(doc.reserve_annotation_tag()?));
+        }
+        Ok((
+            properties.reserved.as_deref_mut().unwrap(),
+            properties.link_name.as_deref(),
+        ))
     }
     pub(super) fn mark(&mut self, page: &Page<'_>, target: Target<'_, '_>) -> Op {
         let decoration = || Op::Artifact(ArtifactType::Layout);
@@ -368,23 +395,34 @@ impl Native {
         let (root, mut elements, headers) = self.into_tree();
         let mut links = Links::new();
         // Emit depth-first so wide sibling lists do not require a second
-        // set of live Yuba elements. Link tags stay open for annotations.
+        // set of live Yuba elements. Only unresolved links stay open.
         let mut stack = vec![(None, root, ordered(&mut elements[0]))];
         while let Some((_, parent, items)) = stack.last_mut() {
             match items.next() {
                 Some((_, Item::Content(content))) => doc.attach_tag(parent, &content)?,
                 Some((_, Item::Element(child))) => {
                     let element = &mut elements[child];
-                    let Properties { mut tag, link_name } = match element.properties.take() {
+                    let Properties {
+                        mut tag,
+                        link_name,
+                        reserved,
+                        pending_link,
+                    } = match element.properties.take() {
                         Some(p) => *p,
                         None => Properties {
                             tag: Tag::new(element.role),
                             link_name: None,
+                            reserved: None,
+                            pending_link: false,
                         },
                     };
-                    let link = (element.role == Role::Link).then_some((child, link_name));
+                    let link = pending_link.then_some((child, link_name));
                     headers.apply(child, &mut tag);
-                    let id = doc.tag(Some(parent), tag)?;
+                    let id = if let Some(reserved) = reserved {
+                        doc.tag_annotations(parent, tag, *reserved)?
+                    } else {
+                        doc.tag(Some(parent), tag)?
+                    };
                     stack.push((link, id, ordered(element)));
                 }
                 None => {

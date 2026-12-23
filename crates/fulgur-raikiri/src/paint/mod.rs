@@ -473,10 +473,13 @@ impl<'a, D: PageTarget> Painter<'a, D> {
             targets,
         ) {
             if D::NATIVE {
-                link.tag = tags
-                    .native
-                    .as_mut()
-                    .and_then(|tags| tags.link(page, link.owner));
+                link.tag = tags.native.as_mut().and_then(|tags| {
+                    tags.link(
+                        page,
+                        link.owner,
+                        matches!(link.href, navigation::Href::Internal(_)),
+                    )
+                });
                 pending.push(link);
                 continue;
             }

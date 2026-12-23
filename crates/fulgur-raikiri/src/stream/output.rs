@@ -337,9 +337,13 @@ impl<'a, W: Write> Sink<'a, '_, W> {
         };
         let (id, annotations) = self.write_paint(bounds, painter, attrs, None)?;
         let pending = match annotations {
-            Some(list) => {
-                navigation::emit_ready(&mut self.doc, bounds.height * PX_TO_PT, list, links)?
-            }
+            Some(list) => navigation::emit_ready(
+                &mut self.doc,
+                bounds.height * PX_TO_PT,
+                list,
+                links,
+                self.tags.as_deref_mut(),
+            )?,
             None => None,
         };
         if self.pages.is_empty() {

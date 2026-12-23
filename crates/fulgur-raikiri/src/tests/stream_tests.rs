@@ -5282,6 +5282,15 @@ fn image_cache_exhaustion_aborts_instead_of_omitting_content() {
 
 #[test]
 fn external_annotations_arrive_before_eof_in_mixed_reading_order() {
+    check_early_annotations(false);
+}
+
+#[test]
+fn tagged_external_annotations_arrive_before_eof_in_mixed_reading_order() {
+    check_early_annotations(true);
+}
+
+fn check_early_annotations(tagged: bool) {
     use std::cell::RefCell;
     struct Capture<'a>(&'a RefCell<Vec<u8>>);
     impl std::io::Write for Capture<'_> {
@@ -5309,7 +5318,7 @@ fn external_annotations_arrive_before_eof_in_mixed_reading_order() {
         .unwrap()
         .render_generated_streaming_to(
             None,
-            &Config::builder().tagged(false).build(),
+            &Config::builder().tagged(tagged).build(),
             &mut Capture(&bytes),
             |input| {
                 input.write_all(&html.as_bytes()[..65536])?;
@@ -5319,6 +5328,10 @@ fn external_annotations_arrive_before_eof_in_mixed_reading_order() {
                 assert!(early.contains("/Type /Page"));
                 assert!(early.contains("https://example.org/early"));
                 assert!(early.contains("https://example.org/last"));
+                if tagged {
+                    assert!(early.contains("/StructParent "));
+                    assert!(early.contains("/Contents (web)"));
+                }
                 assert!(!early.contains("/GoTo"));
                 drop(out);
                 input.write_all(&html.as_bytes()[65536..])?;
@@ -5347,6 +5360,10 @@ fn external_annotations_arrive_before_eof_in_mixed_reading_order() {
         .as_array()
         .unwrap();
     assert_eq!(annotations.len(), 4);
+    for annotation in annotations {
+        let entry = pdf.dereference(annotation).unwrap().1.as_dict().unwrap();
+        assert_eq!(entry.has(b"StructParent"), tagged);
+    }
     let action = |i: usize| {
         pdf.dereference(&annotations[i])
             .unwrap()

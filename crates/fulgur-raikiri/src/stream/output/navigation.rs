@@ -1,4 +1,4 @@
-//! Resolve document-wide navigation against the final page list.
+//! Emit external links with each page and resolve local targets after layout.
 use super::{Doc, Record};
 use crate::bookmarks::Entry;
 use crate::paint::{
@@ -11,15 +11,16 @@ use pdf_writer::{
     types::{ActionType, AnnotationFlags, AnnotationType},
 };
 
-// External actions without a structure parent are final at page delivery.
+// External actions are final at page delivery, even before the structure tree.
 // Only mixed arrays need slots to keep their original annotation order.
 pub(super) fn emit_ready(
     doc: &mut Doc<impl std::io::Write>,
     height: f32,
     mut annotations: yuba::DeferredAnnotations,
     links: Vec<PageLink>,
+    mut tags: Option<&mut super::Native>,
 ) -> Result<Option<Box<super::PendingLinks>>> {
-    let ready = |link: &PageLink| link.tag.is_none() && matches!(link.href, Href::External(_));
+    let ready = |link: &PageLink| matches!(link.href, Href::External(_));
     let mut slots = Vec::new();
     let links = if let Some(last) = links.iter().rposition(ready) {
         let mut pending = Vec::new();
@@ -28,7 +29,24 @@ pub(super) fn emit_ready(
                 continue;
             }
             if ready(&link) {
-                emit(doc, &mut annotations, height, &link, None, None, None)?;
+                let quads = doc.version() >= (1, 6);
+                if let Some(index) = link.tag {
+                    let tree = tags.as_deref_mut().ok_or_else(|| {
+                        Error::PdfGeneration("missing link structure tree".into())
+                    })?;
+                    let (reserved, text) = tree.annotation_parent(doc, index)?;
+                    doc.add_reserved_annotation(
+                        &mut annotations,
+                        reserved,
+                        annotation(height, &link, quads, text, None),
+                    )?;
+                } else {
+                    doc.add_annotation(
+                        &mut annotations,
+                        None,
+                        annotation(height, &link, quads, None, None),
+                    )?;
+                }
             } else {
                 if i < last {
                     slots.push(annotations.reserve_slot());
@@ -89,32 +107,39 @@ pub(super) fn links(
         } else {
             None
         };
-        let parent = tag.and_then(|i| tags.get(&i));
-        emit(
-            doc,
-            &mut annotations,
+        let parent = tag
+            .map(|i| {
+                tags.get(&i).ok_or_else(|| {
+                    Error::PdfGeneration("missing internal link structure element".into())
+                })
+            })
+            .transpose()?;
+        let write = annotation(
             page.height(),
             link,
-            slots.get(i),
-            parent,
+            doc.version() >= (1, 6),
+            parent.and_then(|(_, name)| name.as_deref()),
             dest,
-        )?;
+        );
+        let tag = parent.map(|(id, _)| id);
+        if let Some(slot) = slots.get(i) {
+            doc.fill_annotation(&mut annotations, slot, tag, write)?;
+        } else {
+            doc.add_annotation(&mut annotations, tag, write)?;
+        }
     }
     doc.finish_annotations(annotations)?;
     Ok(())
 }
 
-fn emit(
-    doc: &mut Doc<impl std::io::Write>,
-    annotations: &mut yuba::DeferredAnnotations,
+fn annotation<'a>(
     height: f32,
-    link: &PageLink,
-    slot: Option<&yuba::AnnotationSlot>,
-    parent: Option<&(yuba::TagId, Option<String>)>,
+    link: &'a PageLink,
+    quads: bool,
+    text: Option<&'a str>,
     dest: Option<pdf_writer::Ref>,
-) -> Result<()> {
+) -> impl FnOnce(&mut pdf_writer::writers::Annotation<'_>) + 'a {
     let PageLink { href, areas, .. } = link;
-    let quads = doc.version() >= (1, 6);
     let write_quads = quads && !matches!(areas.as_slice(), [Area::Rect(_)]);
     let (mut l, mut b, mut r, mut t) = (
         f32::INFINITY,
@@ -131,8 +156,8 @@ fn emit(
             t = t.max(y);
         }
     }
-    let write = |link: &mut pdf_writer::writers::Annotation<'_>| {
-        if let Some((_, Some(text))) = parent {
+    move |link| {
+        if let Some(text) = text {
             link.contents(TextStr(text));
         }
         link.subtype(AnnotationType::Link)
@@ -153,14 +178,7 @@ fn emit(
         } else if let Href::External(uri) = href {
             action.action_type(ActionType::Uri).uri(Str(uri.as_bytes()));
         }
-    };
-    let tag = parent.map(|(id, _)| id);
-    if let Some(slot) = slot {
-        doc.fill_annotation(annotations, slot, tag, write)?;
-    } else {
-        doc.add_annotation(annotations, tag, write)?;
     }
-    Ok(())
 }
 
 pub(super) fn outline(
