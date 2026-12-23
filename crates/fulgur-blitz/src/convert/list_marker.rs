@@ -197,7 +197,7 @@ pub(super) fn extract_marker_lines(
                 let font_ref = run.font();
                 let font_index = font_ref.index;
                 let font_arc = ctx.font_cache.resolve(font_ref);
-                // Parley reports font size in CSS px; Drawables / Krilla
+                // Parley reports font size in CSS px; the page drawables
                 // consume pt. See `extract_paragraph` for the matching
                 // conversion. Glyph ratios stay unitless by dividing by
                 // the original parley value.

@@ -107,11 +107,7 @@ fn tagged_render_with_noto(html: &str) -> Vec<u8> {
 /// `Some("[pdftotext ...]")` with the underlying diagnostic embedded,
 /// so the caller's `assert!(text.contains(...))` fires with the error
 /// visible in the panic message instead of silently skipping.
-/// pdftotext walks the font's ToUnicode CMap to recover Unicode from
-/// CID-encoded TJ strings, which lopdf 0.40 cannot do — this is the
-/// replacement for the old ActualText hex grep, which was only viable
-/// while the now-fixed `text_range = 0..text_len` bug triggered
-/// Krilla's whole-paragraph ActualText path.
+/// Poppler resolves CID text through the embedded ToUnicode map.
 fn extract_pdf_text(pdf: &[u8]) -> Option<String> {
     let dir = tempdir().expect("tempdir");
     let path = dir.path().join("extract.pdf");
@@ -3040,16 +3036,25 @@ fn ua_builder() -> fulgur::EngineBuilder {
 #[cfg(feature = "blitz-verapdf")]
 #[ignore = "requires veraPDF"]
 fn pdf_ua_without_title_returns_error() {
-    // pdf_ua=true requires a document title (PDF/UA-1 §7.1).
-    // Neither config.title nor HTML <title> is provided → krilla
-    // emits ValidationError::NoDocumentTitle → Err.
-    let result = ua_builder()
+    // A missing verifier or font must not satisfy this test.
+    let error = ua_builder()
         .lang("en")
         .build()
-        .render("<html><body><h1>Hello</h1><p>World</p></body></html>");
+        .render("<html><body><h1>Hello</h1><p>World</p></body></html>")
+        .unwrap_err();
+    let fulgur::Error::Io(error) = error else {
+        panic!("expected a PDF/UA rejection, got {error}");
+    };
+    let rejected = error
+        .get_ref()
+        .and_then(|e| e.downcast_ref::<fulgur::validation::Rejected>())
+        .unwrap_or_else(|| panic!("expected validation diagnostics, got {error}"));
     assert!(
-        result.is_err(),
-        "pdf_ua without title must return Err (NoDocumentTitle)"
+        rejected
+            .0
+            .iter()
+            .any(|d| d.rule == "yuba.title" && d.profile == fulgur::validation::Profile::Ua1),
+        "{rejected:?}"
     );
 }
 
@@ -3057,9 +3062,7 @@ fn pdf_ua_without_title_returns_error() {
 #[cfg(feature = "blitz-verapdf")]
 #[ignore = "requires veraPDF"]
 fn pdf_ua_without_language_returns_error() {
-    // PDF/UA-1 requires a document language. Neither config.lang nor
-    // <html lang> is provided, and Krilla does not validate this, so the
-    // engine rejects the render itself.
+    // Neither the configuration nor the HTML supplies a language.
     let error = ua_builder()
         .title("T")
         .build()
@@ -3101,13 +3104,7 @@ fn pdf_ua_takes_the_language_from_html_lang() {
 #[cfg(feature = "blitz-verapdf")]
 #[ignore = "requires veraPDF"]
 fn pdf_ua_with_html_title_succeeds() {
-    // PDF/UA-1 smoke: <title> in HTML head provides the document title,
-    // satisfying krilla's UA1 requirement without explicit config.title.
-    // lang + outline (h1 → bookmark) complete the required metadata.
-    //
-    // Manual full validation: veraPDF (https://verapdf.org):
-    //   java -jar verapdf.jar --flavour ua1 output.pdf
-    // CI relies on krilla's own UA1 validator (build-time check).
+    // The HTML title supplies the metadata required by PDF/UA-1.
     let html = r#"<!DOCTYPE html>
 <html lang="en">
 <head><title>Test Document</title></head>
@@ -3953,15 +3950,8 @@ fn render_table_pagebreak_does_not_scale_quadratically() {
 /// chapter headings (each on a fresh page via `page-break-before`),
 /// pass 2 renders the TOC links with their resolved page numbers.
 ///
-/// Krilla emits CID-encoded TJ strings, so neither raw byte search for
-/// "(p.2)" nor `fulgur::inspect::inspect` (which lacks ToUnicode CMap
-/// parsing on the lopdf 0.40 stack — see MEMORY) recovers Unicode text
-/// from the content stream. What Krilla DOES write in human-readable
-/// form is the `/Span << /ActualText <FEFF…> >>` marker (PDF tagging
-/// for accessibility): the bracketed hex is UTF-16BE of the
-/// post-resolution text. We assert against that — pass 2 must produce
-/// "(p.2)" and "(p.3)" in some ActualText payload, otherwise the
-/// orchestration didn't fire.
+/// Check the extracted link labels so the test covers both counter
+/// resolution and text mapping in the generated document.
 #[test]
 fn target_counter_in_toc_renders_page_number() {
     let html = r##"

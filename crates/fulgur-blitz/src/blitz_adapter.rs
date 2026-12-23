@@ -6619,9 +6619,7 @@ mod tests {
     /// nested `<ol>` with `counters(item, ".") ". "` in `li::before`
     /// must produce one CSS rule per matched `<li>` whose resolved
     /// `content:"…"` contains exactly the expected chain markers.
-    /// Asserts on `CounterPass::generated_css` — fully deterministic
-    /// (no PDF rendering, no font/CMap dependency), unlike PDF text
-    /// extraction which cannot decode krilla's ToUnicode CMap.
+    /// Inspect `CounterPass::generated_css` before layout and font selection.
     #[test]
     fn counter_pass_resolves_counters_function() {
         use crate::gcpm::{

@@ -334,7 +334,7 @@ fn resolve_color_stops(
 /// - length-typed / 範囲外 stop position, interpolation hint (resolve_color_stops 内)
 ///
 /// `repeating-radial-gradient(...)` は `repeating: true` で受け、draw 時に
-/// stop の周期展開で表現する (Krilla の RadialGradient は SpreadMethod::Pad のみ)。
+/// グラデーションの周期と描画範囲を確定する。
 fn resolve_radial_gradient(
     g: &style::values::computed::Gradient,
     current_color: &style::color::AbsoluteColor,

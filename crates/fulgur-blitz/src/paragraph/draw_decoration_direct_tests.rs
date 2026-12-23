@@ -135,7 +135,7 @@ fn draw_line_decorations_adjacent_runs_span_merging_fires() {
 // ── draw_shaped_lines: invisible image → continue (line 840) ─────────────
 
 /// Covers line 840: an `InlineImage` with `visible = false` is skipped by
-/// `draw_shaped_lines` without touching Krilla's draw_image path.
+/// `draw_shaped_lines` without sending an image to the surface.
 #[test]
 fn draw_shaped_lines_invisible_image_skips_rendering() {
     let line = ShapedLine {

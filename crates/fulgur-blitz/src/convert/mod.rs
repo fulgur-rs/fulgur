@@ -557,10 +557,8 @@ fn walk_semantics(
             // attribute either. Web-aware authoring uses sr-only
             // (position:absolute + clip) or aria-hidden to keep alt
             // available to assistive tech while hiding the visual — not
-            // `visibility: hidden`. Gate here (rather than in
-            // `pdf_tag_to_krilla_tag`) so `SemanticEntry.alt_text` stays
-            // the authoritative value that downstream tag-tree code can
-            // trust.
+            // `visibility: hidden`. Gate here so the tag tree can use
+            // `SemanticEntry.alt_text` directly.
             let alt_text = if matches!(tag, crate::tagging::PdfTag::Figure) {
                 let (_opacity, visible) = extract_opacity_visible(node);
                 if visible {
