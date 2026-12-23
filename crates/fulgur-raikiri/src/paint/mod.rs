@@ -1662,6 +1662,10 @@ impl FontCache {
             && let Err(error) = self.instances.check_colr(
                 &run.font.data.to_arc(),
                 run.font.index,
+                &run.variations
+                    .iter()
+                    .map(|v| (v.tag.0, v.value))
+                    .collect::<Vec<_>>(),
                 glyphs,
                 run.color,
             )
@@ -1696,7 +1700,7 @@ impl CheckedGlyphs {
 #[derive(Default)]
 struct Instances {
     faces: HashMap<InstanceKey, (FontStorage, Option<krilla::text::Font>)>,
-    checked: HashMap<(usize, u32), (FontStorage, CheckedGlyphs)>,
+    checked: HashMap<InstanceKey, (FontStorage, CheckedGlyphs)>,
 }
 
 /// One instance per PDF across HTML and both SVG painters. The HTML
@@ -1705,12 +1709,13 @@ struct Instances {
 pub(crate) struct PdfFonts(std::sync::Arc<std::sync::Mutex<Instances>>);
 
 impl PdfFonts {
-    // The supported paints are static and use palette zero. Keep the Arc so
+    // Paints and clip boxes can vary by instance. Keep the Arc so
     // another allocation cannot reuse this identity within the document.
     fn check_colr(
         &self,
         data: &FontStorage,
         index: u32,
+        axes: &[([u8; 4], f32)],
         glyphs: &[surface::PlacedGlyph],
         color: CssColor,
     ) -> std::io::Result<()> {
@@ -1724,7 +1729,11 @@ impl PdfFonts {
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let key = (std::sync::Arc::as_ptr(data).cast::<()>() as usize, index);
+        let key = (
+            std::sync::Arc::as_ptr(data).cast::<()>() as usize,
+            index,
+            axes.iter().map(|&(tag, v)| (tag, v.to_bits())).collect(),
+        );
         let (_, checked) = instances
             .checked
             .entry(key)
@@ -1736,12 +1745,12 @@ impl PdfFonts {
             .filter(|gid| checked.needs_check(*gid, rgb))
             .peekable();
         if pending.peek().is_some() {
-            let contextual = yuba::check_colr_v1_with_foreground(
+            let contextual = yuba::ColrLimits::default().check_instance(
                 data.as_ref().as_ref(),
                 index,
                 0,
+                axes,
                 pending,
-                None,
                 rgb,
             )?;
             for g in glyphs {

@@ -3768,3 +3768,70 @@ fn writer_stream_rejects_deep_colr_without_compatibility_retry() {
     assert!(error.to_string().contains("composite depth"), "{error}");
     assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
 }
+
+#[test]
+fn writer_stream_checks_colr_per_variation_instance() {
+    let mut data = colr_fixture(true);
+    let offset = u32::from_be_bytes(data[20..24].try_into().unwrap()) as usize;
+    let gid: u16 = u16::from_be_bytes(data[offset + 38..offset + 40].try_into().unwrap());
+    // At weight 900 the left clip edge moves past the right edge.
+    let mut colr = data[offset..offset + 55].to_vec();
+    colr[22..26].copy_from_slice(&55u32.to_be_bytes());
+    colr.extend([1, 0, 0, 0, 1]);
+    colr.extend(gid.to_be_bytes());
+    colr.extend(gid.to_be_bytes());
+    colr.extend([0, 0, 12, 2]);
+    let words = |values: &[u16]| {
+        values
+            .iter()
+            .flat_map(|a| a.to_be_bytes())
+            .collect::<Vec<_>>()
+    };
+    colr.extend(words(&[0, 0, 700, 1000, 0, 0]));
+    colr[30..34].copy_from_slice(&80u32.to_be_bytes());
+    colr.extend(words(&[
+        1, 0, 12, 1, 0, 22, 1, 1, 0, 0x4000, 0x4000, 4, 1, 1, 0, 800, 0, 0, 0,
+    ]));
+    data[offset..offset + colr.len()].copy_from_slice(&colr);
+    data[24..28].copy_from_slice(&(colr.len() as u32).to_be_bytes());
+    let mut fvar = words(&[1, 0, 16, 2, 1, 20, 0, 8]);
+    fvar.extend(b"wght");
+    fvar.extend(words(&[100, 0, 400, 0, 900, 0, 0, 256]));
+    let start = data.len();
+    let (records, _) = data[12..12 + 13 * 16].as_chunks_mut::<16>();
+    let record = records.last_mut().unwrap();
+    assert_eq!(&record[..4], b"post");
+    record[..4].copy_from_slice(b"fvar");
+    record[8..12].copy_from_slice(&(start as u32).to_be_bytes());
+    record[12..].copy_from_slice(&(fvar.len() as u32).to_be_bytes());
+    records.sort_by_key(|r| <[u8; 4]>::try_from(&r[..4]).unwrap());
+    data.extend(fvar);
+    let mut assets = fulgur_core::AssetBundle::new();
+    assets.add_font_bytes(data).unwrap();
+    let renderer = Renderer::new(RenderOptions {
+        assets: Some(&assets),
+        system_fonts: false,
+        ..Default::default()
+    })
+    .unwrap();
+    let before = crate::paint::COMPAT_DOCUMENTS.get();
+    for (weight, suffix) in [(400, ""), (900, ""), (900, REPLAY_MARK)] {
+        let (_dir, path) = input(&format!(
+            "<style>body{{font:32px 'Noto Sans'}}</style><p>A</p><p style='font-weight:{weight};font-variation-settings:&quot;wght&quot; {weight}'>A{suffix}</p>"
+        ));
+        let result = renderer.render_streaming_to(&path, &Config::default(), &mut Vec::new());
+        if weight == 400 {
+            result.unwrap();
+        } else {
+            assert!(
+                result
+                    .unwrap_err()
+                    .to_string()
+                    .contains("invalid COLR clip")
+            );
+        }
+        if suffix.is_empty() {
+            assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+        }
+    }
+}

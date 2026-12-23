@@ -121,9 +121,13 @@ impl Surface<'_> {
                     0 => compatibility |= face.cpal().is_err(),
                     1 => {
                         let (_, fonts) = self.fallback.as_ref().expect("active capture");
-                        if let Err(e) =
-                            fonts.check_colr(&run.data, run.index, &run.glyphs, run.color)
-                        {
+                        if let Err(e) = fonts.check_colr(
+                            &run.data,
+                            run.index,
+                            &run.axes,
+                            &run.glyphs,
+                            run.color,
+                        ) {
                             if e.kind() != std::io::ErrorKind::Unsupported {
                                 // Never replay a rejected run on a later switch.
                                 self.replay_error.get_or_insert_with(|| {
