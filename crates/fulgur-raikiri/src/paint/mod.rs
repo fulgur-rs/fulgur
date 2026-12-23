@@ -45,9 +45,9 @@ use raikiri_html::computed::{
     CssColor,
 };
 use raikiri_html::{
-    AnchorIndex, DocumentLayout, FontId, FragmentKind, GeneratedImageId,
-    MAX_PAINTED_BACKGROUND_LAYERS, MarginBox, NodeId, NodeKind, Page, PaintEvent, PaintRect,
-    PaintTransform, PositionedGlyphRun, RunSource, TextShadow,
+    AnchorIndex, DocumentLayout, FragmentKind, GeneratedImageId, MAX_PAINTED_BACKGROUND_LAYERS,
+    MarginBox, NodeId, NodeKind, Page, PaintEvent, PaintRect, PaintTransform, PositionedGlyphRun,
+    RunSource, TextShadow,
 };
 use shape::{Edges, RoundedRect, Slice};
 use std::collections::HashMap;
@@ -1633,71 +1633,13 @@ pub(crate) fn fill(color: CssColor) -> Fill {
     }
 }
 
-/// Krilla fonts by Raikiri face and variation coordinates. `Font::new`
-/// parses the font, so each face is created once per document and every run
-/// that uses it shares the same PDF font object.
-///
-/// It also holds the raster budget of the document's blurred text shadows.
+/// Shared font instances, missing-face status and raster budget for text shadows.
 #[derive(Default)]
 struct FontCache {
     bundled_only: bool,
     missing_face: bool,
     instances: PdfFonts,
-    fonts: HashMap<FontKey, (Option<krilla::text::Font>, bool)>,
     shadows: shadow::Budget,
-}
-
-/// A face plus its variation coordinates (axis tag, value bits).
-type FontKey = (FontId, Vec<([u8; 4], u32)>);
-
-impl FontCache {
-    fn font(
-        &mut self,
-        run: &PositionedGlyphRun<'_>,
-        glyphs: &[PlacedGlyph],
-    ) -> std::io::Result<Option<krilla::text::Font>> {
-        let variations: Vec<([u8; 4], u32)> = run
-            .variations
-            .iter()
-            .map(|variation| (variation.tag.0, variation.value.to_bits()))
-            .collect();
-        let (font, colr_v1) = self
-            .fonts
-            .entry((run.font.id, variations))
-            .or_insert_with(|| {
-                use skrifa::raw::TableProvider;
-                let data = run.font.data.to_arc();
-                let v1 = skrifa::FontRef::from_index(data.as_ref().as_ref(), run.font.index)
-                    .is_ok_and(|face| face.colr().is_ok_and(|table| table.version() == 1));
-                let font = self.instances.resolve(
-                    data,
-                    run.font.index,
-                    run.variations.iter().map(|v| (v.tag.0, v.value)),
-                );
-                (font, v1)
-            });
-        // Legacy documents also validate color paints before drawing glyphs.
-        if *colr_v1
-            && let Err(error) = self.instances.check_colr(
-                &run.font.data.to_arc(),
-                run.font.index,
-                &run.variations
-                    .iter()
-                    .map(|v| (v.tag.0, v.value))
-                    .collect::<Vec<_>>(),
-                glyphs,
-                run.color,
-            )
-            && error.kind() != std::io::ErrorKind::Unsupported
-        {
-            return Err(error);
-        }
-        if *colr_v1 {
-            self.instances
-                .check_replay_clips(&run.font.data.to_arc(), run.font.index, glyphs)?;
-        }
-        Ok(font.clone())
-    }
 }
 
 impl PdfFonts {
@@ -1774,7 +1716,7 @@ impl PdfFonts {
     }
 }
 
-type FontStorage = std::sync::Arc<dyn AsRef<[u8]> + Send + Sync>;
+use yuba::FontData as FontStorage;
 type InstanceKey = (usize, u32, Vec<([u8; 4], u32)>);
 // One value per glyph. None permits any foreground, otherwise remember
 // only the last color whose gradient interpolation passed the budget.
@@ -1801,8 +1743,7 @@ struct Instances {
     checked: HashMap<InstanceKey, (FontStorage, CheckedGlyphs)>,
 }
 
-/// One instance per PDF across HTML and both SVG painters. The HTML
-/// run cache above avoids locking for repeated uses of a registered face.
+/// One instance per PDF across HTML and both SVG painters.
 #[derive(Clone, Default)]
 pub(crate) struct PdfFonts(std::sync::Arc<std::sync::Mutex<Instances>>);
 
@@ -1978,9 +1919,7 @@ fn pdf_glyphs<'a>(
 
 /// Draw one positioned glyph run.
 ///
-/// Raikiri reports glyph advances and offsets in px with y growing downward;
-/// Krilla takes them per unit of font size and subtracts `y_offset`, so both
-/// are divided by the font size and `y_offset` changes sign.
+/// Convert CSS pixel positions with downward y to em units with upward y.
 fn paint_glyph_run(surface: &mut Surface<'_>, run: &PositionedGlyphRun<'_>, fonts: &mut FontCache) {
     if !has_glyphs(run) {
         return;
@@ -2063,39 +2002,26 @@ fn draw_glyphs_at(
             return;
         }
     }
-    let Some((text, glyphs)) = surface.capture_text(run, start, &fonts.instances, text, glyphs)
-    else {
-        return;
+    let placed = surface::Text {
+        stroke: None,
+        gradient: None,
+        data: run.font.data.to_arc(),
+        index: run.font.index,
+        axes: run.variations.iter().map(|v| (v.tag.0, v.value)).collect(),
+        start,
+        color: run.color,
+        size: run.font_size,
+        text,
+        // Only the owning page emits extractable glyphs of a split line.
+        outlined: !run.owns_text,
+        glyphs,
     };
-    // A fontless layout can still produce a run of missing glyphs.
-    // Report it after closing the PDF surfaces, including streamed pages.
-    let font = match fonts.font(run, &glyphs) {
-        Ok(font) => font,
-        Err(e) => {
-            surface
-                .paint_error
-                .get_or_insert_with(|| Error::PdfGeneration(e.to_string()));
-            return;
-        }
-    };
-    let Some(font) = font else {
-        if fonts.bundled_only && run.glyphs.iter().all(|glyph| glyph.id == 0) {
-            fonts.missing_face = true;
-        }
-        return;
-    };
-
-    surface.set_fill(Some(fill(run.color)));
-    surface.draw_glyphs(
-        krilla::geom::Point::from_xy(start.0, start.1),
-        &glyphs,
-        font,
-        &text,
-        run.font_size,
-        // A split line paints on both pages. Only the owning page emits
-        // extractable glyphs, while the other paints their outlines.
-        !run.owns_text,
-    );
+    if !surface.try_place_text(placed, &fonts.instances)
+        && fonts.bundled_only
+        && run.glyphs.iter().all(|glyph| glyph.id == 0)
+    {
+        fonts.missing_face = true;
+    }
 }
 
 #[cfg(test)]

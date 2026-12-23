@@ -175,7 +175,7 @@ fn drawn_after_a_fill_was_left_set(scene: &VectorImage) -> Vec<Operation> {
     let mut pdf = krilla::Document::new();
     let mut page = pdf.start_page_with(PageSettings::from_wh(200.0, 200.0).unwrap());
     let mut surface = Surface::new(page.surface());
-    surface.set_fill(Some(Fill {
+    surface.compatibility().set_fill(Some(Fill {
         paint: rgb::Color::new(255, 0, 0).into(),
         opacity: krilla::num::NormalizedF32::ONE,
         rule: FillRule::NonZero,

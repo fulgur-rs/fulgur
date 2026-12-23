@@ -920,7 +920,7 @@ fn text_batch(
             start,
             size,
             color,
-            text,
+            text: text.into(),
             outlined: false,
             glyphs: positioned,
         },

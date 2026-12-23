@@ -5,7 +5,6 @@ use crate::paint::{
     CssColor,
     gradient::{GradientIds, Resolved},
 };
-use raikiri_html::PositionedGlyphRun;
 use std::{
     borrow::Cow,
     io::{Result, Write},
@@ -57,7 +56,7 @@ pub(in crate::paint) struct TextStroke {
     pub(in crate::paint) first: bool,
 }
 
-pub(crate) struct Text {
+pub(crate) struct Text<'a> {
     pub(in crate::paint) gradient: Option<Box<TextGradient>>,
     pub(in crate::paint) stroke: Option<Box<TextStroke>>,
     pub(in crate::paint) data: yuba::FontData,
@@ -66,7 +65,7 @@ pub(crate) struct Text {
     pub(in crate::paint) start: (f32, f32),
     pub(in crate::paint) size: f32,
     pub(in crate::paint) color: CssColor,
-    pub(in crate::paint) text: String,
+    pub(in crate::paint) text: Cow<'a, str>,
     pub(in crate::paint) outlined: bool,
     pub(in crate::paint) glyphs: Vec<PlacedGlyph>,
 }
@@ -161,64 +160,30 @@ impl Surface<'_> {
         Some(info)
     }
 
-    /// Move the glyphs into the recording, or return them to the caller
-    /// for immediate rendering when this page requires compatibility.
-    pub(in crate::paint) fn capture_text<'t>(
-        &mut self,
-        run: &PositionedGlyphRun<'_>,
-        start: (f32, f32),
-        fonts: &crate::paint::PdfFonts,
-        text: Cow<'t, str>,
-        glyphs: Vec<PlacedGlyph>,
-    ) -> Option<(Cow<'t, str>, Vec<PlacedGlyph>)> {
-        if !self.recording() {
-            self.check_placement(
-                &run.font.data.to_arc(),
-                run.font.index,
-                start,
-                run.font_size,
-                &text,
-                &glyphs,
-            )?;
-            return Some((text, glyphs));
+    pub(in crate::paint) fn placed_text(&mut self, run: Text<'_>, fonts: &crate::paint::PdfFonts) {
+        if !self.try_place_text(run, fonts) {
+            self.missing_font = true;
         }
-        self.capture_placed(
-            Text {
-                stroke: None,
-                gradient: None,
-                data: run.font.data.to_arc(),
-                index: run.font.index,
-                axes: run.variations.iter().map(|v| (v.tag.0, v.value)).collect(),
-                start,
-                color: run.color,
-                size: run.font_size,
-                text: text.into_owned(),
-                outlined: !run.owns_text,
-                glyphs,
-            },
-            fonts,
-        )
-        .map(|run| (Cow::Owned(run.text), run.glyphs))
     }
 
-    pub(in crate::paint) fn placed_text(&mut self, run: Text, fonts: &crate::paint::PdfFonts) {
+    // A missing face is handled by the source (HTML or SVG). Placement
+    // errors are reported when the page surface is closed.
+    pub(in crate::paint) fn try_place_text(
+        &mut self,
+        run: Text<'_>,
+        fonts: &crate::paint::PdfFonts,
+    ) -> bool {
         let Some(run) = self.capture_placed(run, fonts) else {
-            return;
+            return true;
         };
-        if let Err(err) = fonts.check_replay_clips(&run.data, run.index, &run.glyphs) {
-            self.paint_error
-                .get_or_insert_with(|| fulgur_core::Error::PdfGeneration(err.to_string()));
-            return;
-        }
-        let drawn = run.replay(self.compatibility(), fonts);
-        self.missing_font |= !drawn;
+        run.replay(self.compatibility(), fonts)
     }
 
-    pub(super) fn capture_placed(
+    pub(super) fn capture_placed<'t>(
         &mut self,
-        mut run: Text,
+        mut run: Text<'t>,
         fonts: &crate::paint::PdfFonts,
-    ) -> Option<Text> {
+    ) -> Option<Text<'t>> {
         let info = self.check_placement(
             &run.data,
             run.index,
@@ -227,27 +192,32 @@ impl Surface<'_> {
             &run.text,
             &run.glyphs,
         )?;
-        if info.colr == Some(1)
-            && let Err(error) = fonts.check_colr(
+        let bitmap_only = info.bitmap_only;
+        if info.colr == Some(1) {
+            let check = fonts.check_colr(
                 &run.data,
                 run.index,
                 &run.axes,
                 &run.glyphs,
                 run.foreground(),
-            )
-        {
-            // Only an explicitly selected legacy document can use
-            // the legacy font renderer for an unsupported color paint.
-            if !self.recording() && error.kind() == std::io::ErrorKind::Unsupported {
-                return Some(run);
+            );
+            let check = if self.recording() {
+                check
+            } else {
+                match check {
+                    Err(error) if error.kind() != std::io::ErrorKind::Unsupported => Err(error),
+                    _ => fonts.check_replay_clips(&run.data, run.index, &run.glyphs),
+                }
+            };
+            if let Err(error) = check {
+                self.paint_error
+                    .get_or_insert_with(|| fulgur_core::Error::PdfGeneration(error.to_string()));
+                return None;
             }
-            self.paint_error
-                .get_or_insert_with(|| fulgur_core::Error::PdfGeneration(error.to_string()));
-            return None;
         }
         // A bitmap has no contour to stroke. Render its intrinsic colors
         // once, using the visible paint's opacity or mask.
-        if info.bitmap_only {
+        if bitmap_only {
             let stroke = run.stroke.take();
             if let Some(stroke) = stroke.filter(|s| !s.fill) {
                 run.color = stroke.line.color;
@@ -257,12 +227,30 @@ impl Surface<'_> {
         let Some(ops) = &mut self.capture else {
             return Some(run);
         };
-        ops.push(Op::Text(run));
+        ops.push(Op::Text(run.into_owned()));
         None
     }
 }
 
-impl Text {
+impl Text<'_> {
+    // SVG and joined HTML runs already own their text. Borrowed layout
+    // slices are copied only when recorded for delivery after layout.
+    fn into_owned(self) -> Text<'static> {
+        Text {
+            data: self.data,
+            index: self.index,
+            axes: self.axes,
+            start: self.start,
+            size: self.size,
+            color: self.color,
+            stroke: self.stroke,
+            gradient: self.gradient,
+            text: Cow::Owned(self.text.into_owned()),
+            outlined: self.outlined,
+            glyphs: self.glyphs,
+        }
+    }
+
     fn foreground(&self) -> CssColor {
         if let Some(stroke) = &self.stroke
             && (!stroke.fill || self.gradient.is_some())

@@ -198,26 +198,11 @@ impl<'a> Surface<'a> {
     pub(crate) fn compatibility(&mut self) -> &mut krilla::surface::Surface<'a> {
         self.inner.as_mut().expect("materialized surface")
     }
-    pub(crate) fn set_fill(&mut self, fill: Option<krilla::paint::Fill>) {
-        self.compatibility().set_fill(fill)
-    }
     pub(crate) fn draw_image(&mut self, image: krilla::image::Image, size: yuba::geom::Size) {
         self.compatibility().draw_image(image, compat_size(size))
     }
     pub(crate) fn stream_builder(&mut self) -> krilla::stream::StreamBuilder<'_> {
         self.compatibility().stream_builder()
-    }
-    pub(crate) fn draw_glyphs(
-        &mut self,
-        start: krilla::geom::Point,
-        glyphs: &[impl krilla::text::Glyph],
-        font: krilla::text::Font,
-        text: &str,
-        size: f32,
-        outlined: bool,
-    ) {
-        self.compatibility()
-            .draw_glyphs(start, glyphs, font, text, size, outlined)
     }
 }
 
@@ -307,7 +292,7 @@ pub(crate) enum Op {
     Solid(SolidBox),
     Transform(Transform),
     Pop,
-    Text(text::Text),
+    Text(text::Text<'static>),
 }
 
 #[cfg(test)]
