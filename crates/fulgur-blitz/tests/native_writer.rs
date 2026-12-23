@@ -131,6 +131,21 @@ fn native_background_patterns_and_transparency() {
 }
 
 #[test]
+fn periodic_sweep_preserves_subdegree_stops_and_alpha() {
+    let engine = Engine::builder().build();
+    for period in ["90deg", "0.0625deg"] {
+        let html = format!(
+            "<!doctype html><div style='width:120px;height:120px;background:repeating-conic-gradient(red 0deg,rgba(0,0,255,0.5) {period})'></div>"
+        );
+        let pdf = engine.render(&html).unwrap();
+        let raw = String::from_utf8_lossy(&pdf);
+        assert_eq!(raw.matches("/ShadingType 1").count(), 2, "{period}");
+        assert_eq!(raw.matches("/FunctionType 4").count(), 2);
+        assert!(raw.contains("/SMask"));
+    }
+}
+
+#[test]
 #[ignore = "requires Ghostscript and Poppler"]
 fn native_pixels_cover_groups_tiles_rasters_and_svg() {
     let mut assets = AssetBundle::new();
@@ -151,7 +166,8 @@ fn native_pixels_cover_groups_tiles_rasters_and_svg() {
         .c{background:radial-gradient(ellipse at center,lime,rgba(0,255,0,0))}
         .d{background:conic-gradient(red 0deg 90deg,blue 90deg 360deg)}
         img,svg{display:block;position:absolute;left:0;top:160px;width:40px;height:40px}svg{left:40px}
-    </style><div class=a></div><div class=b></div><div class=c></div><div class=d></div><img src="duo.png"><svg width="40" height="40" viewBox="0 0 40 40"><rect width="40" height="20" fill="red"/><rect y="20" width="40" height="20" fill="blue"/></svg>"#).unwrap();
+    .e{position:absolute;top:160px;left:100px;width:120px;height:80px;background:repeating-conic-gradient(from 90deg,red -45deg,red 45deg,rgba(0,0,255,0.5) 45deg,rgba(0,0,255,0.5) 135deg)}
+    </style><div class=a></div><div class=b></div><div class=c></div><div class=d></div><div class=e></div><img src="duo.png"><svg width="40" height="40" viewBox="0 0 40 40"><rect width="40" height="20" fill="red"/><rect y="20" width="40" height="20" fill="blue"/></svg>"#).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("out.pdf");
     std::fs::write(&file, pdf).unwrap();
@@ -188,6 +204,10 @@ fn native_pixels_cover_groups_tiles_rasters_and_svg() {
             (15, 195, [0, 0, 255]),
             (55, 165, [255, 0, 0]),
             (55, 195, [0, 0, 255]),
+            (115, 200, [255, 0, 0]),
+            (205, 200, [255, 0, 0]),
+            (160, 170, [127, 127, 255]),
+            (160, 230, [127, 127, 255]),
         ] {
             let pixel = rendered.get_pixel(x, y).0;
             assert!(
@@ -590,5 +610,38 @@ fn checked_mixed_content_includes_links_and_lists() -> Result<(), Box<dyn std::e
     )?;
     assert!(diagnostics.is_empty());
     assert!(String::from_utf8_lossy(&out).contains("/Type /OBJR"));
+    Ok(())
+}
+
+#[cfg(feature = "verapdf")]
+#[test]
+#[ignore = "requires veraPDF"]
+fn checked_periodic_sweep() -> Result<(), Box<dyn std::error::Error>> {
+    use fulgur_blitz::{Validation, validation};
+    let engine = Engine::builder().build();
+    for (profile, end) in [
+        (validation::PdfA::A1b, "blue"),
+        (validation::PdfA::A2b, "rgba(0,0,255,0.5)"),
+    ] {
+        let verifier = validation::VeraPdf::new(
+            std::env::var_os("VERAPDF").unwrap_or_else(|| "verapdf".into()),
+        )?;
+        let html = format!(
+            "<!doctype html><html lang=en><title>Spokes</title><div style='width:120px;height:120px;background:repeating-conic-gradient(red -10deg,{end} 35deg)'></div></html>"
+        );
+        let mut out = Vec::new();
+        let diagnostics = engine.render_html_checked_to(
+            &html,
+            &mut out,
+            Validation {
+                archive: Some(profile),
+                mode: validation::Mode::Strict,
+                verifier,
+                attachments: vec![],
+            },
+        )?;
+        assert!(diagnostics.is_empty());
+        assert!(String::from_utf8_lossy(&out).contains("/ShadingType 1"));
+    }
     Ok(())
 }

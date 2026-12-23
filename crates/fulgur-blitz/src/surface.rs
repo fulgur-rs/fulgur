@@ -25,6 +25,13 @@ pub trait Surface<'doc> {
     fn end_span(&mut self);
 
     fn legacy(&mut self) -> Option<&mut krilla::surface::Surface<'doc>>;
+    fn conic(
+        &mut self,
+        path: &Path,
+        geometry: [f32; 3],
+        stops: Vec<(f32, [u8; 4])>,
+        repeating: bool,
+    );
     fn gradient(
         &mut self,
         path: &Path,
@@ -73,6 +80,15 @@ impl<'doc> Surface<'doc> for krilla::surface::Surface<'doc> {
     }
     fn legacy(&mut self) -> Option<&mut Self> {
         Some(self)
+    }
+    fn conic(
+        &mut self,
+        path: &Path,
+        geometry: [f32; 3],
+        stops: Vec<(f32, [u8; 4])>,
+        repeating: bool,
+    ) {
+        crate::background::conic_wedges(self, path, geometry, &stops, repeating);
     }
     fn gradient(
         &mut self,
@@ -317,6 +333,30 @@ impl<'doc, W: Write> Surface<'doc> for Native<'_, '_, W> {
     fn legacy(&mut self) -> Option<&mut krilla::surface::Surface<'doc>> {
         None
     }
+    fn conic(
+        &mut self,
+        path: &Path,
+        [cx, cy, angle]: [f32; 3],
+        mut stops: Vec<(f32, [u8; 4])>,
+        repeating: bool,
+    ) {
+        let shape = yuba::Gradient::Sweep([cx, cy, angle.to_degrees() - 90.]);
+        let interval = if repeating {
+            let first = stops[0].0;
+            let last = stops.last().unwrap().0;
+            let span = f64::from(last) - f64::from(first);
+            for (offset, _) in &mut stops {
+                *offset = ((f64::from(*offset) - f64::from(first)) / span) as f32;
+            }
+            Some(first..last)
+        } else {
+            stops = crate::background::renormalize_stops_to_unit_range(stops);
+            None
+        };
+        self.paint(true, |s| {
+            gradient(s.page, path, shape, Transform::identity(), &stops, interval)
+        });
+    }
     fn gradient(
         &mut self,
         path: &Path,
@@ -326,13 +366,13 @@ impl<'doc, W: Write> Surface<'doc> for Native<'_, '_, W> {
     ) {
         self.paint(true, |s| {
             if t.is_identity() {
-                return gradient(s.page, path, shape, t, stops);
+                return gradient(s.page, path, shape, t, stops, None);
             }
             let p = t
                 .invert()
                 .and_then(|inv| path.clone().transform(inv))
                 .ok_or_else(|| io::Error::other("invalid gradient transform"))?;
-            gradient(s.page, &p, shape, t, stops)
+            gradient(s.page, &p, shape, t, stops, None)
         });
     }
     fn tile(&mut self, grid: crate::background::UniformGrid, draw: &mut PaintCell<'_>) {
@@ -558,6 +598,7 @@ fn gradient<W: Write>(
     shape: yuba::Gradient,
     transform: Transform,
     stops: &[(f32, [u8; 4])],
+    interval: Option<std::ops::Range<f32>>,
 ) -> io::Result<()> {
     if stops.len() < 2 {
         return Ok(());
@@ -590,10 +631,14 @@ fn gradient<W: Write>(
     if stops[stops.len() - 1].0 < 1. {
         add(1., last)
     }
-    let color = page.register_gradient(shape, &colors)?;
+    let mut register = |stops: &[_]| match &interval {
+        Some(range) => page.register_repeating_gradient(shape, range.clone(), stops),
+        None => page.register_gradient(shape, stops),
+    };
+    let color = register(&colors)?;
     let mut params = Transparency::default();
     if varying {
-        let alpha = page.register_gradient(shape, &alpha)?;
+        let alpha = register(&alpha)?;
         let bounds = path.bounds();
         page.begin_group(PageBox::new(
             bounds.left(),

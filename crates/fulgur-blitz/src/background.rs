@@ -784,7 +784,7 @@ fn corner_to_angle_rad(
 ///   `(0, 1)` 内既存 stop と組み合わせる
 /// - 既に in-range stop が境界 (`0.0` / `1.0`) ぴったりに座っている場合は
 ///   重複合成しない
-fn renormalize_stops_to_unit_range(stops: Vec<(f32, [u8; 4])>) -> Vec<(f32, [u8; 4])> {
+pub(crate) fn renormalize_stops_to_unit_range(stops: Vec<(f32, [u8; 4])>) -> Vec<(f32, [u8; 4])> {
     debug_assert!(stops.len() >= 2, "caller guaranteed len >= 2");
 
     if stops.iter().all(|(p, _)| (0.0..=1.0).contains(p)) {
@@ -1360,13 +1360,7 @@ fn draw_radial_gradient(
     }
 }
 
-/// Draw a CSS conic-gradient as N=360 triangular path wedges, sampling color
-/// at each wedge's mid-angle and merging adjacent same-color wedges into
-/// single polygons. PostScript shading を使わないため PDF/A-1, A-2 適合。
-///
-/// 三角形の外周頂点は中心から放射した ray と box 辺の交点で計算する
-/// (`box_edge_at_angle`)。merge により hard step (pie chart) は色変化点数まで
-/// path が減り、見た目の境界 AA も同色 wedge 間で消失する。
+/// Resolve CSS conic stops in turns, preserving the phase of a repeated ramp.
 #[allow(clippy::too_many_arguments)]
 fn draw_conic_gradient(
     surface: &mut dyn Surface<'_>,
@@ -1384,39 +1378,42 @@ fn draw_conic_gradient(
         return;
     }
 
-    // origin rect への追加クリップ。`at <position>` が origin 外に解決された場合、
-    // wedge polygon の中心頂点 `(cx, cy)` が origin 外でも頂点として含まれてしまい、
-    // 既存 BgClip 用 `clip_path` だけでは `clip \ origin` 領域に塗りが漏れる
-    // (CSS Images §3 では origin の外は当該レイヤーで透明)。linear/radial は
-    // gradient 自体が origin 内で減衰するため顕在化しないが、conic は
-    // 中心からの放射なので明示的に origin で再クリップする。
     let Some(origin_clip) = build_rect_path(ox, oy, ow, oh) else {
         return;
     };
-    surface.clip(&origin_clip, yuba::paint::FillRule::NonZero);
     let cx = ox + resolve_point(position_x, ow);
     let cy = oy + resolve_point(position_y, oh);
 
     let normalized = normalize_conic_stops(stops);
-    if normalized.len() < 2 {
-        surface.pop();
+    if normalized.len() < 2 || !normalized.iter().all(|(p, _)| p.is_finite()) {
         return;
     }
+    if repeating && normalized[0].0 == normalized.last().unwrap().0 {
+        surface.fill(&origin_clip, normalized.last().unwrap().1);
+        return;
+    }
+    surface.conic(
+        &origin_clip,
+        [cx, cy, from_angle_rad],
+        normalized,
+        repeating,
+    );
+}
+
+/// The old drawing target approximates the ramp with clipped polygons.
+pub(crate) fn conic_wedges(
+    surface: &mut dyn Surface<'_>,
+    origin_clip: &yuba::geom::Path,
+    [cx, cy, from_angle_rad]: [f32; 3],
+    normalized: &[(f32, [u8; 4])],
+    repeating: bool,
+) {
+    let rect = origin_clip.bounds();
+    let (ox, oy, ow, oh) = (rect.left(), rect.top(), rect.width(), rect.height());
+    surface.clip(origin_clip, yuba::paint::FillRule::NonZero);
     let first = normalized.first().unwrap().0;
     let last = normalized.last().unwrap().0;
     let period = (last - first).max(1e-6);
-
-    if surface.legacy().is_none() && !repeating && normalized.iter().all(|(p, _)| p.is_finite()) {
-        let colors = renormalize_stops_to_unit_range(normalized);
-        surface.gradient(
-            &origin_clip,
-            yuba::Gradient::Sweep([cx, cy, from_angle_rad.to_degrees() - 90.]),
-            Default::default(),
-            &colors,
-        );
-        surface.pop();
-        return;
-    }
     const N: usize = 360;
 
     // 各 wedge の中点角度 (CSS fraction) で色をサンプル。repeating 時は
@@ -1432,7 +1429,7 @@ fn draw_conic_gradient(
             } else {
                 mid_f
             };
-            sample_conic_color(&normalized, mid_t)
+            sample_conic_color(normalized, mid_t)
         })
         .collect();
 
