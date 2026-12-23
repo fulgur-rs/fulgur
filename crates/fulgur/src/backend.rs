@@ -182,9 +182,12 @@ pub fn raikiri_renderer(engine: &Engine) -> Result<fulgur_raikiri::Renderer<'_>>
         Some(callback) => renderer.with_svg_glyph_renderer(callback),
         None => renderer,
     };
-    if let Some(factory) = engine.verification() {
+    if engine.pdf_settings().is_some() || engine.verification().is_some() {
         let (settings, inherited) = engine.pdf_settings_for_validation()?;
-        let renderer = renderer.with_verification(factory.borrowed());
+        let renderer = match engine.verification() {
+            Some(factory) => renderer.with_verification(factory.borrowed()),
+            None => renderer,
+        };
         return Ok(match inherited {
             Some(profile) => renderer.with_profiled_pdf_settings(settings, profile),
             None => renderer.with_pdf_settings(settings),

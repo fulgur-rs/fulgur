@@ -21,10 +21,22 @@ type NativeSettings = std::result::Result<(PdfSettings, Option<Profile>), &'stat
 enum Output {
     Native(
         PdfSettings,
+        Option<Profile>,
         #[cfg(feature = "legacy")] OnceLock<Box<SerializeSettings>>,
     ),
     #[cfg(feature = "legacy")]
     Legacy(Box<SerializeSettings>, NativeSettings),
+}
+
+impl Output {
+    fn native(pdf: PdfSettings, required: Option<Profile>) -> Self {
+        Self::Native(
+            pdf,
+            required,
+            #[cfg(feature = "legacy")]
+            OnceLock::new(),
+        )
+    }
 }
 
 // Normalize ordinary options once at the builder boundary. Never discard
@@ -166,11 +178,7 @@ impl Engine {
             base_path: None,
             template: None,
             data: None,
-            output: Output::Native(
-                Default::default(),
-                #[cfg(feature = "legacy")]
-                OnceLock::new(),
-            ),
+            output: Output::native(Default::default(), None),
             system_fonts: true,
             glyph_renderer: None,
             verification: None,
@@ -232,11 +240,14 @@ impl Engine {
     /// Unlike [Self::pdf_settings], this includes options normalized by
     /// `EngineBuilder::serialize_settings`. A serializer-specific validator,
     /// CMYK profile or glyph callback requires additional information and
-    /// returns `None`. Document configuration, assets and [Self::verification]
+    /// returns `None`. Settings with a required profile also return `None`.
+    /// Use [Self::pdf_settings_for_validation] for checked output.
+    /// Document configuration, assets and [Self::verification]
     /// still apply separately.
     pub fn native_pdf_settings(&self) -> Option<PdfSettings> {
         match &self.output {
-            Output::Native(pdf, ..) => Some(*pdf),
+            Output::Native(pdf, None, ..) => Some(*pdf),
+            Output::Native(_, Some(_), ..) => None,
             #[cfg(feature = "legacy")]
             Output::Legacy(_, Ok((pdf, None))) => Some(*pdf),
             #[cfg(feature = "legacy")]
@@ -252,17 +263,18 @@ impl Engine {
     /// represented by the native backend.
     pub fn pdf_settings_for_validation(&self) -> Result<(PdfSettings, Option<Profile>)> {
         match &self.output {
-            Output::Native(pdf, ..) => Ok((*pdf, None)),
+            Output::Native(pdf, required, ..) => Ok((*pdf, *required)),
             #[cfg(feature = "legacy")]
             Output::Legacy(_, pair) => pair.map_err(|reason| crate::Error::Other(reason.into())),
         }
     }
 
-    /// The effective settings in the legacy serializer's format.
+    /// Serialization options in the legacy format. Native profile requirements
+    /// are separate. Use [Self::pdf_settings_for_validation] to read them.
     #[cfg(feature = "legacy")]
     pub fn serialize_settings(&self) -> &SerializeSettings {
         match &self.output {
-            Output::Native(pdf, cache) => cache.get_or_init(|| Box::new(blitz_settings(*pdf))),
+            Output::Native(pdf, _, cache) => cache.get_or_init(|| Box::new(blitz_settings(*pdf))),
             Output::Legacy(settings, _) => settings,
         }
     }
@@ -283,9 +295,11 @@ impl Engine {
             .unwrap_or(&[])
     }
 
+    #[cfg(any(feature = "legacy", not(target_arch = "wasm32")))]
     fn uses_writer(&self) -> bool {
         cfg!(not(feature = "legacy"))
             || self.verification.is_some()
+            || matches!(self.output, Output::Native(_, Some(_), ..))
             || (!self.config.pdf_ua && self.native_pdf_settings().is_some())
     }
 
@@ -365,6 +379,11 @@ impl Engine {
                     targets,
                 )
                 .map(drop);
+        }
+        if matches!(self.output, Output::Native(_, Some(_), ..)) {
+            return Err(crate::Error::Other(
+                "profiled PDF output requires a verifier".into(),
+            ));
         }
         let pdf = self.native_pdf_settings().ok_or_else(|| {
             crate::Error::Other("custom legacy settings cannot be streamed".into())
@@ -1841,14 +1860,20 @@ impl EngineBuilder {
         self
     }
 
-    /// Select PDF output settings for all backends. Replaces any previous
-    /// `Self::serialize_settings` selection.
+    /// Select PDF options for all backends, clearing any required profile
+    /// set by [Self::profiled_pdf_settings]. A configured verifier still applies.
     pub fn pdf_settings(mut self, settings: PdfSettings) -> Self {
-        self.output = Output::Native(
-            settings,
-            #[cfg(feature = "legacy")]
-            OnceLock::new(),
-        );
+        self.output = Output::native(settings, None);
+        self
+    }
+
+    /// Require a profile for every document, including explicit checked calls.
+    /// Replaces previous PDF settings. Use [Self::verifier] for ordinary
+    /// rendering or supply a verifier to the checked rendering method.
+    /// A conflicting PDF/A request fails before output. PDF/UA-1 requires
+    /// [Self::pdf_ua] and PDF/A level A requires tagging.
+    pub fn profiled_pdf_settings(mut self, settings: PdfSettings, profile: Profile) -> Self {
+        self.output = Output::native(settings, Some(profile));
         self
     }
 
@@ -2425,7 +2450,7 @@ mod tests {
     #[cfg(feature = "legacy")]
     fn native_settings_only_initialize_the_legacy_adapter_on_request() {
         let engine = Engine::builder().build();
-        let Output::Native(_, cache) = &engine.output else {
+        let Output::Native(_, _, cache) = &engine.output else {
             panic!("expected native settings")
         };
         assert_eq!(engine.pdf_settings(), Some(PdfSettings::default()));

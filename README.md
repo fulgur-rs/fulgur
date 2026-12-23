@@ -331,12 +331,13 @@ Supply a trusted executable path from your application configuration.
 This example checks PDF/A-2a and PDF/UA-1 together.
 
 ```rust
-use fulgur::{Backend, Engine, EngineExt, validation::PdfA};
+use fulgur::{Backend, Engine, EngineExt, PdfSettings, validation::{PdfA, Profile}};
 
 fn report(out: &mut dyn std::io::Write) -> fulgur::Result<()> {
     let engine = Engine::builder()
         .pdf_ua(true)
-        .verapdf("/opt/verapdf/verapdf", Some(PdfA::A2a))
+        .profiled_pdf_settings(PdfSettings::default(), Profile::Archive(PdfA::A2a))
+        .verapdf("/opt/verapdf/verapdf", None)
         .build();
     let html = "<!doctype html><html lang=en><title>Report</title><h1>Report</h1></html>";
     engine.render_html_to_with(Backend::Raikiri, html, out)
@@ -348,7 +349,10 @@ Each document gets a fresh verifier. The selected profiles determine the PDF
 version. Validation failure stops generation before the final declarations and
 index reach the writer. Discard any partial output on error. Use
 `EngineBuilder::verifier` for a custom verifier. Explicit checked methods use
-their own validation settings. Accessibility also requires human review.
+their own verifier and inherit the profile from `profiled_pdf_settings`.
+A conflicting profile fails before output. Calling `pdf_settings` replaces
+the required profile while keeping any configured verifier.
+Accessibility also requires human review.
 
 ### Layout output (advanced)
 
