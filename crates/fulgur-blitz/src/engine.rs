@@ -14,7 +14,36 @@ use std::sync::OnceLock;
 // only when Blitz or the existing reference-returning API asks for it.
 enum Output {
     Native(PdfSettings, OnceLock<Box<SerializeSettings>>),
-    Legacy(Box<SerializeSettings>),
+    Legacy(Box<SerializeSettings>, Option<PdfSettings>),
+}
+
+// Normalize ordinary options once at the builder boundary. Never discard
+// a validator, a custom color profile, or an application glyph callback.
+fn native_settings(settings: &SerializeSettings) -> Option<PdfSettings> {
+    use krilla::configure::{PdfVersion as Legacy, Validator};
+    if settings.configuration.validator() != Validator::None
+        || settings.cmyk_profile.is_some()
+        || !std::ptr::fn_addr_eq(
+            settings.render_svg_glyph_fn,
+            SerializeSettings::default().render_svg_glyph_fn,
+        )
+    {
+        return None;
+    }
+    Some(PdfSettings {
+        version: match settings.configuration.version() {
+            Legacy::Pdf14 => PdfVersion::V1_4,
+            Legacy::Pdf15 => PdfVersion::V1_5,
+            Legacy::Pdf16 => PdfVersion::V1_6,
+            Legacy::Pdf17 => PdfVersion::V1_7,
+            Legacy::Pdf20 => PdfVersion::V2_0,
+        },
+        ascii_compatible: settings.ascii_compatible,
+        compress_content_streams: settings.compress_content_streams,
+        no_device_cs: settings.no_device_cs,
+        xmp_metadata: settings.xmp_metadata,
+        enable_tagging: settings.enable_tagging,
+    })
 }
 
 fn blitz_settings(pdf: PdfSettings) -> SerializeSettings {
@@ -140,7 +169,14 @@ impl Engine {
     pub fn pdf_settings(&self) -> Option<PdfSettings> {
         match &self.output {
             Output::Native(pdf, _) => Some(*pdf),
-            Output::Legacy(_) => None,
+            Output::Legacy(..) => None,
+        }
+    }
+
+    fn writer_settings(&self) -> Option<PdfSettings> {
+        match &self.output {
+            Output::Native(pdf, _) => Some(*pdf),
+            Output::Legacy(_, pdf) => *pdf,
         }
     }
 
@@ -148,7 +184,7 @@ impl Engine {
     pub fn serialize_settings(&self) -> &SerializeSettings {
         match &self.output {
             Output::Native(pdf, cache) => cache.get_or_init(|| Box::new(blitz_settings(*pdf))),
-            Output::Legacy(settings) => settings,
+            Output::Legacy(settings, _) => settings,
         }
     }
 
@@ -182,7 +218,7 @@ impl Engine {
     /// fixed-width placeholders.
     pub fn render(&self, html: &str) -> Result<Vec<u8>> {
         let mut bytes = Vec::new();
-        if !self.config.pdf_ua && self.pdf_settings().is_some() {
+        if !self.config.pdf_ua && self.writer_settings().is_some() {
             self.render_to(html, &mut bytes)?;
         } else {
             self.render_into(
@@ -198,9 +234,10 @@ impl Engine {
 
     /// Lay out the complete HTML input and write each finished page to a
     /// forward-only sink. The sink may contain a partial PDF on error.
-    /// PDF/UA and custom legacy serializer settings are unsupported.
+    /// Use [Self::render_html_checked_to] for PDF/UA. Legacy validators, CMYK
+    /// profiles and custom glyph callbacks require a separate renderer.
     pub fn render_to(&self, html: &str, output: &mut dyn std::io::Write) -> Result<()> {
-        let pdf = self.pdf_settings().ok_or_else(|| {
+        let pdf = self.writer_settings().ok_or_else(|| {
             crate::Error::Other("custom legacy settings cannot be streamed".into())
         })?;
         if self.config.pdf_ua {
@@ -226,7 +263,7 @@ impl Engine {
         check: crate::Validation<'_, impl crate::validation::Verifier>,
     ) -> Result<Vec<crate::validation::Diagnostic>> {
         let mut settings = self
-            .pdf_settings()
+            .writer_settings()
             .ok_or_else(|| crate::Error::Other("checked output requires native settings".into()))?;
         let targets = crate::validation::Targets {
             archive: check.archive,
@@ -940,7 +977,7 @@ impl Engine {
         // value `layout_to_drawables` used for parsing.
         let fonts = self.fonts();
 
-        if let Some(pdf) = self.pdf_settings() {
+        if let Some(pdf) = self.writer_settings() {
             if config.effective_tagging() && !pdf.enable_tagging {
                 return Err(crate::Error::Other(
                     "PDF tagging is requested but PDF settings disable tagging".into(),
@@ -1654,7 +1691,8 @@ impl EngineBuilder {
 
     /// Select legacy output options, replacing any [Self::pdf_settings].
     pub fn serialize_settings(mut self, settings: SerializeSettings) -> Self {
-        self.output = Output::Legacy(Box::new(settings));
+        let pdf = native_settings(&settings);
+        self.output = Output::Legacy(Box::new(settings), pdf);
         self
     }
 

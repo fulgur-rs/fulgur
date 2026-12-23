@@ -40,12 +40,12 @@ images, decorations, links and tags.
 
 `Engine::render_to(html, &mut writer)` lays out the complete HTML input,
 then writes finished pages to a non-seekable destination. Discard the
-partial PDF if the call fails. The writer supports tagging and rejects PDF/UA
-and custom legacy serializer settings before writing any bytes.
+partial PDF if the call fails. The writer supports tagging and accepts ordinary options from both
+`pdf_settings` and `serialize_settings`. Use the checked API for PDF/UA.
 
 `Engine::render` collects the same output in a byte vector for ordinary
-documents. It retains the legacy renderer for PDF/UA and custom legacy
-settings.
+documents. It retains the legacy renderer for unchecked PDF/UA, legacy
+validators, custom CMYK profiles and custom SVG glyph callbacks.
 
 For checked output, call `Engine::render_html_checked_to` with a writer and
 a `Validation`. Set `pdf_ua(true)` on the builder for PDF/UA-1, or choose
