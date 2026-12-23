@@ -292,13 +292,33 @@ fn multi_page_link_owns_the_annotation_on_each_page() {
 #[test]
 fn table_text_has_cell_owners_and_pagination_is_an_artifact()
 -> Result<(), Box<dyn std::error::Error>> {
+    let bytes = Engine::builder().tagged(true).build().render(
+        "<!doctype html><html lang=en><title>Report</title><style>@page { size: A4; margin: 20mm; @bottom-center { content: 'Page ' counter(page); } }body{background:#eee}</style><body><table><tr><th scope=col>Header</th></tr><tr><td>Value</td></tr></table></html>"
+    )?;
+    check_page_roles(bytes, &[b"/TH", b"/TD", b"/Pagination"], true)
+}
+
+#[test]
+fn inline_body_owns_a_paragraph_without_wrapping_block_children()
+-> Result<(), Box<dyn std::error::Error>> {
+    let engine = Engine::builder().tagged(true).build();
+    check_page_roles(engine.render("<body>Direct text</body>")?, &[b"/P"], false)?;
+    check_page_roles(
+        engine.render("<body><h1>Title</h1><p>Text</p></body>")?,
+        &[b"/H1", b"/P"],
+        false,
+    )
+}
+
+fn check_page_roles(
+    bytes: Vec<u8>,
+    expected: &[&[u8]],
+    layout_fill: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
     use flpdf::{
         content_stream::{ParseControl, parse_content_operations},
         writer::DecodeLevel,
     };
-    let bytes = Engine::builder().tagged(true).build().render(
-        "<!doctype html><html lang=en><title>Report</title><style>@page { size: A4; margin: 20mm; @bottom-center { content: 'Page ' counter(page); } }body{background:#eee}</style><body><table><tr><th scope=col>Header</th></tr><tr><td>Value</td></tr></table></html>"
-    )?;
     let mut pdf = flpdf::Pdf::open_with_options(
         io::Cursor::new(bytes),
         flpdf::PdfOpenOptions {
@@ -349,12 +369,9 @@ fn table_text_has_cell_owners_and_pagination_is_an_artifact()
         })?;
     }
     assert!(role.is_none());
-    assert!(fills.iter().any(|r| r == b"/Layout"));
+    assert_eq!(fills.iter().any(|r| r == b"/Layout"), layout_fill);
     roles.dedup();
-    assert_eq!(
-        roles,
-        [b"/TH".to_vec(), b"/TD".to_vec(), b"/Pagination".to_vec()]
-    );
+    assert_eq!(roles, expected);
     Ok(())
 }
 

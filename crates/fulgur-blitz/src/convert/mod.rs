@@ -422,9 +422,7 @@ fn node_has_transform(doc: &BaseDocument, node_id: usize) -> bool {
 /// `<header>` / `<footer>` to dedicated tags) from accidentally
 /// classifying `<head>`'s `<title>` / `<style>` etc.
 ///
-/// fulgur-izp.3: pure data layer. The render path does not consume
-/// these entries yet, so PDF byte equality is preserved across this
-/// change.
+/// An inline body also owns a paragraph for text without an explicit block.
 fn record_semantics_pass(doc: &HtmlDocument, out: &mut crate::drawables::Drawables) {
     use std::ops::Deref;
     let base = doc.deref();
@@ -449,7 +447,14 @@ fn walk_semantics(
     };
 
     let child_override = if let Some(elem) = node.element_data() {
-        if let Some(mut tag) = crate::tagging::classify_element(elem.name.local.as_ref()) {
+        // A body that is itself an inline formatting root owns the text
+        // directly. Block children already carry their own structure.
+        let tag = if Some(node_id) == out.body_id && out.paragraphs.contains_key(&node_id) {
+            Some(crate::tagging::PdfTag::P)
+        } else {
+            crate::tagging::classify_element(elem.name.local.as_ref())
+        };
+        if let Some(mut tag) = tag {
             // CSS list-style-type を読んで ListNumbering をオーバーライド
             if matches!(tag, crate::tagging::PdfTag::L { .. }) {
                 if let Some(styles) = node.primary_styles() {
