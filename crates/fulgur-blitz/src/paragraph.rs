@@ -816,8 +816,9 @@ pub fn draw_shaped_lines(
                         continue;
                     }
                     crate::draw_primitives::draw_with_opacity(canvas, img.opacity, |canvas| {
-                        let data: krilla::Data = Arc::clone(&img.data).into();
-                        let Ok(image) = img.format.to_krilla_image(data) else {
+                        let Some(image) =
+                            crate::draw_primitives::decode_raster(img.format, &img.data)
+                        else {
                             return;
                         };
                         let Some(size) =

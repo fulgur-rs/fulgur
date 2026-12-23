@@ -320,11 +320,9 @@ impl AssetBundle {
     ///
     /// `name` and `data` are both attacker-controlled in any embedding that
     /// forwards tenant-supplied images (WASM/binding callers in particular —
-    /// see fulgur-wasm's `Engine.add_image`). Raster decode itself is bounded
-    /// by the downstream decoders' own defaults (png: 64 MiB allocation
-    /// limit, gif: 50 MB memory limit, krilla's zune-jpeg: 16384×16384 max
-    /// dimensions), but the *raw, undecoded* bytes handed to this method
-    /// were retained with no bound at all. A single call with a `name`
+    /// see fulgur-wasm's `Engine.add_image`).
+    /// Each backend applies its own decoding limits. This method limits
+    /// the encoded bytes retained before decoding. A single call with a `name`
     /// exceeding [`MAX_IMAGE_KEY_BYTES`] or `data` exceeding
     /// [`MAX_IMAGE_BYTES`], or one that would push the bundle's aggregate
     /// registered image bytes past [`MAX_TOTAL_IMAGE_BYTES`], is dropped

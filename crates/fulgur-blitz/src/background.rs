@@ -1,5 +1,6 @@
 //! Background rendering: color fills and image layers.
 
+#[cfg(test)]
 use std::sync::Arc;
 
 use krilla::mask::{Mask, MaskType};
@@ -797,8 +798,7 @@ fn draw_background_layer(
             }
         }
         BgImageContent::Raster { data, format } => {
-            let data: krilla::Data = Arc::clone(data).into();
-            let Ok(image) = format.to_krilla_image(data) else {
+            let Some(image) = crate::draw_primitives::decode_raster(*format, data) else {
                 canvas.surface.pop();
                 return;
             };

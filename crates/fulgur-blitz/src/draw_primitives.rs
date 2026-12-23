@@ -935,6 +935,21 @@ pub enum RadialGradientSize {
     },
 }
 
+/// Share the encoded buffer across block, inline and background painting.
+pub(crate) fn decode_raster(
+    format: ImageFormat,
+    bytes: &Arc<Vec<u8>>,
+) -> Option<krilla::image::Image> {
+    use krilla::image::Image;
+    let data = Arc::clone(bytes).into();
+    match format {
+        ImageFormat::Png => Image::from_png(data, true),
+        ImageFormat::Jpeg => Image::from_jpeg(data, true),
+        ImageFormat::Gif => Image::from_gif(data, true),
+    }
+    .ok()
+}
+
 /// Content payload for a background-image layer.
 #[derive(Clone, Debug)]
 pub enum BgImageContent {
@@ -1704,6 +1719,14 @@ mod dp_unit_tests {
     use super::*;
     use crate::units::F32Units;
     use std::sync::Arc;
+
+    #[test]
+    fn raster_decoder_rejects_malformed_data() {
+        let bytes = Arc::new(b"not an image".to_vec());
+        for format in [ImageFormat::Png, ImageFormat::Jpeg, ImageFormat::Gif] {
+            assert!(decode_raster(format, &bytes).is_none(), "{format:?}");
+        }
+    }
 
     // ── DestinationRegistry transform stack ─────────────────
 

@@ -2687,15 +2687,7 @@ fn draw_image_inner_paint(
 }
 
 fn decode_image_for_v2(entry: &crate::drawables::ImageEntry) -> Option<krilla::image::Image> {
-    use crate::image::ImageFormat;
-    use krilla::image::Image;
-    let data: krilla::Data = entry.image_data.clone().into();
-    let image_result = match entry.format {
-        ImageFormat::Png => Image::from_png(data, true),
-        ImageFormat::Jpeg => Image::from_jpeg(data, true),
-        ImageFormat::Gif => Image::from_gif(data, true),
-    };
-    image_result.ok()
+    crate::draw_primitives::decode_raster(entry.format, &entry.image_data)
 }
 
 /// v2 SVG draw. Mirrors `svg::SvgRender::draw`.
@@ -6755,7 +6747,7 @@ mod tests {
     #[test]
     fn render_smoke_png_image_decode_success() {
         // Exercises decode_image_for_v2's Png branch with valid data, ensuring
-        // ImageFormat::to_krilla_image returns Ok and draw_image_inner_paint fires.
+        // The image decodes successfully and draw_image_inner_paint fires.
         let mut bundle = crate::asset::AssetBundle::default();
         bundle.add_image("red.png", RED_1X1_PNG.to_vec());
         let pdf = crate::engine::Engine::builder()

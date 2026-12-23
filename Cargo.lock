@@ -1250,7 +1250,6 @@ version = "0.45.0"
 dependencies = [
  "getrandom 0.4.3",
  "image",
- "krilla",
  "log",
  "lopdf",
  "minijinja",
