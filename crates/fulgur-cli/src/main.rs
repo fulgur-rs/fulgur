@@ -737,10 +737,7 @@ fn main() {
             }
 
             // Keep the document URL for same-file links and relative assets.
-            let direct_file = (stream
-                || (verapdf.is_some() && engine_choice == EngineChoice::Raikiri))
-                && !stdin
-                && data.is_none();
+            let direct_file = engine_choice == EngineChoice::Raikiri && !stdin && data.is_none();
             let base_path = if direct_file {
                 None
             } else if stdin {
@@ -958,9 +955,11 @@ fn main() {
                                 engine.render_html_to_with(backend, html, out)
                             }
                             RenderInput::Template => engine.render_template_to_with(backend, out),
-                            RenderInput::File(_) => {
-                                unreachable!("full layout uses in-memory input")
-                            }
+                            #[cfg(feature = "raikiri")]
+                            RenderInput::File(path) => fulgur::raikiri_renderer(&engine)?
+                                .render_to(path, engine.config(), out),
+                            #[cfg(not(feature = "raikiri"))]
+                            RenderInput::File(_) => unreachable!("Raikiri disabled"),
                         };
                     }
                     match source {
@@ -1006,7 +1005,11 @@ fn main() {
                 return;
             }
             let pdf = match source {
-                RenderInput::File(_) => unreachable!("streaming handled above"),
+                #[cfg(feature = "raikiri")]
+                RenderInput::File(path) => fulgur::raikiri_renderer(&engine)
+                    .and_then(|renderer| renderer.render(path, engine.config())),
+                #[cfg(not(feature = "raikiri"))]
+                RenderInput::File(_) => unreachable!("Raikiri disabled"),
                 RenderInput::Template => engine.render_template_with(backend),
                 RenderInput::Html(html) => engine.render_html_with(backend, &html),
             }
