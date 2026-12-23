@@ -3881,6 +3881,39 @@ fn writer_stream_rejects_deep_colr_without_compatibility_retry() {
 }
 
 #[test]
+fn invalid_colr_sibling_never_triggers_compatibility_replay() {
+    let (_dir, path) = input("<style>body{font:32px 'Noto Sans'}</style><p>ABA</p>");
+    for mode in [11, 12] {
+        let mut data = colr_fixture(true);
+        let offset = u32::from_be_bytes(data[20..24].try_into().unwrap()) as usize;
+        // The first paint is unbounded. The later PaintGlyph is invalid.
+        let paint = [
+            32, 0, 0, 8, mode, 0, 0, 14, 10, 0, 0, 6, 255, 255, 2, 0, 0, 0x40, 0,
+        ];
+        data[offset + 44..offset + 63].copy_from_slice(&paint);
+        data[24..28].copy_from_slice(&63u32.to_be_bytes());
+        let mut assets = fulgur_core::AssetBundle::new();
+        assets.add_font_bytes(data).unwrap();
+        let renderer = Renderer::new(RenderOptions {
+            assets: Some(&assets),
+            system_fonts: false,
+            ..Default::default()
+        })
+        .unwrap();
+        for tagged in [false, true] {
+            let before = crate::paint::COMPAT_DOCUMENTS.get();
+            let mut out = Vec::new();
+            let error = renderer
+                .render_streaming_to(&path, &Config::builder().tagged(tagged).build(), &mut out)
+                .unwrap_err();
+            assert!(error.to_string().contains("invalid layer glyph"), "{error}");
+            assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+            assert!(!out.windows(9).any(|bytes| bytes == b"startxref"));
+        }
+    }
+}
+
+#[test]
 fn writer_stream_checks_colr_per_variation_instance() {
     let mut data = colr_fixture(true);
     let offset = u32::from_be_bytes(data[20..24].try_into().unwrap()) as usize;
