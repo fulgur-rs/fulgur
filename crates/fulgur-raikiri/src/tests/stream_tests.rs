@@ -3201,3 +3201,62 @@ fn check_stream_color_font(data: Vec<u8>) {
     assert!(out.status.success());
     assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), "ABA");
 }
+
+#[test]
+#[ignore = "requires qpdf and Poppler"]
+fn writer_stream_mixed_cbdt() {
+    use skrifa::MetadataProvider;
+    let mut data = std::fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/.fonts/NotoSans-Regular.ttf"),
+    )
+    .unwrap();
+    let a = skrifa::FontRef::new(&data)
+        .unwrap()
+        .charmap()
+        .map('A')
+        .unwrap()
+        .to_u32() as u16;
+    let mut pixmap = tiny_skia::Pixmap::new(8, 8).unwrap();
+    pixmap.fill(tiny_skia::Color::from_rgba8(255, 0, 0, 255));
+    let png = pixmap.encode_png().unwrap();
+    let words = |values: &[u16]| {
+        values
+            .iter()
+            .flat_map(|v| v.to_be_bytes())
+            .collect::<Vec<_>>()
+    };
+    let mut cbdt = words(&[3, 0]);
+    cbdt.extend([8, 8, 0, 8, 10]);
+    cbdt.extend((png.len() as u32).to_be_bytes());
+    cbdt.extend(png);
+    let mut cblc = words(&[3, 0, 0, 1, 0, 56, 0, 24, 0, 1]);
+    cblc.resize(48, 0);
+    cblc.extend(words(&[
+        a,
+        a,
+        0x1010,
+        0x2001,
+        a,
+        a,
+        0,
+        8,
+        1,
+        17,
+        0,
+        4,
+        0,
+        0,
+        0,
+        cbdt.len() as u16 - 4,
+    ]));
+    for (slot, old, tag, bytes) in [(12, b"GDEF", b"CBDT", cbdt), (28, b"GPOS", b"CBLC", cblc)] {
+        let record = &mut data[slot..slot + 16];
+        assert_eq!(&record[..4], old);
+        record[..4].copy_from_slice(tag);
+        let start = u32::from_be_bytes(record[8..12].try_into().unwrap()) as usize;
+        assert!(bytes.len() <= u32::from_be_bytes(record[12..].try_into().unwrap()) as usize);
+        record[12..].copy_from_slice(&(bytes.len() as u32).to_be_bytes());
+        data[start..start + bytes.len()].copy_from_slice(&bytes);
+    }
+    check_stream_color_font(data);
+}

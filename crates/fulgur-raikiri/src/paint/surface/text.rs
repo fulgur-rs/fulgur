@@ -106,23 +106,25 @@ impl Surface<'_> {
         use skrifa::raw::TableProvider;
         let color_font = skrifa::FontRef::from_index(run.data.as_ref().as_ref(), run.index)
             .is_ok_and(|face| {
-                face.colr().is_ok_and(|colr| {
-                    colr.version() != 0
-                        || face.cpal().is_err()
-                        || run.stroke.is_some()
-                        || run.gradient.is_some()
-                }) || (face.cbdt().is_ok()
-                    && (face.glyf().is_ok()
-                            || face.cff().is_ok()
-                            || face.cff2().is_ok()
-                            || face.cblc().is_err()
-                            // Only bitmap banks reserve code zero. Outline
-                            // fonts can paint .notdef and retain the source text.
-                            || run.glyphs.iter().any(|g| g.id == 0)
-                            || run.stroke.is_some()
-                            || run.gradient.is_some()))
-                    || (face.sbix().is_ok() && (run.stroke.is_some() || run.gradient.is_some()))
-                    || face.svg().is_ok()
+                let styled = run.stroke.is_some() || run.gradient.is_some();
+                if face.svg().is_ok() || face.sbix().is_ok() && styled {
+                    return true;
+                }
+                if face
+                    .colr()
+                    .is_ok_and(|colr| colr.version() != 0 || face.cpal().is_err() || styled)
+                {
+                    return true;
+                }
+                if face.cbdt().is_err() {
+                    return false;
+                }
+                // Only bitmap-only Type 3 banks reserve code zero.
+                let bitmap_only =
+                    face.glyf().is_err() && face.cff().is_err() && face.cff2().is_err();
+                face.cblc().is_err()
+                    || styled
+                    || (bitmap_only && run.glyphs.iter().any(|g| g.id == 0))
             });
         if color_font
             || run.glyphs.iter().any(|g| {
