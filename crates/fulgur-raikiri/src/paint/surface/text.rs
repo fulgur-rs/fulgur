@@ -50,6 +50,7 @@ pub(in crate::paint) struct TextGradient {
 }
 
 pub(in crate::paint) struct TextStroke {
+    pub(in crate::paint) clipped: bool,
     pub(in crate::paint) gradient: Option<Box<TextGradient>>,
     pub(in crate::paint) line: super::Line,
     pub(in crate::paint) fill: bool,
@@ -309,8 +310,13 @@ impl Text {
     ) -> Result<()> {
         let fg = self.foreground();
         page.set_glyph_foreground([fg.r, fg.g, fg.b]);
-        if self.gradient.is_some() || self.stroke.as_ref().is_some_and(|s| s.gradient.is_some()) {
-            return self.draw_gradient(page, font, gradients, ctm);
+        if self.gradient.is_some()
+            || self
+                .stroke
+                .as_ref()
+                .is_some_and(|s| s.gradient.is_some() || s.clipped)
+        {
+            return self.draw_separate_passes(page, font, gradients, ctm);
         }
         let alpha = fg.a;
         let line_alpha = self
@@ -344,7 +350,7 @@ impl Text {
         })
     }
 
-    fn draw_gradient<W: Write>(
+    fn draw_separate_passes<W: Write>(
         mut self,
         page: &mut yuba::Page<'_, W>,
         font: yuba::FontId,
@@ -399,11 +405,15 @@ impl Text {
             };
             let color = s.line.color;
             let alpha = color.a;
-            let style = s.line.style();
+            let mut style = s.line.style();
+            let expanded = s
+                .clipped
+                .then(|| super::clipped_style(&mut style))
+                .transpose()?;
             let draw = |page: &mut yuba::Page<'_, W>, ink: yuba::GlyphStroke<'_>| {
                 page.content().save_state();
                 // COLR foreground layers inherit the nonstroking paint.
-                if !has_fill {
+                if !has_fill || expanded.is_some() {
                     match ink {
                         yuba::GlyphStroke::Pattern(_, pattern) => page.set_fill_pattern(pattern)?,
                         yuba::GlyphStroke::Solid(_) => {
@@ -414,13 +424,14 @@ impl Text {
                     }
                 }
                 page.content().transform([1., 0., 0., -1., 0., 0.]);
-                page.stroke_mixed_glyph_outlines(
-                    font,
-                    self.size,
-                    self.glyphs().map(|(_, g)| g),
-                    ink,
-                    !has_fill,
-                )?;
+                let glyphs = self.glyphs().map(|(_, g)| g);
+                if let Some(style) = &expanded {
+                    page.fill_expanded_glyph_strokes(
+                        font, self.size, glyphs, style, ctm, !has_fill,
+                    )?;
+                } else {
+                    page.stroke_mixed_glyph_outlines(font, self.size, glyphs, ink, !has_fill)?;
+                }
                 if !has_fill {
                     page.draw_invisible_clustered_glyphs(font, self.size, self.glyphs())?;
                 }

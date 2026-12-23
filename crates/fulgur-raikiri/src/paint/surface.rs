@@ -9,7 +9,7 @@ use yuba::geom::{NormalizedF32, Transform};
 
 mod line;
 mod text;
-pub(super) use line::{Area, Line};
+pub(super) use line::{Area, Line, clipped_style};
 pub(super) use text::{PlacedGlyph, Text, TextGradient, TextStroke};
 
 fn compat_size(size: yuba::geom::Size) -> krilla::geom::Size {

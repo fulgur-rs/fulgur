@@ -4931,3 +4931,87 @@ fn writer_stream_solid_rectangles_use_compound_paths() {
     assert!(operators.windows(2).any(|w| w == ["re", "f"]));
     assert!(pdf.extract_text(&[1]).unwrap().contains("solid"));
 }
+
+#[test]
+#[ignore = "requires qpdf and Poppler"]
+fn svg_text_miter_clip_retains_text_and_paint_order() {
+    let (dir, _) = input("");
+    let before = crate::paint::COMPAT_DOCUMENTS.get();
+    for (html, width, height, text) in [
+        (SVG_TEXT_LINES, 320, 200, "StrokeBothFirst"),
+        (SVG_TEXT_INK, 340, 240, "GradientStrokeBoth"),
+    ] {
+        let html = html.replace(
+            "<text ",
+            "<text stroke-linejoin='miter-clip' stroke-miterlimit='1.2' ",
+        );
+        for tagged in [true, false] {
+            let pdf = via_writer(
+                &html,
+                &Config::builder().tagged(tagged).build(),
+                Default::default(),
+            );
+            let doc = lopdf::Document::load_mem(&pdf).unwrap();
+            assert_eq!(
+                doc.extract_text(&[1])
+                    .unwrap()
+                    .split_whitespace()
+                    .collect::<String>(),
+                text
+            );
+            let data = doc.get_page_content(doc.get_pages()[&1]);
+            let ops = lopdf::content::Content::decode(&data).unwrap().operations;
+            assert!(!ops.iter().any(|op| op.operator == "S"
+                || (op.operator == "Tr" && matches!(op.operands[0].as_i64(), Ok(1 | 2)))));
+            assert!(ops.iter().filter(|op| op.operator == "f").count() >= 6);
+            let pixels = raster_pdf(dir.path(), &pdf, width, height);
+            let pixels = pixels.as_chunks::<3>().0;
+            let rows = if width == 320 {
+                [(16, 48), (67, 101), (120, 157)]
+            } else {
+                [(10, 55), (76, 126), (152, 202)]
+            };
+            for (y0, y1) in rows {
+                let row = &pixels[y0 * width..y1 * width];
+                assert!(
+                    row.iter()
+                        .filter(|rgb| rgb.iter().min().unwrap() < &150)
+                        .count()
+                        > 50
+                );
+            }
+        }
+    }
+    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+}
+
+#[test]
+#[ignore = "requires qpdf and Poppler"]
+fn svg_text_miter_clip_paints_in_requested_order() {
+    let (dir, _) = input("");
+    for (order, expected) in [("fill stroke", ["BT", "f"]), ("stroke fill", ["f", "BT"])] {
+        let html = format!(
+            r#"<style>@page{{size:140px 120px;margin:0}}body{{margin:0}}</style>
+        <svg width="140" height="120"><text x="20" y="90" font-size="80" fill="blue"
+         stroke="red" stroke-width="6" stroke-linejoin="miter-clip" stroke-miterlimit="1.1"
+         stroke-dasharray="19 4 7" stroke-dashoffset="-5" paint-order="{order}">A</text></svg>"#
+        );
+        let pdf = via_writer(&html, &Config::default(), Default::default());
+        let doc = lopdf::Document::load_mem(&pdf).unwrap();
+        let data = doc.get_page_content(doc.get_pages()[&1]);
+        let decoded = lopdf::content::Content::decode(&data).unwrap();
+        let order: Vec<_> = decoded
+            .operations
+            .iter()
+            .map(|op| op.operator.as_str())
+            .filter(|op| matches!(*op, "f" | "BT"))
+            .collect();
+        assert_eq!(order, expected);
+        assert_eq!(doc.extract_text(&[1]).unwrap().trim(), "A");
+        let pixels = raster_pdf(dir.path(), &pdf, 140, 120);
+        let pixels = pixels.as_chunks::<3>().0;
+        for color in [[255, 0, 0], [0, 0, 255]] {
+            assert!(pixels.iter().filter(|rgb| **rgb == color).count() > 30);
+        }
+    }
+}

@@ -242,3 +242,32 @@ fn compat_path(path: &Path) -> krilla::geom::Path {
     }
     b.finish().expect("copy of a finished path")
 }
+
+/// Move the dash array into the geometry used to expand an SVG miter-clip.
+pub(in crate::paint) fn clipped_style(
+    style: &mut paint::Stroke,
+) -> std::io::Result<yuba::geom::Stroke> {
+    use yuba::geom::{LineCap, LineJoin, Stroke, StrokeDash};
+    let dash = if style.dash.is_empty() {
+        None
+    } else {
+        let mut lengths = std::mem::take(&mut style.dash);
+        if lengths.len() % 2 == 1 {
+            lengths.extend_from_within(..);
+        }
+        Some(StrokeDash::new(lengths, style.dash_offset).ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid SVG dash pattern")
+        })?)
+    };
+    Ok(Stroke {
+        width: style.width,
+        miter_limit: style.miter_limit,
+        line_cap: match style.cap {
+            paint::LineCap::Round => LineCap::Round,
+            paint::LineCap::Square => LineCap::Square,
+            paint::LineCap::Butt => LineCap::Butt,
+        },
+        line_join: LineJoin::MiterClip,
+        dash,
+    })
+}

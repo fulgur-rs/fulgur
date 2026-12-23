@@ -464,30 +464,10 @@ fn clipped_outline(
     line: &scene::Stroke,
     current: PaintTransform,
 ) -> Result<yuba::geom::Path> {
-    use yuba::geom::{LineCap, LineJoin, Stroke, StrokeDash};
-    let dash =
-        if let Some(d) = &line.dash {
-            let mut lengths = d.array.clone();
-            if lengths.len() % 2 == 1 {
-                lengths.extend_from_within(..);
-            }
-            Some(StrokeDash::new(lengths, d.offset).ok_or_else(|| {
-                fulgur_core::Error::PdfGeneration("invalid SVG dash pattern".into())
-            })?)
-        } else {
-            None
-        };
-    let style = Stroke {
-        width: line.width,
-        miter_limit: line.miter_limit,
-        line_cap: match line.cap {
-            scene::LineCap::Round => LineCap::Round,
-            scene::LineCap::Square => LineCap::Square,
-            _ => LineCap::Butt,
-        },
-        line_join: LineJoin::MiterClip,
-        dash,
-    };
+    let mut stroke = line_style(line, crate::paint::CssColor::BLACK)
+        .ok_or_else(|| fulgur_core::Error::PdfGeneration("invalid SVG dash pattern".into()))?
+        .style();
+    let style = crate::paint::surface::clipped_style(&mut stroke)?;
     Ok(yuba::geom::stroke_outline(
         path,
         &style,
@@ -858,6 +838,7 @@ fn text_style(
             *offset *= width_scale;
         }
         style.stroke = Some(Box::new(TextStroke {
+            clipped: s.join == scene::LineJoin::MiterClip,
             line,
             fill: fill.is_some(),
             first: fill.is_some() && run.paint_order == scene::PaintOrder::StrokeThenFill,
