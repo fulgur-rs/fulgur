@@ -2074,11 +2074,7 @@ mod tests {
         let layout = engine
             .layout("<style>body{font-family:'Noto Sans'}</style><p>One</p><p>Two</p>")
             .unwrap();
-        let mut pdf = engine
-            .pdf_settings()
-            .unwrap()
-            .start(std::io::sink())
-            .unwrap();
+        let mut pdf = engine.pdf_settings().unwrap().start(Vec::new()).unwrap();
         let mut faces = Vec::new();
         for entry in layout.drawables.paragraphs.values() {
             for item in entry.lines.iter().flat_map(|line| &line.items) {
@@ -2091,11 +2087,22 @@ mod tests {
                     pdf.font_bytes(id).unwrap(),
                     original.as_slice()
                 ));
+                let mut page = pdf.start_page(200., 100.).unwrap();
+                page.set_glyph_foreground([31, 42, 99]);
+                run.draw_on_page(&mut page, [10., 75.]).unwrap();
+                assert_eq!(page.glyph_foreground(), [31, 42, 99]);
+                page.finish().unwrap();
                 faces.push(id);
             }
         }
         assert!(faces.len() >= 2);
         assert!(faces.iter().all(|id| *id == faces[0]));
+        assert_eq!(pdf.stats().fonts, 1);
+        let bytes = pdf.finish().unwrap();
+        let parsed = lopdf::Document::load_mem(&bytes).unwrap();
+        let pages: Vec<_> = parsed.get_pages().into_keys().collect();
+        let text = parsed.extract_text(&pages).unwrap();
+        assert_eq!(text.split_whitespace().collect::<Vec<_>>(), ["One", "Two"]);
     }
 
     #[test]

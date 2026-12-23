@@ -1,5 +1,8 @@
 //! Shared PDF output for fulgur layout backends.
+mod glyph;
+pub use glyph::{GlyphRun, ShapedGlyph};
 use std::io::Write;
+pub use yuba::Page;
 pub use yuba::PdfVersion;
 
 /// Serialization options shared by layout backends.
@@ -73,6 +76,79 @@ mod tests {
                 panic!("header write unexpectedly succeeded");
             };
             assert_eq!(error.kind(), std::io::ErrorKind::WriteZero);
+        }
+    }
+}
+
+#[cfg(test)]
+mod glyph_tests {
+    use super::*;
+
+    #[test]
+    fn offsets_move_ink_without_moving_the_next_baseline() {
+        let first = ShapedGlyph {
+            id: 9,
+            text_range: 0..3,
+            x_advance: 0.5,
+            x_offset: 0.25,
+            y_offset: -0.5,
+        };
+        let glyphs = [
+            first.clone(),
+            ShapedGlyph {
+                id: 42,
+                text_range: 3..5,
+                x_offset: -0.25,
+                y_offset: 0.5,
+                ..first
+            },
+        ];
+        let run = GlyphRun::new("水fi", &glyphs[..], (10., -20.), 8., 43).unwrap();
+        let mut iter = run.glyphs();
+        let (key, a) = iter.next().unwrap();
+        assert_eq!((key, a.x, a.y, a.text), (0, 12., -24., "水"));
+        let (key, b) = iter.next().unwrap();
+        assert_eq!((key, b.x, b.y, b.text), (3, 12., -16., "fi"));
+        assert!(iter.next().is_none());
+    }
+
+    #[test]
+    fn invalid_clusters_and_overflow_are_rejected_before_drawing() {
+        let g = ShapedGlyph {
+            id: 1,
+            text_range: 0..3,
+            x_advance: 1.,
+            x_offset: 0.,
+            y_offset: 0.,
+        };
+        for bad in [
+            ShapedGlyph {
+                id: 65536,
+                ..g.clone()
+            },
+            ShapedGlyph { id: 2, ..g.clone() },
+            ShapedGlyph {
+                text_range: 0..1,
+                ..g.clone()
+            },
+            ShapedGlyph {
+                text_range: 0..4,
+                ..g.clone()
+            },
+            ShapedGlyph {
+                x_offset: f32::NAN,
+                ..g.clone()
+            },
+            ShapedGlyph {
+                y_offset: f32::INFINITY,
+                ..g.clone()
+            },
+            ShapedGlyph {
+                x_advance: f32::MAX,
+                ..g.clone()
+            },
+        ] {
+            assert!(GlyphRun::new("水", &[g.clone(), bad][..], (0., 0.), 12., 2).is_err());
         }
     }
 }

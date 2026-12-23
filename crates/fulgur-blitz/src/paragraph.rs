@@ -1,4 +1,4 @@
-//! `ParagraphRender` — renders text via the Parley→Krilla glyph bridge.
+//! Paragraph layout, text decoration and positioned PDF glyph runs.
 
 use std::sync::Arc;
 
@@ -60,48 +60,7 @@ impl TextDecoration {
     }
 }
 
-/// A pre-extracted glyph for rendering via Krilla.
-///
-/// `text_range` is the byte range in the original text that this glyph's
-/// cluster represents. All glyphs belonging to the same cluster (e.g. a
-/// ligature) share the same range — this is the correct PDF convention and
-/// avoids splitting UTF-8 character boundaries.
-#[derive(Clone, Debug)]
-pub struct ShapedGlyph {
-    pub id: u32,
-    pub x_advance: f32,
-    pub x_offset: f32,
-    pub y_offset: f32,
-    pub text_range: std::ops::Range<usize>,
-}
-
-impl ShapedGlyph {
-    /// Normalize a raw glyph advance/offset by `font_size` to the unit-less
-    /// ratio stored in `x_advance`/`x_offset`/`y_offset` (see the fulgur
-    /// convention documented at the four glyph-construction sites in
-    /// `crates/fulgur/src/convert/`).
-    ///
-    /// Returns `0.0` in every case that would otherwise leak a non-finite
-    /// value into the PDF `Tm`/`TJ` operators (issue #639):
-    /// - `font_size == 0.0` (the reported repro — `font-size: 0` is a
-    ///   valid CSS state used e.g. to suppress whitespace between inline
-    ///   children) → the bare division would produce `NaN`.
-    /// - `font_size < 0.0` or `NaN` — stray inputs from upstream bugs.
-    /// - Subnormal / very small `font_size` where `v / font_size`
-    ///   overflows to `±Infinity`.
-    /// - Non-finite `v` (also propagated to `0.0` via the trailing
-    ///   `is_finite` gate).
-    #[inline]
-    pub(crate) fn normalize_by_font_size(v: f32, font_size: f32) -> f32 {
-        if font_size > 0.0 {
-            let ratio = v / font_size;
-            if ratio.is_finite() {
-                return ratio;
-            }
-        }
-        0.0
-    }
-}
+pub use fulgur_pdf::ShapedGlyph;
 
 #[cfg(test)]
 mod normalize_by_font_size_tests;
@@ -125,8 +84,7 @@ pub struct LinkSpan {
 /// `text` is the paragraph's full source text (identical across every
 /// `ShapedGlyphRun` produced from one paragraph). It is stored as `Arc<str>`
 /// so `extract_paragraph` can bump-clone the same buffer per run rather than
-/// pay a String allocation each time; it is passed by reference to krilla's
-/// `draw_glyphs` and read via `as_str` in `render` — no mutation callers.
+/// allocate a string for each one. PDF output borrows the cluster text.
 #[derive(Clone, Debug)]
 pub struct ShapedGlyphRun {
     pub font_data: Arc<Vec<u8>>,
@@ -138,6 +96,38 @@ pub struct ShapedGlyphRun {
     pub text: Arc<str>,
     pub x_offset: crate::units::Pt,
     pub link: Option<Arc<LinkSpan>>,
+}
+
+impl ShapedGlyphRun {
+    /// Paint this run on a Yuba page, sharing the layout font and glyphs.
+    /// `baseline` is the line origin in PDF points, with y increasing upward.
+    /// The run's horizontal offset is applied here. Decorations, links and
+    /// structure are handled separately by the caller.
+    ///
+    /// # Errors
+    /// Returns invalid font, glyph placement and writer errors.
+    pub fn draw_on_page<W: std::io::Write>(
+        &self,
+        page: &mut fulgur_pdf::Page<'_, W>,
+        baseline: [f32; 2],
+    ) -> std::io::Result<()> {
+        let size = self.font_size.to_f32();
+        if self.glyphs.is_empty() || size == 0. {
+            return Ok(());
+        }
+        let font = page.register_font(self.font_data.clone(), self.font_index, &[])?;
+        let count = page
+            .font_glyph_count(font)
+            .ok_or_else(|| std::io::Error::other("missing registered font"))?;
+        let run = fulgur_pdf::GlyphRun::new(
+            self.text.as_ref(),
+            self.glyphs.as_slice(),
+            (baseline[0] + self.x_offset.to_f32(), baseline[1]),
+            size,
+            count.into(),
+        )?;
+        run.draw(page, font, self.color, None)
+    }
 }
 
 /// Vertical alignment for inline replaced elements (images).
