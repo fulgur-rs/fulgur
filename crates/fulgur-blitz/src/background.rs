@@ -356,6 +356,7 @@ fn draw_edge_strip(
         yuba::Gradient::Linear([gx1, gy1, gx2, gy2]),
         Default::default(),
         stops,
+        None,
     );
 }
 
@@ -393,6 +394,7 @@ fn draw_corner_patch(
         yuba::Gradient::Radial([cx, cy, r_corner, cx, cy, r_outer]),
         Default::default(),
         stops,
+        None,
     );
 }
 
@@ -923,8 +925,7 @@ fn expand_interpolation_hints(stops: Vec<ResolvedStop>) -> Vec<(f32, [u8; 4])> {
     out
 }
 
-/// Resolve `Vec<GradientStop>` (length / fraction / auto 混在) を krilla の
-/// `Stop` 列に変換する。
+/// Resolve CSS stops, retaining the original phase for periodic shading.
 ///
 /// **Unit contract:** `line_length` is a [`Px`] (CSS px, matching
 /// `GradientStopPosition::LengthPx`). Callers in pt-space (Krilla draw
@@ -935,16 +936,9 @@ fn expand_interpolation_hints(stops: Vec<ResolvedStop>) -> Vec<(f32, [u8; 4])> {
 ///   2. 先頭/末尾の `Auto` を 0.0 / 1.0 に確定
 ///   3. monotonic clamp (前 fixed より小さければ前 fixed に合わせる)
 ///   4. 中間の `Auto` 群を前後 fixed の等間隔補間で埋める
-///   5. `repeating=true` なら fixup 後の `(p_first, p_last)` を周期に取り、
-///      `[0, 1]` を覆うだけ stop 列を平行コピー (CSS Images 3 §3.6)
-///   6. 最終 fraction が `[0, 1]` 外なら `renormalize_stops_to_unit_range` で
-///      端点合成し正規化する (CSS Images 3 §3.5.1; fulgur-n3zk)
-///
-/// `line_length <= 0` の場合は length stop が解決不能なので None。
-fn resolve_stops(
+fn fixed_stops(
     stops: &[crate::draw_primitives::GradientStop],
     line_length: Px,
-    repeating: bool,
 ) -> Option<Vec<(f32, [u8; 4])>> {
     use crate::draw_primitives::GradientStopPosition;
 
@@ -1052,6 +1046,47 @@ fn resolve_stops(
         return None;
     }
 
+    Some(after_hints)
+}
+
+struct Ramp {
+    colors: Vec<(f32, [u8; 4])>,
+    interval: Option<std::ops::Range<f32>>,
+}
+
+pub(crate) fn normalize_period(stops: &mut [(f32, [u8; 4])]) -> std::ops::Range<f32> {
+    let first = stops[0].0;
+    let last = stops.last().unwrap().0;
+    let span = f64::from(last) - f64::from(first);
+    for (offset, _) in stops {
+        *offset = ((f64::from(*offset) - f64::from(first)) / span) as f32;
+    }
+    first..last
+}
+
+fn resolve_stops(
+    stops: &[crate::draw_primitives::GradientStop],
+    line_length: Px,
+    repeating: bool,
+    native: bool,
+) -> Option<Ramp> {
+    let mut after_hints = fixed_stops(stops, line_length)?;
+    if native && repeating {
+        let (last, color) = *after_hints.last()?;
+        let span = f64::from(last) - f64::from(after_hints[0].0);
+        if span <= 0. || !(span.recip() as f32).is_finite() {
+            return Some(Ramp {
+                colors: vec![(0., color), (1., color)],
+                interval: None,
+            });
+        }
+        let interval = normalize_period(&mut after_hints);
+        return Some(Ramp {
+            colors: after_hints,
+            interval: Some(interval),
+        });
+    }
+
     // 周期展開: repeating-* gradient は first/last stop 間の差を周期に取り、
     // `[0, 1]` を覆うように copy を平行移動して並べる。renormalize 段で
     // 範囲外 stop は端点補間にクリップされるので、ここでは [0, 1] を
@@ -1074,7 +1109,10 @@ fn resolve_stops(
         return None;
     }
 
-    Some(renormalized)
+    Some(Ramp {
+        colors: renormalized,
+        interval: None,
+    })
 }
 
 #[cfg(test)]
@@ -1083,7 +1121,8 @@ fn resolve_gradient_stops(
     line_length: Px,
     repeating: bool,
 ) -> Option<Vec<krilla::paint::Stop>> {
-    resolve_stops(stops, line_length, repeating).map(|s| crate::surface::legacy_stops(&s))
+    resolve_stops(stops, line_length, repeating, false)
+        .map(|s| crate::surface::legacy_stops(&s.colors))
 }
 
 /// `repeating-linear-gradient` / `repeating-radial-gradient` の周期展開。
@@ -1213,7 +1252,7 @@ fn draw_linear_gradient(
     // `px / line_length` で fraction 化するので、line_length も CSS px に揃える。
     // (例: 400px box → length = 300pt → px 換算で 400 → 50px / 400 = 0.125)
     let length_px = length.as_pt().in_px();
-    let Some(colors) = resolve_stops(stops, length_px, repeating) else {
+    let Some(ramp) = resolve_stops(stops, length_px, repeating, surface.legacy().is_none()) else {
         return;
     };
 
@@ -1222,7 +1261,8 @@ fn draw_linear_gradient(
             &path,
             yuba::Gradient::Linear([x1, y1, x2, y2]),
             Default::default(),
-            &colors,
+            &ramp.colors,
+            ramp.interval,
         );
     }
 }
@@ -1324,7 +1364,7 @@ fn draw_radial_gradient(
     // rx は pt 単位 (ow/oh が pt) なので、`LengthPx` (CSS px) との比較のために
     // CSS px に揃える。
     let rx_px = rx.as_pt().in_px();
-    let Some(colors) = resolve_stops(stops, rx_px, repeating) else {
+    let Some(mut ramp) = resolve_stops(stops, rx_px, repeating, surface.legacy().is_none()) else {
         return;
     };
 
@@ -1351,11 +1391,24 @@ fn draw_radial_gradient(
     };
 
     if let Some(path) = build_rect_path(ox, oy, ow, oh) {
+        // PDF extends the final color beyond the outer circle. Cover all
+        // four corners in ellipse space without changing the CSS period.
+        let mut radius = rx;
+        if let Some(interval) = &mut ramp.interval {
+            let factor = (left.max(right) / rx).hypot(top.max(bottom) / ry).max(1.);
+            radius *= factor;
+            interval.start /= factor;
+            interval.end /= factor;
+            if !radius.is_finite() || interval.end <= interval.start {
+                return;
+            }
+        }
         surface.gradient(
             &path,
-            yuba::Gradient::Radial([cx, cy, 0., cx, cy, rx]),
+            yuba::Gradient::Radial([cx, cy, 0., cx, cy, radius]),
             transform,
-            &colors,
+            &ramp.colors,
+            ramp.interval,
         );
     }
 }

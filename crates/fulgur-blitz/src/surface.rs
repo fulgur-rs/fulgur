@@ -38,6 +38,7 @@ pub trait Surface<'doc> {
         shape: yuba::Gradient,
         transform: Transform,
         stops: &[(f32, [u8; 4])],
+        interval: Option<std::ops::Range<f32>>,
     );
     fn tile(&mut self, grid: crate::background::UniformGrid, draw: &mut PaintCell<'_>);
     fn shadow(&mut self, path: &Path, color: [u8; 4], mask: &mut PaintCell<'_>);
@@ -96,9 +97,11 @@ impl<'doc> Surface<'doc> for krilla::surface::Surface<'doc> {
         shape: yuba::Gradient,
         t: Transform,
         stops: &[(f32, [u8; 4])],
+        interval: Option<std::ops::Range<f32>>,
     ) {
         use krilla::paint::{LinearGradient, RadialGradient, SpreadMethod};
         let transform = krilla::geom::Transform::from_row(t.sx, t.ky, t.kx, t.sy, t.tx, t.ty);
+        debug_assert!(interval.is_none());
         let stops = legacy_stops(stops);
         let paint = match shape {
             yuba::Gradient::Linear([x1, y1, x2, y2]) => LinearGradient {
@@ -342,13 +345,7 @@ impl<'doc, W: Write> Surface<'doc> for Native<'_, '_, W> {
     ) {
         let shape = yuba::Gradient::Sweep([cx, cy, angle.to_degrees() - 90.]);
         let interval = if repeating {
-            let first = stops[0].0;
-            let last = stops.last().unwrap().0;
-            let span = f64::from(last) - f64::from(first);
-            for (offset, _) in &mut stops {
-                *offset = ((f64::from(*offset) - f64::from(first)) / span) as f32;
-            }
-            Some(first..last)
+            Some(crate::background::normalize_period(&mut stops))
         } else {
             stops = crate::background::renormalize_stops_to_unit_range(stops);
             None
@@ -363,16 +360,17 @@ impl<'doc, W: Write> Surface<'doc> for Native<'_, '_, W> {
         shape: yuba::Gradient,
         t: Transform,
         stops: &[(f32, [u8; 4])],
+        interval: Option<std::ops::Range<f32>>,
     ) {
         self.paint(true, |s| {
             if t.is_identity() {
-                return gradient(s.page, path, shape, t, stops, None);
+                return gradient(s.page, path, shape, t, stops, interval);
             }
             let p = t
                 .invert()
                 .and_then(|inv| path.clone().transform(inv))
                 .ok_or_else(|| io::Error::other("invalid gradient transform"))?;
-            gradient(s.page, &p, shape, t, stops, None)
+            gradient(s.page, &p, shape, t, stops, interval)
         });
     }
     fn tile(&mut self, grid: crate::background::UniformGrid, draw: &mut PaintCell<'_>) {

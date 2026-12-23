@@ -168,6 +168,54 @@ fn native_pixels_cover_groups_tiles_rasters_and_svg() {
         img,svg{display:block;position:absolute;left:0;top:160px;width:40px;height:40px}svg{left:40px}
     .e{position:absolute;top:160px;left:100px;width:120px;height:80px;background:repeating-conic-gradient(from 90deg,red -45deg,red 45deg,rgba(0,0,255,0.5) 45deg,rgba(0,0,255,0.5) 135deg)}
     </style><div class=a></div><div class=b></div><div class=c></div><div class=d></div><div class=e></div><img src="duo.png"><svg width="40" height="40" viewBox="0 0 40 40"><rect width="40" height="20" fill="red"/><rect y="20" width="40" height="20" fill="blue"/></svg>"#).unwrap();
+    check_pixels(
+        pdf,
+        &[
+            (4, 15, [230, 0, 25]),
+            (76, 15, [25, 0, 230]),
+            (10, 60, [255, 255, 255]),
+            (50, 60, [255, 127, 127]),
+            (100, 100, [0, 255, 0]),
+            (120, 130, [255, 0, 0]),
+            (80, 150, [0, 0, 255]),
+            (15, 165, [0, 255, 0]),
+            (15, 195, [0, 0, 255]),
+            (55, 165, [255, 0, 0]),
+            (55, 195, [0, 0, 255]),
+            (115, 200, [255, 0, 0]),
+            (205, 200, [255, 0, 0]),
+            (160, 170, [127, 127, 255]),
+            (160, 230, [127, 127, 255]),
+        ],
+    );
+}
+
+#[test]
+#[ignore = "requires Ghostscript and Poppler"]
+fn repeated_axes_preserve_phase_beyond_256_cycles_and_outside_the_ellipse() {
+    let pdf = Engine::builder().build().render(r#"<!doctype html><style>
+        @page {margin:0;size:6000px 80px} body{margin:0}div{height:40px}
+        .a{background:repeating-linear-gradient(to right,red -5px,red 5px,blue 5px,blue 15px)}
+        .b{background:repeating-radial-gradient(ellipse 40px 20px at 100px 20px,red 0%,red 25%,rgba(0,0,255,0.5) 25%,rgba(0,0,255,0.5) 50%)}
+    </style><div class=a></div><div class=b></div>"#).unwrap();
+    check_pixels(
+        pdf,
+        &[
+            (20, 20, [255, 0, 0]),
+            (30, 20, [0, 0, 255]),
+            (5980, 20, [255, 0, 0]),
+            (5990, 20, [0, 0, 255]),
+            (105, 60, [255, 0, 0]),
+            (115, 60, [127, 127, 255]),
+            (185, 60, [255, 0, 0]),
+            (195, 60, [127, 127, 255]),
+            (5985, 60, [255, 0, 0]),
+            (5995, 60, [127, 127, 255]),
+        ],
+    );
+}
+
+fn check_pixels(pdf: Vec<u8>, samples: &[(u32, u32, [u8; 3])]) {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("out.pdf");
     std::fs::write(&file, pdf).unwrap();
@@ -192,23 +240,7 @@ fn native_pixels_cover_groups_tiles_rasters_and_svg() {
             String::from_utf8_lossy(&output.stderr)
         );
         let rendered = image::load_from_memory(&output.stdout).unwrap().to_rgb8();
-        for (x, y, expected) in [
-            (4, 15, [230, 0, 25]),
-            (76, 15, [25, 0, 230]),
-            (10, 60, [255, 255, 255]),
-            (50, 60, [255, 127, 127]),
-            (100, 100, [0, 255, 0]),
-            (120, 130, [255, 0, 0]),
-            (80, 150, [0, 0, 255]),
-            (15, 165, [0, 255, 0]),
-            (15, 195, [0, 0, 255]),
-            (55, 165, [255, 0, 0]),
-            (55, 195, [0, 0, 255]),
-            (115, 200, [255, 0, 0]),
-            (205, 200, [255, 0, 0]),
-            (160, 170, [127, 127, 255]),
-            (160, 230, [127, 127, 255]),
-        ] {
+        for &(x, y, expected) in samples {
             let pixel = rendered.get_pixel(x, y).0;
             assert!(
                 pixel
@@ -616,7 +648,7 @@ fn checked_mixed_content_includes_links_and_lists() -> Result<(), Box<dyn std::e
 #[cfg(feature = "verapdf")]
 #[test]
 #[ignore = "requires veraPDF"]
-fn checked_periodic_sweep() -> Result<(), Box<dyn std::error::Error>> {
+fn checked_periodic_gradients() -> Result<(), Box<dyn std::error::Error>> {
     use fulgur_blitz::{Validation, validation};
     let engine = Engine::builder().build();
     for (profile, end) in [
@@ -627,7 +659,7 @@ fn checked_periodic_sweep() -> Result<(), Box<dyn std::error::Error>> {
             std::env::var_os("VERAPDF").unwrap_or_else(|| "verapdf".into()),
         )?;
         let html = format!(
-            "<!doctype html><html lang=en><title>Spokes</title><div style='width:120px;height:120px;background:repeating-conic-gradient(red -10deg,{end} 35deg)'></div></html>"
+            "<!doctype html><html lang=en><title>Spokes</title><div style='width:120px;height:120px;background:repeating-conic-gradient(red -10deg,{end} 35deg)'></div><div style='height:50px;background:repeating-linear-gradient(red 0%,{end} 0.1%)'></div><div style='height:50px;background:repeating-radial-gradient(red 0%,{end} 0.1%)'></div></html>"
         );
         let mut out = Vec::new();
         let diagnostics = engine.render_html_checked_to(
@@ -641,7 +673,30 @@ fn checked_periodic_sweep() -> Result<(), Box<dyn std::error::Error>> {
             },
         )?;
         assert!(diagnostics.is_empty());
-        assert!(String::from_utf8_lossy(&out).contains("/ShadingType 1"));
+        for kind in 1..=3 {
+            assert!(String::from_utf8_lossy(&out).contains(&format!("/ShadingType {kind}")));
+        }
     }
     Ok(())
+}
+
+#[test]
+fn repeated_axes_store_only_one_period_including_the_alpha_mask() {
+    let engine = Engine::builder().build();
+    for (kind, shading) in [("linear", 2), ("radial", 3)] {
+        for period in ["25%", "0.01%"] {
+            let html = format!(
+                "<!doctype html><div style='width:200px;height:120px;background:repeating-{kind}-gradient(red 0%,rgba(0,0,255,0.5) {period})'></div>"
+            );
+            let pdf = engine.render(&html).unwrap();
+            let raw = String::from_utf8_lossy(&pdf);
+            assert_eq!(
+                raw.matches(&format!("/ShadingType {shading}")).count(),
+                2,
+                "{kind} {period}"
+            );
+            assert_eq!(raw.matches("/FunctionType 4").count(), 2, "{kind} {period}");
+            assert!(raw.contains("/SMask"));
+        }
+    }
 }
