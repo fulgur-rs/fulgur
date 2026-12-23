@@ -681,6 +681,9 @@ fn with_resources<T>(
         &images::Resources {
             inner: resources,
             originals: &originals,
+            cmyk_profile: options
+                .assets
+                .and_then(|assets| assets.cmyk_profile.as_deref().map(Vec::as_slice)),
         },
         &document_url,
     )

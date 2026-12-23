@@ -236,6 +236,8 @@ impl PageSink for PdfSink<'_, '_> {
             .settings
             .start(Vec::new())
             .expect("validated version and infallible Vec writer");
+        fulgur_pdf::apply_cmyk(&mut self.doc, self.resources.cmyk_profile)
+            .expect("same validated profile and fresh Vec document");
         self.doc.set_svg_glyph_renderer(self.glyph_renderer);
         self.fonts = Default::default();
         self.title = None;

@@ -179,6 +179,7 @@ impl<'a, 'u, W: Write> Sink<'a, 'u, W> {
         mut doc: Doc<W>,
         failure: Rc<RefCell<Option<Error>>>,
     ) -> Result<Self> {
+        fulgur_pdf::apply_cmyk(&mut doc, resources.cmyk_profile)?;
         doc.set_svg_glyph_renderer(glyph_renderer);
         let tags = config
             .effective_tagging()

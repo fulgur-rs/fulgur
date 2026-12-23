@@ -90,6 +90,16 @@ impl Renderer<'_> {
     // single validator. Checked rendering resolves both from Yuba targets.
     pub(crate) fn pdf_settings(&self, config: &Config) -> Result<Settings> {
         let settings = self.render_settings(config)?;
+        if (settings.custom_callback() || settings.requires_validation(config))
+            && self
+                .options
+                .assets
+                .is_some_and(|assets| assets.cmyk_profile.is_some())
+        {
+            return Err(Error::Other(
+                "CMYK profiles require native PDF output or checked validation".into(),
+            ));
+        }
         let targets = Targets {
             archive: settings.archive(),
             ua1: config.pdf_ua,

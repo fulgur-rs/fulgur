@@ -19,6 +19,7 @@ use std::{
 pub(crate) struct Resources<'a> {
     pub inner: raikiri_html::RenderResources<'a>,
     pub originals: &'a Originals,
+    pub cmyk_profile: Option<&'a [u8]>,
 }
 impl<'a> std::ops::Deref for Resources<'a> {
     type Target = raikiri_html::RenderResources<'a>;

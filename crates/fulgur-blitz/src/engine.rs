@@ -173,6 +173,10 @@ impl Engine {
         }
     }
 
+    fn cmyk_profile(&self) -> Option<&[u8]> {
+        Some(self.assets()?.cmyk_profile.as_ref()?.as_slice())
+    }
+
     fn writer_settings(&self) -> Option<PdfSettings> {
         match &self.output {
             Output::Native(pdf, _) => Some(*pdf),
@@ -221,6 +225,11 @@ impl Engine {
         if !self.config.pdf_ua && self.writer_settings().is_some() {
             self.render_to(html, &mut bytes)?;
         } else {
+            if self.cmyk_profile().is_some() {
+                return Err(crate::Error::Other(
+                    "CMYK profiles require native PDF output or checked validation".into(),
+                ));
+            }
             self.render_into(
                 html,
                 crate::render::Output::<&mut dyn std::io::Write>::Legacy(
@@ -245,7 +254,10 @@ impl Engine {
                 "Blitz writer does not yet support PDF/UA".into(),
             ));
         }
-        self.render_into(html, crate::render::Output::Native(pdf, output))
+        self.render_into(
+            html,
+            crate::render::Output::Native(pdf, output, self.cmyk_profile()),
+        )
     }
 
     /// Lay out complete HTML and verify PDF/A or PDF/UA-1 before publishing
@@ -285,7 +297,10 @@ impl Engine {
             check,
             diagnostics: &mut diagnostics,
         };
-        self.render_into(html, crate::render::Output::Native(settings, target))?;
+        self.render_into(
+            html,
+            crate::render::Output::Native(settings, target, self.cmyk_profile()),
+        )?;
         Ok(diagnostics)
     }
 

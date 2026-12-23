@@ -244,6 +244,7 @@ fn bookmark_collection_is_discarded_on_abort_or_observer_error() {
                     status,
                     &crate::images::Resources {
                         inner: resources,
+                        cmyk_profile: None,
                         originals: &Default::default(),
                     },
                     &Config::builder().bookmarks(true).build(),

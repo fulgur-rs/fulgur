@@ -9,6 +9,28 @@ pub use validation::Validation;
 pub use yuba::Page;
 pub use yuba::PdfVersion;
 
+/// Apply a CMYK default before registering any paint resources.
+/// The document owns the encoded stream, not the source profile.
+///
+/// # Errors
+/// Rejects other channel counts, incompatible ICC versions and invalid headers.
+pub fn apply_cmyk<W: Write>(
+    doc: &mut yuba::Document<W>,
+    profile: Option<&[u8]>,
+) -> std::io::Result<()> {
+    if let Some(bytes) = profile {
+        if bytes.get(16..20) != Some(b"CMYK") {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "expected a CMYK ICC profile",
+            ));
+        }
+        let id = doc.register_icc_profile(bytes)?;
+        doc.set_default_profile(id)?;
+    }
+    Ok(())
+}
+
 /// Serialization options shared by layout backends.
 /// Checked output takes its version from the validation profiles.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

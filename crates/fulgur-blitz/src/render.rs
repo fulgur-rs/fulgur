@@ -59,7 +59,7 @@ pub(crate) use target::Target;
 
 pub(crate) enum Output<'a, T> {
     Legacy(&'a SerializeSettings, &'a mut Vec<u8>),
-    Native(crate::PdfSettings, T),
+    Native(crate::PdfSettings, T, Option<&'a [u8]>),
 }
 
 enum Document<'a, W: std::io::Write, F> {
@@ -83,8 +83,9 @@ pub(crate) fn render_document(
     implicit_href_by_page: &BTreeMap<usize, String>,
 ) -> Result<()> {
     let mut document = match output {
-        Output::Native(settings, out) => {
-            let (doc, finish) = out.start(settings)?;
+        Output::Native(settings, out, profile) => {
+            let (mut doc, finish) = out.start(settings)?;
+            fulgur_pdf::apply_cmyk(&mut doc, profile)?;
             Document::Native(Box::new(doc), settings, finish)
         }
         Output::Legacy(settings, out) => {

@@ -13,6 +13,9 @@ pub struct AssetBundle {
     pub css: Vec<String>,
     pub fonts: Vec<Arc<Vec<u8>>>,
     pub images: HashMap<String, Arc<Vec<u8>>>,
+    /// Shared ICC bytes for native PDF output. Applies to retained CMYK
+    /// samples, not to images already converted to RGB by the layout engine.
+    pub cmyk_profile: Option<Arc<Vec<u8>>>,
     base_path_str: Option<String>,
     /// Running total of bytes accepted via [`Self::add_css`] /
     /// [`Self::add_css_file`], enforcing [`MAX_TOTAL_CSS_BYTES`]. `css` is
@@ -78,6 +81,7 @@ impl AssetBundle {
             css: Vec::new(),
             fonts: Vec::new(),
             images: HashMap::new(),
+            cmyk_profile: None,
             base_path_str: None,
             css_total_bytes: 0,
             css_synced_len: 0,

@@ -35,6 +35,7 @@ fn discarding_staged_pages_allows_repainting_from_page_zero() {
 
     let resources = crate::images::Resources {
         inner: RenderResources::new(),
+        cmyk_profile: None,
         originals: &Default::default(),
     };
     let config = Config::default();

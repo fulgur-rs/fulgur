@@ -181,6 +181,7 @@ fn already_aborted_layout_returns_aborted() {
             status,
             &crate::images::Resources {
                 inner: RenderResources::new(),
+                cmyk_profile: None,
                 originals: &Default::default()
             },
             &Config::default(),

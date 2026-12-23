@@ -75,3 +75,71 @@ fn jpeg_passthrough_obeys_source_and_metadata() {
         assert!(!text.contains("/DCTDecode"));
     }
 }
+
+fn check_profile(bytes: &[u8], icc: &[u8]) {
+    check(bytes);
+    let pdf = lopdf::Document::load_mem(bytes).unwrap();
+    let image = pdf
+        .objects
+        .values()
+        .filter_map(|o| o.as_stream().ok())
+        .find(|s| s.dict.get(b"Subtype").and_then(lopdf::Object::as_name).ok() == Some(b"Image"))
+        .unwrap();
+    let cs = image.dict.get(b"ColorSpace").unwrap().as_array().unwrap();
+    assert_eq!(cs[0].as_name().unwrap(), b"ICCBased");
+    let stream = pdf
+        .get_object(cs[1].as_reference().unwrap())
+        .unwrap()
+        .as_stream()
+        .unwrap();
+    assert_eq!(stream.dict.get(b"N").unwrap().as_i64().unwrap(), 4);
+    assert!(stream.get_plain_content().unwrap() == icc);
+}
+#[test]
+#[ignore = "requires Ghostscript CMYK profiles"]
+fn managed_ink_samples_use_the_selected_profile() {
+    for name in ["default_cmyk", "ps_cmyk"] {
+        let data = std::sync::Arc::new(
+            std::fs::read(format!("/usr/share/ghostscript/iccprofiles/{name}.icc")).unwrap(),
+        );
+        let mut assets = AssetBundle::new();
+        assets.add_image("https://example.org/inks.jpg", JPEG.to_vec());
+        assets.cmyk_profile = Some(data.clone());
+        let engine = Engine::builder()
+            .assets(assets)
+            .pdf_settings(fulgur::PdfSettings {
+                no_device_cs: true,
+                ..Default::default()
+            })
+            .build();
+        let mut output = Vec::new();
+        engine.render_to(HTML, &mut output).unwrap();
+        check_profile(&output, &data);
+        #[cfg(feature = "raikiri")]
+        {
+            check_profile(
+                &engine.render_html_with(Backend::Raikiri, HTML).unwrap(),
+                &data,
+            );
+            output.clear();
+            fulgur::raikiri_renderer(&engine)
+                .unwrap()
+                .render_generated_streaming_to(None, engine.config(), &mut output, |out| {
+                    out.write_all(HTML.as_bytes())?;
+                    Ok(())
+                })
+                .unwrap();
+            check_profile(&output, &data);
+        }
+    }
+}
+
+#[test]
+fn invalid_ink_profile_is_not_silently_ignored() {
+    let mut assets = AssetBundle::new();
+    assets.cmyk_profile = Some(std::sync::Arc::new(vec![0; 128]));
+    let engine = Engine::builder().assets(assets).build();
+    assert!(engine.render(HTML).is_err());
+    #[cfg(feature = "raikiri")]
+    assert!(engine.render_html_with(Backend::Raikiri, HTML).is_err());
+}
