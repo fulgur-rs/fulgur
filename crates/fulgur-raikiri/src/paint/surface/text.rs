@@ -238,11 +238,11 @@ impl Text<'_> {
         self.color
     }
 
-    pub(crate) fn register<W: Write>(
+    pub(crate) fn register_gradients<W: Write>(
         &self,
         doc: &mut yuba::Document<W>,
         gradients: &mut Vec<GradientIds>,
-    ) -> Result<yuba::FontId> {
+    ) -> Result<()> {
         for g in self
             .gradient
             .iter()
@@ -250,16 +250,16 @@ impl Text<'_> {
         {
             gradients.push(g.paint.register(doc, || Ok(g.bounds))?);
         }
-        doc.register_font(self.data.clone(), self.index, &self.axes)
+        Ok(())
     }
 
     pub(crate) fn emit<W: Write>(
         self,
         page: &mut yuba::Page<'_, W>,
-        font: yuba::FontId,
         gradients: &mut impl Iterator<Item = GradientIds>,
         ctm: yuba::geom::Transform,
     ) -> Result<()> {
+        let font = page.register_font(self.data.clone(), self.index, &self.axes)?;
         let fg = self.foreground();
         page.set_glyph_foreground([fg.r, fg.g, fg.b]);
         if self.gradient.is_some()

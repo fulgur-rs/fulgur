@@ -201,6 +201,20 @@ fn consecutive_runs_share_face_inspection_but_validate_each_placement() {
     assert_eq!(ops.len(), 128);
     assert_eq!(fonts.len(), 0);
     assert!(fonts.0.lock().unwrap().legacy.is_none());
-    drop(ops);
+    let mut doc = yuba::Document::new(Vec::new()).unwrap();
+    let mut page = doc.start_page(100., 100.).unwrap();
+    for (index, op) in ops.into_iter().enumerate() {
+        if index == 64 {
+            page.flush_content().unwrap();
+        }
+        let Op::Text(run) = op else {
+            panic!("expected a text run")
+        };
+        run.emit(&mut page, &mut std::iter::empty(), Transform::identity())
+            .unwrap();
+    }
+    page.finish().unwrap();
+    assert_eq!(doc.stats().fonts, 1);
+    doc.finish().unwrap();
     assert_eq!(Arc::strong_count(&data), 1);
 }

@@ -440,7 +440,6 @@ impl<'a, W: Write> Sink<'a, '_, W> {
         let ops = painter.into_ops()?;
         let mut images = std::collections::HashMap::new();
         let mut gradients = Vec::new();
-        let mut fonts = Vec::new();
         for op in &ops {
             if let Op::Gradient(layer) = op {
                 gradients.push(layer.register(&mut self.doc)?);
@@ -472,11 +471,10 @@ impl<'a, W: Write> Sink<'a, '_, W> {
                 }
             }
             if let Op::Text(run) = op {
-                fonts.push(run.register(&mut self.doc, &mut gradients)?);
+                run.register_gradients(&mut self.doc, &mut gradients)?;
             }
         }
         let mut gradients = gradients.into_iter();
-        let mut fonts = fonts.into_iter();
         let height = bounds.height * PX_TO_PT;
         let settings = yuba::PageSettings::new(Rect::new(0., 0., bounds.width * PX_TO_PT, height))
             .with_rotation(attrs.rotation);
@@ -645,12 +643,7 @@ impl<'a, W: Write> Sink<'a, '_, W> {
                         }
                     }
                 }
-                Op::Text(run) => run.emit(
-                    &mut page,
-                    fonts.next().expect("one font per text run"),
-                    &mut gradients,
-                    pattern_ctm,
-                )?,
+                Op::Text(run) => run.emit(&mut page, &mut gradients, pattern_ctm)?,
             }
         }
         if !stack.is_empty() {
