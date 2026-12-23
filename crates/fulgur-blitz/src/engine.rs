@@ -168,7 +168,7 @@ impl Engine {
     }
 
     /// Render HTML string to PDF bytes.
-    /// If an AssetBundle is set, its CSS will be injected as a <style> block.
+    /// If an AssetBundle is set, its CSS will be injected as a `<style>` block.
     /// When GCPM constructs (margin boxes, running elements) are detected in the CSS,
     /// a 2-pass rendering pipeline is used: pass 1 paginates body content, pass 2
     /// renders each page with resolved margin boxes.

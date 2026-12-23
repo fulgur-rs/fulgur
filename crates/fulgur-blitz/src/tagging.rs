@@ -4,7 +4,7 @@
 
 pub use fulgur_core::tagging::*;
 
-/// Map a fulgur-internal [`PdfTag`] to the Krilla [`TagKind`] used when
+/// Map a fulgur-internal [`PdfTag`] to the Krilla [`krilla::tagging::TagKind`] used when
 /// building the PDF StructTree.
 ///
 /// `heading_title` is forwarded to [`krilla::tagging::Tag::Hn`] as the
