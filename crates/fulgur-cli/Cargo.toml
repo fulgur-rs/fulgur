@@ -16,11 +16,11 @@ name = "fulgur"
 path = "src/main.rs"
 
 [features]
-raikiri = ["fulgur/verapdf", "dep:chrono"]
+raikiri = ["fulgur/verapdf"]
 
 [dependencies]
-chrono = { version = "0.4", default-features = false, features = ["std"], optional = true }
-fulgur = { version = "0.45.0", path = "../fulgur" }
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+fulgur = { version = "0.45.0", path = "../fulgur", features = ["blitz-verapdf"] }
 clap = { version = "4", features = ["derive"] }
 log = "0.4"
 serde_json = "1"

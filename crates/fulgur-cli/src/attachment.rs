@@ -1,6 +1,6 @@
 //! Attachment payloads are consumed after page delivery. Bind each request
 //! to the file opened at startup and reject size changes while streaming.
-use fulgur::raikiri::{AssociationKind, Attachment};
+use fulgur::{AssociationKind, Attachment};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read};
 use std::path::Path;

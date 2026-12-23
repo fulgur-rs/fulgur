@@ -541,11 +541,12 @@ fn checked_full_layout_keeps_late_styles_for_html_and_templates() {
 }
 
 #[test]
-fn checked_full_layout_rejects_blitz_before_reading_input() {
+fn checked_stream_rejects_blitz_before_reading_input() {
     let out = Command::new(env!("CARGO_BIN_EXE_fulgur"))
         .args([
             "render",
             "missing.html",
+            "--stream",
             "--pdf-ua",
             "--verapdf",
             "missing",

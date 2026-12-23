@@ -99,7 +99,8 @@ by renaming a temporary file on success. The streaming build expects a Yuba
 checkout at `../yuba` relative to the workspace root.
 Add `--tagged` for a logical structure tree with reading order and link
 annotations. Streaming requires a file and rejects `--stdin`.
-Raikiri supports strict validation with either layout mode. Omit `--stream`
+Blitz and Raikiri both support strict validation. Only Raikiri supports
+`--stream`. Omit `--stream`
 to apply late styles to the whole document, including earlier pages. This
 mode holds the input and layout in memory and writes PDF pages after layout.
 For strict PDF/UA-1 validation, add `--pdf-ua --verapdf /path/to/verapdf`.

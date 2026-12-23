@@ -6,11 +6,9 @@ use fulgur::{Backend, EngineExt};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-#[cfg(feature = "raikiri")]
 mod attachment;
 mod plugin;
-#[cfg(feature = "raikiri")]
-use fulgur::raikiri::validation::{PdfA, Targets};
+use fulgur::validation::{PdfA, Targets};
 
 /// Layout engine selectable with `fulgur render --engine`.
 ///
@@ -22,21 +20,20 @@ enum EngineChoice {
     Raikiri,
 }
 
-#[cfg(feature = "raikiri")]
 fn checked_render(
     engine: &Engine,
     source: &RenderInput<'_>,
-    stream: bool,
+    (backend, stream): (EngineChoice, bool),
     program: &Path,
     archive: Option<PdfA>,
     paths: &[PathBuf],
     out: &mut dyn std::io::Write,
 ) -> fulgur::Result<()> {
-    use fulgur::raikiri::{
+    use fulgur::{
         Validation,
         validation::{Mode, VeraPdf},
     };
-    let renderer = fulgur::raikiri_renderer(engine)?;
+
     let mut files = Vec::new();
     let mut names = std::collections::HashSet::new();
     for path in paths {
@@ -58,33 +55,57 @@ fn checked_render(
             .map(|(file, input)| (*file, input as &mut dyn std::io::Read))
             .collect(),
     };
-    match source {
-        RenderInput::File(path) if stream => {
-            renderer.render_checked_streaming_to(path, engine.config(), out, check)?
+    match backend {
+        EngineChoice::Blitz => {
+            let expanded;
+            let html = match source {
+                RenderInput::Html(html) => html,
+                RenderInput::Template => {
+                    expanded = engine.expand_template()?;
+                    &expanded
+                }
+                RenderInput::File(_) => unreachable!("Blitz uses full layout"),
+            };
+            engine.render_html_checked_to(html, out, check)?;
         }
-        RenderInput::File(path) => renderer.render_checked_to(path, engine.config(), out, check)?,
-        RenderInput::Template if stream => renderer.render_generated_checked_streaming_to(
-            engine.base_path(),
-            engine.config(),
-            out,
-            check,
-            |input| engine.expand_template_to(input),
-        )?,
-        RenderInput::Template => renderer.render_html_checked_to(
-            &engine.expand_template()?,
-            engine.base_path(),
-            engine.config(),
-            out,
-            check,
-        )?,
-        RenderInput::Html(html) => renderer.render_html_checked_to(
-            html,
-            engine.base_path(),
-            engine.config(),
-            out,
-            check,
-        )?,
-    };
+        #[cfg(feature = "raikiri")]
+        EngineChoice::Raikiri => {
+            let renderer = fulgur::raikiri_renderer(engine)?;
+            match source {
+                RenderInput::File(path) if stream => {
+                    renderer.render_checked_streaming_to(path, engine.config(), out, check)?
+                }
+                RenderInput::File(path) => {
+                    renderer.render_checked_to(path, engine.config(), out, check)?
+                }
+                RenderInput::Template if stream => renderer.render_generated_checked_streaming_to(
+                    engine.base_path(),
+                    engine.config(),
+                    out,
+                    check,
+                    |input| engine.expand_template_to(input),
+                )?,
+                RenderInput::Template => renderer.render_html_checked_to(
+                    &engine.expand_template()?,
+                    engine.base_path(),
+                    engine.config(),
+                    out,
+                    check,
+                )?,
+                RenderInput::Html(html) => renderer.render_html_checked_to(
+                    html,
+                    engine.base_path(),
+                    engine.config(),
+                    out,
+                    check,
+                )?,
+            };
+        }
+        #[cfg(not(feature = "raikiri"))]
+        EngineChoice::Raikiri => unreachable!("feature checked before rendering"),
+    }
+    #[cfg(not(feature = "raikiri"))]
+    let _ = stream;
     Ok(())
 }
 
@@ -268,17 +289,15 @@ enum Commands {
         #[arg(long)]
         pdf_version: Option<fulgur::PdfVersion>,
 
-        /// Trusted veraPDF executable for strict PDF/A and PDF/UA-1 validation (Raikiri only).
+        /// Trusted veraPDF executable for strict PDF/A and PDF/UA-1 validation.
         #[arg(long)]
         verapdf: Option<PathBuf>,
 
         /// PDF/A profile (1a, 1b, 2a, 2b, 2u, 3a, 3b, 3u, 4, 4e, 4f). Level A implies tagging.
-        #[cfg(feature = "raikiri")]
         #[arg(long, requires = "verapdf")]
         pdf_a: Option<PdfA>,
 
         /// Embed a data file in PDF/A-3 or PDF/A-4f. Repeat for multiple files.
-        #[cfg(feature = "raikiri")]
         #[arg(long, requires = "pdf_a", value_name = "FILE")]
         attach: Vec<PathBuf>,
 
@@ -597,9 +616,7 @@ fn main() {
             stream,
             pdf_version,
             verapdf,
-            #[cfg(feature = "raikiri")]
             pdf_a,
-            #[cfg(feature = "raikiri")]
             attach,
             bookmarks,
             tagged,
@@ -629,12 +646,6 @@ fn main() {
                 std::process::exit(1);
             }
 
-            if verapdf.is_some() && engine_choice != EngineChoice::Raikiri {
-                eprintln!("Error: --verapdf requires --engine raikiri");
-                std::process::exit(1);
-            }
-
-            #[cfg(feature = "raikiri")]
             let tagged = {
                 let targets = Targets {
                     archive: pdf_a,
@@ -673,7 +684,10 @@ fn main() {
             }
 
             // Keep the document URL for same-file links and relative assets.
-            let direct_file = (stream || verapdf.is_some()) && !stdin && data.is_none();
+            let direct_file = (stream
+                || (verapdf.is_some() && engine_choice == EngineChoice::Raikiri))
+                && !stdin
+                && data.is_none();
             let base_path = if direct_file {
                 None
             } else if stdin {
@@ -864,10 +878,15 @@ fn main() {
             let native_layout = !stream && verapdf.is_none() && !pdf_ua;
             if stream || verapdf.is_some() || native_layout {
                 let render = |out: &mut dyn std::io::Write| {
-                    #[cfg(feature = "raikiri")]
                     if let Some(program) = verapdf.as_ref() {
                         return checked_render(
-                            &engine, &source, stream, program, pdf_a, &attach, out,
+                            &engine,
+                            &source,
+                            (engine_choice, stream),
+                            program,
+                            pdf_a,
+                            &attach,
+                            out,
                         );
                     }
                     if native_layout {
@@ -903,11 +922,10 @@ fn main() {
                     stream_file_output(&output, render)
                 };
                 if let Err(e) = result {
-                    #[cfg(feature = "raikiri")]
                     if let fulgur::Error::Io(io) = &e
-                        && let Some(rejected) = io.get_ref().and_then(|err| {
-                            err.downcast_ref::<fulgur::raikiri::validation::Rejected>()
-                        })
+                        && let Some(rejected) = io
+                            .get_ref()
+                            .and_then(|err| err.downcast_ref::<fulgur::validation::Rejected>())
                     {
                         for diagnostic in &rejected.0 {
                             eprintln!(
