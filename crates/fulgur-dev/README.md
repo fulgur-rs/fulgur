@@ -96,11 +96,10 @@ An omitted creation date does not insert the current time.
 PDF/UA-1 (implying `--tagged` and `--bookmarks`), for both engines. See the
 `fulgur-raikiri` README for what the Raikiri backend tags.
 
-For strict verification, pass `--pdf-ua --verapdf PATH` with a trusted
-executable chosen independently of the document. This is required for
-PDF/UA with `--stream` and in builds made with `--no-default-features`.
-With the default features, omitting the verifier for non-streaming
-`--pdf-ua` uses the existing in-memory serializer.
+For development checks use `--pdf-ua --verapdf PATH` with a trusted
+executable. Both layout modes reject PDF/UA before reading the input if
+the verifier is omitted. Ordinary and tagged output run without verification
+and make no conformance claims.
 
 Raikiri PDF links retain all quads supplied by the page API in one annotation
 per link per page. Fragment links use

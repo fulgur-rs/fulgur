@@ -73,11 +73,11 @@ For a Cargo installation, enable the feature explicitly with
 `cargo install fulgur-cli --features raikiri` or
 `cargo install --path crates/fulgur-cli --features raikiri` from this checkout.
 
-To use Yuba as the only PDF writer in both backends, run
-`cargo build -p fulgur-cli --no-default-features --features raikiri`.
-In this build, PDF/UA always requires `--verapdf /path/to/verapdf`, including
-when rendering a complete document. The default `legacy` feature keeps the
-older serializer settings and implicit PDF/UA validation available.
+Both CLI backends write PDFs with Yuba. Ordinary and tagged output run
+without a validator and make no conformance claims. For development checks,
+supply a trusted executable with `--verapdf /path/to/verapdf` and request
+`--pdf-ua` or `--pdf-a`. Without that explicit verifier the CLI rejects
+conformance requests before reading the input.
 
 Omit `--engine` or pass `--engine blitz` to switch back. A build without
 the feature rejects `--engine raikiri` before reading input. Rendering
@@ -144,8 +144,7 @@ ignores body style elements and fixed elements introduced after the first
 page is delivered. See the [streaming limitations](crates/fulgur-raikiri/README.md).
 Omit `--stream` for the default whole-document layout. Ordinary Blitz
 and Raikiri output goes to a writer after layout. Tagged documents use this path too.
-With `legacy`, PDF/UA without an external verifier collects PDF bytes in memory. When overwriting an
-existing regular file in ordinary mode, the CLI stages output on disk before
+When overwriting an existing regular file in ordinary mode, the CLI stages output on disk before
 copying into the original file to preserve permissions and links. New files
 are published by rename. Check the exit status before using stdout.
 
@@ -228,7 +227,7 @@ fulgur render -o invoice.pdf -d data.json template.html
 
 # Tagged PDF (accessibility / PDF/UA-1)
 fulgur render --tagged --language en -o report.pdf report.html
-fulgur render --pdf-ua --language en -o report.pdf report.html
+fulgur render --pdf-ua --verapdf /path/to/verapdf --language en -o report.pdf report.html
 ```
 
 ### Template Example
@@ -281,7 +280,7 @@ fulgur render --pdf-ua --language en -o report.pdf report.html
 | `--engine <ENGINE>` | Layout engine (`blitz` or experimental `raikiri`) | blitz |
 | `--pdf-a <PROFILE>` | Strict PDF/A validation with Raikiri | unset |
 | `--attach <FILE>` | Embed a data file with PDF/A-3 or PDF/A-4f (repeatable) | unset |
-| `--verapdf` | Trusted veraPDF executable required for PDF/A and streaming PDF/UA | unset |
+| `--verapdf` | Development check with a trusted executable. Required for PDF/A and PDF/UA | unset |
 | `--stream` | Incrementally lay out HTML or MiniJinja output (Raikiri only) | false |
 
 ## Library Usage
@@ -397,7 +396,7 @@ Fulgur can embed a semantic structure tree in the PDF output, required for acces
 fulgur render --tagged --language en -o report.pdf report.html
 
 # Full PDF/UA-1 conformance (implies --tagged and --bookmarks)
-fulgur render --pdf-ua --language en -o report.pdf report.html
+fulgur render --pdf-ua --verapdf /path/to/verapdf --language en -o report.pdf report.html
 ```
 
 ### Supported HTML elements

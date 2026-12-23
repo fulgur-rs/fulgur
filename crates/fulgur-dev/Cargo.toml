@@ -14,10 +14,6 @@ readme = "README.md"
 name = "fulgur-dev"
 path = "src/main.rs"
 
-[features]
-default = ["legacy"]
-legacy = ["fulgur-blitz/legacy", "fulgur-raikiri/legacy"]
-
 [dependencies]
 clap = { version = "4", features = ["derive"] }
 skrifa.workspace = true

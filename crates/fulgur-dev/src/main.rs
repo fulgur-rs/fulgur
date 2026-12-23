@@ -46,7 +46,7 @@ enum Commands {
         /// still being read (Raikiri only).
         #[arg(long)]
         stream: bool,
-        /// Trusted veraPDF executable for strict PDF/UA-1 verification.
+        /// Development option. Run a trusted veraPDF executable for strict PDF/UA-1 verification.
         #[arg(long, requires = "pdf_ua")]
         verapdf: Option<PathBuf>,
         /// How SVG pictures whose element declares no
@@ -136,7 +136,7 @@ fn run(cli: Cli) -> Result<()> {
             if stream && engine != EngineChoice::Raikiri {
                 return Err(Error::Other("--stream requires --engine raikiri".into()));
             }
-            if config.pdf_ua && verapdf.is_none() && (stream || cfg!(not(feature = "legacy"))) {
+            if config.pdf_ua && verapdf.is_none() {
                 return Err(Error::Other(
                     "--pdf-ua requires --verapdf <EXECUTABLE>".into(),
                 ));
@@ -191,21 +191,9 @@ fn run(cli: Cli) -> Result<()> {
                     if stream {
                         return renderer.render_streaming_to(path, &config, out);
                     }
-                    #[cfg(feature = "legacy")]
-                    if config.pdf_ua && verapdf.is_none() {
-                        return Ok(out.write_all(&renderer.render(path, &config)?)?);
-                    }
                     return renderer.render_to(path, &config, out);
                 }
                 let (html, base) = expand_input(input, data)?;
-                #[cfg(feature = "legacy")]
-                if config.pdf_ua && verapdf.is_none() {
-                    return Ok(out.write_all(&renderer.render_html(
-                        &html,
-                        Some(&base),
-                        &config,
-                    )?)?);
-                }
                 renderer.render_html_to(&html, Some(&base), &config, out)
             };
             use fulgur_pdf::output::{buffered_output, layout_file_output, stream_file_output};

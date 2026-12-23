@@ -76,10 +76,6 @@ pub(super) fn render_html(
         .tagged(config.enable_tagging)
         .pdf_ua(config.pdf_ua)
         .build();
-    #[cfg(feature = "legacy")]
-    if config.pdf_ua && verifier.is_none() {
-        return Ok(out.write_all(&engine.render(html)?)?);
-    }
     engine.render_to(html, out)
 }
 

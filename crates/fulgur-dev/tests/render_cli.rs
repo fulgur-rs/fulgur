@@ -642,18 +642,6 @@ fn dev_tagged_creates_structure_tree() {
     check_structure_tree(&[OsStr::new("--tagged")]);
 }
 
-#[cfg(feature = "legacy")]
-#[test]
-fn dev_implicit_pdf_ua_creates_structure_tree() {
-    check_structure_tree(&[
-        OsStr::new("--pdf-ua"),
-        OsStr::new("--title"),
-        OsStr::new("Report"),
-        OsStr::new("--language"),
-        OsStr::new("en"),
-    ]);
-}
-
 fn check_structure_tree(args: &[&OsStr]) {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("input.html");
@@ -967,7 +955,7 @@ fn verification_failure_preserves_destination() {
 fn streaming_ua_requires_an_explicit_verifier_before_opening_input() {
     for engine in ["blitz", "raikiri"] {
         for stream in [true, false] {
-            if (stream && engine == "blitz") || (!stream && cfg!(feature = "legacy")) {
+            if stream && engine == "blitz" {
                 continue;
             }
             let result = command()
@@ -988,4 +976,12 @@ fn streaming_ua_requires_an_explicit_verifier_before_opening_input() {
             assert!(String::from_utf8_lossy(&result.stderr).contains("--verapdf"));
         }
     }
+}
+
+#[path = "../../fulgur-cli/tests/support/ua_verifier.rs"]
+mod ua_verifier;
+
+#[test]
+fn ordinary_output_does_not_validate() {
+    ua_verifier::ordinary_output(env!("CARGO_BIN_EXE_fulgur-dev"), &["blitz", "raikiri"]);
 }

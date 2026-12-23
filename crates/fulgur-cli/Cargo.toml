@@ -16,8 +16,6 @@ name = "fulgur"
 path = "src/main.rs"
 
 [features]
-default = ["legacy"]
-legacy = ["fulgur/legacy"]
 raikiri = ["fulgur/verapdf"]
 
 [dependencies]

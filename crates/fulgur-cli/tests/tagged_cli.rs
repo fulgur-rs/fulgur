@@ -58,7 +58,7 @@ fn cli_without_tagged_flag_has_no_struct_tree_root() {
 }
 
 #[test]
-#[cfg_attr(not(feature = "legacy"), ignore = "requires veraPDF")]
+#[ignore = "requires veraPDF"]
 fn cli_pdf_ua_flag_succeeds() {
     let dir = TempDir::new().expect("create temp dir");
     let html_path = dir.path().join("doc.html");
@@ -75,9 +75,7 @@ fn cli_pdf_ua_flag_succeeds() {
         "-o",
         pdf_path.to_str().unwrap(),
         "--pdf-ua",
-        #[cfg(not(feature = "legacy"))]
         "--verapdf",
-        #[cfg(not(feature = "legacy"))]
         &std::env::var("VERAPDF").unwrap_or_else(|_| "verapdf".into()),
         "--title",
         "Test Document",
@@ -87,6 +85,7 @@ fn cli_pdf_ua_flag_succeeds() {
     let pdf = std::fs::read(&pdf_path).unwrap();
     assert!(!pdf.is_empty());
     let s = String::from_utf8_lossy(&pdf);
+    assert!(s.contains("pdfuaid:part"));
     assert!(
         s.contains("/StructTreeRoot"),
         "pdf-ua PDF must contain /StructTreeRoot"
@@ -193,7 +192,6 @@ fn tagged_pdf_nested_list_does_not_panic() {
     );
 }
 
-#[cfg(not(feature = "legacy"))]
 #[test]
 fn ua_needs_a_verifier_before_opening_input() {
     let out = run_cli(&["render", "missing.html", "--pdf-ua", "-o", "-"]);
@@ -201,4 +199,19 @@ fn ua_needs_a_verifier_before_opening_input() {
     assert!(out.stdout.is_empty());
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("--pdf-ua requires --verapdf"), "{err}");
+}
+
+#[path = "support/ua_verifier.rs"]
+mod ua_verifier;
+
+#[test]
+fn ordinary_output_does_not_validate() {
+    ua_verifier::ordinary_output(
+        env!("CARGO_BIN_EXE_fulgur"),
+        &[
+            "blitz",
+            #[cfg(feature = "raikiri")]
+            "raikiri",
+        ],
+    );
 }

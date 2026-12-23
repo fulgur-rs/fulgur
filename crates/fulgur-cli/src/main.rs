@@ -347,7 +347,7 @@ enum Commands {
         #[arg(long, value_name = "FILE")]
         cmyk_profile: Option<PathBuf>,
 
-        /// Trusted veraPDF executable for strict PDF/A and PDF/UA-1 validation.
+        /// Development option. Run a trusted veraPDF executable for strict PDF/A and PDF/UA-1 validation.
         #[arg(long)]
         verapdf: Option<PathBuf>,
 
@@ -367,7 +367,7 @@ enum Commands {
         #[arg(long)]
         tagged: bool,
 
-        /// Enable PDF/UA-1 conformance (implies --tagged and --bookmarks).
+        /// Validate PDF/UA-1 with --verapdf (implies --tagged and --bookmarks).
         #[arg(long = "pdf-ua")]
         pdf_ua: bool,
     },
@@ -610,12 +610,9 @@ fn main() {
             tagged,
             pdf_ua,
         } => {
-            if stream && pdf_ua && verapdf.is_none() {
-                eprintln!("Error: --stream with --pdf-ua requires --verapdf <EXECUTABLE>");
-                std::process::exit(1);
-            }
-            if cfg!(not(feature = "legacy")) && pdf_ua && verapdf.is_none() {
-                eprintln!("Error: --pdf-ua requires --verapdf <EXECUTABLE>");
+            if pdf_ua && verapdf.is_none() {
+                let context = if stream { "--stream with " } else { "" };
+                eprintln!("Error: {context}--pdf-ua requires --verapdf <EXECUTABLE>");
                 std::process::exit(1);
             }
             // Validate the engine choice before reading input or rendering.
@@ -874,118 +871,64 @@ fn main() {
                 iso
             };
 
-            let native_layout = !stream && verapdf.is_none() && !pdf_ua;
-            if stream || verapdf.is_some() || native_layout {
-                let render = |out: &mut dyn std::io::Write| {
-                    if let Some(program) = verapdf.as_ref() {
-                        return checked_render(
-                            &engine,
-                            &source,
-                            (engine_choice, stream),
-                            program,
-                            pdf_a,
-                            &attach,
-                            out,
+            let render = |out: &mut dyn std::io::Write| {
+                if let Some(program) = verapdf.as_ref() {
+                    return checked_render(
+                        &engine,
+                        &source,
+                        (engine_choice, stream),
+                        program,
+                        pdf_a,
+                        &attach,
+                        out,
+                    );
+                }
+                if !stream {
+                    return match &source {
+                        RenderInput::Html(html) => engine.render_html_to_with(backend, html, out),
+                        RenderInput::Template => engine.render_template_to_with(backend, out),
+                        #[cfg(feature = "raikiri")]
+                        RenderInput::File(path) => {
+                            fulgur::raikiri_renderer(&engine)?.render_to(path, engine.config(), out)
+                        }
+                        #[cfg(not(feature = "raikiri"))]
+                        RenderInput::File(_) => unreachable!("Raikiri disabled"),
+                    };
+                }
+                match source {
+                    RenderInput::File(path) => engine.render_streaming_to_with(backend, path, out),
+                    RenderInput::Template => engine.render_template_streaming_to_with(backend, out),
+                    RenderInput::Html(_) => unreachable!("stream input is a file or template"),
+                }
+            };
+            let result = if to_stdout {
+                #[cfg(unix)]
+                let mut out = stdout_isolator.as_ref().expect("stdout isolated above");
+                #[cfg(not(unix))]
+                let mut out = std::io::stdout().lock();
+                buffered_output(&mut out, render)
+            } else if !stream && verapdf.is_none() {
+                layout_file_output(&output, render)
+            } else {
+                stream_file_output(&output, render)
+            };
+            if let Err(e) = result {
+                if let fulgur::Error::Io(io) = &e
+                    && let Some(rejected) = io
+                        .get_ref()
+                        .and_then(|err| err.downcast_ref::<fulgur::validation::Rejected>())
+                {
+                    for diagnostic in &rejected.0 {
+                        eprintln!(
+                            "{} rule {}: {}",
+                            diagnostic.profile, diagnostic.rule, diagnostic.message
                         );
                     }
-                    if native_layout {
-                        return match &source {
-                            RenderInput::Html(html) => {
-                                engine.render_html_to_with(backend, html, out)
-                            }
-                            RenderInput::Template => engine.render_template_to_with(backend, out),
-                            #[cfg(feature = "raikiri")]
-                            RenderInput::File(path) => fulgur::raikiri_renderer(&engine)?
-                                .render_to(path, engine.config(), out),
-                            #[cfg(not(feature = "raikiri"))]
-                            RenderInput::File(_) => unreachable!("Raikiri disabled"),
-                        };
-                    }
-                    match source {
-                        RenderInput::File(path) => {
-                            engine.render_streaming_to_with(backend, path, out)
-                        }
-                        RenderInput::Template => {
-                            engine.render_template_streaming_to_with(backend, out)
-                        }
-                        RenderInput::Html(_) => unreachable!("stream input is a file or template"),
-                    }
-                };
-                let result = if to_stdout {
-                    #[cfg(unix)]
-                    let mut out = stdout_isolator.as_ref().expect("stdout isolated above");
-                    #[cfg(not(unix))]
-                    let mut out = std::io::stdout().lock();
-                    buffered_output(&mut out, render)
-                } else if native_layout {
-                    layout_file_output(&output, render)
-                } else {
-                    stream_file_output(&output, render)
-                };
-                if let Err(e) = result {
-                    if let fulgur::Error::Io(io) = &e
-                        && let Some(rejected) = io
-                            .get_ref()
-                            .and_then(|err| err.downcast_ref::<fulgur::validation::Rejected>())
-                    {
-                        for diagnostic in &rejected.0 {
-                            eprintln!(
-                                "{} rule {}: {}",
-                                diagnostic.profile, diagnostic.rule, diagnostic.message
-                            );
-                        }
-                    }
-                    eprintln!("Error: {e}");
-                    std::process::exit(1);
                 }
-                if !to_stdout {
-                    eprintln!("PDF written to {}", output.display());
-                }
-                return;
-            }
-            let pdf = match source {
-                #[cfg(feature = "raikiri")]
-                RenderInput::File(path) => fulgur::raikiri_renderer(&engine)
-                    .and_then(|renderer| renderer.render(path, engine.config())),
-                #[cfg(not(feature = "raikiri"))]
-                RenderInput::File(_) => unreachable!("Raikiri disabled"),
-                RenderInput::Template => engine.render_template_with(backend),
-                RenderInput::Html(html) => engine.render_html_with(backend, &html),
-            }
-            .unwrap_or_else(|e| {
                 eprintln!("Error: {e}");
                 std::process::exit(1);
-            });
-
-            if to_stdout {
-                #[cfg(unix)]
-                {
-                    // Install is verified above for `-o -` mode, so the
-                    // isolator is guaranteed to be Some here.
-                    let iso = stdout_isolator
-                        .as_ref()
-                        .expect("isolator install verified non-None for -o -");
-                    iso.write_all(&pdf).unwrap_or_else(|e| {
-                        eprintln!("Error writing to stdout: {e}");
-                        std::process::exit(1);
-                    });
-                }
-                #[cfg(not(unix))]
-                {
-                    // Non-unix build: no StdoutIsolator available. Dependency
-                    // output may interleave with the PDF bytes; the Unix path
-                    // is the supported configuration for `-o -`.
-                    use std::io::Write;
-                    std::io::stdout().write_all(&pdf).unwrap_or_else(|e| {
-                        eprintln!("Error writing to stdout: {e}");
-                        std::process::exit(1);
-                    });
-                }
-            } else {
-                std::fs::write(&output, &pdf).unwrap_or_else(|e| {
-                    eprintln!("Error writing to {}: {e}", output.display());
-                    std::process::exit(1);
-                });
+            }
+            if !to_stdout {
                 eprintln!("PDF written to {}", output.display());
             }
         }

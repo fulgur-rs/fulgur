@@ -110,6 +110,12 @@ run = '''
 #!/usr/bin/env bash
 set -euo pipefail
 args=(-p fulgur -p fulgur-cli --no-default-features --features fulgur/verapdf,fulgur-cli/raikiri)
+# Check default CLI features separately so a new default cannot bypass the audit.
+deps=$(cargo tree -p fulgur-cli --features raikiri --edges normal,build,dev --prefix none)
+if grep -E '^krilla(-svg)? v' <<< "$deps"; then
+  echo "Unexpected dependency in default CLI output" >&2
+  exit 1
+fi
 deps=$(cargo tree "${args[@]}" --edges normal,build,dev --prefix none)
 if grep -E '^krilla(-svg)? v' <<< "$deps"; then
   echo "Unexpected dependency in native PDF output" >&2
@@ -143,7 +149,7 @@ description = "Check development CLI PDF output with both layout engines and onl
 run = '''
 #!/usr/bin/env bash
 set -euo pipefail
-args=(-p fulgur-dev --no-default-features)
+args=(-p fulgur-dev)
 deps=$(cargo tree "${args[@]}" --edges normal,build,dev --prefix none)
 if grep -E '^krilla(-svg)? v' <<< "$deps"; then
   echo "Unexpected dependency in development CLI output" >&2
