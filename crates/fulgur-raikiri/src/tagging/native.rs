@@ -65,101 +65,7 @@ impl Element {
     }
 }
 
-// Keep one copy of each HTML header name per table. A cell can refer to a
-// later row, after the layout window containing the cell has been released.
-#[derive(Default)]
-struct TableLinks {
-    names: HashMap<NodeId, HashMap<String, usize>>,
-    targets: Vec<Header>,
-    references: Vec<(usize, usize)>,
-}
-
-#[derive(Default)]
-struct Header {
-    element: Option<usize>,
-    last_cell: Option<usize>,
-}
-
-impl TableLinks {
-    fn record(&mut self, dom: super::DomView<'_>, node: NodeId, cell: usize, role: Role) {
-        let id = (role == Role::TH)
-            .then(|| dom.attr(node, "id"))
-            .flatten()
-            .filter(|id| !id.is_empty());
-        let headers = dom.attr(node, "headers").unwrap_or_default();
-        if id.is_none() && headers.is_empty() {
-            return;
-        }
-        let Some(table) = std::iter::successors(dom.parent(node), |&n| dom.parent(n))
-            .find(|&n| dom.local_name(n) == Some("table"))
-        else {
-            return;
-        };
-        let names = self.names.entry(table).or_default();
-        let mut intern = |name: &str, targets: &mut Vec<Header>| {
-            if let Some(&index) = names.get(name) {
-                return index;
-            }
-            let index = targets.len();
-            targets.push(Header::default());
-            names.insert(name.to_owned(), index);
-            index
-        };
-        if let Some(name) = id {
-            let index = intern(name, &mut self.targets);
-            self.targets[index].element.get_or_insert(cell);
-        }
-        for name in headers.split_ascii_whitespace() {
-            let index = intern(name, &mut self.targets);
-            if self.targets[index].last_cell.replace(cell) != Some(cell) {
-                self.references.push((cell, index));
-            }
-        }
-    }
-
-    fn resolve(mut self, elements: &mut [Element]) -> HeaderRefs {
-        drop(self.names);
-        // Cell indices are allocated monotonically, independently of the
-        // final reading order. Preserve the HTML token order within each cell.
-        self.references.retain_mut(|(cell, index)| {
-            let Some(header) = self.targets[*index].element.filter(|h| h != cell) else {
-                return false;
-            };
-            *index = header;
-            let links = elements[header]
-                .properties()
-                .tag
-                .table_headers
-                .get_or_insert_with(Default::default);
-            links.id.get_or_insert_with(|| format!("th{header}"));
-            true
-        });
-        HeaderRefs(self.references)
-    }
-}
-
-// Resolve strings only for the element being written. In particular, a
-// long column of ordinary TDs needs no per-cell Properties allocation.
-#[derive(Default)]
-struct HeaderRefs(Vec<(usize, usize)>);
-
-impl HeaderRefs {
-    fn apply(&self, cell: usize, tag: &mut Tag) {
-        if self.0.is_empty() || !matches!(tag.role, Role::TH | Role::TD) {
-            return;
-        }
-        let start = self.0.partition_point(|&(source, _)| source < cell);
-        for &(source, header) in &self.0[start..] {
-            if source != cell {
-                break;
-            }
-            tag.table_headers
-                .get_or_insert_with(Default::default)
-                .headers
-                .push(format!("th{header}"));
-        }
-    }
-}
+use fulgur_pdf::{HeaderRefs, TableLinks};
 
 pub(crate) struct Native {
     root: TagId,
@@ -241,7 +147,18 @@ impl Native {
                 }
                 if matches!(kind, PdfTag::Th { .. } | PdfTag::Td) {
                     if let Some(tables) = &mut self.tables {
-                        tables.record(dom, node, self.elements.len(), element.role);
+                        let id = (element.role == Role::TH)
+                            .then(|| dom.attr(node, "id"))
+                            .flatten()
+                            .filter(|s| !s.is_empty());
+                        let headers = dom.attr(node, "headers").unwrap_or_default();
+                        if (id.is_some() || !headers.is_empty())
+                            && let Some(table) =
+                                std::iter::successors(dom.parent(node), |&n| dom.parent(n))
+                                    .find(|&n| dom.local_name(n) == Some("table"))
+                        {
+                            tables.record(table.0, self.elements.len(), id, headers);
+                        }
                     }
                     let span = |attr| {
                         dom.attr(node, attr)
@@ -383,11 +300,8 @@ impl Native {
     }
     // Drop all DOM lookup tables before allocating the PDF structure tree.
     fn into_tree(self) -> (TagId, Vec<Element>, HeaderRefs) {
-        let mut elements = self.elements;
-        let headers = self
-            .tables
-            .map(|tables| tables.resolve(&mut elements))
-            .unwrap_or_default();
+        let elements = self.elements;
+        let headers = self.tables.map(TableLinks::resolve).unwrap_or_default();
         (self.root, elements, headers)
     }
     pub(crate) fn finish(self, doc: &mut Document<impl Write>) -> io::Result<Links> {
@@ -462,15 +376,15 @@ mod storage_tests {
     fn header_links_leave_data_cells_sparse_until_emission() {
         let mut cells = vec![Element::new(Role::TH)];
         cells.extend((0..10000).map(|_| Element::new(Role::TD)));
-        let table = TableLinks {
-            targets: vec![Header {
-                element: Some(0),
-                last_cell: Some(10000),
-            }],
-            references: (1..cells.len()).map(|index| (index, 0)).collect(),
-            ..Default::default()
-        };
-        let refs = table.resolve(&mut cells);
+        let mut table = TableLinks::default();
+        table.record(1, 0, Some("key"), "");
+        for i in 1..cells.len() {
+            table.record(1, i, None, "key");
+        }
+        let refs = table.resolve();
+        let mut header = Tag::new(Role::TH);
+        refs.apply(0, &mut header);
+        assert_eq!(header.table_headers.unwrap().id.as_deref(), Some("th0"));
         assert!(cells[1..].iter().all(|cell| cell.properties.is_none()));
         for index in [10000, 1, 5237] {
             let mut tag = Tag::new(Role::TD);

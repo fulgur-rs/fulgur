@@ -82,6 +82,22 @@ pub enum TableHeaderScope {
     Both,
 }
 
+impl TableHeaderScope {
+    /// Map HTML header axes to PDF table attributes.
+    pub fn from_html(value: Option<&str>) -> Self {
+        match value.unwrap_or_default() {
+            s if s.eq_ignore_ascii_case("row") || s.eq_ignore_ascii_case("rowgroup") => Self::Row,
+            s if s.eq_ignore_ascii_case("col")
+                || s.eq_ignore_ascii_case("column")
+                || s.eq_ignore_ascii_case("colgroup") =>
+            {
+                Self::Column
+            }
+            _ => Self::Both,
+        }
+    }
+}
+
 /// Per-NodeId semantic record stored in `Drawables.semantics`.
 ///
 /// `parent` points to the nearest ancestor NodeId whose own

@@ -603,3 +603,91 @@ fn inherited_profiles_are_native_before_backend_selection() {
         assert_eq!(engine.native_pdf_settings(), None);
     }
 }
+
+const TABLE_HTML: &str = "<html lang=en><title>Report</title><body><table>
+      <tr><th scope='COLGROUP' colspan='2' id='group'>Group</th></tr>
+      <tr><th scope='rowgroup' rowspan='2' id='r'>Row</th>
+      <td headers='later group later unknown'>Value</td></tr>
+      <tr><th scope='col' id='later'>Foot</th></tr></table></body></html>";
+
+#[test]
+fn table_semantics_preserve_spans_scope_and_header_order() {
+    let html = TABLE_HTML;
+    for &backend in BACKENDS {
+        for version in [PdfVersion::V1_5, PdfVersion::V1_7] {
+            let engine = Engine::builder()
+                .tagged(true)
+                .pdf_settings(PdfSettings {
+                    version,
+                    ..Default::default()
+                })
+                .build();
+            let bytes = engine.render_html_with(backend, html).unwrap();
+            let text = String::from_utf8_lossy(&bytes);
+            assert!(text.contains("/ColSpan 2"), "{backend:?} {version:?}");
+            assert!(text.contains("/RowSpan 2"), "{backend:?} {version:?}");
+            assert_eq!(text.matches("/Scope /Column").count(), 2, "{backend:?}");
+            assert_eq!(text.matches("/Scope /Row").count(), 1, "{backend:?}");
+            if version == PdfVersion::V1_5 {
+                assert!(!text.contains("/Headers ["));
+                continue;
+            }
+            let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+            let mut ids = Vec::new();
+            let mut refs = Vec::new();
+            for obj in pdf.objects.values() {
+                let Ok(dict) = obj.as_dict() else { continue };
+                let Ok(role) = dict.get(b"S").and_then(lopdf::Object::as_name) else {
+                    continue;
+                };
+                if role == b"TH"
+                    && let Ok(id) = dict.get(b"ID")
+                {
+                    ids.push(id.as_str().unwrap());
+                }
+                if role == b"TD" {
+                    let attrs = dict.get(b"A").unwrap();
+                    let attr = if let Ok(arr) = attrs.as_array() {
+                        &arr[0]
+                    } else {
+                        attrs
+                    };
+                    refs = attr
+                        .as_dict()
+                        .unwrap()
+                        .get(b"Headers")
+                        .unwrap()
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|id| id.as_str().unwrap())
+                        .collect();
+                }
+            }
+            assert_eq!(ids.len(), 2, "{backend:?}");
+            assert_eq!(refs, [ids[1], ids[0]], "{backend:?}");
+        }
+    }
+}
+
+#[cfg(feature = "blitz-verapdf")]
+#[test]
+#[ignore = "requires veraPDF"]
+fn checked_ua_table_spans_and_forward_headers() {
+    let engine = Engine::builder()
+        .pdf_ua(true)
+        .verapdf(
+            std::env::var_os("VERAPDF").unwrap_or_else(|| "verapdf".into()),
+            None,
+        )
+        .build();
+    for &backend in BACKENDS {
+        let mut bytes = Vec::new();
+        engine
+            .render_html_to_with(backend, TABLE_HTML, &mut bytes)
+            .unwrap();
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(text.contains("pdfuaid:part"));
+        assert!(text.contains("/Headers ["));
+    }
+}

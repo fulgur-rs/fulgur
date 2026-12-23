@@ -453,7 +453,9 @@ fn record_semantics_pass(doc: &HtmlDocument, out: &mut crate::drawables::Drawabl
     let Some(body_id) = out.body_id else {
         return;
     };
-    walk_semantics(base, body_id, 0, None, out);
+    let mut tables = fulgur_pdf::TableLinks::default();
+    walk_semantics(base, body_id, 0, None, out, &mut tables);
+    out.table_headers = tables.resolve();
 
     // Blitz inserts anonymous blocks only into the layout tree. They own
     // mixed inline content but their children remain in the original DOM.
@@ -497,7 +499,9 @@ fn walk_semantics(
     depth: usize,
     parent_override: Option<usize>,
     out: &mut crate::drawables::Drawables,
+    tables: &mut fulgur_pdf::TableLinks,
 ) {
+    use crate::tagging::PdfTag;
     if depth >= MAX_DOM_DEPTH {
         return;
     }
@@ -572,16 +576,38 @@ fn walk_semantics(
             let is_li = matches!(tag, crate::tagging::PdfTag::Li);
 
             if matches!(tag, crate::tagging::PdfTag::Th { .. }) {
-                let scope = get_attr(elem, "scope")
-                    .and_then(|s| match s {
-                        "row" => Some(crate::tagging::TableHeaderScope::Row),
-                        "col" | "column" => Some(crate::tagging::TableHeaderScope::Column),
-                        _ => None,
-                    })
-                    .unwrap_or(crate::tagging::TableHeaderScope::Both);
+                let scope = crate::tagging::TableHeaderScope::from_html(get_attr(elem, "scope"));
                 tag = crate::tagging::PdfTag::Th { scope };
             }
 
+            if matches!(tag, PdfTag::Th { .. } | PdfTag::Td) {
+                let span = |name| {
+                    get_attr(elem, name)
+                        .and_then(|v| v.parse::<i32>().ok())
+                        .filter(|&n| n > 0)
+                        .unwrap_or(1)
+                };
+                let spans = (span("colspan"), span("rowspan"));
+                if spans != (1, 1) {
+                    out.cell_spans.insert(node_id, spans);
+                }
+                let name = matches!(tag, PdfTag::Th { .. })
+                    .then(|| get_attr(elem, "id"))
+                    .flatten()
+                    .filter(|s| !s.is_empty());
+                let headers = get_attr(elem, "headers").unwrap_or_default();
+                if (name.is_some() || !headers.is_empty())
+                    && let Some(table) =
+                        std::iter::successors(parent_node_id, |n| out.semantics.get(n)?.parent)
+                            .find(|n| {
+                                out.semantics
+                                    .get(n)
+                                    .is_some_and(|e| matches!(e.tag, PdfTag::Table))
+                            })
+                {
+                    tables.record(table as u64, node_id, name, headers);
+                }
+            }
             out.semantics.insert(
                 node_id,
                 crate::tagging::SemanticEntry {
@@ -618,7 +644,7 @@ fn walk_semantics(
                 out.li_lbody_ids.insert(node_id, lbody_id);
                 // li の子は lbody_id を parent として再帰
                 for &child_id in &node.children {
-                    walk_semantics(doc, child_id, depth + 1, Some(lbody_id), out);
+                    walk_semantics(doc, child_id, depth + 1, Some(lbody_id), out, tables);
                 }
                 return; // 通常の再帰をスキップ
             }
@@ -632,7 +658,7 @@ fn walk_semantics(
     };
 
     for &child_id in &node.children {
-        walk_semantics(doc, child_id, depth + 1, child_override, out);
+        walk_semantics(doc, child_id, depth + 1, child_override, out, tables);
     }
 }
 
@@ -1703,11 +1729,11 @@ mod semantics_tests {
 
     #[test]
     fn walk_semantics_th_unrecognised_scope_falls_back_to_both() {
-        // An unrecognised scope value (e.g. "rowgroup") produces the Both
-        // fallback set by the `unwrap_or` in walk_semantics.
+        // An unrecognised scope value (e.g. "invalid") produces the Both
+        // fallback from TableHeaderScope::from_html.
         let html = "<!DOCTYPE html><html><body>\
             <table><tr>\
-                <th scope=\"rowgroup\">Group header</th>\
+                <th scope=\"invalid\">Group header</th>\
             </tr></table>\
             </body></html>";
         let d = build_drawables(html);

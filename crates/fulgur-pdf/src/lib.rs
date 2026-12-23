@@ -2,7 +2,9 @@
 mod glyph;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod output;
+mod tables;
 mod tagging;
+pub use tables::{HeaderRefs, TableLinks};
 mod validation;
 pub use glyph::{GlyphRun, ShapedGlyph};
 use std::io::Write;

@@ -521,15 +521,7 @@ fn classify(
                 .map_or(numbering, |style| list_numbering(&style.list_style_type)),
         }),
         PdfTag::Th { .. } => Some(PdfTag::Th {
-            scope: match dom
-                .attr(node, "scope")
-                .map(str::to_ascii_lowercase)
-                .as_deref()
-            {
-                Some("row" | "rowgroup") => TableHeaderScope::Row,
-                Some("col" | "column" | "colgroup") => TableHeaderScope::Column,
-                _ => TableHeaderScope::Both,
-            },
+            scope: TableHeaderScope::from_html(dom.attr(node, "scope")),
         }),
         tag => Some(tag),
     }

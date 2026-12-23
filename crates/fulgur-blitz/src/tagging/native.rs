@@ -102,6 +102,15 @@ impl NativeTags {
             };
             let semantic = &drawables.semantics[&node];
             let mut tag = fulgur_pdf::structure_tag(&semantic.tag);
+            if matches!(tag.role, Role::TD | Role::TH) {
+                if let Some(&(cols, rows)) = drawables.cell_spans.get(&node) {
+                    tag.col_span = cols;
+                    tag.row_span = rows;
+                }
+                if doc.version() >= (1, 6) {
+                    drawables.table_headers.apply(node, &mut tag);
+                }
+            }
             tag.alt = semantic.alt_text.clone();
             let entry = self.nodes.remove(&node).unwrap_or_default();
             tag.title = entry.title;
