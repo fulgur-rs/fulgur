@@ -46,7 +46,30 @@ fn archive_page_before_input_eof() {
         }
     }
 }
+#[test]
+#[ignore = "requires Ghostscript CMYK profile and veraPDF"]
+fn cmyk_page_before_input_eof() {
+    live_page_with_profile(
+        false,
+        false,
+        Some("2b"),
+        Some("1.7"),
+        Some("/usr/share/ghostscript/iccprofiles/default_cmyk.icc"),
+    );
+}
+
 fn live_page(tagged: bool, checked: bool, archive: Option<&str>, version: Option<&str>) {
+    live_page_with_profile(tagged, checked, archive, version, None);
+}
+
+fn live_page_with_profile(
+    tagged: bool,
+    checked: bool,
+    archive: Option<&str>,
+    version: Option<&str>,
+    icc: Option<&str>,
+) {
+    const INKS: &[u8] = include_bytes!("../../fulgur/tests/data/inks.jpg");
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("live.html");
     assert!(
@@ -58,6 +81,13 @@ fn live_page(tagged: bool, checked: bool, archive: Option<&str>, version: Option
     );
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_fulgur"));
     cmd.arg("render").arg(&input);
+    let image = if let Some(profile) = icc {
+        cmd.args(["--cmyk-profile", profile]);
+        fs::write(dir.path().join("inks.jpg"), INKS).unwrap();
+        "<img src='inks.jpg' alt='Swatches'>"
+    } else {
+        ""
+    };
     if let Some(v) = version {
         cmd.args(["--pdf-version", v]);
     }
@@ -88,7 +118,7 @@ fn live_page(tagged: bool, checked: bool, archive: Option<&str>, version: Option
     let producer = thread::spawn(move || {
         let mut file = fs::OpenOptions::new().write(true).open(input).unwrap();
         let head = format!(
-            "<html lang=en><title>Report</title><style>@page{{margin:40px;@bottom-center{{content:counter(pages)}}}}p{{break-after:page;border:2px dotted blue;background:linear-gradient(red,blue);box-shadow:1px 2px 3px gray}}</style><body>{}<!--{}",
+            "<html lang=en><title>Report</title><style>@page{{margin:40px;@bottom-center{{content:counter(pages)}}}}p{{break-after:page;border:2px dotted blue;background:linear-gradient(red,blue);box-shadow:1px 2px 3px gray}}</style><body>{image}{}<!--{}",
             "<p>live</p>".repeat(8),
             "x".repeat(70000)
         );
@@ -137,6 +167,10 @@ fn live_page(tagged: bool, checked: bool, archive: Option<&str>, version: Option
     assert!(early.starts_with(format!("%PDF-{}", version.unwrap_or("1.7")).as_bytes()));
     assert!(early.windows(11).any(|w| w == b"/Type /Page"));
     assert!(!early.windows(5).any(|w| w == b"%%EOF"));
+    if icc.is_some() {
+        assert!(early.windows(INKS.len()).any(|w| w == INKS));
+        assert!(String::from_utf8_lossy(&early).contains("/DefaultCMYK [/ICCBased"));
+    }
     producer.join().unwrap();
     let pdf = consumer.join().unwrap();
     assert!(status.success(), "archive {archive:?}, UA {checked}");

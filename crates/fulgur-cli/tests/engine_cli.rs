@@ -498,3 +498,70 @@ fn full_layout_stdout_template_and_existing_file_agree() {
         assert!(std::fs::read(&alias).unwrap() == pipe.stdout);
     }
 }
+
+#[test]
+fn invalid_cmyk_profile_preserves_destination() {
+    let dir = TempDir::new().unwrap();
+    let html = dir.path().join("doc.html");
+    let dest = dir.path().join("doc.pdf");
+    std::fs::write(&html, HTML).unwrap();
+    std::fs::write(&dest, b"previous").unwrap();
+    let out = run_cli(&[
+        "render",
+        html.to_str().unwrap(),
+        "--cmyk-profile",
+        html.to_str().unwrap(),
+        "-o",
+        dest.to_str().unwrap(),
+    ]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("CMYK ICC"));
+    assert_eq!(std::fs::read(dest).unwrap(), b"previous");
+}
+
+#[test]
+#[ignore = "requires Ghostscript CMYK profile and veraPDF"]
+fn checked_cmyk_jpeg_keeps_the_compressed_samples() {
+    let dir = TempDir::new().unwrap();
+    let html = dir.path().join("doc.html");
+    let jpeg = include_bytes!("../../fulgur/tests/data/inks.jpg");
+    std::fs::write(dir.path().join("inks.jpg"), jpeg).unwrap();
+    std::fs::write(
+        &html,
+        r#"<html lang="en"><title>Proof</title><img src="inks.jpg" alt="Ink patches"></html>"#,
+    )
+    .unwrap();
+    for args in [
+        &["--engine", "blitz"][..],
+        #[cfg(feature = "raikiri")]
+        &["--engine", "raikiri", "--stream"][..],
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_fulgur"))
+            .arg("render")
+            .arg(&html)
+            .arg("--image")
+            .arg(dir.path().join("inks.jpg"))
+            .args(args)
+            .args([
+                "--cmyk-profile",
+                "/usr/share/ghostscript/iccprofiles/default_cmyk.icc",
+                "--pdf-a",
+                "2b",
+                "--verapdf",
+            ])
+            .arg(std::env::var_os("VERAPDF").unwrap_or_else(|| "verapdf".into()))
+            .args(["-o", "-"])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?} {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            out.stdout.windows(jpeg.len()).any(|s| s == jpeg),
+            "{args:?}"
+        );
+        assert!(String::from_utf8_lossy(&out.stdout).contains("/DefaultCMYK [/ICCBased"));
+    }
+}

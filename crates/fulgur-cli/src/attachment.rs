@@ -1,7 +1,7 @@
 //! Attachment payloads are consumed after page delivery. Bind each request
 //! to the file opened at startup and reject size changes while streaming.
 use fulgur::{AssociationKind, Attachment};
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -29,22 +29,7 @@ pub fn open(path: &Path) -> fulgur::Result<(Attachment<'_>, Payload)> {
         .file_name()
         .and_then(|s| s.to_str())
         .ok_or_else(|| fulgur::Error::Other("expected a UTF-8 attachment filename".into()))?;
-    let mut options = OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY);
-    }
-    let reader = options.open(path)?;
-    let meta = reader.metadata()?;
-    if !meta.is_file() || meta.len() > i32::MAX as u64 {
-        return Err(fulgur::Error::Other(format!(
-            "--attach expects a regular file of at most {} bytes: {}",
-            i32::MAX,
-            path.display()
-        )));
-    }
+    let (reader, meta) = crate::regular_pdf_resource(path, "--attach")?;
     let modified = meta.modified()?;
     let mut file = Attachment::new(name);
     file.description = Some(name);

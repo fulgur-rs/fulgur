@@ -20,6 +20,54 @@ enum EngineChoice {
     Raikiri,
 }
 
+fn regular_pdf_resource(
+    path: &Path,
+    flag: &str,
+) -> fulgur::Result<(std::fs::File, std::fs::Metadata)> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY);
+    }
+    let reader = options.open(path)?;
+    let meta = reader.metadata()?;
+    if !meta.is_file() || meta.len() > i32::MAX as u64 {
+        return Err(fulgur::Error::Other(format!(
+            "{flag} expects a regular file of at most {} bytes: {}",
+            i32::MAX,
+            path.display()
+        )));
+    }
+    Ok((reader, meta))
+}
+
+fn read_cmyk_profile(path: &Path) -> fulgur::Result<Vec<u8>> {
+    use std::io::Read;
+    let (mut file, meta) = regular_pdf_resource(path, "--cmyk-profile")?;
+    let mut header = [0; 128];
+    if meta.len() < 132 {
+        return Err(fulgur::Error::Other("truncated CMYK ICC profile".into()));
+    }
+    file.read_exact(&mut header)?;
+    if u64::from(u32::from_be_bytes(header[..4].try_into().unwrap())) != meta.len()
+        || &header[16..20] != b"CMYK"
+        || &header[36..40] != b"acsp"
+    {
+        return Err(fulgur::Error::Other("invalid CMYK ICC header".into()));
+    }
+    let mut bytes = header.to_vec();
+    let remaining = meta.len() - header.len() as u64;
+    file.take(remaining + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 != meta.len() {
+        return Err(fulgur::Error::Other(
+            "CMYK ICC profile changed during reading".into(),
+        ));
+    }
+    Ok(bytes)
+}
+
 fn checked_render(
     engine: &Engine,
     source: &RenderInput<'_>,
@@ -288,6 +336,10 @@ enum Commands {
         /// for ordinary output. Must match the selected validation profiles.
         #[arg(long)]
         pdf_version: Option<fulgur::PdfVersion>,
+
+        /// Default ICC profile for preserved CMYK samples in native PDF output.
+        #[arg(long, value_name = "FILE")]
+        cmyk_profile: Option<PathBuf>,
 
         /// Trusted veraPDF executable for strict PDF/A and PDF/UA-1 validation.
         #[arg(long)]
@@ -615,6 +667,7 @@ fn main() {
             engine: engine_choice,
             stream,
             pdf_version,
+            cmyk_profile,
             verapdf,
             pdf_a,
             attach,
@@ -726,9 +779,19 @@ fn main() {
                 }
             };
 
-            // Build assets if fonts, CSS, or images provided
-            let assets = if !fonts.is_empty() || !css_files.is_empty() || !images.is_empty() {
+            let assets = if !fonts.is_empty()
+                || !css_files.is_empty()
+                || !images.is_empty()
+                || cmyk_profile.is_some()
+            {
                 let mut bundle = AssetBundle::new();
+                if let Some(path) = cmyk_profile {
+                    let bytes = read_cmyk_profile(&path).unwrap_or_else(|e| {
+                        eprintln!("Error reading CMYK ICC profile {}: {e}", path.display());
+                        std::process::exit(1);
+                    });
+                    bundle.cmyk_profile = Some(std::sync::Arc::new(bytes));
+                }
                 for font_path in &fonts {
                     bundle.add_font_file(font_path).unwrap_or_else(|e| {
                         eprintln!("Warning: failed to load font {}: {e}", font_path.display());

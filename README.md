@@ -83,6 +83,15 @@ Use `--font` to supply fonts on minimal systems. For portable image references,
 use the same name in HTML and the bundle, for example
 `<img src="logo.png">` with `--image logo.png=logo.png`.
 
+For Adobe CMYK or YCCK JPEGs, use `--cmyk-profile print.icc` to associate
+the retained samples with a CMYK ICC profile. In Rust, set
+`assets.cmyk_profile = Some(std::sync::Arc::new(icc_bytes))` on the
+`AssetBundle`. This does not convert RGB artwork or set the output intent.
+Raikiri keeps its decoded pixels for JPEGs with APP1 or APP2 metadata,
+including orientation and embedded profiles, and for files larger than
+the decoded cache entry. Those RGB pixels are unaffected by the CMYK default.
+Use checked output when combining a CMYK profile with PDF/UA.
+
 For large HTML files such as fixed-layout tables, try incremental layout.
 
 ```bash
@@ -255,6 +264,7 @@ fulgur render --pdf-ua --language en -o report.pdf report.html
 | `-d, --data` | JSON data file for template mode (use `-` for stdin) | — |
 | `--bookmarks` | Generate PDF bookmarks (outline) from `h1`-`h6` headings | false |
 | `--tagged` | Enable Tagged PDF output (structure tree for accessibility) | false |
+| `--cmyk-profile` | CMYK ICC profile for retained ink samples | unset |
 | `--pdf-version` | Select 1.4, 1.5, 1.6, 1.7 or 2.0. Checked output requires the version selected by the profiles. | 1.7 or profile default |
 | `--pdf-ua` | Enable PDF/UA-1 conformance (implies `--tagged` and `--bookmarks`) | false |
 | `--stdin` | Read HTML from stdin | false |
