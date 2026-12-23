@@ -1,6 +1,18 @@
 use fulgur_core::tagging::{ListNumbering, PdfTag, TableHeaderScope};
 use yuba::{Role, Tag};
 
+/// Recognize explicit footnotes and endnotes. The generic ARIA `note` role
+/// also covers advisory content and does not imply a numbered reference.
+pub fn is_document_note(kind: &PdfTag, role: Option<&str>) -> bool {
+    matches!(kind, PdfTag::P | PdfTag::Div | PdfTag::Span | PdfTag::Li)
+        && role
+            .and_then(|value| value.split_ascii_whitespace().next())
+            .is_some_and(|token| {
+                token.eq_ignore_ascii_case("doc-footnote")
+                    || token.eq_ignore_ascii_case("doc-endnote")
+            })
+}
+
 /// Map HTML semantics to a standard PDF role and its structural attributes.
 pub fn structure_tag(kind: &PdfTag) -> Tag {
     let role = match kind {

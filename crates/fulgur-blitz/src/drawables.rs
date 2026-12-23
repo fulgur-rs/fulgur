@@ -450,6 +450,8 @@ pub struct Drawables {
     pub link_spans: Vec<(NodeId, LinkSpanEntry)>,
     /// Tagged PDF roles keyed by the node that owns the painted content.
     pub semantics: BTreeMap<NodeId, crate::tagging::SemanticEntry>,
+    /// Explicit footnotes and endnotes, keyed by their content owner.
+    pub note_nodes: std::collections::BTreeSet<NodeId>,
     /// Non-default cell extents in columns and rows.
     pub cell_spans: BTreeMap<NodeId, (i32, i32)>,
     /// Header associations in the semantic node namespace.
@@ -500,6 +502,7 @@ impl Default for Drawables {
             bookmark_anchors: BTreeMap::new(),
             link_spans: Vec::new(),
             semantics: BTreeMap::new(),
+            note_nodes: Default::default(),
             cell_spans: BTreeMap::new(),
             table_headers: Default::default(),
             anonymous_starts: BTreeMap::new(),

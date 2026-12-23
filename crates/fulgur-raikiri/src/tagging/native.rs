@@ -153,7 +153,12 @@ impl Native {
             if let Some(name) = dom.local_name(node)
                 && let Some(kind) = classify(page, dom, node, name, &self.ids)
             {
-                let mut element = convert(&kind);
+                let note = fulgur_pdf::is_document_note(&kind, dom.attr(node, "role"));
+                let mut element = if note && kind != PdfTag::Li {
+                    Element::new(Role::Note)
+                } else {
+                    convert(&kind)
+                };
                 if let Some(language) = dom.attr(node, "lang").filter(|s| !s.trim().is_empty()) {
                     element.properties().tag.language = Some(language.to_owned());
                 }
@@ -199,6 +204,9 @@ impl Native {
                     let label = self.push(parent, (0, 0, 0, 0), Element::new(Role::Lbl));
                     self.labels.insert(node, label);
                     parent = self.push(parent, (1, 0, 0, 0), Element::new(Role::LBody));
+                    if note {
+                        parent = self.push(parent, (0, 0, 0, 0), Element::new(Role::Note));
+                    }
                 }
             }
             self.containers.insert(node, parent);

@@ -574,6 +574,10 @@ fn walk_semantics(
             };
 
             let is_li = matches!(tag, crate::tagging::PdfTag::Li);
+            let note = fulgur_pdf::is_document_note(&tag, get_attr(elem, "role"));
+            if note && !is_li {
+                out.note_nodes.insert(node_id);
+            }
 
             if matches!(tag, crate::tagging::PdfTag::Th { .. }) {
                 let scope = crate::tagging::TableHeaderScope::from_html(get_attr(elem, "scope"));
@@ -637,6 +641,9 @@ fn walk_semantics(
                 );
                 out.li_lbl_ids.insert(node_id, lbl_id);
                 out.li_lbody_ids.insert(node_id, lbody_id);
+                if note {
+                    out.note_nodes.insert(lbody_id);
+                }
                 // li の子は lbody_id を parent として再帰
                 for &child_id in &node.children {
                     walk_semantics(doc, child_id, depth + 1, Some(lbody_id), out, tables);

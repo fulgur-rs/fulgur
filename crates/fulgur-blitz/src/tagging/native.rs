@@ -106,6 +106,14 @@ impl NativeTags {
             };
             let semantic = &drawables.semantics[&node];
             let mut tag = fulgur_pdf::structure_tag(&semantic.tag);
+            // Inline wrappers may be flattened into the enclosing paragraph.
+            // Do not give a contentless wrapper an independent note ID.
+            let note = drawables.note_nodes.contains(&node)
+                && (self.nodes.contains_key(&node) || children.contains_key(&Some(node)));
+            let list_note = note && tag.role == Role::LBody;
+            if note && !list_note {
+                tag = Tag::new(Role::Note);
+            }
             if matches!(tag.role, Role::TD | Role::TH) {
                 if let Some(&(cols, rows)) = drawables.cell_spans.get(&node) {
                     tag.col_span = cols;
@@ -143,6 +151,15 @@ impl NativeTags {
                 figure
             } else {
                 doc.tag(Some(parent), tag)?
+            };
+            // Keep the list label outside the note. All marks and semantic
+            // children of this LBody belong to its single Note child.
+            let id = if list_note {
+                let child = doc.tag(Some(&id), Tag::new(Role::Note))?;
+                doc.close_tag(&id)?;
+                child
+            } else {
+                id
             };
             let mut marks = entry.marks.into_iter().peekable();
             while let Some((span, mark)) = marks.next() {

@@ -731,3 +731,81 @@ fn checked_zero_rowspan_groups() {
         assert!(String::from_utf8_lossy(&bytes).contains("pdfuaid:part"));
     }
 }
+
+const NOTES_HTML: &str = "<!doctype html><html lang=en><title>Notes</title><body>
+  <p id=ref>Text <a role=doc-noteref href='#fn'>1</a></p>
+  <aside id=fn role='doc-footnote note'><p>Footnote <a role=doc-backlink href='#ref'>Back</a></p></aside>
+  <section role=doc-endnotes><ol><li role=doc-endnote>Endnote</li><li>Ordinary</li></ol></section>
+  <p role='note'>Advisory</p><aside role=doc-footnote></aside></body></html>";
+
+#[test]
+fn native_note_ids_and_reference_links() {
+    let engine = Engine::builder().tagged(true).build();
+    for &backend in BACKENDS {
+        let bytes = engine.render_html_with(backend, NOTES_HTML).unwrap();
+        let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+        let mut ids = std::collections::HashSet::new();
+        let mut links = 0;
+        let mut list_note = false;
+        for obj in pdf.objects.values() {
+            let Ok(dict) = obj.as_dict() else { continue };
+            match dict.get(b"S").and_then(lopdf::Object::as_name) {
+                Ok(b"Note") => {
+                    let id = dict.get(b"ID").unwrap().as_str().unwrap();
+                    assert!(!id.is_empty() && ids.insert(id));
+                    assert!(dict.has(b"K"));
+                    let parent = dict.get(b"P").unwrap().as_reference().unwrap();
+                    list_note |= pdf
+                        .get_dictionary(parent)
+                        .unwrap()
+                        .get(b"S")
+                        .unwrap()
+                        .as_name()
+                        .unwrap()
+                        == b"LBody";
+                }
+                Ok(b"Link") => {
+                    let kids = dict.get(b"K").unwrap().as_array().unwrap();
+                    let objs: Vec<_> = kids
+                        .iter()
+                        .filter_map(|kid| {
+                            let id = kid.as_dict().ok()?.get(b"Obj").ok()?.as_reference().ok()?;
+                            Some(pdf.get_dictionary(id).unwrap())
+                        })
+                        .collect();
+                    assert_eq!(objs.len(), 1, "{backend:?} {kids:?}");
+                    let annotation = objs[0];
+                    assert!(annotation.has(b"StructParent"));
+                    assert!(annotation.has(b"Dest") || annotation.has(b"A"));
+                    links += 1;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(ids.len(), 2, "{backend:?}");
+        assert!(list_note, "{backend:?}");
+        assert_eq!(links, 2, "{backend:?}");
+    }
+}
+
+#[cfg(feature = "blitz-verapdf")]
+#[test]
+#[ignore = "requires veraPDF"]
+fn checked_ua_notes_and_reference_links() {
+    let engine = Engine::builder()
+        .pdf_ua(true)
+        .verapdf(
+            std::env::var_os("VERAPDF").unwrap_or_else(|| "verapdf".into()),
+            None,
+        )
+        .build();
+    for &backend in BACKENDS {
+        let mut bytes = Vec::new();
+        engine
+            .render_html_to_with(backend, NOTES_HTML, &mut bytes)
+            .unwrap();
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(text.contains("pdfuaid:part"));
+        assert_eq!(text.matches("/S /Note").count(), 2, "{backend:?}");
+    }
+}

@@ -1342,3 +1342,20 @@ fn native_body_links_precede_running_links_when_targets_are_deferred() {
     }
     assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
 }
+
+#[test]
+fn streamed_notes_keep_links_and_list_structure() {
+    let html = "<p id=ref>Source <a role=doc-noteref href='#fn'>1</a></p>
+        <aside style='break-before:page' role='doc-footnote note' id=fn><p>Footnote <a role=doc-backlink href='#ref'>Back</a></p></aside>
+        <ol><li role=doc-endnote>Endnote</li><li>Item</li></ol><p role=note>Other</p>";
+    let pdf = stream_pdf(html);
+    assert_eq!(pdf.get_pages().len(), 2);
+    assert_eq!(outline(&pdf), outline(&tagged_pdf(html, &tagged())));
+    assert_eq!(elements(&pdf, b"Note").len(), 2);
+    assert_eq!(elements(&pdf, b"Link").len(), 2);
+    assert!(
+        outline(&pdf).contains("LBody[Note[#]]"),
+        "{}",
+        outline(&pdf)
+    );
+}
