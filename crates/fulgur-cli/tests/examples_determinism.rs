@@ -1,6 +1,7 @@
 //! Integration test that asserts every bundled example renders to a
-//! byte-identical PDF across repeated invocations when the pinned
-//! `FONTCONFIG_FILE` from `examples/.fontconfig/fonts.conf` is used.
+//! byte-identical PDF across repeated invocations with bundled fonts.
+//! Linux uses the pinned `FONTCONFIG_FILE`. Other systems load the faces
+//! through the CLI and set their CSS family names explicitly.
 //!
 //! This is the regression harness for `fulgur-a8s` — the determinism
 //! caveat around Blitz's global `fontdb` / Parley's system font
@@ -53,6 +54,30 @@ fn render_example(example_dir: &Path, out_path: &Path) {
         .env("FONTCONFIG_FILE", &fontconfig)
         .arg("render")
         .arg(&html);
+
+    // CoreText and DirectWrite ignore FONTCONFIG_FILE. Name the same
+    // bundled faces explicitly so generic families (especially monospace)
+    // cannot select a platform font that prohibits PDF subsetting.
+    if !cfg!(target_os = "linux") {
+        for name in [
+            "NotoSans-Regular.ttf",
+            "NotoSans-Bold.ttf",
+            "NotoSans-Italic.ttf",
+            "NotoSans-BoldItalic.ttf",
+            "NotoSansMono-Regular.ttf",
+        ] {
+            let font = root.join("examples/.fonts").join(name);
+            assert!(font.is_file(), "missing font: {}", font.display());
+            cmd.arg("--font").arg(font);
+        }
+        let css = out_path.with_extension("css");
+        std::fs::write(
+            &css,
+            "body { font-family: 'Noto Sans' !important; } code, pre { font-family: 'Noto Sans Mono' !important; }",
+        )
+        .unwrap();
+        cmd.arg("--css").arg(css);
+    }
 
     // Match mise/update-examples.yml behavior for images: register
     // every local image as an asset keyed by its filename. Keep the
@@ -125,6 +150,14 @@ fn assert_example_deterministic(example_name: &str) {
         "{example_name}: PDFs differ byte-by-byte between runs — determinism broken"
     );
     assert!(a.starts_with(b"%PDF"), "{example_name}: not a valid PDF");
+    if example_name == "link-stylesheet" {
+        // Check both generic families, even if a platform fallback happens
+        // to produce the same bytes on consecutive invocations.
+        let pdf = String::from_utf8_lossy(&a);
+        for face in ["NotoSans-Regular", "NotoSansMono-Regular"] {
+            assert!(pdf.contains(face), "missing bundled face {face}");
+        }
+    }
 }
 
 #[test]
