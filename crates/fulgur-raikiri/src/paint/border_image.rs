@@ -78,7 +78,7 @@ pub(super) fn paint(
             let Some(image) = raster.sized_image(&url, width as f32, height as f32)? else {
                 return Ok(false);
             };
-            draw(surface.compatibility(), &geometry, &Source::Image(image));
+            draw(surface.compatibility(), &geometry, &Source::Image(image))?;
             Ok(true)
         }
         ComputedBackgroundImage::Gradient(gradient) => {
@@ -98,7 +98,7 @@ pub(super) fn paint(
                         surface.compatibility(),
                         &geometry,
                         &Source::Gradient(g.compatibility()),
-                    );
+                    )?;
                 }
             }
             Ok(true)
@@ -121,10 +121,10 @@ fn draw(
     surface: &mut krilla::surface::Surface<'_>,
     geometry: &BorderImageGeometry,
     source: &Source,
-) {
+) -> Result<()> {
     let (image_width, image_height) = geometry.image_size;
     let Some(image_size) = Size::from_wh(image_width as f32, image_height as f32) else {
-        return;
+        return Ok(());
     };
     for part in &geometry.parts {
         let (area_x, area_y, area_w, area_h) = part.area;
@@ -138,15 +138,14 @@ fn draw(
         )) else {
             continue;
         };
+        let grid = tiling::Grid::new(&part.x, &part.y, part.tile_width, part.tile_height)?;
         surface.push_clip_path(&area, &FillRule::NonZero);
-        tiling::draw(
-            surface,
-            (&part.x, &part.y),
-            (part.tile_width, part.tile_height),
-            &mut |tile| draw_tile(tile, part, source, image_size),
-        );
+        grid.replay(surface, &mut |tile| {
+            draw_tile(tile, part, source, image_size)
+        });
         surface.pop();
     }
+    Ok(())
 }
 
 /// Draw one tile of `part` with its top left corner at the origin.
@@ -223,8 +222,7 @@ impl Border {
             Native::Pixels(pixels) => Source::Image(raster::krilla_image(&pixels, true)?),
             Native::Gradient(g) => Source::Gradient(g.compatibility()),
         };
-        draw(surface, &self.geometry, &source);
-        Ok(())
+        draw(surface, &self.geometry, &source)
     }
 
     pub(crate) fn pixels(&self) -> Option<&Arc<DecodedImage>> {
@@ -279,25 +277,11 @@ impl Border {
                 .rect(x as f32, y as f32, w as f32, h as f32)
                 .clip_nonzero()
                 .end_path();
-            match tiling::layout(&part.x, &part.y, part.tile_width, part.tile_height) {
-                tiling::Layout::Empty => {}
-                tiling::Layout::Individual => {
-                    for &y in &part.y {
-                        for &x in &part.x {
-                            page.content()
-                                .save_state()
-                                .transform([1., 0., 0., 1., x as f32, y as f32]);
-                            resource.tile(page, part, bounds)?;
-                            page.content().restore_state();
-                        }
-                    }
-                }
-                tiling::Layout::Pattern(pattern) => {
-                    let cell =
-                        PageBox::new(0., 0., part.tile_width as f32, part.tile_height as f32);
-                    pattern.emit(page, cell, ctm, |tile| resource.tile(tile, part, bounds))?;
-                }
-            }
+            tiling::Grid::new(&part.x, &part.y, part.tile_width, part.tile_height)?.emit(
+                page,
+                ctm,
+                |tile| resource.tile(tile, part, bounds),
+            )?;
             page.content().restore_state();
         }
         Ok(())

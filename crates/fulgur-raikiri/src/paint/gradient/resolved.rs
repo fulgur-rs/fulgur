@@ -133,7 +133,7 @@ impl Resolved {
 
 pub(super) enum Placement {
     Fill,
-    Grid(raikiri_html::image_geometry::BackgroundTiles),
+    Grid(tiling::Grid),
     Stroke(crate::paint::surface::Line),
 }
 pub(crate) struct Layer {
@@ -239,15 +239,10 @@ impl Layer {
         if let Placement::Stroke(line) = self.placement {
             line.replay_with(surface, &path, fill.paint, fill.opacity);
         } else if let Placement::Grid(grid) = self.placement {
-            tiling::draw(
-                surface,
-                (&grid.x, &grid.y),
-                (grid.width, grid.height),
-                &mut |tile| {
-                    tile.set_fill(Some(fill.clone()));
-                    tile.draw_path(&path);
-                },
-            );
+            grid.replay(surface, &mut |tile| {
+                tile.set_fill(Some(fill.clone()));
+                tile.draw_path(&path);
+            });
         } else {
             surface.set_fill(Some(fill));
             surface.draw_path(&path);
@@ -288,25 +283,7 @@ impl Layer {
         let Placement::Grid(grid) = &self.placement else {
             return self.draw_cell(page, ids);
         };
-        match tiling::layout(&grid.x, &grid.y, grid.width, grid.height) {
-            tiling::Layout::Pattern(pattern) => {
-                let bounds = yuba::PageBox::new(0., 0., grid.width as f32, grid.height as f32);
-                pattern.emit(page, bounds, ctm, |tile| self.draw_cell(tile, ids))
-            }
-            tiling::Layout::Individual => {
-                for &y in &grid.y {
-                    for &x in &grid.x {
-                        page.content()
-                            .save_state()
-                            .transform([1., 0., 0., 1., x as f32, y as f32]);
-                        self.draw_cell(page, ids)?;
-                        page.content().restore_state();
-                    }
-                }
-                Ok(())
-            }
-            tiling::Layout::Empty => Ok(()),
-        }
+        grid.emit(page, ctm, |tile| self.draw_cell(tile, ids))
     }
 
     fn draw_cell<W: Write>(

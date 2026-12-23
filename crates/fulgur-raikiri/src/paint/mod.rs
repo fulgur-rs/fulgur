@@ -1546,7 +1546,7 @@ fn paint_background(
                     (positioning_area.bounds(), painting.bounds()),
                     style.color,
                     area,
-                );
+                )?;
             }
             ComputedBackgroundImage::Url(url) => {
                 let image = raster::BackgroundLayer {

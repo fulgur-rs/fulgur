@@ -43,9 +43,9 @@ pub(super) fn paint_layer(
     (positioning, painting): (PaintRect, PaintRect),
     current: CssColor,
     area: Area,
-) {
+) -> fulgur_core::Result<()> {
     let Some(size) = tile_size(&layer.size, positioning) else {
-        return;
+        return Ok(());
     };
     let rect = |rect: PaintRect| {
         (
@@ -65,7 +65,7 @@ pub(super) fn paint_layer(
         )
     };
     let Some(mut tiles) = place(size) else {
-        return;
+        return Ok(());
     };
     // Repeated tiles below one pixel cannot be drawn without coverage gaps;
     // like browsers and Raikiri's own painter, such an axis repeats the
@@ -79,7 +79,7 @@ pub(super) fn paint_layer(
     );
     if widened != size {
         let Some(wider) = place(widened) else {
-            return;
+            return Ok(());
         };
         tiles = wider;
     }
@@ -90,7 +90,7 @@ pub(super) fn paint_layer(
     if let ([x], [y]) = (tiles.x.as_slice(), tiles.y.as_slice()) {
         let tile = RoundedRect::rect(*x as f32, *y as f32, width, height);
         let Some(resolved) = resolve(gradient, &tile, current) else {
-            return;
+            return Ok(());
         };
         let covers = tile.x <= painting.x
             && tile.y <= painting.y
@@ -111,21 +111,27 @@ pub(super) fn paint_layer(
         if !covers {
             surface.pop();
         }
-        return;
+        return Ok(());
     }
     // `round` rescales the tile, so the gradient is built for the used size.
     let tile = RoundedRect::rect(0.0, 0.0, width, height);
     let Some(resolved) = resolve(gradient, &tile, current) else {
-        return;
+        return Ok(());
     };
     let layer = Layer {
         gradient: resolved,
         area: Area::Box(tile),
-        placement: resolved::Placement::Grid(tiles),
+        placement: resolved::Placement::Grid(tiling::Grid::new(
+            tiles.x,
+            tiles.y,
+            tiles.width,
+            tiles.height,
+        )?),
     };
     area.clip(surface);
     layer.paint(surface);
     surface.pop();
+    Ok(())
 }
 
 /// The used size of a gradient tile (CSS Backgrounds 3 §3.9), before

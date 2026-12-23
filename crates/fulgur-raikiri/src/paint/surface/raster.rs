@@ -1,16 +1,12 @@
 //! Compact regularly spaced backgrounds before recording the page.
-use crate::paint::tiling;
+use crate::paint::tiling::Grid;
 use yuba::geom::{Size, Transform};
 
 #[derive(Default)]
 pub(crate) enum RasterPlacement {
     #[default]
     Single,
-    Individual {
-        columns: Vec<f64>,
-        rows: Vec<f64>,
-    },
-    Pattern(tiling::TilePattern),
+    Background(Grid),
 }
 
 impl RasterPlacement {
@@ -21,18 +17,8 @@ impl RasterPlacement {
         height: f64,
     ) -> fulgur_core::Result<Self> {
         // Keep small grids as individual images to avoid pattern seams.
-        if columns.len().saturating_mul(rows.len()) > 64 {
-            match tiling::layout(&columns, &rows, width, height) {
-                tiling::Layout::Pattern(pattern) => return Ok(Self::Pattern(pattern)),
-                tiling::Layout::Empty => {
-                    return Err(fulgur_core::Error::PdfGeneration(
-                        "irregular image grid exceeds tile budget".into(),
-                    ));
-                }
-                tiling::Layout::Individual => {}
-            }
-        }
-        Ok(Self::Individual { columns, rows })
+        let grid = Grid::with_threshold(columns, rows, width, height, 65)?;
+        Ok(Self::Background(grid))
     }
 
     pub(in crate::paint) fn replay(
@@ -44,19 +30,8 @@ impl RasterPlacement {
         let size = super::compat_size(size);
         match self {
             Self::Single => surface.draw_image(image, size),
-            Self::Individual { columns, rows } => {
-                for y in rows {
-                    for x in columns {
-                        surface.push_transform(&krilla::geom::Transform::from_translate(
-                            *x as f32, *y as f32,
-                        ));
-                        surface.draw_image(image.clone(), size);
-                        surface.pop();
-                    }
-                }
-            }
-            Self::Pattern(pattern) => {
-                pattern.replay(surface, &mut |tile| tile.draw_image(image.clone(), size))
+            Self::Background(grid) => {
+                grid.replay(surface, &mut |tile| tile.draw_image(image.clone(), size))
             }
         }
     }
@@ -81,7 +56,7 @@ impl RasterPlacement {
         };
         match self {
             Self::Single => draw(page, 0., 0.),
-            Self::Individual { columns, rows } => {
+            Self::Background(Grid::Individual { columns, rows }) => {
                 let points = rows
                     .iter()
                     .flat_map(|y| columns.iter().map(move |x| (*x as f32, *y as f32)));
@@ -93,7 +68,9 @@ impl RasterPlacement {
                 }
                 Ok(())
             }
-            Self::Pattern(pattern) => pattern.emit(page, bounds, ctm, |tile| draw(tile, 0., 0.)),
+            Self::Background(Grid::Pattern(pattern)) => {
+                pattern.emit(page, ctm, |tile| draw(tile, 0., 0.))
+            }
         }
     }
 }
@@ -112,14 +89,16 @@ mod tests {
             RasterPlacement::background(x, vec![4.], 1., 1.)
         };
         for (n, uneven) in [(8, false), (1025, true)] {
-            let RasterPlacement::Individual { columns, .. } = grid(n, uneven).unwrap() else {
+            let RasterPlacement::Background(Grid::Individual { columns, .. }) =
+                grid(n, uneven).unwrap()
+            else {
                 panic!("expected individual tiles");
             };
             assert_eq!(columns.len(), n);
         }
         assert!(matches!(
             grid(100_001, false),
-            Ok(RasterPlacement::Pattern(_))
+            Ok(RasterPlacement::Background(Grid::Pattern(_)))
         ));
         assert!(grid(100_001, true).is_err());
     }
