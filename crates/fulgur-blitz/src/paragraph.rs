@@ -851,6 +851,18 @@ pub fn draw_shaped_lines(
                     // Link rect built after the opacity block ends, so link
                     // hit-areas remain intact even for opacity<1.0 boxes.
                     if let Some(link_span) = ib.link.as_ref() {
+                        // Inline images dispatch their own Figure content, so
+                        // no text span is opened to associate the annotation.
+                        if let (Some(ctx), Some(node), Some(tags)) = (
+                            inline_box_ctx,
+                            ib.node_id,
+                            canvas.tag_collector.as_deref_mut(),
+                        ) && ctx.drawables.semantics.get(&node).is_some_and(|entry| {
+                            matches!(entry.tag, crate::tagging::PdfTag::Figure)
+                        }) {
+                            tags.native
+                                .link_figure(node, Arc::as_ptr(link_span) as usize);
+                        }
                         let rect = crate::draw_primitives::Rect {
                             x: ox,
                             y: oy,

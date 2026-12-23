@@ -248,15 +248,14 @@ fn image_name(dom: DomView<'_>, node: NodeId, ids: &Ids) -> Option<String> {
 }
 
 /// The accessible name of the link or heading `node`: the text of the
-/// elements its `aria-labelledby` refers to, else its text, else its
-/// `aria-label` or `title`, else the accessible name of an image inside it.
+/// elements its `aria-labelledby` refers to, then its `aria-label`,
+/// text, title or the accessible name of a descendant image.
 fn accessible_name(dom: DomView<'_>, node: NodeId, ids: &Ids) -> Option<String> {
     let nonempty = |text: &str| Some(text.trim().to_owned()).filter(|text| !text.is_empty());
     dom.attr(node, "aria-labelledby")
         .and_then(|list| labelled_by(dom, ids, list))
-        .and_then(|text| nonempty(&text))
-        .or_else(|| nonempty(&dom.text_content(node)))
         .or_else(|| dom.attr(node, "aria-label").and_then(nonempty))
+        .or_else(|| nonempty(&dom.text_content(node)))
         .or_else(|| dom.attr(node, "title").and_then(nonempty))
         .or_else(|| image_alt(dom, node, ids, 0))
 }
@@ -266,13 +265,11 @@ fn accessible_name(dom: DomView<'_>, node: NodeId, ids: &Ids) -> Option<String> 
 /// are skipped.
 fn labelled_by(dom: DomView<'_>, ids: &Ids, list: &str) -> Option<String> {
     let ids = ids.get_or_init(|| index_ids(dom));
-    let parts: Vec<String> = list
-        .split_ascii_whitespace()
-        .filter_map(|id| ids.get(id).copied())
-        .map(|element| dom.text_content(element).trim().to_owned())
-        .filter(|text| !text.is_empty())
-        .collect();
-    (!parts.is_empty()).then(|| parts.join(" "))
+    fulgur_core::tagging::referenced_label(
+        list.split_ascii_whitespace()
+            .filter_map(|id| ids.get(id).copied()),
+        |node| dom.text_content(node),
+    )
 }
 
 /// Element IDs to the first element in tree order that carries them.

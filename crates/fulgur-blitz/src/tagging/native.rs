@@ -17,6 +17,10 @@ struct Entry {
 pub(crate) struct NativeTags {
     nodes: BTreeMap<NodeId, Entry>,
     links: BTreeMap<usize, Option<AnnotationTag>>,
+    figures: BTreeMap<NodeId, usize>,
+    // Text marks are attached before the child Figure nodes. Share their
+    // Link until its final image is attached, including across pages.
+    image_links: BTreeMap<usize, (usize, Option<TagId>)>,
 }
 
 impl NativeTags {
@@ -35,6 +39,36 @@ impl NativeTags {
             self.links.entry(ptr).or_default();
         }
         entry.marks.push((span, id));
+    }
+
+    pub fn link_figure(&mut self, node: NodeId, ptr: usize) {
+        if let std::collections::btree_map::Entry::Vacant(entry) = self.figures.entry(node) {
+            entry.insert(ptr);
+            self.image_links.entry(ptr).or_default().0 += 1;
+        }
+        self.links.entry(ptr).or_default();
+    }
+
+    fn open_link(
+        &mut self,
+        doc: &mut Document<impl Write>,
+        parent: &TagId,
+        ptr: usize,
+    ) -> io::Result<TagId> {
+        let pending = self.image_links.get_mut(&ptr);
+        if let Some((_, Some(link))) = pending.as_deref() {
+            return Ok(link.clone());
+        }
+        let tag = Tag::new(Role::Link);
+        let link = if let Some(reserved) = self.links.remove(&ptr).flatten() {
+            doc.tag_annotations(parent, tag, reserved)?
+        } else {
+            doc.tag(Some(parent), tag)?
+        };
+        if let Some((_, slot)) = pending {
+            *slot = Some(link.clone());
+        }
+        Ok(link)
     }
 
     pub fn annotation(
@@ -77,31 +111,40 @@ impl NativeTags {
                     .get(&node)
                     .and_then(crate::render::heading_title_of);
             }
-            let id = doc.tag(Some(parent), tag)?;
+            let id = if let Some(ptr) = self.figures.remove(&node) {
+                let link = self.open_link(doc, parent, ptr)?;
+                let figure = doc.tag(Some(&link), tag)?;
+                let (remaining, _) = self.image_links.get_mut(&ptr).unwrap();
+                *remaining -= 1;
+                if *remaining == 0 {
+                    self.image_links.remove(&ptr);
+                    doc.close_tag(&link)?;
+                }
+                figure
+            } else {
+                doc.tag(Some(parent), tag)?
+            };
             let mut marks = entry.marks.into_iter().peekable();
             while let Some((span, mark)) = marks.next() {
                 let Some(ptr) = span else {
                     doc.attach_tag(&id, &mark)?;
                     continue;
                 };
-                let tag = Tag::new(Role::Link);
-                let link = if let Some(reserved) = self.links.remove(&ptr).flatten() {
-                    doc.tag_annotations(&id, tag, reserved)?
-                } else {
-                    doc.tag(Some(&id), tag)?
-                };
+                let link = self.open_link(doc, &id, ptr)?;
                 doc.attach_tag(&link, &mark)?;
                 while let Some((_, mark)) = marks.next_if(|(next, _)| *next == span) {
                     doc.attach_tag(&link, &mark)?;
                 }
-                doc.close_tag(&link)?;
+                if !self.image_links.contains_key(&ptr) {
+                    doc.close_tag(&link)?;
+                }
             }
             stack.push((
                 id,
                 children.remove(&Some(node)).unwrap_or_default().into_iter(),
             ));
         }
-        if !self.nodes.is_empty() || !children.is_empty() {
+        if !self.nodes.is_empty() || !self.figures.is_empty() || !children.is_empty() {
             return Err(io::Error::other("unreachable tagged layout node"));
         }
         Ok(())

@@ -560,9 +560,8 @@ fn walk_semantics(
             let alt_text = if matches!(tag, crate::tagging::PdfTag::Figure) {
                 let (_opacity, visible) = extract_opacity_visible(node);
                 if visible {
-                    node.element_data()
-                        .and_then(|e| get_attr(e, "alt"))
-                        .map(|v| v.to_owned())
+                    crate::blitz_adapter::explicit_name(doc, elem)
+                        .or_else(|| get_attr(elem, "alt").map(str::to_owned))
                 } else {
                     None
                 }

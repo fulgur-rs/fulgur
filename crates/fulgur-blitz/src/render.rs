@@ -1076,15 +1076,14 @@ pub(crate) fn dispatch_inline_box_content(
     }
 }
 
-/// Returns `true` if any line item in `entry` is a text run or inline image
-/// with a non-`None` link. Used to decide whether to activate per-run tagging
-/// mode in `dispatch_fragment` rather than the normal paragraph-level tagging.
+/// Use per-run tagging for linked text, images and inline boxes so a
+/// paragraph mark does not suppress nested linked figures.
 fn para_has_link_runs(entry: &crate::drawables::ParagraphEntry) -> bool {
     entry.lines.iter().any(|line| {
         line.items.iter().any(|item| match item {
             crate::paragraph::LineItem::Text(run) => run.link.is_some(),
             crate::paragraph::LineItem::Image(img) => img.link.is_some(),
-            crate::paragraph::LineItem::InlineBox(_) => false,
+            crate::paragraph::LineItem::InlineBox(ib) => ib.link.is_some(),
         })
     })
 }

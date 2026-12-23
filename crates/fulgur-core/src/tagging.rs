@@ -8,6 +8,31 @@
 /// and `LBody` children of a list item).
 pub type NodeId = usize;
 
+/// Join the text of resolved `aria-labelledby` targets in reference order.
+/// Each node is read once per label. Pass plain descendant text to avoid
+/// following cycles through other ARIA attributes.
+pub fn referenced_label<Id: Eq + std::hash::Hash + Copy>(
+    nodes: impl IntoIterator<Item = Id>,
+    mut text_content: impl FnMut(Id) -> String,
+) -> Option<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut label = String::new();
+    for node in nodes {
+        if !seen.insert(node) {
+            continue;
+        }
+        let text = text_content(node);
+        let text = text.trim();
+        if !text.is_empty() {
+            if !label.is_empty() {
+                label.push(' ');
+            }
+            label.push_str(text);
+        }
+    }
+    (!label.is_empty()).then_some(label)
+}
+
 /// PDF roles for HTML elements. Backends read alternate text and
 /// heading titles from the DOM when they build the structure tree.
 /// `ListNumbering` is carried here because `ul`/`ol` distinction is

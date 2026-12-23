@@ -302,3 +302,56 @@ fn verified_combining_mark_is_extracted_once() {
         check(&pdf, Backend::Raikiri);
     }
 }
+
+#[cfg(feature = "blitz-verapdf")]
+#[test]
+#[ignore = "requires veraPDF"]
+fn checked_links_and_figures_use_accessible_names() {
+    let html = r#"<!doctype html><html lang="en"><title>Links</title><body>
+    <p id="a">Chart</p><p id="b">one</p>
+    <p><a href="https://example.org/" aria-label="Other" aria-labelledby="a missing b a">Read</a></p>
+    <p><a href="https://example.org/two" aria-label="Second chapter">Next</a></p>
+    <p><a href="https://example.org/plot"><img alt="Fallback" aria-labelledby="a b" width="20" height="20" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABAQAAAAA3bvkkAAAAB0lEQVR42mNgAAAAAgABc3UBGAAAAABJRU5ErkJggg=="></a></p>
+    </body></html>"#;
+    let engine = Engine::builder()
+        .pdf_ua(true)
+        .template("links", html)
+        .verapdf(
+            std::env::var_os("VERAPDF").unwrap_or_else(|| "verapdf".into()),
+            None,
+        )
+        .build();
+    let check = |pdf: &[u8], backend: Backend| {
+        let doc = lopdf::Document::load_mem(pdf).unwrap();
+        let mut names = Vec::new();
+        let mut images = Vec::new();
+        for dict in doc.objects.values().filter_map(|o| o.as_dict().ok()) {
+            if dict.get(b"Subtype").and_then(|o| o.as_name()).ok() == Some(b"Link") {
+                names.push(lopdf::decode_text_string(dict.get(b"Contents").unwrap()).unwrap());
+                assert!(dict.has(b"StructParent"));
+            }
+            if dict.get(b"S").and_then(|o| o.as_name()).ok() == Some(b"Figure") {
+                images.push(lopdf::decode_text_string(dict.get(b"Alt").unwrap()).unwrap());
+            }
+        }
+        names.sort();
+        assert_eq!(
+            names,
+            ["Chart one", "Chart one", "Second chapter"],
+            "{backend:?}"
+        );
+        assert_eq!(images, ["Chart one"], "{backend:?}");
+    };
+    for &backend in BACKENDS {
+        let pdf = engine.render_html_with(backend, html).unwrap();
+        check(&pdf, backend);
+    }
+    #[cfg(feature = "raikiri")]
+    {
+        let mut out = Vec::new();
+        engine
+            .render_template_streaming_to_with(Backend::Raikiri, &mut out)
+            .unwrap();
+        check(&out, Backend::Raikiri);
+    }
+}
