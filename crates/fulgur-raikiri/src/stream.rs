@@ -11,7 +11,7 @@ use crate::bookmarks::{BookmarkCollector, OutlineBuilder};
 use crate::images::layout_error;
 use crate::paint::navigation::PageLink;
 use crate::paint::{
-    Destinations, LinkTargets, Painter, RootSpace, document_lang, html_title, margin_boxes,
+    Destinations, LegacyPainter, LinkTargets, RootSpace, document_lang, html_title, margin_boxes,
 };
 use crate::tagging::Tags;
 use crate::{RenderOptions, Source, bookmarks, metadata, page_defaults, with_resources};
@@ -255,7 +255,7 @@ struct ValidatedSink<'a, 'u> {
     settings: crate::Settings,
     /// Started with the first page, whose `<head>` gives the metadata and
     /// the base URL of images.
-    painter: Option<Painter<'a>>,
+    painter: Option<LegacyPainter<'a>>,
     lang: Option<String>,
     document_url: &'u url::Url,
     outline: Option<OutlineBuilder>,
@@ -269,7 +269,7 @@ impl<'a> ValidatedSink<'a, '_> {
     /// images resolving against `base`.
     fn start(&mut self, page: Option<&raikiri_html::Page<'_>>, base: url::Url) -> Result<()> {
         self.lang = document_lang(self.config, page);
-        let mut painter = Painter::new(
+        let mut painter = LegacyPainter::new(
             self.resources,
             self.settings.clone(),
             base,

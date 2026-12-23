@@ -1,11 +1,5 @@
-use super::{Destinations, LinkTargets, RootSpace};
+use super::{LinkTargets, RootSpace};
 use fulgur_core::units::PX_TO_PT;
-use krilla::{
-    action::{Action, LinkAction},
-    annotation::{LinkAnnotation, Target},
-    destination::XyzDestination,
-    geom::Quadrilateral,
-};
 use percent_encoding::percent_decode_str;
 use raikiri_html::{NodeId, Page, PaintRect};
 use yuba::geom::{Point, Rect};
@@ -48,52 +42,6 @@ pub(crate) struct PageLink {
     pub(crate) tag: Option<usize>,
     pub(crate) href: Href,
     pub(crate) areas: Vec<Area>,
-}
-
-impl PageLink {
-    /// The link annotation, `None` for an internal link whose destination
-    /// `destinations` does not have (or no anchors are known yet).
-    pub(crate) fn annotation(
-        &self,
-        destinations: Option<Destinations<'_>>,
-    ) -> Option<LinkAnnotation> {
-        let target = match &self.href {
-            Href::External(uri) => Target::Action(LinkAction::new(uri.clone()).into()),
-            Href::Internal(name) => {
-                let (page, point) = destinations?.point(name)?;
-                let destination = XyzDestination::new(
-                    page,
-                    krilla::geom::Point::from_xy(point.0 * PX_TO_PT, point.1 * PX_TO_PT),
-                );
-                Target::Action(Action::Goto(destination.into()))
-            }
-        };
-        Some(match self.areas.as_slice() {
-            [Area::Rect(rect)] => LinkAnnotation::new(
-                krilla::geom::Rect::from_ltrb(
-                    rect.left(),
-                    rect.top(),
-                    rect.right(),
-                    rect.bottom(),
-                )?,
-                target,
-            ),
-            areas => LinkAnnotation::new_with_quad_points(
-                areas
-                    .iter()
-                    .map(|a| {
-                        Quadrilateral(a.corners().map(|p| krilla::geom::Point::from_xy(p.x, p.y)))
-                    })
-                    .collect(),
-                target,
-            ),
-        })
-    }
-
-    /// Whether the link waits for anchors that are not known yet.
-    pub(crate) fn is_pending(&self, destinations: Option<Destinations<'_>>) -> bool {
-        destinations.is_none() && matches!(self.href, Href::Internal(_))
-    }
 }
 
 fn href(base_url: Option<&url::Url>, document_url: &url::Url, href: &str) -> Option<Href> {
@@ -302,15 +250,12 @@ pub(crate) fn links(
     placement: Placement,
     space: RootSpace,
     targets: &LinkTargets<'_>,
-) -> Vec<PageLink> {
-    let mut links = Vec::new();
-    for link in page.links() {
+) -> impl Iterator<Item = PageLink> {
+    page.links().filter_map(move |link| {
         if link.target.is_empty() {
-            continue;
+            return None;
         }
-        let Some(href) = href(targets.base_url, targets.document_url, link.target) else {
-            continue;
-        };
+        let href = href(targets.base_url, targets.document_url, link.target)?;
         // The areas where the painter draws the link's content, moved by
         // relative offsets and transforms.
         let areas: Vec<Area> = link
@@ -318,16 +263,13 @@ pub(crate) fn links(
             .iter()
             .filter_map(|corners| placement.place(through(space, *corners)?))
             .collect();
-        if !areas.is_empty() {
-            links.push(PageLink {
-                owner: link.owner,
-                tag: None,
-                href,
-                areas,
-            });
-        }
-    }
-    links
+        (!areas.is_empty()).then_some(PageLink {
+            owner: link.owner,
+            tag: None,
+            href,
+            areas,
+        })
+    })
 }
 
 #[cfg(test)]

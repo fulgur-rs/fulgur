@@ -37,6 +37,7 @@ struct Attributes<'a> {
     annotations: bool,
     margin: Option<(&'a yuba::DeferredForm, ArtifactType)>,
 }
+use crate::paint::Painter;
 use crate::paint::surface::Op;
 use yuba::geom::Transform as Matrix;
 
@@ -276,7 +277,7 @@ impl<'a, W: Write> Sink<'a, '_, W> {
     fn emit_page(
         &mut self,
         page: &raikiri_html::Page<'_>,
-        painter: Painter<'_, Vec<Op>>,
+        painter: Painter<'_>,
         links: Vec<PageLink>,
         rotation: Option<i64>,
         margin: Option<(yuba::DeferredForm, ArtifactType)>,
@@ -386,7 +387,7 @@ impl<'a, W: Write> Sink<'a, '_, W> {
         finish(self.doc, &metadata)
     }
 
-    fn painter(&self, base: Option<&url::Url>) -> Painter<'a, Vec<Op>> {
+    fn painter(&self, base: Option<&url::Url>) -> Painter<'a> {
         Painter::native(
             self.resources,
             base.unwrap_or(self.document_url).clone(),
@@ -397,7 +398,7 @@ impl<'a, W: Write> Sink<'a, '_, W> {
     fn write_paint(
         &mut self,
         bounds: PaintRect,
-        painter: Painter<'_, Vec<Op>>,
+        painter: Painter<'_>,
         attrs: Attributes<'_>,
         form: Option<yuba::DeferredForm>,
     ) -> Result<(Ref, Option<yuba::DeferredAnnotations>)> {

@@ -1,4 +1,5 @@
 use super::*;
+use krilla::page::PageSettings;
 use raikiri_html::{LayoutConfig, LayoutOptions, LayoutStatus, PageDefaults, RenderResources};
 
 #[test]
@@ -494,7 +495,7 @@ fn replacement_cell_runs_keep_the_sample_page_borders_and_header() {
     let mut painted = 0;
     let mut sample_paths = None;
     for (name, layout) in [("sample", &sample), ("normal", &actual)] {
-        let mut pdf = Painter::new(
+        let mut pdf = LegacyPainter::new(
             &resources,
             Default::default(),
             url.clone(),
@@ -597,7 +598,7 @@ fn html_and_svg_use_one_pdf_font_instance() {
         document_url: &url,
         anchors: None,
     };
-    let mut painter = Painter::new(
+    let mut painter = LegacyPainter::new(
         &resources,
         Default::default(),
         url.clone(),
@@ -606,14 +607,14 @@ fn html_and_svg_use_one_pdf_font_instance() {
     painter
         .page(&layout.page(0).unwrap(), &[], &targets)
         .unwrap();
-    assert_eq!(painter.fonts.instances.len(), 1);
+    assert_eq!(painter.state.fonts.instances.len(), 1);
     assert!(std::sync::Arc::ptr_eq(
-        &painter.fonts.instances.0,
-        &painter.svg.fonts.0
+        &painter.state.fonts.instances.0,
+        &painter.state.svg.fonts.0
     ));
     assert!(std::sync::Arc::ptr_eq(
-        &painter.fonts.instances.0,
-        &painter.raster.fonts.0
+        &painter.state.fonts.instances.0,
+        &painter.state.raster.fonts.0
     ));
     let pdf = lopdf::Document::load_mem(&painter.finish(None).unwrap()).unwrap();
     let text = pdf.extract_text(&[1]).unwrap();
@@ -650,7 +651,7 @@ fn joined_script_slices_preserve_source_ranges_and_pen_positions() {
         document_url: &url,
         anchors: None,
     };
-    let mut pdf = Painter::new(
+    let mut pdf = LegacyPainter::new(
         &resources,
         Default::default(),
         url.clone(),
@@ -920,7 +921,7 @@ fn vertical_text_paints_its_text_and_shadow() {
         document_url: &url,
         anchors: None,
     };
-    let mut painter = Painter::new(
+    let mut painter = LegacyPainter::new(
         &resources,
         Default::default(),
         url.clone(),

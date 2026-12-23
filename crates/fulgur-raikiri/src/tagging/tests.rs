@@ -1319,3 +1319,26 @@ fn zero_rowspan_includes_empty_cells_in_the_structure() {
         );
     }
 }
+
+#[test]
+fn native_body_links_precede_running_links_when_targets_are_deferred() {
+    let html = RUNNING_LINKS.replace("<p>Body</p>",
+        "<p><a href='#end'>Body</a> <a href='#missing'>Skip</a> <a href='https://example.org/'>Site</a></p>")
+        .replace("Two</p>", &format!("Two</p><!--{}-->", " ".repeat(70_000)));
+    let before = crate::paint::COMPAT_DOCUMENTS.get();
+    for pdf in [stream_pdf(&html), tagged_pdf(&html, &tagged())] {
+        let pages = pdf.get_pages();
+        let page = pdf.get_dictionary(pages[&1]).unwrap();
+        let annotations = page.get_deref(b"Annots", &pdf).unwrap().as_array().unwrap();
+        let names: Vec<_> = annotations
+            .iter()
+            .map(|object| {
+                let dict = resolve(&pdf, object).as_dict().unwrap();
+                assert!(dict.has(b"StructParent"));
+                text(dict, b"Contents")
+            })
+            .collect();
+        assert_eq!(names, ["Body", "Site", "Home", "End"]);
+    }
+    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+}
