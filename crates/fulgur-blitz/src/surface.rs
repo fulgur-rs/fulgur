@@ -20,6 +20,7 @@ pub enum Mark {
 }
 
 pub trait Surface<'doc> {
+    fn start_margins(&mut self) {}
     fn begin_span(&mut self) -> Option<Mark>;
     fn end_span(&mut self);
 
@@ -233,10 +234,17 @@ pub(crate) struct Native<'a, 'doc, W: Write> {
     transform: Transform,
     scopes: Vec<Scope>,
     error: Option<io::Error>,
+    artifact: Option<yuba::ArtifactType>,
+    marked: bool,
 }
 
 impl<'a, 'doc, W: Write> Native<'a, 'doc, W> {
-    pub fn new(page: &'a mut yuba::Page<'doc, W>, w: f32, h: f32) -> io::Result<Self> {
+    pub fn new(
+        page: &'a mut yuba::Page<'doc, W>,
+        w: f32,
+        h: f32,
+        tagged: bool,
+    ) -> io::Result<Self> {
         let bounds = Rect::from_xywh(0., 0., w, h)
             .ok_or_else(|| io::Error::other("invalid page dimensions"))?;
         page.content()
@@ -248,6 +256,8 @@ impl<'a, 'doc, W: Write> Native<'a, 'doc, W> {
             transform: Transform::identity(),
             scopes: vec![],
             error: None,
+            artifact: tagged.then_some(yuba::ArtifactType::Layout),
+            marked: false,
         })
     }
     pub fn finish(self) -> io::Result<()> {
@@ -260,23 +270,48 @@ impl<'a, 'doc, W: Write> Native<'a, 'doc, W> {
         self.page.content().restore_state();
         Ok(())
     }
+    // Only decorations and margin boxes can be artifacts. Unowned body
+    // text and images must remain visible to the conformance verifier.
+    fn paint(&mut self, decoration: bool, draw: impl FnOnce(&mut Self) -> io::Result<()>) {
+        self.apply(|s| {
+            let mark = s.artifact.filter(|kind| {
+                !s.marked && (decoration || *kind == yuba::ArtifactType::Pagination)
+            });
+            if let Some(kind) = mark {
+                s.page.begin_artifact(kind)?;
+            }
+            draw(s)?;
+            if mark.is_some() {
+                s.page.end_mark()?;
+            }
+            Ok(())
+        });
+    }
+
     fn apply(&mut self, f: impl FnOnce(&mut Self) -> io::Result<()>) {
-        if self.error.is_none() {
-            self.error = f(self).err();
+        if self.error.is_none()
+            && let Err(error) = f(self)
+        {
+            self.error = Some(error);
         }
     }
 }
 
 impl<'doc, W: Write> Surface<'doc> for Native<'_, '_, W> {
+    fn start_margins(&mut self) {
+        self.artifact = self.artifact.map(|_| yuba::ArtifactType::Pagination);
+    }
     fn begin_span(&mut self) -> Option<Mark> {
         let mut mark = None;
         self.apply(|s| {
             mark = Some(Mark::Native(s.page.begin_deferred_tag()?));
+            s.marked = true;
             Ok(())
         });
         mark
     }
     fn end_span(&mut self) {
+        self.marked = false;
         self.apply(|s| s.page.end_mark());
     }
     fn legacy(&mut self) -> Option<&mut krilla::surface::Surface<'doc>> {
@@ -289,7 +324,7 @@ impl<'doc, W: Write> Surface<'doc> for Native<'_, '_, W> {
         t: Transform,
         stops: &[(f32, [u8; 4])],
     ) {
-        self.apply(|s| {
+        self.paint(true, |s| {
             if t.is_identity() {
                 return gradient(s.page, path, shape, t, stops);
             }
@@ -318,7 +353,8 @@ impl<'doc, W: Write> Surface<'doc> for Native<'_, '_, W> {
                 t = Transform::from_row(1., 0., 0., -1., 0., s.bounds.height()).pre_concat(t);
             }
             let pat = s.page.end_group_as_pattern([grid.step.0, grid.step.1], t)?;
-            s.page.fill_pattern_rect(&pat, rect)
+            s.paint(true, |s| s.page.fill_pattern_rect(&pat, rect));
+            Ok(())
         });
     }
     fn shadow(&mut self, path: &Path, [r, g, b, _]: [u8; 4], mask: &mut PaintCell<'_>) {
@@ -334,16 +370,19 @@ impl<'doc, W: Write> Surface<'doc> for Native<'_, '_, W> {
         mask(self);
         self.apply(|s| {
             let group = s.page.end_group(Default::default())?;
-            s.page.with_transparency(
-                Transparency {
-                    mask: Some((group, yuba::MaskType::Luminosity)),
-                    ..Default::default()
-                },
-                |p| {
-                    paint::fill_path(p.content(), path, paint::Color::Rgb(r, g, b).into());
-                    Ok(())
-                },
-            )
+            s.paint(true, |s| {
+                s.page.with_transparency(
+                    Transparency {
+                        mask: Some((group, yuba::MaskType::Luminosity)),
+                        ..Default::default()
+                    },
+                    |p| {
+                        paint::fill_path(p.content(), path, paint::Color::Rgb(r, g, b).into());
+                        Ok(())
+                    },
+                )
+            });
+            Ok(())
         });
     }
     fn transform(&mut self, m: Affine2D) {
@@ -413,7 +452,7 @@ impl<'doc, W: Write> Surface<'doc> for Native<'_, '_, W> {
         });
     }
     fn fill(&mut self, path: &Path, [r, g, b, a]: [u8; 4]) {
-        self.apply(|s| {
+        self.paint(true, |s| {
             let draw = |p: &mut yuba::Page<'_, W>| {
                 paint::fill_path(p.content(), path, paint::Color::Rgb(r, g, b).into());
                 Ok(())
@@ -427,10 +466,12 @@ impl<'doc, W: Write> Surface<'doc> for Native<'_, '_, W> {
         });
     }
     fn line(&mut self, path: &Path, line: Stroke) {
-        self.apply(|s| PageStrokes::draw(s.page, |target| target.stroke(path, line)));
+        self.paint(true, |s| {
+            PageStrokes::draw(s.page, |target| target.stroke(path, line))
+        });
     }
     fn text(&mut self, run: &ShapedGlyphRun, [x, y]: [f32; 2]) {
-        self.apply(|s| {
+        self.paint(false, |s| {
             // Reflect around the baseline to keep layout coordinates in Tm.
             if !(2. * y).is_finite() {
                 return Err(io::Error::other("invalid glyph baseline"));
@@ -453,7 +494,7 @@ impl<'doc, W: Write> Surface<'doc> for Native<'_, '_, W> {
         if tiles.is_empty() {
             return;
         }
-        self.apply(|s| {
+        self.paint(false, |s| {
             let (image, _, _) =
                 s.page
                     .register_sized_image(data, Default::default(), Default::default())?;
@@ -475,7 +516,7 @@ impl<'doc, W: Write> Surface<'doc> for Native<'_, '_, W> {
         if tiles.is_empty() {
             return;
         }
-        self.apply(|s| {
+        self.paint(false, |s| {
             // The legacy renderer pins a different usvg version. Only convert
             // an already resolved tree, never open external resources here.
             use yuba::svg::usvg as resolved;

@@ -46,24 +46,25 @@ pub fn render_v2(
         system_fonts,
         string_set_by_node,
         html_title,
-        Output::Legacy(&serialize_settings, &mut bytes),
+        Output::<&mut dyn std::io::Write>::Legacy(&serialize_settings, &mut bytes),
         anchor_map,
         implicit_href_by_page,
     )?;
     Ok(bytes)
 }
 
-pub(crate) enum Output<'a> {
+mod target;
+pub(crate) use target::Checked;
+pub(crate) use target::Target;
+
+pub(crate) enum Output<'a, T> {
     Legacy(&'a SerializeSettings, &'a mut Vec<u8>),
-    Native(crate::PdfSettings, &'a mut dyn std::io::Write),
+    Native(crate::PdfSettings, T),
 }
 
-enum Document<'a> {
+enum Document<'a, W: std::io::Write, F> {
     Legacy(Box<krilla::Document>, &'a mut Vec<u8>),
-    Native(
-        Box<yuba::Document<&'a mut dyn std::io::Write>>,
-        crate::PdfSettings,
-    ),
+    Native(Box<yuba::Document<W>>, crate::PdfSettings, F),
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -77,12 +78,15 @@ pub(crate) fn render_document(
     system_fonts: bool,
     string_set_by_node: &HashMap<usize, Vec<(String, String)>>,
     html_title: Option<String>,
-    output: Output<'_>,
+    output: Output<'_, impl Target>,
     anchor_map: Option<&AnchorMap>,
     implicit_href_by_page: &BTreeMap<usize, String>,
 ) -> Result<()> {
     let mut document = match output {
-        Output::Native(settings, out) => Document::Native(Box::new(settings.start(out)?), settings),
+        Output::Native(settings, out) => {
+            let (doc, finish) = out.start(settings)?;
+            Document::Native(Box::new(doc), settings, finish)
+        }
         Output::Legacy(settings, out) => {
             let serialize_settings = settings.clone();
             let document = if config.effective_tagging() {
@@ -120,7 +124,7 @@ pub(crate) fn render_document(
     };
 
     let root = match &mut document {
-        Document::Native(doc, _) if config.effective_tagging() => {
+        Document::Native(doc, _, _) if config.effective_tagging() => {
             Some(doc.tag(None, yuba::Tag::new(yuba::Role::Document))?)
         }
         _ => None,
@@ -363,6 +367,7 @@ pub(crate) fn render_document(
             // Margin-box links go into their own collector so their
             // occurrences do not get clipped to the body content area
             // (they live in the margin strips by design).
+            surface.start_margins();
             let mut margin_canvas = crate::draw_primitives::Canvas {
                 surface,
                 bookmark_collector: None,
@@ -423,10 +428,15 @@ pub(crate) fn render_document(
                     }
                 }
             }
-            Document::Native(doc, settings) => {
+            Document::Native(doc, settings, _) => {
                 let h = page_size.height;
                 let mut page = doc.start_page(page_size.width, h)?;
-                let mut target = crate::surface::Native::new(&mut page, page_size.width, h)?;
+                let mut target = crate::surface::Native::new(
+                    &mut page,
+                    page_size.width,
+                    h,
+                    config.effective_tagging(),
+                )?;
                 let (body, margin) = paint(&mut target);
                 target.finish()?;
                 if let Some(names) = anchors.remove(&page_idx) {
@@ -492,7 +502,7 @@ pub(crate) fn render_document(
                 .finish()
                 .map_err(|e| Error::PdfGeneration(format!("{e:?}")))?;
         }
-        Document::Native(mut doc, settings) => {
+        Document::Native(mut doc, _, finish) => {
             if let (Some(tc), Some(root)) = (tag_collector, root) {
                 tc.native.finish(&mut doc, root, drawables)?;
             }
@@ -507,8 +517,7 @@ pub(crate) fn render_document(
                 created: config.creation_date.as_deref().and_then(|s| s.parse().ok()),
                 ..Default::default()
             };
-            doc.finish_with_metadata(&metadata, settings.xmp_metadata, |_| {})?
-                .flush()?;
+            finish(*doc, &metadata)?;
         }
     }
     Ok(())
@@ -727,11 +736,12 @@ fn draw_v2_page(
             continue;
         }
 
-        // Body block bg is painted by the per-page pre-pass (paint_root_block_v2)
-        // with content_area_h clamping. Body is never a paragraph/image/svg root,
-        // so its inline children render under their own node IDs via the loop below.
-        // Skip here to avoid a double-paint of the block background.
-        if Some(node_id) == drawables.body_id && drawables.block_styles.contains_key(&node_id) {
+        // A body can itself own the paragraph (for example a page
+        // counter). Only its background has already been painted.
+        if Some(node_id) == drawables.body_id
+            && drawables.block_styles.contains_key(&node_id)
+            && !drawables.paragraphs.contains_key(&node_id)
+        {
             continue;
         }
 
@@ -1169,6 +1179,9 @@ fn try_start_tagged(
     let semantic = drawables.semantics.get(&node_id)?;
     let result = match &semantic.tag {
         crate::tagging::PdfTag::P
+        | crate::tagging::PdfTag::Th { .. }
+        | crate::tagging::PdfTag::Td
+        | crate::tagging::PdfTag::Div
         | crate::tagging::PdfTag::Span
         | crate::tagging::PdfTag::Figure => {
             let id = canvas.surface.begin_span()?;
@@ -1288,7 +1301,11 @@ pub(crate) fn dispatch_fragment(
     // Block + inner content (paragraph / image / svg) sharing the
     // same node_id: combine into one `draw_with_opacity` group. See
     // `draw_block_with_inner_content` for the v1 mirror.
-    if let Some(block) = drawables.block_styles.get(&node_id) {
+    if let Some(block) = drawables
+        .block_styles
+        .get(&node_id)
+        .filter(|_| Some(node_id) != drawables.body_id)
+    {
         // Suppress the inline-paragraph branch of
         // `draw_block_with_inner_content` when paragraph_slices owns
         // this NodeId (Case A: container is itself the inline root, so

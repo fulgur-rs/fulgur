@@ -1208,6 +1208,7 @@ dependencies = [
  "cssparser 0.37.0",
  "data-url",
  "flate2",
+ "flpdf",
  "fulgur-core",
  "fulgur-pdf",
  "image",

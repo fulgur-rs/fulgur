@@ -12,6 +12,7 @@ keywords = ["pdf", "html", "css", "converter"]
 categories = ["text-processing"]
 
 [features]
+verapdf = ["yuba/verapdf"]
 ## Enable rayon-based thread parallelism in `Engine::render_batch`.
 parallel = ["dep:rayon"]
 
@@ -53,5 +54,6 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 serde = { version = "1", features = ["derive"] }
 
 [dev-dependencies]
+flpdf = "0.10"
 tempfile = "3.27.0"
 image = { version = "0.25", default-features = false, features = ["png"] }

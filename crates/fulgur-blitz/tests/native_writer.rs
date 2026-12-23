@@ -288,3 +288,148 @@ fn multi_page_link_owns_the_annotation_on_each_page() {
         );
     }
 }
+
+#[test]
+fn table_text_has_cell_owners_and_pagination_is_an_artifact()
+-> Result<(), Box<dyn std::error::Error>> {
+    use flpdf::{
+        content_stream::{ParseControl, parse_content_operations},
+        writer::DecodeLevel,
+    };
+    let bytes = Engine::builder().tagged(true).build().render(
+        "<!doctype html><html lang=en><title>Report</title><style>@page { size: A4; margin: 20mm; @bottom-center { content: 'Page ' counter(page); } }body{background:#eee}</style><body><table><tr><th scope=col>Header</th></tr><tr><td>Value</td></tr></table></html>"
+    )?;
+    let mut pdf = flpdf::Pdf::open_with_options(
+        io::Cursor::new(bytes),
+        flpdf::PdfOpenOptions {
+            repair: false,
+            ..Default::default()
+        },
+    )?;
+    let root = pdf.root_handle()?;
+    let page = root
+        .try_get_key(b"/Pages")?
+        .try_get_key(b"/Kids")?
+        .try_get_array_item(0)?;
+    let tree = root.try_get_key(b"/StructTreeRoot")?;
+    let mut role = None;
+    let mut roles = Vec::new();
+    let mut fills = Vec::new();
+    for stream in page.get_page_contents()? {
+        let data = stream.get_stream_data(DecodeLevel::Generalized)?;
+        parse_content_operations(&data, |args, op| {
+            match op {
+                b"BDC" => {
+                    assert!(role.is_none());
+                    let props = &args[1];
+                    role = Some(if args[0].try_get_name()? == b"/Artifact" {
+                        props.try_get_key(b"/Type")?.try_get_name()?
+                    } else {
+                        let key = page.try_get_key(b"/StructParents")?.try_get_int_value()?;
+                        let nums = tree.try_get_key(b"/ParentTree")?.try_get_key(b"/Nums")?;
+                        assert_eq!(nums.try_get_array_item(0)?.try_get_int_value()?, key);
+                        let mcid = props.try_get_key(b"/MCID")?.try_get_int_value()?;
+                        let owner = nums.try_get_array_item(1)?.try_get_array_item(mcid)?;
+                        let mark = owner.try_get_key(b"/K")?.try_get_array_item(0)?;
+                        assert_eq!(mark.try_get_key(b"/MCID")?.try_get_int_value()?, mcid);
+                        assert!(mark.try_get_key(b"/Pg")?.is_same_object_as(&page));
+                        owner.try_get_key(b"/S")?.try_get_name()?
+                    });
+                }
+                b"EMC" => {
+                    assert!(role.take().is_some());
+                }
+                b"Tj" | b"TJ" | b"'" => {
+                    roles.push(role.clone().expect("text without structure or artifact"))
+                }
+                b"f" | b"f*" => fills.push(role.clone().expect("untagged fill")),
+                _ => {}
+            }
+            Ok(ParseControl::Continue)
+        })?;
+    }
+    assert!(role.is_none());
+    assert!(fills.iter().any(|r| r == b"/Layout"));
+    roles.dedup();
+    assert_eq!(
+        roles,
+        [b"/TH".to_vec(), b"/TD".to_vec(), b"/Pagination".to_vec()]
+    );
+    Ok(())
+}
+
+#[test]
+fn rejected_candidate_never_publishes_a_claim() {
+    use fulgur_blitz::{
+        Validation,
+        validation::{Diagnostic, Mode, Profile, Rejected, Targets, Verifier},
+    };
+    struct Reject(Vec<u8>);
+    impl Write for Reject {
+        fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+            self.0.write(b)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    impl Verifier for Reject {
+        fn verify(self, t: Targets) -> io::Result<Vec<Diagnostic>> {
+            assert!(t.ua1);
+            assert!(String::from_utf8_lossy(&self.0).contains("pdfuaid:part"));
+            flpdf::Pdf::open_with_options(
+                io::Cursor::new(self.0),
+                flpdf::PdfOpenOptions {
+                    repair: false,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            Ok(vec![Diagnostic {
+                profile: Profile::Ua1,
+                rule: "test".into(),
+                message: "rejected".into(),
+            }])
+        }
+    }
+    let engine = Engine::builder().pdf_ua(true).build();
+    for mode in [Mode::Strict, Mode::Report] {
+        let mut bytes = Vec::new();
+        let result = engine.render_html_checked_to(
+            "<!doctype html><html lang=en><title>Report</title><p>Hello</p></html>",
+            &mut bytes,
+            Validation {
+                archive: None,
+                mode,
+                verifier: Reject(Vec::new()),
+                attachments: vec![],
+            },
+        );
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(text.contains("endstream"), "{result:?}");
+        assert!(!text.contains("pdfuaid:part"));
+        assert_eq!(text.contains("startxref"), mode == Mode::Report);
+        match mode {
+            Mode::Strict => {
+                let fulgur_blitz::Error::Io(e) = result.unwrap_err() else {
+                    panic!("expected I/O error")
+                };
+                assert_eq!(
+                    e.get_ref().unwrap().downcast_ref::<Rejected>().unwrap().0[0].rule,
+                    "test"
+                );
+            }
+            Mode::Report => {
+                assert_eq!(result.unwrap()[0].rule, "test");
+                flpdf::Pdf::open_with_options(
+                    io::Cursor::new(bytes),
+                    flpdf::PdfOpenOptions {
+                        repair: false,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            }
+        }
+    }
+}

@@ -16,8 +16,10 @@ categories = ["text-processing", "command-line-utilities"]
 parallel = ["fulgur-blitz/parallel", "dep:rayon"]
 ## Make the Raikiri layout backend available through `Backend::Raikiri`.
 raikiri = ["dep:fulgur-raikiri"]
-## Provide the external veraPDF adapter for checked Raikiri output.
-verapdf = ["raikiri", "fulgur-raikiri/verapdf"]
+## Provide the external veraPDF adapter without requiring Raikiri.
+blitz-verapdf = ["fulgur-blitz/verapdf"]
+## Provide the external veraPDF adapter for both backends.
+verapdf = ["blitz-verapdf", "raikiri", "fulgur-raikiri/verapdf"]
 
 # The facade re-exports the Blitz backend and the backend-independent core.
 # Keep it free of layout logic of its own.

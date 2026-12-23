@@ -46,3 +46,15 @@ and custom legacy serializer settings before writing any bytes.
 `Engine::render` collects the same output in a byte vector for ordinary
 documents. It retains the legacy renderer for PDF/UA and custom legacy
 settings.
+
+For checked output, call `Engine::render_html_checked_to` with a writer and
+a `Validation`. Set `pdf_ua(true)` on the builder for PDF/UA-1, or choose
+a PDF/A profile in `Validation::archive`. Level A requires tagging. The
+verifier receives the complete candidate before the writer receives the
+conformance declaration and final index. On rejection, strict mode returns
+an error and leaves an incomplete stream. Report mode returns diagnostics
+and completes the PDF without a conformance claim.
+
+The optional `verapdf` feature enables a verifier that runs a trusted
+veraPDF executable. The application must still check reading order and
+alternative text.

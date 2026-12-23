@@ -401,9 +401,10 @@ pub use asset::AssetBundle;
 pub use config::{Config, ConfigBuilder, Margin, PageSize};
 pub use engine::{Engine, EngineBuilder, LayoutOutput};
 pub use error::{Error, Result};
-pub use fulgur_pdf::{PdfSettings, PdfVersion};
+pub use fulgur_pdf::{PdfSettings, PdfVersion, Validation};
 pub use layout::{PageGeometry, PageLayout};
 pub use outline::build_outline;
+pub use yuba::{AssociationKind, Attachment, validation};
 
 /// Convert HTML to PDF with default settings.
 pub fn convert_html(html: &str) -> Result<Vec<u8>> {

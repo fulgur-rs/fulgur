@@ -187,7 +187,10 @@ impl Engine {
         } else {
             self.render_into(
                 html,
-                crate::render::Output::Legacy(self.serialize_settings(), &mut bytes),
+                crate::render::Output::<&mut dyn std::io::Write>::Legacy(
+                    self.serialize_settings(),
+                    &mut bytes,
+                ),
             )?;
         }
         Ok(bytes)
@@ -208,7 +211,52 @@ impl Engine {
         self.render_into(html, crate::render::Output::Native(pdf, output))
     }
 
-    fn render_into(&self, html: &str, output: crate::render::Output<'_>) -> Result<()> {
+    /// Lay out complete HTML and verify PDF/A or PDF/UA-1 before publishing
+    /// the conformance declaration and index. Select PDF/UA via the builder.
+    /// The requested profiles determine the PDF version. Report mode returns
+    /// diagnostics with an undeclared PDF when conformance checks fail.
+    ///
+    /// # Errors
+    /// Discard partial output on layout, I/O, verifier or strict validation
+    /// errors. Use a trusted verifier that checks all requested profiles.
+    pub fn render_html_checked_to(
+        &self,
+        html: &str,
+        out: &mut dyn std::io::Write,
+        check: crate::Validation<'_, impl crate::validation::Verifier>,
+    ) -> Result<Vec<crate::validation::Diagnostic>> {
+        let mut settings = self
+            .pdf_settings()
+            .ok_or_else(|| crate::Error::Other("checked output requires native settings".into()))?;
+        let targets = crate::validation::Targets {
+            archive: check.archive,
+            ua1: self.config.pdf_ua,
+        };
+        settings.version = targets.pdf_version()?;
+        if !settings.xmp_metadata || settings.ascii_compatible {
+            return Err(crate::Error::Other(
+                "checked output requires XMP and binary PDF".into(),
+            ));
+        }
+        if targets.requires_tagging() && !self.config.effective_tagging() {
+            return Err(crate::Error::Other("PDF/A level A requires tagging".into()));
+        }
+        let mut diagnostics = Vec::new();
+        let target = crate::render::Checked {
+            out,
+            targets,
+            check,
+            diagnostics: &mut diagnostics,
+        };
+        self.render_into(html, crate::render::Output::Native(settings, target))?;
+        Ok(diagnostics)
+    }
+
+    fn render_into(
+        &self,
+        html: &str,
+        output: crate::render::Output<'_, impl crate::render::Target>,
+    ) -> Result<()> {
         // Pass 1: layout only. `layout_to_drawables` parses the full GCPM
         // context (AssetBundle, `<link>`-loaded stylesheets, inline `<style>`
         // blocks) and reports `needs_pass_two` based on that parsed view, so
@@ -850,7 +898,7 @@ impl Engine {
         &self,
         artifacts: LayoutArtifacts,
         anchor_map: Option<&AnchorMap>,
-        output: crate::render::Output<'_>,
+        output: crate::render::Output<'_, impl crate::render::Target>,
     ) -> Result<()> {
         let LayoutArtifacts {
             drawables,
