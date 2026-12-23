@@ -99,7 +99,14 @@ fn checked_stream_invalid_targets_write_nothing() {
 #[test]
 #[ignore = "requires veraPDF"]
 fn checked_stream_verapdf() {
-    let (_dir, path) = input(HTML);
+    let (dir, path) = input(HTML);
+    let illustrated = dir.path().join("illustrated.html");
+    std::fs::write(dir.path().join("dot.png"), super::assets_tests::dot_png()).unwrap();
+    std::fs::write(
+        &illustrated,
+        HTML.replace("Body", "Body<img src='dot.png' alt='Dot'>"),
+    )
+    .unwrap();
     let renderer = Renderer::new(RenderOptions::default()).unwrap();
     use PdfA::*;
     for (archive, attach) in [
@@ -132,9 +139,11 @@ fn checked_stream_verapdf() {
         file.relationship = Some(AssociationKind::Data);
         file.description = Some("Report");
         file.modified = Some("2026-01-01".parse().unwrap());
+        // PDF/A-1 prohibits the PNG's soft mask.
+        let with_image = !matches!(archive, Some(A1a | A1b));
         let errors = renderer
             .render_checked_streaming_to(
-                &path,
+                if with_image { &illustrated } else { &path },
                 &Config::builder().pdf_ua(ua).tagged(true).build(),
                 &mut out,
                 Validation {
@@ -149,6 +158,10 @@ fn checked_stream_verapdf() {
                 },
             )
             .unwrap();
+        if with_image {
+            assert!(contains(&out, b"/Subtype /Image"));
+            assert_eq!(contains(&out, b"/Interpolate true"), archive.is_none());
+        }
         if archive == Some(A4f) && !attach {
             assert!(errors.iter().any(|e| e.rule == "6.9-5"));
             assert_eq!(errors.last().unwrap().rule, "yuba.embedded-files");
