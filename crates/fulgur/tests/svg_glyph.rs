@@ -85,6 +85,7 @@ fn glyph_error_reaches_caller() {
 }
 
 #[test]
+#[cfg(feature = "legacy")]
 fn legacy_callback_conflict_is_explicit() {
     let engine = custom()
         .serialize_settings(krilla::SerializeSettings {

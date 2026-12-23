@@ -3054,13 +3054,25 @@ fn untagged_pdf_has_no_struct_tree_root() {
     );
 }
 
+#[cfg(any(feature = "legacy", feature = "blitz-verapdf"))]
+fn ua_builder() -> fulgur::EngineBuilder {
+    let builder = Engine::builder().pdf_ua(true);
+    #[cfg(not(feature = "legacy"))]
+    let builder = builder.verapdf(
+        std::env::var_os("VERAPDF").unwrap_or_else(|| "verapdf".into()),
+        None,
+    );
+    builder
+}
+
 #[test]
+#[cfg(any(feature = "legacy", feature = "blitz-verapdf"))]
+#[cfg_attr(not(feature = "legacy"), ignore = "requires veraPDF")]
 fn pdf_ua_without_title_returns_error() {
     // pdf_ua=true requires a document title (PDF/UA-1 §7.1).
     // Neither config.title nor HTML <title> is provided → krilla
     // emits ValidationError::NoDocumentTitle → Err.
-    let result = Engine::builder()
-        .pdf_ua(true)
+    let result = ua_builder()
         .lang("en")
         .build()
         .render("<html><body><h1>Hello</h1><p>World</p></body></html>");
@@ -3071,12 +3083,13 @@ fn pdf_ua_without_title_returns_error() {
 }
 
 #[test]
+#[cfg(any(feature = "legacy", feature = "blitz-verapdf"))]
+#[cfg_attr(not(feature = "legacy"), ignore = "requires veraPDF")]
 fn pdf_ua_without_language_returns_error() {
     // PDF/UA-1 requires a document language. Neither config.lang nor
     // <html lang> is provided, and Krilla does not validate this, so the
     // engine rejects the render itself.
-    let error = Engine::builder()
-        .pdf_ua(true)
+    let error = ua_builder()
         .title("T")
         .build()
         .render("<html><body><p>World</p></body></html>")
@@ -3085,8 +3098,10 @@ fn pdf_ua_without_language_returns_error() {
 }
 
 #[test]
+#[cfg(any(feature = "legacy", feature = "blitz-verapdf"))]
+#[cfg_attr(not(feature = "legacy"), ignore = "requires veraPDF")]
 fn pdf_ua_treats_a_blank_language_as_unset() {
-    let engine = Engine::builder().pdf_ua(true).title("T").lang(" ").build();
+    let engine = ua_builder().title("T").lang(" ").build();
     let error = engine
         .render("<html><body><p>World</p></body></html>")
         .unwrap_err();
@@ -3098,9 +3113,10 @@ fn pdf_ua_treats_a_blank_language_as_unset() {
 }
 
 #[test]
+#[cfg(any(feature = "legacy", feature = "blitz-verapdf"))]
+#[cfg_attr(not(feature = "legacy"), ignore = "requires veraPDF")]
 fn pdf_ua_takes_the_language_from_html_lang() {
-    let pdf = Engine::builder()
-        .pdf_ua(true)
+    let pdf = ua_builder()
         .title("T")
         .build()
         // ASCII text: CJK glyphs would need a font that not every CI host
@@ -3111,6 +3127,8 @@ fn pdf_ua_takes_the_language_from_html_lang() {
 }
 
 #[test]
+#[cfg(any(feature = "legacy", feature = "blitz-verapdf"))]
+#[cfg_attr(not(feature = "legacy"), ignore = "requires veraPDF")]
 fn pdf_ua_with_html_title_succeeds() {
     // PDF/UA-1 smoke: <title> in HTML head provides the document title,
     // satisfying krilla's UA1 requirement without explicit config.title.
@@ -3125,8 +3143,7 @@ fn pdf_ua_with_html_title_succeeds() {
 <body><h1>Hello</h1><p>World</p></body>
 </html>"#;
 
-    let pdf = Engine::builder()
-        .pdf_ua(true)
+    let pdf = ua_builder()
         .lang("en")
         .build()
         .render(html)
@@ -3149,6 +3166,8 @@ fn pdf_ua_with_html_title_succeeds() {
 }
 
 #[test]
+#[cfg(any(feature = "legacy", feature = "blitz-verapdf"))]
+#[cfg_attr(not(feature = "legacy"), ignore = "requires veraPDF")]
 fn pdf_ua_with_explicit_title_succeeds() {
     // config.title takes priority over HTML <title>.
     let html = r#"<!DOCTYPE html>
@@ -3157,8 +3176,7 @@ fn pdf_ua_with_explicit_title_succeeds() {
 <body><h1>Hello</h1><p>World</p></body>
 </html>"#;
 
-    let pdf = Engine::builder()
-        .pdf_ua(true)
+    let pdf = ua_builder()
         .title("Explicit Title")
         .lang("en")
         .build()
@@ -5641,8 +5659,10 @@ fn render_batch_returns_one_pdf_per_input() {
 /// A batch mixing titled and untitled HTML must return Ok for the titled item
 /// even when adjacent items fail.
 #[test]
+#[cfg(any(feature = "legacy", feature = "blitz-verapdf"))]
+#[cfg_attr(not(feature = "legacy"), ignore = "requires veraPDF")]
 fn render_batch_failure_does_not_abort_siblings() {
-    let engine = Engine::builder().pdf_ua(true).lang("en").build();
+    let engine = ua_builder().lang("en").build();
     // item 0: no <title> → Err (NoDocumentTitle)
     // item 1: has <title>  → Ok
     // item 2: no <title> → Err

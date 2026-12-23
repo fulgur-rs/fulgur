@@ -58,6 +58,7 @@ fn cli_without_tagged_flag_has_no_struct_tree_root() {
 }
 
 #[test]
+#[cfg_attr(not(feature = "legacy"), ignore = "requires veraPDF")]
 fn cli_pdf_ua_flag_succeeds() {
     let dir = TempDir::new().expect("create temp dir");
     let html_path = dir.path().join("doc.html");
@@ -74,6 +75,10 @@ fn cli_pdf_ua_flag_succeeds() {
         "-o",
         pdf_path.to_str().unwrap(),
         "--pdf-ua",
+        #[cfg(not(feature = "legacy"))]
+        "--verapdf",
+        #[cfg(not(feature = "legacy"))]
+        &std::env::var("VERAPDF").unwrap_or_else(|_| "verapdf".into()),
         "--title",
         "Test Document",
     ]);
@@ -186,4 +191,14 @@ fn tagged_pdf_nested_list_does_not_panic() {
         li_count >= 2,
         "nested list must have at least 2 /LI tags, got {li_count}"
     );
+}
+
+#[cfg(not(feature = "legacy"))]
+#[test]
+fn ua_needs_a_verifier_before_opening_input() {
+    let out = run_cli(&["render", "missing.html", "--pdf-ua", "-o", "-"]);
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("--pdf-ua requires --verapdf"), "{err}");
 }

@@ -73,6 +73,12 @@ For a Cargo installation, enable the feature explicitly with
 `cargo install fulgur-cli --features raikiri` or
 `cargo install --path crates/fulgur-cli --features raikiri` from this checkout.
 
+To use Yuba as the only PDF writer in both backends, run
+`cargo build -p fulgur-cli --no-default-features --features raikiri`.
+In this build, PDF/UA always requires `--verapdf /path/to/verapdf`, including
+when rendering a complete document. The default `legacy` feature keeps the
+older serializer settings and implicit PDF/UA validation available.
+
 Omit `--engine` or pass `--engine blitz` to switch back. A build without
 the feature rejects `--engine raikiri` before reading input. Rendering
 errors never trigger a retry with another engine.
@@ -87,9 +93,10 @@ For Adobe CMYK or YCCK JPEGs, use `--cmyk-profile print.icc` to associate
 the retained samples with a CMYK ICC profile. In Rust, set
 `assets.cmyk_profile = Some(std::sync::Arc::new(icc_bytes))` on the
 `AssetBundle`. This does not convert RGB artwork or set the output intent.
-Raikiri keeps its decoded pixels for JPEGs with APP1 or APP2 metadata,
-including orientation and embedded profiles, and for files larger than
-the decoded cache entry. Those RGB pixels are unaffected by the CMYK default.
+Raikiri can reuse the original JPEG, PNG or WebP with its embedded ICC
+profile when the image orientation is supported. A local ICC-tagged image
+larger than its decoded buffer may use an anonymous temporary file. Bundled
+images share the caller’s original buffer.
 Use checked output when combining a CMYK profile with PDF/UA.
 
 For large HTML files such as fixed-layout tables, try incremental layout.
@@ -137,12 +144,15 @@ ignores body style elements and fixed elements introduced after the first
 page is delivered. See the [streaming limitations](crates/fulgur-raikiri/README.md).
 Omit `--stream` for the default whole-document layout. Ordinary Blitz
 and Raikiri output goes to a writer after layout. Tagged documents use this path too.
-PDF/UA without an external verifier still collects PDF bytes in memory. When overwriting an
+With `legacy`, PDF/UA without an external verifier collects PDF bytes in memory. When overwriting an
 existing regular file in ordinary mode, the CLI stages output on disk before
 copying into the original file to preserve permissions and links. New files
 are published by rename. Check the exit status before using stdout.
 
 For Rust, enable the `raikiri` feature on `fulgur` and import `EngineExt`.
+For a Yuba-only build, also set `default-features = false` on `fulgur`.
+Use `EngineBuilder::pdf_settings` to configure output and enable `verapdf`
+to use the external verifier on both backends.
 Use `engine.render_streaming_with(Backend::Raikiri, path)` with a `&Path`
 to stream a file. For a template configured with `.template(...).data(...)`,
 use `engine.render_template_streaming_with(Backend::Raikiri)`. Relative

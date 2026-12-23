@@ -12,6 +12,8 @@ keywords = ["pdf", "html", "css", "converter"]
 categories = ["text-processing", "command-line-utilities"]
 
 [features]
+default = ["legacy"]
+legacy = ["fulgur-blitz/legacy", "fulgur-raikiri?/legacy"]
 ## Enable rayon-based thread parallelism in `Engine::render_batch`.
 parallel = ["fulgur-blitz/parallel", "dep:rayon"]
 ## Make the Raikiri layout backend available through `Backend::Raikiri`.
@@ -24,8 +26,8 @@ verapdf = ["blitz-verapdf", "raikiri", "fulgur-raikiri/verapdf"]
 # The facade re-exports the Blitz backend and the backend-independent core.
 # Keep it free of layout logic of its own.
 [dependencies]
-fulgur-blitz = { version = "0.45.0", path = "../fulgur-blitz" }
-fulgur-raikiri = { version = "0.45.0", path = "../fulgur-raikiri", optional = true }
+fulgur-blitz = { version = "0.45.0", path = "../fulgur-blitz", default-features = false }
+fulgur-raikiri = { version = "0.45.0", path = "../fulgur-raikiri", default-features = false, features = ["fontconfig-dlopen"], optional = true }
 rayon = { version = "1", optional = true }
 
 [dev-dependencies]

@@ -1,5 +1,11 @@
 use fulgur::{Backend, Engine, EngineExt};
 
+const BACKENDS: &[Backend] = &[
+    Backend::Blitz,
+    #[cfg(feature = "raikiri")]
+    Backend::Raikiri,
+];
+
 const HTML: &str = "<html><body><p>Hello</p></body></html>";
 
 #[test]
@@ -90,6 +96,7 @@ mod raikiri {
     }
 
     #[test]
+    #[cfg(feature = "legacy")]
     fn raikiri_accepts_explicit_default_serialize_settings() {
         let plain = pinned().build();
         let explicit = pinned().serialize_settings(Default::default()).build();
@@ -99,6 +106,7 @@ mod raikiri {
         );
     }
 
+    #[cfg(feature = "legacy")]
     fn custom_settings() -> krilla::SerializeSettings {
         krilla::SerializeSettings {
             configuration: krilla::configure::Configuration::new_with_version(
@@ -108,6 +116,23 @@ mod raikiri {
             xmp_metadata: false,
             ..Default::default()
         }
+    }
+
+    #[cfg(not(feature = "legacy"))]
+    fn custom_settings() -> fulgur::PdfSettings {
+        fulgur::PdfSettings {
+            version: fulgur::PdfVersion::V1_6,
+            compress_content_streams: false,
+            xmp_metadata: false,
+            ..Default::default()
+        }
+    }
+
+    fn with_custom_settings(builder: fulgur::EngineBuilder) -> fulgur::EngineBuilder {
+        #[cfg(feature = "legacy")]
+        return builder.serialize_settings(custom_settings());
+        #[cfg(not(feature = "legacy"))]
+        builder.pdf_settings(custom_settings())
     }
 
     fn check_settings(bytes: &[u8]) {
@@ -361,11 +386,7 @@ mod raikiri {
         assets
             .add_font_file("tests/fixtures/fonts/NotoSans-Regular.woff2")
             .unwrap();
-        let engine = pinned()
-            .assets(assets)
-            .system_fonts(false)
-            .serialize_settings(custom_settings())
-            .build();
+        let engine = with_custom_settings(pinned().assets(assets).system_fonts(false)).build();
         let pdf = engine
             .render_streaming_with(Backend::Raikiri, &path)
             .unwrap();
@@ -446,6 +467,7 @@ mod raikiri {
     }
 
     #[test]
+    #[cfg(feature = "legacy")]
     fn native_pdf_settings_replace_previous_options_and_preserve_tagged_versions() {
         let settings = fulgur::raikiri::PdfSettings {
             version: fulgur::PdfVersion::V1_6,
@@ -535,12 +557,13 @@ mod raikiri {
 
     #[test]
     fn custom_settings_reach_html_templates_and_batches() {
-        let engine = pinned()
-            .template("t.html", "<p>{{ name }}</p>")
-            .data(serde_json::json!({"name":"Hello"}))
-            .serialize_settings(custom_settings())
-            .build();
-        for backend in [Backend::Blitz, Backend::Raikiri] {
+        let engine = with_custom_settings(
+            pinned()
+                .template("t.html", "<p>{{ name }}</p>")
+                .data(serde_json::json!({"name":"Hello"})),
+        )
+        .build();
+        for &backend in crate::BACKENDS {
             check_settings(&engine.render_html_with(backend, HTML).unwrap());
             check_settings(&engine.render_template_with(backend).unwrap());
             let batch = engine.render_batch_with(backend, &[HTML, "<p>Second</p>"]);
@@ -582,7 +605,7 @@ mod raikiri {
             .add_font_file("tests/fixtures/fonts/NotoSans-Regular.woff2")
             .unwrap();
         let engine = pinned().assets(assets).system_fonts(false).build();
-        for backend in [Backend::Blitz, Backend::Raikiri] {
+        for &backend in crate::BACKENDS {
             let pdf = engine
                 .render_html_with(backend, r#"<p style="font-family: 'Noto Sans'">Hello</p>"#)
                 .unwrap();
@@ -594,7 +617,7 @@ mod raikiri {
     fn fontless_graphics_and_text_are_handled_per_document() {
         let engine = pinned().system_fonts(false).build();
         let shapes = r#"<body style="background:red"><svg width="40" height="20"><rect width="40" height="20" fill="blue"/></svg></body>"#;
-        for backend in [Backend::Blitz, Backend::Raikiri] {
+        for &backend in crate::BACKENDS {
             let single = engine.render_html_with(backend, shapes).unwrap();
             let pdf = lopdf::Document::load_mem(&single).unwrap();
             let id = pdf.get_pages()[&1];
@@ -620,9 +643,17 @@ mod raikiri {
     }
 
     #[test]
+    #[cfg(any(feature = "legacy", feature = "verapdf"))]
+    #[cfg_attr(not(feature = "legacy"), ignore = "requires veraPDF")]
     fn raikiri_batch_keeps_document_errors_local() {
         let valid = "<html lang=en><title>Test</title><body><p>Hello</p></body></html>";
-        let engine = pinned().pdf_ua(true).build();
+        let builder = pinned().pdf_ua(true);
+        #[cfg(not(feature = "legacy"))]
+        let builder = builder.verapdf(
+            std::env::var_os("VERAPDF").unwrap_or_else(|| "verapdf".into()),
+            None,
+        );
+        let engine = builder.build();
         let mixed = engine.render_batch_with(Backend::Raikiri, &[valid, HTML, valid]);
         assert_eq!(mixed.len(), 3);
         assert!(mixed[1].is_err());
@@ -630,6 +661,7 @@ mod raikiri {
     }
 
     #[test]
+    #[cfg(feature = "legacy")]
     fn raikiri_rejects_settings_that_conflict_with_tagging_or_pdf_ua() {
         use krilla::configure::{Configuration, PdfVersion, Validator};
         for validator in [Validator::UA1, Validator::A2_A] {
@@ -686,6 +718,7 @@ mod raikiri {
     }
 
     #[test]
+    #[cfg(feature = "legacy")]
     fn raikiri_accepts_compatible_pdf_ua_settings() {
         let engine = pinned()
             .title("Report")
@@ -704,10 +737,7 @@ mod raikiri {
 
     #[test]
     fn raikiri_preserves_custom_settings_in_tagged_output() {
-        let engine = pinned()
-            .tagged(true)
-            .serialize_settings(custom_settings())
-            .build();
+        let engine = with_custom_settings(pinned().tagged(true)).build();
         let pdf = engine.render_html_with(Backend::Raikiri, HTML).unwrap();
         check_settings(&pdf);
         assert!(
@@ -788,7 +818,7 @@ mod raikiri {
 
     #[test]
     fn raikiri_page_layout_is_independent_of_serialize_settings() {
-        let engine = pinned().serialize_settings(custom_settings()).build();
+        let engine = with_custom_settings(pinned()).build();
         assert_eq!(
             engine.page_layout_with(Backend::Raikiri, HTML).unwrap(),
             pinned()
@@ -825,11 +855,7 @@ fn complete_layout_writers_preserve_late_styles_and_flush_before_eof() {
         .creation_date("2020-01-01T00:00:00Z")
         .template("test.html", HTML)
         .build();
-    for backend in [
-        Backend::Blitz,
-        #[cfg(feature = "raikiri")]
-        Backend::Raikiri,
-    ] {
+    for &backend in BACKENDS {
         let expected = engine.render_html_with(backend, HTML).unwrap();
         let mut sink = Sink::default();
         engine

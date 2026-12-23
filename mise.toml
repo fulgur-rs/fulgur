@@ -103,3 +103,20 @@ fi
 cargo clippy "${args[@]}" --lib --tests -- -D warnings
 cargo test "${args[@]}" -- "$@"
 '''
+
+[tasks.check-pdf-native]
+description = "Check both backends through the Rust API and CLI with only Yuba"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+args=(-p fulgur -p fulgur-cli --no-default-features --features fulgur/verapdf,fulgur-cli/raikiri)
+deps=$(cargo tree "${args[@]}" --edges normal,build --prefix none)
+if grep -E '^(krilla(-svg)?|flpdf) v' <<< "$deps"; then
+  echo "Unexpected dependency in native PDF output" >&2
+  exit 1
+fi
+tests=(--test backend_selection --test render_smoke --test verification --test svg_glyph
+       --test tagged_cli --test streaming --test engine_cli --test blitz_checked)
+cargo clippy "${args[@]}" --lib --bins "${tests[@]}" -- -D warnings
+cargo test "${args[@]}" "${tests[@]}" -- "$@"
+'''

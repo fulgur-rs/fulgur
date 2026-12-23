@@ -187,6 +187,7 @@ fn incompatible_settings_do_not_start_verification() {
 #[cfg(feature = "raikiri")]
 #[test]
 #[ignore = "requires Ghostscript CMYK profile"]
+#[cfg(feature = "legacy")]
 fn legacy_cmyk_is_never_silently_dropped_by_native_output() {
     let data = std::fs::read("/usr/share/ghostscript/iccprofiles/default_cmyk.icc").unwrap();
     let profile = krilla::icc::ICCProfile::new(&data).unwrap();
@@ -356,6 +357,7 @@ fn checked_links_and_figures_use_accessible_names() {
     }
 }
 
+#[cfg(feature = "legacy")]
 fn archive_settings(validator: krilla::configure::Validator) -> krilla::SerializeSettings {
     krilla::SerializeSettings {
         configuration: krilla::configure::Configuration::new_with_validator(validator),
@@ -364,6 +366,7 @@ fn archive_settings(validator: krilla::configure::Validator) -> krilla::Serializ
 }
 
 #[test]
+#[cfg(feature = "legacy")]
 fn inherited_profile_conflicts_precede_verifier_creation() {
     use krilla::configure::Validator;
     for (validator, archive, ua, reason) in [
@@ -391,6 +394,7 @@ fn inherited_profile_conflicts_precede_verifier_creation() {
 }
 
 #[test]
+#[cfg(feature = "legacy")]
 fn inherited_archive_is_validated_alongside_ua() {
     let engine = Engine::builder()
         .pdf_ua(true)
@@ -412,6 +416,7 @@ fn inherited_archive_is_validated_alongside_ua() {
 #[cfg(feature = "blitz-verapdf")]
 #[test]
 #[ignore = "requires veraPDF"]
+#[cfg(feature = "legacy")]
 fn inherited_archive_verifies_native_vec_writer_and_template() {
     let engine = Engine::builder()
         .pdf_ua(true)
@@ -444,6 +449,7 @@ fn inherited_archive_verifies_native_vec_writer_and_template() {
 }
 
 #[test]
+#[cfg(feature = "legacy")]
 fn unchecked_ua_never_overwrites_an_archive_request() {
     let engine = Engine::builder()
         .pdf_ua(true)
@@ -579,6 +585,7 @@ fn ordinary_file_output_follows_dangling_and_existing_symlinks() {
 }
 
 #[test]
+#[cfg(feature = "legacy")]
 fn inherited_profiles_are_native_before_backend_selection() {
     use krilla::configure::Validator;
     for validator in [

@@ -2,6 +2,19 @@ use std::process::Command;
 
 use tempfile::TempDir;
 
+const ENGINES: &[&str] = &[
+    "blitz",
+    #[cfg(feature = "raikiri")]
+    "raikiri",
+];
+const RENDER_MODES: &[&[&str]] = &[
+    &["--engine", "blitz"],
+    #[cfg(feature = "raikiri")]
+    &["--engine", "raikiri"],
+    #[cfg(feature = "raikiri")]
+    &["--engine", "raikiri", "--stream"],
+];
+
 const HTML: &str = "<html><body><h1>Engine</h1><p>Hello</p></body></html>";
 
 fn run_cli(args: &[&str]) -> std::process::Output {
@@ -375,13 +388,7 @@ fn pdf_version_controls_the_output_header() {
     let input = dir.path().join("doc.html");
     std::fs::write(&input, HTML).unwrap();
     for version in ["1.4", "1.5", "1.6", "1.7", "2.0"] {
-        for extra in [
-            &["--engine", "blitz"][..],
-            #[cfg(feature = "raikiri")]
-            &["--engine", "raikiri"],
-            #[cfg(feature = "raikiri")]
-            &["--engine", "raikiri", "--stream"],
-        ] {
+        for &extra in RENDER_MODES {
             let mut args = vec![
                 "render",
                 input.to_str().unwrap(),
@@ -459,11 +466,7 @@ fn full_layout_stdout_template_and_existing_file_agree() {
     std::fs::write(&input,"<!doctype html><body><p>First</p><p>{{name}}</p><style>p+p{break-before:page}</style></body>").unwrap();
     std::fs::write(&output, "previous").unwrap();
     std::fs::hard_link(&output, &alias).unwrap();
-    for engine in [
-        "blitz",
-        #[cfg(feature = "raikiri")]
-        "raikiri",
-    ] {
+    for &engine in ENGINES {
         let render = |dest: &str| {
             run_cli(&[
                 "render",
@@ -531,11 +534,7 @@ fn checked_cmyk_jpeg_keeps_the_compressed_samples() {
         r#"<html lang="en"><title>Proof</title><img src="inks.jpg" alt="Ink patches"></html>"#,
     )
     .unwrap();
-    for args in [
-        &["--engine", "blitz"][..],
-        #[cfg(feature = "raikiri")]
-        &["--engine", "raikiri", "--stream"][..],
-    ] {
+    for &args in RENDER_MODES {
         let out = Command::new(env!("CARGO_BIN_EXE_fulgur"))
             .arg("render")
             .arg(&html)

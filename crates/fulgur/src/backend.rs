@@ -192,7 +192,10 @@ pub fn raikiri_renderer(engine: &Engine) -> Result<fulgur_raikiri::Renderer<'_>>
     }
     match engine.native_pdf_settings() {
         Some(settings) => Ok(renderer.with_pdf_settings(settings)),
+        #[cfg(feature = "legacy")]
         None => Ok(renderer.with_serialize_settings(engine.serialize_settings().clone())),
+        #[cfg(not(feature = "legacy"))]
+        None => Err(Error::Other("Raikiri needs native PDF settings".into())),
     }
 }
 

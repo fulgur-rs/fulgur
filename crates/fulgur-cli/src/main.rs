@@ -614,6 +614,10 @@ fn main() {
                 eprintln!("Error: --stream with --pdf-ua requires --verapdf <EXECUTABLE>");
                 std::process::exit(1);
             }
+            if cfg!(not(feature = "legacy")) && pdf_ua && verapdf.is_none() {
+                eprintln!("Error: --pdf-ua requires --verapdf <EXECUTABLE>");
+                std::process::exit(1);
+            }
             // Validate the engine choice before reading input or rendering.
             if engine_choice == EngineChoice::Raikiri && cfg!(not(feature = "raikiri")) {
                 eprintln!(
