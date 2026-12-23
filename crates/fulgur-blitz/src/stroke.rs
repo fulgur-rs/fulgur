@@ -1,10 +1,9 @@
 //! Solid CSS strokes used by borders, column rules and text decorations.
 use crate::draw_primitives::Canvas;
 use std::io::{self, Write};
-use yuba::{
-    geom::{Path, PathSegment},
-    paint,
-};
+#[cfg(feature = "legacy")]
+use yuba::geom::PathSegment;
+use yuba::{geom::Path, paint};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Stroke {
@@ -99,6 +98,7 @@ impl StrokeTarget for Canvas<'_, '_> {
     }
 }
 
+#[cfg(feature = "legacy")]
 impl StrokeTarget for krilla::surface::Surface<'_> {
     fn stroke(&mut self, path: &Path, line: Stroke) {
         use krilla::paint::{LineCap, StrokeDash};
@@ -124,6 +124,7 @@ impl StrokeTarget for krilla::surface::Surface<'_> {
     }
 }
 
+#[cfg(feature = "legacy")]
 pub(crate) fn legacy_path(path: &Path) -> krilla::geom::Path {
     let mut b = krilla::geom::PathBuilder::new();
     for segment in path.segments() {

@@ -573,24 +573,23 @@ impl RunRegionTracker {
             .open_identifier
             .take()
             .expect("open_identifier set whenever open_span_ptr is");
-        let id = match id {
-            crate::surface::Mark::Native(id) => {
-                if let Some(tc) = canvas.tag_collector.as_mut() {
-                    tc.native.record(self.node_id, None, span_ptr, id);
-                }
-                return;
+        let Some(tc) = canvas.tag_collector.as_mut() else {
+            return;
+        };
+        match id {
+            crate::surface::Mark::Native(id) => tc.native.record(self.node_id, None, span_ptr, id),
+            #[cfg(feature = "legacy")]
+            crate::surface::Mark::Legacy(id) => {
+                use crate::draw_primitives::ParagraphRunItem;
+                let item = match span_ptr {
+                    Some(span_ptr) => ParagraphRunItem::LinkContent {
+                        span_ptr,
+                        identifier: id,
+                    },
+                    None => ParagraphRunItem::Content(id),
+                };
+                tc.record_run(self.node_id, item);
             }
-            crate::surface::Mark::Legacy(id) => id,
-        };
-        let item = match span_ptr {
-            Some(ptr) => crate::draw_primitives::ParagraphRunItem::LinkContent {
-                span_ptr: ptr,
-                identifier: id,
-            },
-            None => crate::draw_primitives::ParagraphRunItem::Content(id),
-        };
-        if let Some(tc) = canvas.tag_collector.as_mut() {
-            tc.record_run(self.node_id, item);
         }
     }
 }
@@ -604,10 +603,12 @@ fn link_span_ptr(link: Option<&Arc<LinkSpan>>) -> Option<usize> {
 // Keep just the last successful face for this draw call. Font size, color and
 // glyph positions belong to each run, so they do not affect the Krilla font.
 #[derive(Default)]
+#[cfg(feature = "legacy")]
 struct RunFonts<'a> {
     last: Option<(&'a Arc<Vec<u8>>, u32, krilla::text::Font)>,
 }
 
+#[cfg(feature = "legacy")]
 impl<'a> RunFonts<'a> {
     fn resolve(&mut self, data: &'a Arc<Vec<u8>>, index: u32) -> Option<krilla::text::Font> {
         if let Some((previous, face, font)) = &self.last
@@ -645,6 +646,7 @@ pub fn draw_shaped_lines(
         (true, Some(node_id)) => Some(RunRegionTracker::new(node_id)),
         _ => None,
     };
+    #[cfg(feature = "legacy")]
     let mut fonts = RunFonts::default();
     for line in lines {
         let line_top_abs = y + line_top;
@@ -659,6 +661,7 @@ pub fn draw_shaped_lines(
                     if run.glyphs.is_empty() {
                         continue;
                     }
+                    #[cfg(feature = "legacy")]
                     if let Some(surface) = canvas.surface.legacy() {
                         let Some(font) = fonts.resolve(&run.font_data, run.font_index) else {
                             continue;
@@ -709,6 +712,8 @@ pub fn draw_shaped_lines(
                     } else {
                         canvas.surface.text(run, [x.to_f32(), baseline_y.to_f32()]);
                     }
+                    #[cfg(not(feature = "legacy"))]
+                    canvas.surface.text(run, [x.to_f32(), baseline_y.to_f32()]);
                     // After the glyphs are drawn, record a link rect if this
                     // run was emitted under an <a href>. Width mirrors the
                     // decoration-span computation in `draw_line_decorations`

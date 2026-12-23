@@ -543,6 +543,7 @@ fn rejected_candidate_never_publishes_a_claim() {
 }
 
 #[test]
+#[cfg(feature = "legacy")]
 fn ordinary_serializer_options_use_the_same_writer_and_vec_path() {
     use fulgur_blitz::{PdfSettings, PdfVersion};
     let settings = PdfSettings {
@@ -570,6 +571,7 @@ fn ordinary_serializer_options_use_the_same_writer_and_vec_path() {
 }
 
 #[test]
+#[cfg(feature = "legacy")]
 fn unsupported_serializer_options_fail_before_starting_the_writer() {
     use krilla::configure::{Configuration, Validator};
     for settings in [
@@ -698,5 +700,18 @@ fn repeated_axes_store_only_one_period_including_the_alpha_mask() {
             assert_eq!(raw.matches("/FunctionType 4").count(), 2, "{kind} {period}");
             assert!(raw.contains("/SMask"));
         }
+    }
+}
+
+#[cfg(not(feature = "legacy"))]
+#[test]
+fn ua_without_verifier_never_falls_back_to_an_unchecked_document() {
+    let engine = Engine::builder().pdf_ua(true).build();
+    let html = "<!doctype html><html lang=en><title>Report</title><p>Report</p></html>";
+    for err in [
+        engine.render(html).unwrap_err(),
+        engine.render_to(html, &mut Vec::new()).unwrap_err(),
+    ] {
+        assert!(err.to_string().contains("verifier"), "{err}");
     }
 }

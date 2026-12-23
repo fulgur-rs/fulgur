@@ -195,6 +195,7 @@ impl Affine2D {
         }
     }
 
+    #[cfg(feature = "legacy")]
     pub fn to_krilla(&self) -> krilla::geom::Transform {
         krilla::geom::Transform::from_row(
             self.a,
@@ -411,6 +412,7 @@ impl Quad {
     }
 
     /// Convert to krilla's `Quadrilateral` for PDF annotation emission.
+    #[cfg(feature = "legacy")]
     pub fn to_krilla(&self) -> krilla::geom::Quadrilateral {
         krilla::geom::Quadrilateral([
             krilla::geom::Point::from_xy(self.points[0][0], self.points[0][1]),
@@ -576,6 +578,7 @@ impl LinkCollector {
 /// `build_struct_tree` assembles these into `P` children, grouping consecutive
 /// `LinkContent` items with the same `span_ptr` into `Link` TagGroups.
 #[derive(Debug)]
+#[cfg(feature = "legacy")]
 pub enum ParagraphRunItem {
     /// Non-link content identifier (child of P/H/LBody directly).
     Content(krilla::tagging::Identifier),
@@ -588,6 +591,7 @@ pub enum ParagraphRunItem {
 
 /// One entry recorded by [`TagCollector::record`] for whole-paragraph tagging:
 /// `(node_id, pdf_tag, content_identifier, heading_title)`.
+#[cfg(feature = "legacy")]
 pub type TagEntry = (
     crate::drawables::NodeId,
     crate::tagging::PdfTag,
@@ -600,11 +604,13 @@ pub type TagEntry = (
 /// `entries` stores one tuple per `surface.start_tagged` call made for
 /// whole-paragraph tagging. `run_entries` stores per-run identifiers for
 /// paragraphs that opened multiple regions (one per `<a>` link span). After
-/// all pages are rendered, `render_v2` consumes both via [`Self::into_parts`]
+/// all pages are rendered, `render_v2` consumes both via `into_parts`
 /// and builds a `krilla::tagging::TagTree`.
 pub struct TagCollector {
     pub(crate) native: crate::tagging::NativeTags,
+    #[cfg(feature = "legacy")]
     entries: Vec<TagEntry>,
+    #[cfg(feature = "legacy")]
     run_entries: BTreeMap<crate::drawables::NodeId, Vec<ParagraphRunItem>>,
 }
 
@@ -612,23 +618,27 @@ impl TagCollector {
     pub(crate) fn record_mark(
         &mut self,
         node: usize,
-        tag: crate::tagging::PdfTag,
+        _tag: crate::tagging::PdfTag,
         mark: crate::surface::Mark,
         title: Option<String>,
     ) {
         match mark {
-            crate::surface::Mark::Legacy(id) => self.record(node, tag, id, title),
+            #[cfg(feature = "legacy")]
+            crate::surface::Mark::Legacy(id) => self.record(node, _tag, id, title),
             crate::surface::Mark::Native(id) => self.native.record(node, title, None, id),
         }
     }
     pub fn new() -> Self {
         Self {
             native: Default::default(),
+            #[cfg(feature = "legacy")]
             entries: Vec::new(),
+            #[cfg(feature = "legacy")]
             run_entries: BTreeMap::new(),
         }
     }
 
+    #[cfg(feature = "legacy")]
     pub fn record(
         &mut self,
         node_id: crate::drawables::NodeId,
@@ -644,6 +654,7 @@ impl TagCollector {
     /// by `build_struct_tree`; returning them together avoids the partial-move
     /// error that `tc.run_entries` followed by a `tc`-consuming call would
     /// cause.
+    #[cfg(feature = "legacy")]
     pub fn into_parts(
         self,
     ) -> (
@@ -654,6 +665,7 @@ impl TagCollector {
     }
 
     /// Record a per-run item under `node_id` (paragraph NodeId).
+    #[cfg(feature = "legacy")]
     pub fn record_run(&mut self, node_id: crate::drawables::NodeId, item: ParagraphRunItem) {
         self.run_entries.entry(node_id).or_default().push(item);
     }
@@ -662,6 +674,7 @@ impl TagCollector {
     /// `emit_link_annotations` uses this set to decide whether a given link
     /// occurrence is wired into the struct tree (and thus eligible for
     /// `add_tagged_annotation`).
+    #[cfg(feature = "legacy")]
     pub fn wired_link_span_ptrs(&self) -> std::collections::BTreeSet<usize> {
         self.run_entries
             .values()
@@ -966,6 +979,7 @@ pub enum RadialGradientSize {
 }
 
 /// Share the encoded buffer across block, inline and background painting.
+#[cfg(feature = "legacy")]
 pub(crate) fn decode_raster(
     format: ImageFormat,
     bytes: &Arc<Vec<u8>>,
@@ -1476,6 +1490,7 @@ fn stroke_inset_rect(
     }
 }
 
+#[cfg(feature = "legacy")]
 pub(crate) fn alpha_to_opacity(alpha: u8) -> krilla::num::NormalizedF32 {
     krilla::num::NormalizedF32::new(alpha as f32 / 255.0).unwrap_or(krilla::num::NormalizedF32::ONE)
 }
@@ -1704,6 +1719,7 @@ mod dp_unit_tests {
     use std::sync::Arc;
 
     #[test]
+    #[cfg(feature = "legacy")]
     fn raster_decoder_rejects_malformed_data() {
         let bytes = Arc::new(b"not an image".to_vec());
         for format in [ImageFormat::Png, ImageFormat::Jpeg, ImageFormat::Gif] {
@@ -2618,18 +2634,21 @@ mod dp_unit_tests {
     // ── alpha_to_opacity ─────────────────────────────────────
 
     #[test]
+    #[cfg(feature = "legacy")]
     fn alpha_to_opacity_255_is_one() {
         let v = alpha_to_opacity(255);
         assert!((v.get() - 1.0).abs() < 1e-3);
     }
 
     #[test]
+    #[cfg(feature = "legacy")]
     fn alpha_to_opacity_0_is_zero() {
         let v = alpha_to_opacity(0);
         assert!(v.get() < 1e-3);
     }
 
     #[test]
+    #[cfg(feature = "legacy")]
     fn alpha_to_opacity_128_is_near_half() {
         let v = alpha_to_opacity(128);
         assert!((v.get() - 128.0 / 255.0).abs() < 1e-3);
@@ -2783,11 +2802,11 @@ mod dp_unit_tests {
     #[test]
     fn colored_stroke_sets_width_and_opacity() {
         let color = [200_u8, 100, 50, 200];
-        let opacity = krilla::num::NormalizedF32::new(200.0 / 255.0).expect("valid NormalizedF32");
+        let opacity = 200.0 / 255.0;
         let stroke = Stroke::new(color, 3.5);
         assert!((stroke.width - 3.5).abs() < 1e-4, "width={}", stroke.width);
         assert!(
-            (stroke.opacity.get() - opacity.get()).abs() < 1e-4,
+            (stroke.opacity.get() - opacity).abs() < 1e-4,
             "opacity mismatch"
         );
     }
@@ -2845,19 +2864,7 @@ mod dp_unit_tests {
     // `stroke_inset_rect`, `Stroke::new`, `apply_border_style`).
 
     fn with_canvas_smoke<F: FnOnce(&mut Canvas<'_, '_>)>(f: F) {
-        let mut doc = krilla::Document::new();
-        let settings = krilla::page::PageSettings::from_wh(200.0, 200.0).expect("valid page size");
-        let mut page = doc.start_page_with(settings);
-        let mut surface = page.surface();
-        let mut canvas = Canvas {
-            surface: &mut surface,
-            bookmark_collector: None,
-            link_collector: None,
-            tag_collector: None,
-            link_run_node_id: None,
-            in_marked_content: false,
-        };
-        f(&mut canvas);
+        test_canvas(200., None, f);
     }
 
     #[test]
@@ -3033,6 +3040,7 @@ mod dp_unit_tests {
     // ── TagCollector::default ─────────────────────────────────────────────
 
     #[test]
+    #[cfg(feature = "legacy")]
     fn tag_collector_default_matches_new() {
         // Default impl calls Self::new(); verify the result is empty.
         let tc = TagCollector::default();
@@ -3156,6 +3164,7 @@ mod dp_unit_tests {
 }
 
 #[cfg(test)]
+#[cfg(feature = "legacy")]
 pub(crate) mod run_tag_tests {
     use super::*;
     use krilla::tagging::{ContentTag, Identifier, SpanTag};
@@ -3283,4 +3292,26 @@ mod page_tests {
             assert!(pdf.contains(needle), "missing {needle:?} in {pdf}");
         }
     }
+}
+
+#[cfg(test)]
+pub(crate) fn test_canvas(
+    size: f32,
+    links: Option<&mut LinkCollector>,
+    draw: impl FnOnce(&mut Canvas<'_, '_>),
+) -> Vec<u8> {
+    let mut doc = yuba::Document::new(Vec::new()).unwrap();
+    let mut page = doc.start_page(size, size).unwrap();
+    let mut surface = crate::surface::Native::new(&mut page, size, size, false).unwrap();
+    draw(&mut Canvas {
+        surface: &mut surface,
+        bookmark_collector: None,
+        link_collector: links,
+        tag_collector: None,
+        link_run_node_id: None,
+        in_marked_content: false,
+    });
+    surface.finish().unwrap();
+    page.finish().unwrap();
+    doc.finish().unwrap()
 }

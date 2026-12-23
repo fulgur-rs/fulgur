@@ -74,22 +74,9 @@ fn draw_shaped_lines_image_link_rect_matches_drawn_coords() {
     line.items.push(LineItem::Image(img));
 
     let mut lc = crate::draw_primitives::LinkCollector::new();
-    {
-        let mut doc = krilla::Document::new();
-        let settings = krilla::page::PageSettings::from_wh(200.0, 200.0).expect("valid page size");
-        let mut page = doc.start_page_with(settings);
-        let mut surface = page.surface();
-        let mut canvas = Canvas {
-            surface: &mut surface,
-            bookmark_collector: None,
-            link_collector: Some(&mut lc),
-            tag_collector: None,
-            link_run_node_id: None,
-            in_marked_content: false,
-        };
-        // Draw origin (5, 7) pt; rect must land at (5+2, 7+3, 20, 10).
-        draw_shaped_lines(&mut canvas, &[line], 5.0_f32.as_pt(), 7.0_f32.as_pt(), None);
-    }
+    crate::draw_primitives::test_canvas(200., Some(&mut lc), |canvas| {
+        draw_shaped_lines(canvas, &[line], 5.0_f32.as_pt(), 7.0_f32.as_pt(), None);
+    });
 
     let occ = lc.take_page(0);
     assert_eq!(occ.len(), 1, "exactly one link occurrence expected");
@@ -722,6 +709,7 @@ fn recalculate_line_box_skips_inline_box_items() {
 }
 
 #[test]
+#[cfg(feature = "legacy")]
 fn run_fonts_share_the_parsed_font_only_for_matching_data_and_face() {
     // Use a private allocation so other tests cannot change the reference count.
     let data = Arc::new(crate::test_fonts::noto_sans_regular_ttf().as_ref().clone());
@@ -740,6 +728,7 @@ fn run_fonts_share_the_parsed_font_only_for_matching_data_and_face() {
 }
 
 #[test]
+#[cfg(feature = "legacy")]
 fn run_fonts_distinguish_faces_in_a_collection() {
     // Wrap the fixture in a TTC with two face indices sharing one table directory.
     let ttf = crate::test_fonts::noto_sans_regular_ttf();

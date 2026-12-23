@@ -40,12 +40,15 @@ images, decorations, links and tags.
 
 `Engine::render_to(html, &mut writer)` lays out the complete HTML input,
 then writes finished pages to a non-seekable destination. Discard the
-partial PDF if the call fails. The writer supports tagging and accepts ordinary options from both
-`pdf_settings` and `serialize_settings`. Use the checked API for PDF/UA.
+partial PDF if the call fails. Use `EngineBuilder::pdf_settings` to configure
+output. `Engine::render` collects the same output in a byte vector.
 
-`Engine::render` collects the same output in a byte vector for ordinary
-documents. It retains the legacy renderer for unchecked PDF/UA, legacy
-validators, custom CMYK profiles and custom SVG glyph callbacks.
+To use Yuba as the only PDF writer, build with `--no-default-features`.
+In this configuration, PDF/UA requires a verifier even for vector output.
+Use `AssetBundle::cmyk_profile` for CMYK and
+`EngineBuilder::svg_glyph_renderer` for custom SVG glyphs. The default
+`legacy` feature keeps the earlier serializer API and fallback for callers
+that still rely on them.
 
 For checked output, call `Engine::render_html_checked_to` with a writer and
 a `Validation`. Set `pdf_ua(true)` on the builder for PDF/UA-1, or choose

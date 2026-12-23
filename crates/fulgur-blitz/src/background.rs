@@ -1246,7 +1246,7 @@ fn draw_linear_gradient(
     // `px / line_length` で fraction 化するので、line_length も CSS px に揃える。
     // (例: 400px box → length = 300pt → px 換算で 400 → 50px / 400 = 0.125)
     let length_px = length.as_pt().in_px();
-    let Some(ramp) = resolve_stops(stops, length_px, repeating, surface.legacy().is_none()) else {
+    let Some(ramp) = resolve_stops(stops, length_px, repeating, surface.is_native()) else {
         return;
     };
 
@@ -1358,7 +1358,7 @@ fn draw_radial_gradient(
     // rx は pt 単位 (ow/oh が pt) なので、`LengthPx` (CSS px) との比較のために
     // CSS px に揃える。
     let rx_px = rx.as_pt().in_px();
-    let Some(mut ramp) = resolve_stops(stops, rx_px, repeating, surface.legacy().is_none()) else {
+    let Some(mut ramp) = resolve_stops(stops, rx_px, repeating, surface.is_native()) else {
         return;
     };
 
@@ -1447,6 +1447,7 @@ fn draw_conic_gradient(
 }
 
 /// The old drawing target approximates the ramp with clipped polygons.
+#[cfg(feature = "legacy")]
 pub(crate) fn conic_wedges(
     surface: &mut dyn Surface<'_>,
     origin_clip: &yuba::geom::Path,
@@ -1515,6 +1516,7 @@ pub(crate) fn conic_wedges(
 
 /// CSS conic ray angle θ から box 辺との交点 (cx + t·sin θ, cy − t·cos θ) を返す
 /// (CSS 規約: θ=0 は top, increasing CW)。
+#[cfg(any(test, feature = "legacy"))]
 fn box_edge_at_angle(
     theta_rad: f32,
     cx: f32,
@@ -1623,6 +1625,7 @@ fn normalize_conic_stops(stops: &[crate::draw_primitives::GradientStop]) -> Vec<
 /// 直後を起点 segment にすれば、coincident pair (p1 == p2 == t) の境界上で
 /// 自動的に「後の色」が拾える ([..., (t, A), (t, B), (next, B)] で t を渡すと
 /// 起点 (t, B) → next 区間の alpha=0 → B が返る)。
+#[cfg(any(test, feature = "legacy"))]
 fn sample_conic_color(stops: &[(f32, [u8; 4])], t: f32) -> [u8; 4] {
     if stops.is_empty() {
         return [0, 0, 0, 255];

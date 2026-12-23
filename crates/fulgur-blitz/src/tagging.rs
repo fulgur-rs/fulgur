@@ -13,6 +13,7 @@ pub(crate) use native::NativeTags;
 ///
 /// `alt_text` is forwarded to [`krilla::tagging::Tag::Figure`] as the
 /// `/Alt` attribute. `Some("")` marks a decorative image; `None` omits `/Alt`.
+#[cfg(feature = "legacy")]
 pub fn pdf_tag_to_krilla_tag(
     tag: &PdfTag,
     heading_title: Option<String>,
@@ -45,6 +46,7 @@ pub fn pdf_tag_to_krilla_tag(
     }
 }
 
+#[cfg(feature = "legacy")]
 fn list_numbering(numbering: ListNumbering) -> krilla::tagging::ListNumbering {
     use krilla::tagging::ListNumbering as K;
     match numbering {
@@ -60,6 +62,7 @@ fn list_numbering(numbering: ListNumbering) -> krilla::tagging::ListNumbering {
     }
 }
 
+#[cfg(feature = "legacy")]
 fn header_scope(scope: TableHeaderScope) -> krilla::tagging::TableHeaderScope {
     use krilla::tagging::TableHeaderScope as K;
     match scope {
@@ -70,6 +73,7 @@ fn header_scope(scope: TableHeaderScope) -> krilla::tagging::TableHeaderScope {
 }
 
 #[cfg(test)]
+#[cfg(feature = "legacy")]
 mod tests {
     use super::*;
 

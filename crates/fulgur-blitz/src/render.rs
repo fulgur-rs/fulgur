@@ -1,15 +1,20 @@
 use crate::config::Config;
 use crate::draw_primitives::Canvas;
 use crate::drawables::Drawables;
-use crate::error::{Error, Result};
+#[cfg(feature = "legacy")]
+use crate::error::Error;
+use crate::error::Result;
 use crate::gcpm::GcpmContext;
 use crate::gcpm::counter::resolve_content_to_html_with_anchor;
 use crate::gcpm::margin_box::{Edge, MarginBoxPosition, MarginBoxRect, compute_edge_layout};
 use crate::gcpm::running::RunningElementStore;
 use crate::gcpm::target_ref::AnchorMap;
 use crate::units::F32Units;
+#[cfg(feature = "legacy")]
 use krilla::SerializeSettings;
+#[cfg(feature = "legacy")]
 use krilla::configure::{Configuration, Validator};
+#[cfg(feature = "legacy")]
 use krilla::tagging::{Identifier, Node, TagGroup, TagTree};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -21,6 +26,7 @@ use std::sync::Arc;
 /// (size, margins, landscape, GCPM `@page` overrides) resolve once per
 /// page.
 #[allow(clippy::too_many_arguments)]
+#[cfg(feature = "legacy")]
 pub fn render_v2(
     config: &Config,
     geometry: &crate::pagination_layout::PaginationGeometryTable,
@@ -58,6 +64,7 @@ pub(crate) use target::Checked;
 pub(crate) use target::Target;
 
 pub(crate) enum Output<'a, T> {
+    #[cfg(feature = "legacy")]
     Legacy(&'a SerializeSettings, &'a mut Vec<u8>),
     Native(
         crate::PdfSettings,
@@ -67,7 +74,8 @@ pub(crate) enum Output<'a, T> {
     ),
 }
 
-enum Document<'a, W: std::io::Write, F> {
+enum Document<#[cfg(feature = "legacy")] 'a, W: std::io::Write, F> {
+    #[cfg(feature = "legacy")]
     Legacy(Box<krilla::Document>, &'a mut Vec<u8>),
     Native(Box<yuba::Document<W>>, crate::PdfSettings, F),
 }
@@ -94,6 +102,7 @@ pub(crate) fn render_document(
             fulgur_pdf::apply_cmyk(&mut doc, profile)?;
             Document::Native(Box::new(doc), settings, finish)
         }
+        #[cfg(feature = "legacy")]
         Output::Legacy(settings, out) => {
             let serialize_settings = settings.clone();
             let document = if config.effective_tagging() {
@@ -115,6 +124,7 @@ pub(crate) fn render_document(
                 krilla::Document::new_with(serialize_settings)
             };
 
+            #[cfg(feature = "legacy")]
             Document::Legacy(Box::new(document), out)
         }
     };
@@ -206,6 +216,7 @@ pub(crate) fn render_document(
     let mut body_link_collector = crate::draw_primitives::LinkCollector::new();
     let mut margin_link_collector = crate::draw_primitives::LinkCollector::new();
 
+    #[cfg(feature = "legacy")]
     let mut link_annot_ids: BTreeMap<usize, Vec<krilla::tagging::Identifier>> = BTreeMap::new();
 
     // Build the GCPM margin-box renderer once. Reused across pages so
@@ -417,6 +428,7 @@ pub(crate) fn render_document(
             (body_per_page, margin_per_page)
         };
         match &mut document {
+            #[cfg(feature = "legacy")]
             Document::Legacy(doc, _) => {
                 let settings =
                     krilla::page::PageSettings::from_wh(page_size.width, page_size.height)
@@ -490,6 +502,7 @@ pub(crate) fn render_document(
     }
 
     match document {
+        #[cfg(feature = "legacy")]
         Document::Legacy(mut document, out) => {
             if let Some(tc) = tag_collector {
                 let mut tree = TagTree::new().with_lang(config.lang.clone());
@@ -2840,6 +2853,7 @@ fn draw_image_inner_paint(
 }
 
 #[cfg(test)]
+#[cfg(feature = "legacy")]
 fn decode_image_for_v2(entry: &crate::drawables::ImageEntry) -> Option<krilla::image::Image> {
     crate::draw_primitives::decode_raster(entry.format, &entry.image_data)
 }
@@ -3695,6 +3709,7 @@ fn paragraph_lines_for_page(
 }
 
 /// Build krilla Metadata from Config.
+#[cfg(feature = "legacy")]
 fn build_metadata(config: &Config, html_title: Option<&str>) -> krilla::metadata::Metadata {
     let mut metadata = krilla::metadata::Metadata::new();
     let effective_title = config.title.as_deref().or(html_title);
@@ -3730,6 +3745,7 @@ fn build_metadata(config: &Config, html_title: Option<&str>) -> krilla::metadata
 /// Parse an ISO 8601 date string into a krilla DateTime.
 /// Supports: "YYYY", "YYYY-MM", "YYYY-MM-DD", "YYYY-MM-DDThh:mm:ss".
 /// Returns None if any component fails to parse.
+#[cfg(feature = "legacy")]
 fn parse_datetime(s: &str) -> Option<krilla::metadata::DateTime> {
     let parts: Vec<&str> = s.splitn(2, 'T').collect();
     let date_tokens: Vec<&str> = parts[0].split('-').collect();
@@ -4347,6 +4363,7 @@ fn strip_display_none(css: &str) -> String {
 /// [`crate::tagging::SemanticEntry::parent`] to nest groups, so that
 /// `<section><h1>…</h1></section>` produces a Div group containing an
 /// Hn group rather than two sibling groups.
+#[cfg(feature = "legacy")]
 fn build_struct_tree(
     tc: crate::draw_primitives::TagCollector,
     drawables: &Drawables,
@@ -4403,6 +4420,7 @@ fn build_struct_tree(
     }
 }
 
+#[cfg(feature = "legacy")]
 fn build_tag_group(
     node_id: crate::drawables::NodeId,
     drawables: &Drawables,
@@ -4812,83 +4830,99 @@ mod tests {
     // --- parse_datetime ---
 
     #[test]
+    #[cfg(feature = "legacy")]
     fn parse_datetime_valid_year_only() {
         assert!(parse_datetime("2024").is_some());
     }
 
     #[test]
+    #[cfg(feature = "legacy")]
     fn parse_datetime_valid_year_month() {
         assert!(parse_datetime("2024-06").is_some());
     }
 
     #[test]
+    #[cfg(feature = "legacy")]
     fn parse_datetime_valid_year_month_day() {
         assert!(parse_datetime("2024-06-15").is_some());
     }
 
     #[test]
+    #[cfg(feature = "legacy")]
     fn parse_datetime_valid_full_datetime() {
         assert!(parse_datetime("2024-06-15T10:30:45").is_some());
     }
 
     #[test]
+    #[cfg(feature = "legacy")]
     fn parse_datetime_valid_full_datetime_with_z() {
         assert!(parse_datetime("2024-06-15T10:30:45Z").is_some());
     }
 
     #[test]
+    #[cfg(feature = "legacy")]
     fn parse_datetime_valid_midnight() {
         assert!(parse_datetime("2024-01-01T00:00:00").is_some());
     }
 
     #[test]
+    #[cfg(feature = "legacy")]
     fn parse_datetime_valid_hour_only_in_time() {
         // only hour field present in time part → still valid
         assert!(parse_datetime("2024-01-01T12").is_some());
     }
 
     #[test]
+    #[cfg(feature = "legacy")]
     fn parse_datetime_valid_hour_minute_in_time() {
         assert!(parse_datetime("2024-01-01T12:30").is_some());
     }
 
     #[test]
+    #[cfg(feature = "legacy")]
     fn parse_datetime_invalid_empty_string() {
         assert!(parse_datetime("").is_none());
     }
 
     #[test]
+    #[cfg(feature = "legacy")]
     fn parse_datetime_invalid_non_numeric_year() {
         assert!(parse_datetime("abcd").is_none());
     }
 
     #[test]
+    #[cfg(feature = "legacy")]
     fn parse_datetime_invalid_non_numeric_month() {
         assert!(parse_datetime("2024-ab").is_none());
     }
 
     #[test]
+    #[cfg(feature = "legacy")]
     fn parse_datetime_invalid_non_numeric_day() {
         assert!(parse_datetime("2024-06-ab").is_none());
     }
 
     #[test]
+    #[cfg(feature = "legacy")]
     fn parse_datetime_invalid_non_numeric_hour() {
         assert!(parse_datetime("2024-06-15Tabc:30:45").is_none());
     }
 
     #[test]
+    #[cfg(feature = "legacy")]
     fn parse_datetime_invalid_non_numeric_minute() {
         assert!(parse_datetime("2024-06-15T10:abc:45").is_none());
     }
 
     #[test]
+    #[cfg(feature = "legacy")]
     fn parse_datetime_invalid_non_numeric_second() {
         assert!(parse_datetime("2024-06-15T10:30:abc").is_none());
     }
 
     // --- build_tag_group: LinkContent branch ---
 
+    #[cfg(feature = "legacy")]
     use crate::draw_primitives::run_tag_tests::make_identifier;
 
     /// Build a minimal [`Drawables`] with a single semantic paragraph node.
@@ -4906,6 +4940,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "legacy")]
     fn build_tag_group_link_content_creates_nested_link_group() {
         // Paragraph node_id = 1 has one non-link run and one link run (ptr=99).
         let node_id: crate::drawables::NodeId = 1;
@@ -4956,6 +4991,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "legacy")]
     fn build_tag_group_link_content_no_annot_id_still_builds_group() {
         // Same as above but no annotation identifier in link_annot_ids.
         let node_id: crate::drawables::NodeId = 2;
@@ -5818,6 +5854,7 @@ mod tests {
 
     // --- build_struct_tree ---
 
+    #[cfg(feature = "legacy")]
     fn make_p_semantic_entry(parent: Option<usize>) -> crate::tagging::SemanticEntry {
         crate::tagging::SemanticEntry {
             tag: crate::tagging::PdfTag::P,
@@ -5826,6 +5863,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "legacy")]
     fn make_h1_semantic_entry(parent: Option<usize>) -> crate::tagging::SemanticEntry {
         crate::tagging::SemanticEntry {
             tag: crate::tagging::PdfTag::H { level: 1 },
@@ -5835,6 +5873,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "legacy")]
     fn build_struct_tree_empty_inputs_yields_empty_tree() {
         let tc = crate::draw_primitives::TagCollector::new();
         let d = Drawables::new();
@@ -5848,6 +5887,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "legacy")]
     fn build_struct_tree_single_p_node_produces_one_root_group() {
         let node_id: usize = 1;
         let id = make_identifier();
@@ -5863,6 +5903,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "legacy")]
     fn build_struct_tree_tc_entry_heading_title_is_forwarded() {
         // An H2 node recorded via tc.record with an explicit heading_title should
         // result in a single root Group in the tree (title is opaque to test code,
@@ -5886,6 +5927,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "legacy")]
     fn build_struct_tree_run_entry_h_tag_backfills_title_from_paragraph() {
         // Node uses per-run tagging (tc.record_run, not tc.record), so
         // heading_titles starts empty. The backfill loop in build_struct_tree
@@ -5911,6 +5953,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "legacy")]
     fn build_struct_tree_child_semantic_is_nested_under_parent() {
         // parent_id has no parent (root); child_id has parent = parent_id.
         // After build_struct_tree only parent_id appears at the tree root,
@@ -5955,6 +5998,7 @@ mod tests {
     // to assert field values where meaningful behavior needs verification.
 
     #[test]
+    #[cfg(feature = "legacy")]
     fn build_metadata_default_config_does_not_panic() {
         // Config::default() has producer=Some("fulgur") — exercises the producer
         // branch. All other optional fields are None / empty, so their branches
@@ -5969,6 +6013,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "legacy")]
     fn build_metadata_config_title_overrides_html_title() {
         // config.title is Some → effective_title = Some("Config Title"), html_title ignored.
         let config = Config {
@@ -5988,6 +6033,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "legacy")]
     fn build_metadata_html_title_fallback_when_config_title_none() {
         // config.title is None → effective_title = html_title via .or().
         let config = Config::default();
@@ -6000,6 +6046,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "legacy")]
     fn build_metadata_with_authors() {
         let config = Config {
             authors: vec!["Alice".to_string(), "Bob".to_string()],
@@ -6009,6 +6056,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "legacy")]
     fn build_metadata_with_description() {
         let config = Config {
             description: Some("A test document.".to_string()),
@@ -6018,6 +6066,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "legacy")]
     fn build_metadata_with_keywords() {
         let config = Config {
             keywords: vec!["rust".to_string(), "pdf".to_string()],
@@ -6027,6 +6076,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "legacy")]
     fn build_metadata_with_lang() {
         let config = Config {
             lang: Some("ja".to_string()),
@@ -6036,6 +6086,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "legacy")]
     fn build_metadata_with_creator() {
         let config = Config {
             creator: Some("FulgurTest".to_string()),
@@ -6045,6 +6096,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "legacy")]
     fn build_metadata_with_valid_creation_date() {
         // Exercises the `if let Some(dt) = parse_datetime(date_str)` true branch.
         // Debug output shows `creation_date: Some(...)` when the date is valid.
@@ -6061,6 +6113,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "legacy")]
     fn build_metadata_with_invalid_creation_date_does_not_set_date() {
         // parse_datetime returns None → the inner `if let Some(dt)` arm is skipped,
         // leaving creation_date unset on the Metadata struct.
@@ -6077,6 +6130,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "legacy")]
     fn build_metadata_all_optional_fields_set() {
         let config = Config {
             title: Some("Full Test Title".to_string()),
@@ -6141,6 +6195,7 @@ mod tests {
     // --- build_struct_tree: H run_entry with missing / empty paragraph ---
 
     #[test]
+    #[cfg(feature = "legacy")]
     fn build_struct_tree_run_entry_h_no_paragraph_no_backfill() {
         // H node uses per-run tagging but has NO paragraph in drawables.
         // The backfill loop's `if let Some(para)` arm yields None → silent skip.
@@ -6161,6 +6216,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "legacy")]
     fn build_struct_tree_run_entry_h_empty_title_no_backfill() {
         // H node uses per-run tagging; paragraph exists but contains only an
         // InlineBox (no Text runs). extract_heading_title returns "" →
@@ -6292,6 +6348,7 @@ mod tests {
     // --- build_struct_tree: missing branches ---
 
     #[test]
+    #[cfg(feature = "legacy")]
     fn build_struct_tree_run_entry_p_tag_skips_heading_backfill() {
         // A node in run_entries with PdfTag::P (not H).
         // The backfill loop's `if matches!(entry.tag, PdfTag::H { .. })` is false → skip.
@@ -6313,6 +6370,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "legacy")]
     fn build_struct_tree_run_entry_h_already_in_heading_titles_continues() {
         // A node appears in both tc_entries (populating heading_titles) AND run_entries.
         // The backfill loop's `if heading_titles.contains_key(&node_id) { continue; }` fires.
@@ -6346,6 +6404,7 @@ mod tests {
 
     // --- decode_image_for_v2: Jpeg and Gif format branches ---
 
+    #[cfg(feature = "legacy")]
     fn make_image_entry(
         format: crate::image::ImageFormat,
         data: Vec<u8>,
@@ -6361,6 +6420,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "legacy")]
     fn decode_image_for_v2_jpeg_invalid_data_returns_none() {
         let entry = make_image_entry(crate::image::ImageFormat::Jpeg, vec![0xFF, 0xD8, 0xFF]);
         let result = decode_image_for_v2(&entry);
@@ -6368,6 +6428,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "legacy")]
     fn decode_image_for_v2_gif_invalid_data_returns_none() {
         let entry = make_image_entry(crate::image::ImageFormat::Gif, b"GIF89a".to_vec());
         let result = decode_image_for_v2(&entry);
@@ -6910,14 +6971,19 @@ mod tests {
     // --- PDF/UA mode (Validator::UA1) ---
 
     #[test]
+    #[cfg(any(feature = "legacy", feature = "verapdf"))]
+    #[cfg_attr(not(feature = "legacy"), ignore = "requires veraPDF")]
     fn render_smoke_pdf_ua_mode() {
-        // Exercises the Validator::UA1 configuration branch in render_v2:
-        // pdf_ua implies both enable_tagging and effective_bookmarks.
-        // PDF/UA-1 requires a document title (NoDocumentTitle validation).
-        let pdf = crate::engine::Engine::builder()
+        let builder = crate::engine::Engine::builder()
             .pdf_ua(true)
             .lang("en")
-            .title("PDF/UA Test Document")
+            .title("PDF/UA Test Document");
+        #[cfg(not(feature = "legacy"))]
+        let builder = builder.verapdf(
+            std::env::var_os("VERAPDF").unwrap_or_else(|| "verapdf".into()),
+            None,
+        );
+        let pdf = builder
             .build()
             .render(
                 r#"<!doctype html><html><body>
@@ -7055,6 +7121,7 @@ mod tests {
     // --- build_metadata: producer=None branch ---
 
     #[test]
+    #[cfg(feature = "legacy")]
     fn build_metadata_producer_none_skips_producer_field() {
         // Config::default() sets producer=Some("fulgur"). Override with None to
         // exercise the `if let Some(ref producer)` false branch in build_metadata.

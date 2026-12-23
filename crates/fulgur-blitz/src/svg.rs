@@ -263,34 +263,16 @@ mod tests {
         Arc::new(tree)
     }
 
-    /// Draw `svg` onto a freshly-created krilla Document and discard the output.
-    /// Used to exercise `draw()` without asserting on surface state.
     fn draw_onto_surface(svg: &SvgRender) {
-        let mut doc = krilla::Document::new();
-        {
-            let settings = krilla::page::PageSettings::from_wh(400.0, 400.0)
-                .expect("400×400 is a valid page size");
-            let mut page = doc.start_page_with(settings);
-            let mut surface = page.surface();
-            {
-                let mut canvas = Canvas {
-                    surface: &mut surface,
-                    bookmark_collector: None,
-                    link_collector: None,
-                    tag_collector: None,
-                    link_run_node_id: None,
-                    in_marked_content: false,
-                };
-                svg.draw(
-                    &mut canvas,
-                    10.0.as_pt(),
-                    20.0.as_pt(),
-                    400.0.as_pt(),
-                    400.0.as_pt(),
-                );
-            }
-        }
-        let _ = doc.finish();
+        crate::draw_primitives::test_canvas(400., None, |canvas| {
+            svg.draw(
+                canvas,
+                10.0.as_pt(),
+                20.0.as_pt(),
+                400.0.as_pt(),
+                400.0.as_pt(),
+            );
+        });
     }
 
     #[test]

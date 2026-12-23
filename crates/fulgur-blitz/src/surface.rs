@@ -1,9 +1,11 @@
 //! Page-local drawing targets. Errors are sticky until the dispatcher hands
 //! the page back to the writer. No display list or previous page is retained.
+#[cfg(feature = "legacy")]
+use crate::stroke::legacy_path;
 use crate::{
     draw_primitives::Affine2D,
     paragraph::ShapedGlyphRun,
-    stroke::{PageStrokes, Stroke, StrokeTarget, legacy_path},
+    stroke::{PageStrokes, Stroke, StrokeTarget},
 };
 use std::io::{self, Write};
 use yuba::{
@@ -15,15 +17,20 @@ use yuba::{
 type Tile = (f32, f32, f32, f32);
 
 pub enum Mark {
+    #[cfg(feature = "legacy")]
     Legacy(krilla::tagging::Identifier),
     Native(yuba::ContentId),
 }
 
 pub trait Surface<'doc> {
     fn start_margins(&mut self) {}
+    fn is_native(&self) -> bool {
+        true
+    }
     fn begin_span(&mut self) -> Option<Mark>;
     fn end_span(&mut self);
 
+    #[cfg(feature = "legacy")]
     fn legacy(&mut self) -> Option<&mut krilla::surface::Surface<'doc>>;
     fn conic(
         &mut self,
@@ -69,6 +76,7 @@ pub trait Surface<'doc> {
     }
 }
 
+#[cfg(feature = "legacy")]
 impl<'doc> Surface<'doc> for krilla::surface::Surface<'doc> {
     fn begin_span(&mut self) -> Option<Mark> {
         use krilla::tagging::{ContentTag, SpanTag};
@@ -78,6 +86,9 @@ impl<'doc> Surface<'doc> for krilla::surface::Surface<'doc> {
     }
     fn end_span(&mut self) {
         self.end_tagged();
+    }
+    fn is_native(&self) -> bool {
+        false
     }
     fn legacy(&mut self) -> Option<&mut Self> {
         Some(self)
@@ -333,6 +344,7 @@ impl<'doc, W: Write> Surface<'doc> for Native<'_, '_, W> {
         self.marked = false;
         self.apply(|s| s.page.end_mark());
     }
+    #[cfg(feature = "legacy")]
     fn legacy(&mut self) -> Option<&mut krilla::surface::Surface<'doc>> {
         None
     }
@@ -586,6 +598,7 @@ impl<'doc, W: Write> Surface<'doc> for Native<'_, '_, W> {
 }
 
 type PaintCell<'a> = dyn FnMut(&mut dyn Surface<'_>) + 'a;
+#[cfg(feature = "legacy")]
 fn legacy_stops(stops: &[(f32, [u8; 4])]) -> Vec<krilla::paint::Stop> {
     stops
         .iter()

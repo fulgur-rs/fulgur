@@ -4,22 +4,30 @@ use crate::convert::ConvertContext;
 use crate::error::Result;
 use crate::units::F32Units;
 use crate::{PdfSettings, PdfVersion, validation::Profile};
+#[cfg(feature = "legacy")]
 use krilla::{SerializeSettings, configure::Validator};
 use std::collections::{BTreeMap, HashMap};
 use std::ops::DerefMut;
 use std::path::{Path, PathBuf};
+#[cfg(feature = "legacy")]
 use std::sync::OnceLock;
 
+#[cfg(feature = "legacy")]
 type NativeSettings = std::result::Result<(PdfSettings, Option<Profile>), &'static str>;
 
 // Construct the legacy adapter only when a caller requests it.
 enum Output {
-    Native(PdfSettings, OnceLock<Box<SerializeSettings>>),
+    Native(
+        PdfSettings,
+        #[cfg(feature = "legacy")] OnceLock<Box<SerializeSettings>>,
+    ),
+    #[cfg(feature = "legacy")]
     Legacy(Box<SerializeSettings>, NativeSettings),
 }
 
 // Normalize ordinary options once at the builder boundary. Never discard
 // a validator, a custom color profile, or an application glyph callback.
+#[cfg(feature = "legacy")]
 fn native_settings(settings: &SerializeSettings) -> NativeSettings {
     use krilla::configure::PdfVersion as Legacy;
     if settings.cmyk_profile.is_some() {
@@ -61,6 +69,7 @@ fn native_settings(settings: &SerializeSettings) -> NativeSettings {
     ))
 }
 
+#[cfg(feature = "legacy")]
 fn blitz_settings(pdf: PdfSettings) -> SerializeSettings {
     use krilla::configure::{Configuration, PdfVersion as Legacy};
     let version = match pdf.version {
@@ -155,7 +164,11 @@ impl Engine {
             base_path: None,
             template: None,
             data: None,
-            output: Output::Native(Default::default(), OnceLock::new()),
+            output: Output::Native(
+                Default::default(),
+                #[cfg(feature = "legacy")]
+                OnceLock::new(),
+            ),
             system_fonts: true,
             glyph_renderer: None,
             verification: None,
@@ -192,7 +205,8 @@ impl Engine {
     /// The selected PDF settings, or `None` when a legacy serializer was supplied.
     pub fn pdf_settings(&self) -> Option<PdfSettings> {
         match &self.output {
-            Output::Native(pdf, _) => Some(*pdf),
+            Output::Native(pdf, ..) => Some(*pdf),
+            #[cfg(feature = "legacy")]
             Output::Legacy(..) => None,
         }
     }
@@ -214,13 +228,16 @@ impl Engine {
     /// Return the PDF options that can be passed directly to a native backend.
     ///
     /// Unlike [Self::pdf_settings], this includes options normalized by
-    /// [EngineBuilder::serialize_settings]. A serializer-specific validator,
+    /// `EngineBuilder::serialize_settings`. A serializer-specific validator,
     /// CMYK profile or glyph callback requires additional information and
     /// returns `None`. Document configuration, assets and [Self::verification]
     /// still apply separately.
     pub fn native_pdf_settings(&self) -> Option<PdfSettings> {
         match &self.output {
-            Output::Native(pdf, _) | Output::Legacy(_, Ok((pdf, None))) => Some(*pdf),
+            Output::Native(pdf, ..) => Some(*pdf),
+            #[cfg(feature = "legacy")]
+            Output::Legacy(_, Ok((pdf, None))) => Some(*pdf),
+            #[cfg(feature = "legacy")]
             Output::Legacy(..) => None,
         }
     }
@@ -233,12 +250,14 @@ impl Engine {
     /// represented by the native backend.
     pub fn pdf_settings_for_validation(&self) -> Result<(PdfSettings, Option<Profile>)> {
         match &self.output {
-            Output::Native(pdf, _) => Ok((*pdf, None)),
+            Output::Native(pdf, ..) => Ok((*pdf, None)),
+            #[cfg(feature = "legacy")]
             Output::Legacy(_, pair) => pair.map_err(|reason| crate::Error::Other(reason.into())),
         }
     }
 
     /// The effective settings in the legacy serializer's format.
+    #[cfg(feature = "legacy")]
     pub fn serialize_settings(&self) -> &SerializeSettings {
         match &self.output {
             Output::Native(pdf, cache) => cache.get_or_init(|| Box::new(blitz_settings(*pdf))),
@@ -246,7 +265,8 @@ impl Engine {
         }
     }
 
-    /// Whether [EngineBuilder::serialize_settings] is the active selection.
+    /// Whether `EngineBuilder::serialize_settings` is the active selection.
+    #[cfg(feature = "legacy")]
     pub fn has_custom_serialize_settings(&self) -> bool {
         self.pdf_settings().is_none()
     }
@@ -262,7 +282,9 @@ impl Engine {
     }
 
     fn uses_writer(&self) -> bool {
-        self.verification.is_some() || (!self.config.pdf_ua && self.native_pdf_settings().is_some())
+        cfg!(not(feature = "legacy"))
+            || self.verification.is_some()
+            || (!self.config.pdf_ua && self.native_pdf_settings().is_some())
     }
 
     /// Render HTML string to PDF bytes.
@@ -280,9 +302,8 @@ impl Engine {
     /// fixed-width placeholders.
     pub fn render(&self, html: &str) -> Result<Vec<u8>> {
         let mut bytes = Vec::new();
-        if self.uses_writer() {
-            self.render_to(html, &mut bytes)?;
-        } else {
+        #[cfg(feature = "legacy")]
+        if !self.uses_writer() {
             // The old serializer has a single validator slot. Selecting
             // UA there would silently replace an archival requirement.
             if let Output::Legacy(settings, _) = &self.output {
@@ -319,7 +340,9 @@ impl Engine {
                     &mut bytes,
                 ),
             )?;
+            return Ok(bytes);
         }
+        self.render_to(html, &mut bytes)?;
         Ok(bytes)
     }
 
@@ -1098,6 +1121,7 @@ impl Engine {
 
         let selected = match &output {
             crate::render::Output::Native(pdf, ..) => Some(*pdf),
+            #[cfg(feature = "legacy")]
             crate::render::Output::Legacy(..) => self.native_pdf_settings(),
         };
         if let Some(pdf) = selected {
@@ -1277,7 +1301,7 @@ impl Engine {
     ///
     /// With the `parallel` feature enabled the items are processed concurrently
     /// via rayon's global thread pool. Callers managing many concurrent batches
-    /// should consider [`rayon::ThreadPoolBuilder`] to bound concurrency.
+    /// should consider `rayon::ThreadPoolBuilder` to bound concurrency.
     /// Without the feature items run sequentially.
     pub fn render_batch<S: AsRef<str> + Sync>(&self, htmls: &[S]) -> Vec<Result<Vec<u8>>> {
         #[cfg(feature = "parallel")]
@@ -1820,9 +1844,13 @@ impl EngineBuilder {
     }
 
     /// Select PDF output settings for all backends. Replaces any previous
-    /// [Self::serialize_settings] selection.
+    /// `Self::serialize_settings` selection.
     pub fn pdf_settings(mut self, settings: PdfSettings) -> Self {
-        self.output = Output::Native(settings, OnceLock::new());
+        self.output = Output::Native(
+            settings,
+            #[cfg(feature = "legacy")]
+            OnceLock::new(),
+        );
         self
     }
 
@@ -1861,6 +1889,7 @@ impl EngineBuilder {
     }
 
     /// Select legacy output options, replacing any [Self::pdf_settings].
+    #[cfg(feature = "legacy")]
     pub fn serialize_settings(mut self, settings: SerializeSettings) -> Self {
         let pdf = native_settings(&settings);
         self.output = Output::Legacy(Box::new(settings), pdf);
@@ -2348,6 +2377,7 @@ mod tests {
         let engine = Engine::builder().build();
         assert!(engine.system_fonts());
         assert!(!engine.has_template());
+        #[cfg(feature = "legacy")]
         assert!(!engine.has_custom_serialize_settings());
     }
 
@@ -2394,6 +2424,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "legacy")]
     fn native_settings_only_initialize_the_legacy_adapter_on_request() {
         let engine = Engine::builder().build();
         let Output::Native(_, cache) = &engine.output else {
@@ -2412,6 +2443,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "legacy")]
     fn accessors_report_builder_settings() {
         let engine = Engine::builder()
             .system_fonts(false)
@@ -2436,6 +2468,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "legacy")]
     fn serialize_settings_builder_produces_pdf() {
         let settings = SerializeSettings::default();
         let pdf = Engine::builder()

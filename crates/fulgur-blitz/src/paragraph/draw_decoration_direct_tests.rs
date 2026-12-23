@@ -6,26 +6,11 @@ use std::sync::Arc;
 
 // Helpers ────────────────────────────────────────────────────────────────
 
-/// Run `f` with a throwaway Krilla canvas (non-tagged, 200×200 pt page).
+/// Run `f` with a throwaway canvas (non-tagged, 200×200 pt page).
 /// Returns the serialized PDF bytes so callers can assert the document
 /// is non-empty, confirming the canvas pipeline completed successfully.
 fn with_canvas<F: FnOnce(&mut Canvas<'_, '_>)>(f: F) -> Vec<u8> {
-    let mut doc = krilla::Document::new();
-    let settings = krilla::page::PageSettings::from_wh(200.0, 200.0).expect("valid page size");
-    {
-        let mut page = doc.start_page_with(settings);
-        let mut surface = page.surface();
-        let mut canvas = Canvas {
-            surface: &mut surface,
-            bookmark_collector: None,
-            link_collector: None,
-            tag_collector: None,
-            link_run_node_id: None,
-            in_marked_content: false,
-        };
-        f(&mut canvas);
-    }
-    doc.finish().expect("document serialization must succeed")
+    crate::draw_primitives::test_canvas(200., None, f)
 }
 
 /// Construct a minimal 10×10 pt `InlineImage` using the 1×1 red PNG fixture.

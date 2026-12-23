@@ -1,7 +1,10 @@
 //! Build a krilla Outline (PDF bookmark tree) from flat BookmarkEntry records.
 
+#[cfg(feature = "legacy")]
 use krilla::destination::XyzDestination;
+#[cfg(feature = "legacy")]
 use krilla::geom::Point;
+#[cfg(feature = "legacy")]
 use krilla::outline::{Outline, OutlineNode};
 
 use crate::draw_primitives::BookmarkEntry;
@@ -79,6 +82,7 @@ fn walk_mut<'a>(roots: &'a mut [TreeNode], path: &[usize]) -> &'a mut TreeNode {
 /// Orphan levels (e.g. a level-3 bookmark with no preceding level-1/2) are
 /// promoted to the outermost open level; if the stack is empty they become
 /// top-level.
+#[cfg(feature = "legacy")]
 pub fn build_outline(entries: &[BookmarkEntry]) -> Outline {
     let tree = build_tree(entries);
     let mut outline = Outline::new();
@@ -88,6 +92,7 @@ pub fn build_outline(entries: &[BookmarkEntry]) -> Outline {
     outline
 }
 
+#[cfg(feature = "legacy")]
 fn to_krilla_node(node: TreeNode) -> OutlineNode {
     let dest = XyzDestination::new(node.page_idx, Point::from_xy(0.0, node.y_pt.to_f32()));
     let mut o = OutlineNode::new(node.label, dest);

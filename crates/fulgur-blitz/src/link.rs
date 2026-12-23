@@ -11,11 +11,17 @@
 //! anchors are logged to stderr and skipped — they are a content error, not
 //! a rendering error.
 
+#[cfg(feature = "legacy")]
 use krilla::action::{Action, LinkAction};
+#[cfg(feature = "legacy")]
 use krilla::annotation::{Annotation, LinkAnnotation, Target};
+#[cfg(feature = "legacy")]
 use krilla::destination::{Destination, XyzDestination};
+#[cfg(feature = "legacy")]
 use krilla::geom::{Point, Quadrilateral};
+#[cfg(feature = "legacy")]
 use krilla::page::Page;
+#[cfg(feature = "legacy")]
 use krilla::tagging::Identifier;
 
 use crate::draw_primitives::{DestinationRegistry, LinkOccurrence, Rect};
@@ -66,6 +72,7 @@ pub(crate) fn clip_body_occurrences_to_content_area(
 /// Krilla's invariant (every tagged annotation must appear in the tag tree).
 /// When `wired_span_ptrs` is `None`, all annotations are added untagged and
 /// an empty `Vec` is returned.
+#[cfg(feature = "legacy")]
 pub(crate) fn emit_link_annotations(
     page: &mut Page,
     occurrences: &[LinkOccurrence],
@@ -195,16 +202,21 @@ pub(crate) fn emit_native<W: std::io::Write>(
 mod tests {
     use std::sync::Arc;
 
-    use crate::draw_primitives::{DestinationRegistry, LinkOccurrence, Quad};
+    #[cfg(feature = "legacy")]
+    use crate::draw_primitives::DestinationRegistry;
+    use crate::draw_primitives::{LinkOccurrence, Quad};
     use crate::paragraph::LinkTarget;
     use crate::units::F32Units;
 
+    #[cfg(feature = "legacy")]
     use super::emit_link_annotations;
 
+    #[cfg(feature = "legacy")]
     fn page_settings() -> krilla::page::PageSettings {
         krilla::page::PageSettings::from_wh(595.0, 842.0).unwrap()
     }
 
+    #[cfg(feature = "legacy")]
     fn make_quad(x: f32, y: f32, w: f32, h: f32) -> Quad {
         // bottom-left → bottom-right → top-right → top-left (Y-down)
         Quad {
@@ -222,6 +234,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "legacy")]
     fn int_occ(id: &str, quads: Vec<Quad>) -> LinkOccurrence {
         LinkOccurrence {
             page_idx: 0,
@@ -239,6 +252,7 @@ mod tests {
     ///
     /// Panics on unexpected PDF structural shapes so tests fail loudly rather
     /// than silently returning 0 and hiding regressions.
+    #[cfg(feature = "legacy")]
     fn page0_annotation_count(doc: krilla::Document) -> usize {
         let bytes = doc.finish().unwrap();
         let pdf = lopdf::Document::load_mem(&bytes).unwrap();
@@ -268,6 +282,7 @@ mod tests {
     // ── empty occurrences ──────────────────────────────────────────────────
 
     #[test]
+    #[cfg(feature = "legacy")]
     fn empty_occurrences_produces_no_annotations() {
         let mut doc = krilla::Document::new();
         {
@@ -281,6 +296,7 @@ mod tests {
     // ── external links ─────────────────────────────────────────────────────
 
     #[test]
+    #[cfg(feature = "legacy")]
     fn external_link_single_quad_emits_one_annotation() {
         let mut doc = krilla::Document::new();
         {
@@ -296,6 +312,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "legacy")]
     fn external_link_with_alt_text_emits_one_annotation() {
         let mut doc = krilla::Document::new();
         {
@@ -314,6 +331,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "legacy")]
     fn external_link_multi_quad_emits_one_annotation() {
         let mut doc = krilla::Document::new();
         {
@@ -335,6 +353,7 @@ mod tests {
     // ── internal links ─────────────────────────────────────────────────────
 
     #[test]
+    #[cfg(feature = "legacy")]
     fn internal_link_resolved_emits_one_annotation() {
         let mut doc = krilla::Document::new();
         {
@@ -350,6 +369,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "legacy")]
     fn internal_link_unresolved_emits_no_annotation() {
         let mut doc = krilla::Document::new();
         {
@@ -365,6 +385,7 @@ mod tests {
     // ── empty-quads guard ──────────────────────────────────────────────────
 
     #[test]
+    #[cfg(feature = "legacy")]
     fn occurrence_with_empty_quads_emits_no_annotation() {
         let mut doc = krilla::Document::new();
         {
@@ -377,6 +398,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "legacy")]
     fn empty_quads_does_not_suppress_later_valid_occurrences() {
         let mut doc = krilla::Document::new();
         {
@@ -398,6 +420,7 @@ mod tests {
     // ── tagging mode ──────────────────────────────────────────────────────
 
     #[test]
+    #[cfg(feature = "legacy")]
     fn non_tagged_emit_returns_empty_vec() {
         let mut doc = krilla::Document::new();
         {
@@ -542,6 +565,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "legacy")]
     fn body_link_in_margin_area_emits_no_annotation_via_emit_after_clip() {
         // End-to-end at the emit layer: a body occurrence positioned in
         // the bottom margin, run through the clip → emit pipeline, must
@@ -571,6 +595,7 @@ mod tests {
     // ── mixed occurrences ─────────────────────────────────────────────────
 
     #[test]
+    #[cfg(feature = "legacy")]
     fn mixed_occurrences_skips_unresolved_and_empty_quads() {
         let mut doc = krilla::Document::new();
         {
@@ -596,6 +621,7 @@ mod tests {
     // never reached by the `None` tests above.
 
     #[test]
+    #[cfg(feature = "legacy")]
     fn wired_occurrence_produces_annotation_id_entry() {
         // span_ptr present in the wired set → add_tagged_annotation fires,
         // and the returned Vec contains one entry for that span_ptr.
@@ -627,6 +653,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "legacy")]
     fn unwired_occurrence_with_disjoint_wired_set_returns_empty_ids() {
         // span_ptr NOT in the wired set → falls back to add_annotation (untagged),
         // so annot_ids stays empty even though the annotation is emitted.
@@ -652,6 +679,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "legacy")]
     fn empty_wired_set_emits_annotation_without_id() {
         // Some(&empty_set): no occurrence is wired, so add_annotation fires for
         // all, annot_ids stays empty, and the annotation still reaches the page.
@@ -671,6 +699,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "legacy")]
     fn mixed_wired_and_unwired_occurrences() {
         // Two occurrences: one wired (span_ptr in set), one not.
         // Only the wired one should contribute an annot_id entry.
