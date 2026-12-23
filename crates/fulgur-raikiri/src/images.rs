@@ -106,12 +106,12 @@ impl Originals {
         } else {
             return;
         };
-        // Preserve Raikiri's orientation and embedded-profile conversions.
-        // Conservative false positives in comments use the decoded pixels.
-        if !jpeg.starts_with(&[0xff, 0xd8])
-            || !jpeg.ends_with(&[0xff, 0xd9])
-            || jpeg.windows(2).any(|p| matches!(p, [0xff, 0xe1 | 0xe2]))
-        {
+        // Yuba preserves ICC segments. Leave orientation and other APP2
+        // metadata (e.g. auxiliary images) to the layout decoder.
+        let Ok(metadata) = yuba::jpeg_metadata(&jpeg) else {
+            return;
+        };
+        if !jpeg.ends_with(&[0xff, 0xd9]) || metadata.has_app1 || metadata.has_other_app2 {
             return;
         }
         let Some(image) = source.get_decoded(url) else {

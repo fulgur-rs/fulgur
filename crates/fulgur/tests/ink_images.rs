@@ -143,3 +143,67 @@ fn invalid_ink_profile_is_not_silently_ignored() {
     #[cfg(feature = "raikiri")]
     assert!(engine.render_html_with(Backend::Raikiri, HTML).is_err());
 }
+
+#[cfg(feature = "raikiri")]
+#[test]
+#[ignore = "requires Ghostscript CMYK profile"]
+fn embedded_icc_is_preserved_in_both_backends() {
+    let icc = std::fs::read("/usr/share/ghostscript/iccprofiles/ps_cmyk.icc").unwrap();
+    let mut jpeg = JPEG.to_vec();
+    for (i, part) in icc.chunks(icc.len().div_ceil(2)).enumerate() {
+        let mut marker = vec![0xff, 0xe2];
+        marker.extend(((part.len() + 16) as u16).to_be_bytes());
+        marker.extend(b"ICC_PROFILE\0");
+        marker.extend([i as u8 + 1, 2]);
+        marker.extend(part);
+        jpeg.splice(2..2, marker);
+    }
+    let mut assets = AssetBundle::new();
+    assets.add_image("https://example.org/inks.jpg", jpeg.clone());
+    let engine = Engine::builder()
+        .assets(assets)
+        .pdf_settings(fulgur::PdfSettings {
+            no_device_cs: true,
+            ..Default::default()
+        })
+        .build();
+    let check = |out: Vec<u8>| {
+        let pdf = lopdf::Document::load_mem(&out).unwrap();
+        let images: Vec<_> = pdf
+            .objects
+            .values()
+            .filter_map(|o| o.as_stream().ok())
+            .filter(|s| {
+                s.dict.get(b"Subtype").and_then(lopdf::Object::as_name).ok() == Some(b"Image")
+            })
+            .collect();
+        assert_eq!(images.len(), 1);
+        assert!(images[0].content == jpeg);
+        let space = images[0]
+            .dict
+            .get(b"ColorSpace")
+            .unwrap()
+            .as_array()
+            .unwrap();
+        assert_eq!(space[0].as_name().unwrap(), b"ICCBased");
+        let profile = pdf
+            .get_object(space[1].as_reference().unwrap())
+            .unwrap()
+            .as_stream()
+            .unwrap();
+        assert_eq!(profile.dict.get(b"N").unwrap().as_i64().unwrap(), 4);
+        assert!(profile.get_plain_content().unwrap() == icc);
+    };
+    for backend in [Backend::Blitz, Backend::Raikiri] {
+        check(engine.render_html_with(backend, HTML).unwrap());
+    }
+    let mut out = Vec::new();
+    fulgur::raikiri_renderer(&engine)
+        .unwrap()
+        .render_generated_streaming_to(None, engine.config(), &mut out, |dst| {
+            dst.write_all(HTML.as_bytes())?;
+            Ok(())
+        })
+        .unwrap();
+    check(out);
+}
