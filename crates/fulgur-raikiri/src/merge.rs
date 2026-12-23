@@ -23,7 +23,7 @@ pub(crate) type Document = Pdf<BufReader<File>>;
 pub(crate) fn merge_extra_pages(
     pdf: Vec<u8>,
     targets: &[u32],
-    settings: &krilla::SerializeSettings,
+    settings: &crate::PdfSettings,
 ) -> Result<Vec<u8>> {
     rewrite(
         pdf,

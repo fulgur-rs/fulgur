@@ -92,7 +92,7 @@ pub(super) fn render_generated(
         return Ok(pdf);
     }
     let settings = renderer.pdf_settings(config)?;
-    if settings.configuration.validator() == krilla::configure::Validator::None {
+    if !settings.requires_validation(config) {
         return output::render_vec(source, config, renderer, settings, produce);
     }
     if renderer.glyph_renderer.is_some() {
@@ -206,7 +206,7 @@ struct PendingPage {
 struct ValidatedSink<'a, 'u> {
     resources: &'a RenderResources<'a>,
     config: &'u Config,
-    settings: krilla::SerializeSettings,
+    settings: crate::Settings,
     /// Started with the first page, whose `<head>` gives the metadata and
     /// the base URL of images.
     painter: Option<Painter<'a>>,
@@ -325,9 +325,9 @@ impl<'a> ValidatedSink<'a, '_> {
         let pdf = if extra_pages.is_empty() {
             pdf
         } else {
-            crate::merge::merge_extra_pages(pdf, &extra_pages, &self.settings)?
+            crate::merge::merge_extra_pages(pdf, &extra_pages, &self.settings.pdf)?
         };
-        rotations.apply(pdf, self.settings.ascii_compatible)
+        rotations.apply(pdf, self.settings.pdf.ascii_compatible)
     }
 }
 

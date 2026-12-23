@@ -182,7 +182,7 @@ fn checked_stream_delivers_text_before_eof() {
     });
     let renderer = Renderer::new(RenderOptions::default())
         .unwrap()
-        .with_serialize_settings(krilla::SerializeSettings {
+        .with_pdf_settings(PdfSettings {
             compress_content_streams: false,
             ..Default::default()
         });

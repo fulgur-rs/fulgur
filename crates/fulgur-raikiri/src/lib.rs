@@ -14,7 +14,11 @@ use raikiri_html::{
 use raikiri_traits::PageBox;
 use std::borrow::Cow;
 use std::path::Path;
+mod settings;
+pub use settings::PdfSettings;
+use settings::Settings;
 pub use stream::output::Validation;
+pub use yuba::PdfVersion;
 pub use yuba::{AssociationKind, Attachment, svg::GlyphRenderer as SvgGlyphRenderer, validation};
 
 /// Drawing types for [Renderer::with_svg_glyph_renderer].
@@ -59,7 +63,7 @@ impl Default for RenderOptions<'_> {
 pub struct Renderer<'a> {
     options: RenderOptions<'a>,
     fonts: Option<raikiri_html::RenderFonts>,
-    settings: krilla::SerializeSettings,
+    settings: Settings,
     glyph_renderer: Option<SvgGlyphRenderer>,
 }
 
@@ -99,60 +103,6 @@ impl<'a> Renderer<'a> {
     pub fn with_svg_glyph_renderer(mut self, renderer: SvgGlyphRenderer) -> Self {
         self.glyph_renderer = Some(renderer);
         self
-    }
-
-    /// Set the PDF serialization options for each document.
-    /// Rendering rejects settings incompatible with tagging or PDF/UA.
-    /// Native output supports ASCII encoding with rotated pages and deferred margins.
-    /// A custom SVG glyph callback in these settings requires the legacy drawing surface. Native
-    /// streaming rejects it before consuming generated HTML or writing PDF bytes.
-    #[must_use]
-    pub fn with_serialize_settings(mut self, settings: krilla::SerializeSettings) -> Self {
-        self.settings = settings;
-        self
-    }
-
-    fn pdf_settings(&self, config: &Config) -> Result<krilla::SerializeSettings> {
-        use krilla::configure::{Configuration, Validator};
-        let mut settings = self.settings.clone();
-        if self.glyph_renderer.is_some() && !uses_default_svg_glyphs(&settings) {
-            return Err(Error::Other(
-                "cannot combine native and legacy SVG glyph callbacks".into(),
-            ));
-        }
-        let requested = settings.configuration;
-        if config.effective_tagging() && !settings.enable_tagging {
-            return Err(Error::Other(
-                "PDF tagging is requested but serialize settings disable tagging".into(),
-            ));
-        }
-        if config.pdf_ua {
-            if !settings.xmp_metadata {
-                return Err(Error::Other("PDF/UA requires XMP metadata".into()));
-            }
-            if !matches!(requested.validator(), Validator::None | Validator::UA1) {
-                return Err(Error::Other(
-                    "PDF/UA cannot be combined with a PDF/A validator".into(),
-                ));
-            }
-            settings.configuration =
-                Configuration::new_with(Validator::UA1, requested.version())
-                    .ok_or_else(|| Error::Other("PDF/UA-1 requires PDF 1.7 or earlier".into()))?;
-        } else if requested.validator() == Validator::UA1 {
-            return Err(Error::Other(
-                "the PDF/UA validator requires pdf_ua(true)".into(),
-            ));
-        } else if !config.effective_tagging()
-            && matches!(
-                requested.validator(),
-                Validator::A1_A | Validator::A2_A | Validator::A3_A
-            )
-        {
-            return Err(Error::Other(
-                "the selected PDF/A validator requires tagging".into(),
-            ));
-        }
-        Ok(settings)
     }
 
     /// Render a file with the prepared fonts.
@@ -442,13 +392,6 @@ impl<'a> Source<'a> {
     }
 }
 
-fn uses_default_svg_glyphs(settings: &krilla::SerializeSettings) -> bool {
-    std::ptr::fn_addr_eq(
-        settings.render_svg_glyph_fn,
-        krilla::SerializeSettings::default().render_svg_glyph_fn,
-    )
-}
-
 /// Draw a layout result as PDF bytes.
 fn draw(
     status: LayoutStatus,
@@ -456,13 +399,11 @@ fn draw(
     config: &Config,
     collector: bookmarks::BookmarkCollector,
     document_url: &url::Url,
-    settings: krilla::SerializeSettings,
+    settings: Settings,
     glyph_renderer: Option<SvgGlyphRenderer>,
 ) -> Result<Vec<u8>> {
     let document = completed(status)?;
-    if settings.configuration.validator() == krilla::configure::Validator::None
-        && uses_default_svg_glyphs(&settings)
-    {
+    if !settings.requires_validation(config) && !settings.custom_callback() {
         return stream::output::render_layout(
             &document,
             resources,
@@ -494,7 +435,7 @@ fn draw_compatibility(
     config: &Config,
     collector: bookmarks::BookmarkCollector,
     document_url: &url::Url,
-    settings: krilla::SerializeSettings,
+    settings: Settings,
 ) -> Result<Vec<u8>> {
     let want_bookmarks = config.effective_bookmarks();
     let bookmarks = if want_bookmarks {
@@ -503,7 +444,12 @@ fn draw_compatibility(
         bookmarks::BookmarkOutline::default()
     };
     let outline = want_bookmarks.then_some(bookmarks.outline);
-    let ascii_compatible = settings.ascii_compatible;
+    let settings = if config.pdf_ua {
+        settings.with_ua_validator()?
+    } else {
+        settings
+    };
+    let ascii_compatible = settings.pdf.ascii_compatible;
     let (pdf, rotations) =
         paint::paint_document(document, resources, config, outline, document_url, settings)?;
     rotations.apply(

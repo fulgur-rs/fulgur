@@ -165,42 +165,25 @@ impl crate::Renderer<'_> {
         })
     }
 
-    fn checked_settings(
-        &self,
-        config: &Config,
-        archive: Option<PdfA>,
-    ) -> Result<krilla::SerializeSettings> {
+    fn checked_settings(&self, config: &Config, archive: Option<PdfA>) -> Result<Settings> {
         crate::validate_render(config)?;
         let mut settings = self.pdf_settings(config)?;
         let targets = Targets {
             archive,
             ua1: config.pdf_ua,
         };
-        let version = match targets.version()? {
-            (1, 4) => PdfVersion::Pdf14,
-            (1, 7) => PdfVersion::Pdf17,
-            (2, 0) => PdfVersion::Pdf20,
-            _ => return Err(Error::Other("unsupported checked PDF version".into())),
-        };
-        if !settings.xmp_metadata || settings.ascii_compatible {
+        let version = targets.pdf_version()?;
+        if !settings.pdf.xmp_metadata || settings.pdf.ascii_compatible {
             return Err(Error::Other(
                 "checked output requires XMP and binary PDF".into(),
             ));
         }
-        if !matches!(
-            settings.configuration.validator(),
-            Validator::None | Validator::UA1
-        ) {
-            return Err(Error::Other(
-                "select PDF/A through Validation.archive".into(),
-            ));
-        }
+        settings.checked(version)?;
         check_glyph_renderer(&settings)?;
         if matches!(archive, Some(PdfA::A1a | PdfA::A2a | PdfA::A3a)) && !config.effective_tagging()
         {
             return Err(Error::Other("PDF/A level A requires tagging".into()));
         }
-        settings.configuration = krilla::configure::Configuration::new_with_version(version);
         Ok(settings)
     }
 }
@@ -216,7 +199,7 @@ impl<'a, 'u, 'w, 'f, V: Verifier> Checked<'a, 'u, 'w, 'f, V> {
         document_url: &'u url::Url,
         config: &'u Config,
         renderer: &crate::Renderer<'_>,
-        settings: krilla::SerializeSettings,
+        settings: Settings,
         out: &'w mut dyn Write,
         check: Validation<'f, V>,
     ) -> Result<Self> {
@@ -225,8 +208,8 @@ impl<'a, 'u, 'w, 'f, V: Verifier> Checked<'a, 'u, 'w, 'f, V> {
             ua1: config.pdf_ua,
         };
         let mut doc = yuba::Document::new_checked(out, targets, check.verifier)?;
-        doc.compress_content(settings.compress_content_streams);
-        if settings.no_device_cs && targets.archive.is_none() {
+        doc.compress_content(settings.pdf.compress_content_streams);
+        if settings.pdf.no_device_cs && targets.archive.is_none() {
             doc.use_srgb()?;
         }
         let sink = Sink::with_document(

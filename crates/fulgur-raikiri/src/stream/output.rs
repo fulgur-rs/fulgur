@@ -49,8 +49,8 @@ enum Frame {
     Group(yuba::Transparency, Matrix),
 }
 
+use crate::Settings;
 use fulgur_core::units::PX_TO_PT;
-use krilla::configure::{PdfVersion, Validator};
 
 pub(crate) fn render(
     source: Source<'_>,
@@ -60,7 +60,7 @@ pub(crate) fn render(
     produce: impl FnOnce(&mut dyn Write) -> Result<()>,
 ) -> Result<()> {
     let settings = renderer.pdf_settings(config)?;
-    if settings.configuration.validator() != Validator::None {
+    if settings.requires_validation(config) {
         return Err(Error::Other(
             "streaming to a writer does not support PDF validators".into(),
         ));
@@ -83,7 +83,7 @@ pub(super) fn render_vec(
     source: Source<'_>,
     config: &Config,
     renderer: &crate::Renderer<'_>,
-    settings: krilla::SerializeSettings,
+    settings: Settings,
     produce: impl FnOnce(&mut dyn Write) -> Result<()>,
 ) -> Result<Vec<u8>> {
     with_resources(source, config, renderer, |resources, document_url| {
@@ -109,7 +109,7 @@ pub(crate) fn render_layout(
     config: &Config,
     collector: BookmarkCollector,
     document_url: &url::Url,
-    settings: krilla::SerializeSettings,
+    settings: Settings,
     glyph_renderer: Option<crate::SvgGlyphRenderer>,
 ) -> Result<Vec<u8>> {
     let mut sink = Sink::new(
@@ -138,8 +138,8 @@ pub(crate) fn render_layout(
     sink.finish_document(layout.anchors(), BTreeMap::new())
 }
 
-fn check_glyph_renderer(settings: &krilla::SerializeSettings) -> Result<()> {
-    if !crate::uses_default_svg_glyphs(settings) {
+fn check_glyph_renderer(settings: &Settings) -> Result<()> {
+    if settings.custom_callback() {
         return Err(Error::Other(
             "native streaming cannot use custom SVG glyph callbacks".into(),
         ));
@@ -147,19 +147,13 @@ fn check_glyph_renderer(settings: &krilla::SerializeSettings) -> Result<()> {
     Ok(())
 }
 
-fn document<W: Write>(out: W, settings: &krilla::SerializeSettings) -> Result<Doc<W>> {
+fn document<W: Write>(out: W, settings: &Settings) -> Result<Doc<W>> {
     check_glyph_renderer(settings)?;
-    let version = match settings.configuration.version() {
-        PdfVersion::Pdf14 => (1, 4),
-        PdfVersion::Pdf15 => (1, 5),
-        PdfVersion::Pdf16 => (1, 6),
-        PdfVersion::Pdf17 => (1, 7),
-        PdfVersion::Pdf20 => (2, 0),
-    };
+    let settings = settings.pdf;
     let mut doc = if settings.ascii_compatible {
-        yuba::Document::new_ascii(out, version)?
+        yuba::Document::new_ascii(out, settings.version.numbers())?
     } else {
-        yuba::Document::with_header(out, version, false)?
+        yuba::Document::with_version(out, settings.version)?
     };
     if settings.xmp_metadata {
         doc.enable_content_ids()?;
@@ -176,7 +170,7 @@ impl<'a, 'u, W: Write> Sink<'a, 'u, W> {
         resources: &'a RenderResources<'a>,
         document_url: &'u url::Url,
         config: &'u Config,
-        settings: krilla::SerializeSettings,
+        settings: Settings,
         glyph_renderer: Option<crate::SvgGlyphRenderer>,
         out: W,
         failure: Rc<RefCell<Option<Error>>>,
@@ -197,7 +191,7 @@ impl<'a, 'u, W: Write> Sink<'a, 'u, W> {
         resources: &'a RenderResources<'a>,
         document_url: &'u url::Url,
         config: &'u Config,
-        settings: krilla::SerializeSettings,
+        settings: Settings,
         glyph_renderer: Option<crate::SvgGlyphRenderer>,
         mut doc: Doc<W>,
         failure: Rc<RefCell<Option<Error>>>,
@@ -229,7 +223,7 @@ pub(super) struct Sink<'a, 'u, W: Write> {
     tags: Option<Box<Native>>,
     pub(super) resources: &'a RenderResources<'a>,
     document_url: &'u url::Url,
-    settings: krilla::SerializeSettings,
+    settings: Settings,
     glyph_renderer: Option<crate::SvgGlyphRenderer>,
     doc: Doc<W>,
     failure: Rc<RefCell<Option<Error>>>,
@@ -383,7 +377,7 @@ impl<'a, W: Write> Sink<'a, '_, W> {
         anchors: &raikiri_html::AnchorIndex,
         margins: BTreeMap<u32, Vec<MarginBox>>,
     ) -> Result<W> {
-        let xmp = self.settings.xmp_metadata;
+        let xmp = self.settings.pdf.xmp_metadata;
         self.finalize(anchors, margins, |doc, metadata| {
             Ok(doc.finish_with_metadata(metadata, xmp, |_| {})?)
         })
@@ -454,7 +448,7 @@ impl<'a, W: Write> Sink<'a, '_, W> {
 
     fn painter(&self, base: Option<&url::Url>) -> Painter<'a> {
         let mut settings = self.settings.clone();
-        settings.xmp_metadata = false;
+        settings.pdf.xmp_metadata = false;
         let mut painter = Painter::new(
             self.resources,
             settings,

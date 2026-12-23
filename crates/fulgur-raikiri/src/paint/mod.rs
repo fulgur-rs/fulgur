@@ -63,7 +63,7 @@ pub(crate) fn paint_document(
     config: &fulgur_core::Config,
     outline: Option<krilla::outline::Outline>,
     document_url: &url::Url,
-    settings: krilla::SerializeSettings,
+    settings: crate::Settings,
 ) -> Result<(Vec<u8>, Rotations)> {
     let first_page = document.page(0);
     let lang = document_lang(config, first_page.as_ref());
@@ -200,7 +200,7 @@ thread_local! {
 /// A native page needs neither a compatibility document nor a font subset.
 /// Create the document only when the painter requests an unsupported operation.
 struct CompatibilityPdf {
-    settings: Option<krilla::SerializeSettings>,
+    settings: Option<crate::Settings>,
     document: Option<krilla::Document>,
 }
 impl CompatibilityPdf {
@@ -208,7 +208,7 @@ impl CompatibilityPdf {
         self.document.get_or_insert_with(|| {
             #[cfg(test)]
             COMPAT_DOCUMENTS.set(COMPAT_DOCUMENTS.get() + 1);
-            krilla::Document::new_with(self.settings.take().expect("first use"))
+            krilla::Document::new_with(self.settings.take().expect("first use").into_legacy())
         })
     }
     fn finish(mut self) -> fulgur_core::Result<Vec<u8>> {
@@ -237,7 +237,7 @@ impl<'a> Painter<'a> {
     /// resolve against `base`.
     pub(crate) fn new(
         resources: &'a raikiri_html::RenderResources<'_>,
-        settings: krilla::SerializeSettings,
+        settings: crate::Settings,
         base: url::Url,
         tags: Tags,
     ) -> Self {

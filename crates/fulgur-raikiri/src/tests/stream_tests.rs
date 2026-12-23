@@ -921,6 +921,42 @@ fn assert_page_before_input_eof(tagged: bool, ascii: bool) {
     check_early_page(tagged, ascii, false);
 }
 fn check_early_page(tagged: bool, ascii: bool, managed: bool) {
+    check_early_settings(
+        tagged,
+        PdfSettings {
+            ascii_compatible: ascii,
+            no_device_cs: managed,
+            ..Default::default()
+        },
+    );
+}
+
+#[test]
+fn native_pdf_settings_deliver_complete_page_content_before_eof() {
+    for version in [
+        PdfVersion::V1_4,
+        PdfVersion::V1_5,
+        PdfVersion::V1_6,
+        PdfVersion::V1_7,
+        PdfVersion::V2_0,
+    ] {
+        for flags in 0..32 {
+            check_early_settings(
+                flags & 1 != 0,
+                PdfSettings {
+                    version,
+                    ascii_compatible: flags & 2 != 0,
+                    no_device_cs: flags & 4 != 0,
+                    compress_content_streams: flags & 8 != 0,
+                    xmp_metadata: flags & 16 != 0,
+                    enable_tagging: true,
+                },
+            );
+        }
+    }
+}
+
+fn check_early_settings(tagged: bool, settings: PdfSettings) {
     use std::io::Read;
     let (mut reader, mut pipe) = std::io::pipe().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
@@ -945,11 +981,7 @@ fn check_early_page(tagged: bool, ascii: bool, managed: bool) {
     });
     let renderer = Renderer::new(RenderOptions::default())
         .unwrap()
-        .with_serialize_settings(krilla::SerializeSettings {
-            ascii_compatible: ascii,
-            no_device_cs: managed,
-            ..Default::default()
-        });
+        .with_pdf_settings(settings);
     let before = crate::paint::COMPAT_DOCUMENTS.get();
     let css = format!(
         "{PAGE_CSS}<style>@page{{@bottom-center{{content:counter(pages)}}}}p{{background:linear-gradient(red,blue);border:2px dashed blue;box-shadow:1px 2px 3px gray}}</style>"
@@ -975,10 +1007,12 @@ fn check_early_page(tagged: bool, ascii: bool, managed: bool) {
     drop(pipe);
     let data = consumer.join().unwrap();
     assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
-    if ascii {
+    let (major, minor) = settings.version.numbers();
+    assert!(data.starts_with(format!("%PDF-{major}.{minor}").as_bytes()));
+    if settings.ascii_compatible {
         assert!(data.is_ascii());
     }
-    if managed {
+    if settings.no_device_cs {
         let raw = String::from_utf8_lossy(&data);
         assert!(raw.contains("/DefaultRGB [/ICCBased "));
         assert!(raw.contains("/DefaultGray [/ICCBased "));
@@ -4555,4 +4589,74 @@ fn css_hard_edges_keep_native_shading_and_tags() {
             "{x},{y}"
         );
     }
+}
+
+#[test]
+fn native_pdf_settings_cover_all_versions_and_output_paths() {
+    let (_dir, path) = input("<html lang=en><p>Body</p></html>");
+    let before = crate::paint::COMPAT_DOCUMENTS.get();
+    for version in [
+        PdfVersion::V1_4,
+        PdfVersion::V1_5,
+        PdfVersion::V1_6,
+        PdfVersion::V1_7,
+        PdfVersion::V2_0,
+    ] {
+        let renderer = Renderer::new(RenderOptions::default())
+            .unwrap()
+            .with_pdf_settings(PdfSettings {
+                version,
+                compress_content_streams: false,
+                xmp_metadata: false,
+                ..Default::default()
+            });
+        let config = Config::builder().tagged(true).build();
+        let mut pipe = Vec::new();
+        renderer
+            .render_streaming_to(&path, &config, &mut pipe)
+            .unwrap();
+        for data in [
+            pipe,
+            renderer.render(&path, &config).unwrap(),
+            renderer.render_streaming(&path, &config).unwrap(),
+        ] {
+            let (major, minor) = version.numbers();
+            assert!(data.starts_with(format!("%PDF-{major}.{minor}").as_bytes()));
+            let pdf = lopdf::Document::load_mem(&data).unwrap();
+            assert_eq!(page_text(&pdf, 1).trim(), "Body");
+            assert!(pdf.catalog().unwrap().has(b"StructTreeRoot"));
+            assert!(!pdf.catalog().unwrap().has(b"Metadata"));
+            let contents = pdf.get_page_contents(pdf.get_pages()[&1]);
+            assert!(
+                !pdf.get_object(contents[0])
+                    .unwrap()
+                    .as_stream()
+                    .unwrap()
+                    .dict
+                    .has(b"Filter")
+            );
+        }
+    }
+    assert_eq!(crate::paint::COMPAT_DOCUMENTS.get(), before);
+}
+
+#[test]
+fn native_pdf_settings_reject_disabled_tagging_before_input() {
+    let mut bytes = Vec::new();
+    let renderer = Renderer::new(RenderOptions::default())
+        .unwrap()
+        .with_pdf_settings(PdfSettings {
+            enable_tagging: false,
+            ..Default::default()
+        });
+    let error = renderer
+        .render_generated_streaming_to(
+            None,
+            &Config::builder().tagged(true).build(),
+            &mut bytes,
+            |_| panic!("consumed input"),
+        )
+        .unwrap_err();
+    assert!(error.to_string().contains("tagging"));
+    assert!(bytes.is_empty());
 }
