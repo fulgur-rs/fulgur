@@ -561,6 +561,9 @@ impl<'doc, W: Write> Surface<'doc> for Native<'_, '_, W> {
             };
             let tree = resolved::Tree::from_str(&tree.to_string(&Default::default()), &options)
                 .map_err(io::Error::other)?;
+            let shared = (tiles.len() > 1)
+                .then(|| s.page.register_svg(&tree, &Default::default()))
+                .transpose()?;
             for &(x, y, w, h) in tiles {
                 if w <= 0. || h <= 0. {
                     continue;
@@ -569,8 +572,12 @@ impl<'doc, W: Write> Surface<'doc> for Native<'_, '_, W> {
                     .content()
                     .save_state()
                     .transform([1., 0., 0., -1., x, y + h]);
-                s.page
-                    .draw_svg(&tree, PageBox::new(0., 0., w, h), &Default::default())?;
+                let area = PageBox::new(0., 0., w, h);
+                if let Some(svg) = &shared {
+                    s.page.draw_registered_svg(svg, area)?;
+                } else {
+                    s.page.draw_svg(&tree, area, &Default::default())?;
+                }
                 s.page.content().restore_state();
             }
             Ok(())
