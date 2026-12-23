@@ -69,12 +69,24 @@ impl Read for Payload {
 mod tests {
     use super::*;
     #[test]
-    fn timestamp_rounds_down_before_epoch() {
-        assert_eq!(
-            timestamp(UNIX_EPOCH - std::time::Duration::from_nanos(1)).unwrap(),
-            "1969-12-31T23:59:59Z"
-        );
+    fn timestamp_rounds_down_across_epoch() {
+        use std::time::Duration;
+        // Windows SystemTime stores 100 ns ticks. A 1 ns subtraction
+        // there leaves the input at the epoch before timestamp sees it.
+        let tick = Duration::from_nanos(100);
+        let second = Duration::from_secs(1);
+        for (time, expected) in [
+            (UNIX_EPOCH - second - tick, "1969-12-31T23:59:58Z"),
+            (UNIX_EPOCH - second, "1969-12-31T23:59:59Z"),
+            (UNIX_EPOCH - tick, "1969-12-31T23:59:59Z"),
+            (UNIX_EPOCH, "1970-01-01T00:00:00Z"),
+            (UNIX_EPOCH + second - tick, "1970-01-01T00:00:00Z"),
+            (UNIX_EPOCH + second, "1970-01-01T00:00:01Z"),
+        ] {
+            assert_eq!(timestamp(time).unwrap(), expected, "{time:?}");
+        }
     }
+
     #[test]
     fn growth_is_not_followed() {
         let file = tempfile::NamedTempFile::new().unwrap();
