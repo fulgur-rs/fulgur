@@ -195,7 +195,7 @@ impl Surface<'_> {
                 checked.gradient = stroke.gradient;
             }
         }
-        let Some(ops) = &mut self.capture else {
+        let super::Output::Record(ops) = &mut self.output else {
             return Some(checked);
         };
         ops.push(Op::Text(checked.into_owned()));

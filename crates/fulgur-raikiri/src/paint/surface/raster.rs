@@ -24,7 +24,7 @@ impl super::Surface<'_> {
         height: u32,
         size: Size,
     ) {
-        if let Some(ops) = &mut self.capture {
+        if let super::Output::Record(ops) = &mut self.output {
             ops.push(super::Op::Raster {
                 pixels: Arc::new(DecodedImage::new(width, height, rgba)),
                 size,
@@ -60,7 +60,7 @@ impl super::Surface<'_> {
                 "invalid RGBA image dimensions".into(),
             ));
         }
-        if let Some(ops) = &mut self.capture {
+        if let super::Output::Record(ops) = &mut self.output {
             ops.push(super::Op::Raster {
                 pixels: pixels.clone(),
                 size,
@@ -80,7 +80,10 @@ impl super::Surface<'_> {
         smooth: bool,
     ) -> fulgur_core::Result<Image> {
         let key = (Arc::as_ptr(pixels) as usize, smooth);
-        let pictures = self.pictures.get_or_insert_with(Default::default);
+        let super::Output::Immediate(inner) = &mut self.output else {
+            unreachable!("recorded images retain their source pixels");
+        };
+        let pictures = &mut inner.pictures;
         let image = match pictures.converted.entry(key) {
             std::collections::hash_map::Entry::Occupied(entry) => entry.get().1.clone(),
             std::collections::hash_map::Entry::Vacant(entry) => {
@@ -94,9 +97,10 @@ impl super::Surface<'_> {
 
     #[cfg(test)]
     pub(in crate::paint) fn converted_pictures(&self) -> usize {
-        self.pictures
-            .as_ref()
-            .map_or(0, |cache| cache.converted.len())
+        match &self.output {
+            super::Output::Immediate(inner) => inner.pictures.converted.len(),
+            super::Output::Record(_) => 0,
+        }
     }
 }
 

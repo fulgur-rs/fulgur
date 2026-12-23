@@ -108,7 +108,7 @@ impl SolidPath {
 
 impl Surface<'_> {
     pub(in crate::paint) fn fill_and_stroke(&mut self, path: Path, style: SolidPath) {
-        if let Some(ops) = &mut self.capture {
+        if let super::Output::Record(ops) = &mut self.output {
             ops.push(Op::FillStroke(path, style));
             return;
         }
@@ -139,7 +139,7 @@ impl Surface<'_> {
         color: CssColor,
     ) {
         let path = path.into();
-        if let Some(ops) = &mut self.capture {
+        if let super::Output::Record(ops) = &mut self.output {
             ops.push(Op::FilledPath(path, rule, color));
         } else {
             replay_fill(self.compatibility(), path.as_ref(), rule, color);
@@ -148,7 +148,7 @@ impl Surface<'_> {
 
     pub(in crate::paint) fn clip(&mut self, path: impl Into<RecordedPath>, rule: FillRule) {
         let path = path.into();
-        if let Some(ops) = &mut self.capture {
+        if let super::Output::Record(ops) = &mut self.output {
             ops.push(Op::PathClip(path, rule));
         } else {
             replay_clip(self.compatibility(), path.as_ref(), rule);
@@ -166,7 +166,7 @@ impl Surface<'_> {
         {
             return;
         }
-        if let Some(ops) = &mut self.capture {
+        if let super::Output::Record(ops) = &mut self.output {
             ops.push(Op::Stroke(path, line));
         } else {
             line.replay(self.compatibility(), path.as_ref());

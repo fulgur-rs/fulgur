@@ -25,46 +25,52 @@ pub(in crate::paint) fn compat_transform(t: Transform) -> krilla::geom::Transfor
     krilla::geom::Transform::from_row(t.sx, t.ky, t.kx, t.sy, t.tx, t.ty)
 }
 
+// The recording path borrows only its command buffer. Keep the immediate
+// renderer and its split-channel cache together, off the recording stack.
+enum Output<'a> {
+    Record(&'a mut Vec<Op>),
+    Immediate(Box<Immediate<'a>>),
+}
+
+struct Immediate<'a> {
+    surface: krilla::surface::Surface<'a>,
+    pictures: raster::Pictures,
+}
+
 pub(crate) struct Surface<'a> {
-    inner: Option<krilla::surface::Surface<'a>>,
+    output: Output<'a>,
     open: usize,
     last_face: Option<text::FaceInfo>,
-    pictures: Option<Box<raster::Pictures>>,
     pub(super) image_urls: Option<Box<super::raster::ImageUrls>>,
-    capture: Option<&'a mut Vec<Op>>,
     pub(super) missing_font: bool,
     pub(super) paint_error: Option<fulgur_core::Error>,
 }
 
 impl<'a> Surface<'a> {
-    pub(crate) fn new(inner: krilla::surface::Surface<'a>) -> Self {
-        Self {
-            inner: Some(inner),
-            open: 0,
-            last_face: None,
-            pictures: None,
-            image_urls: None,
-            capture: None,
-            missing_font: false,
-            paint_error: None,
-        }
+    pub(crate) fn new(surface: krilla::surface::Surface<'a>) -> Self {
+        Self::with_output(Output::Immediate(Box::new(Immediate {
+            surface,
+            pictures: Default::default(),
+        })))
     }
 
     pub(super) fn record(capture: &'a mut Vec<Op>) -> Self {
+        Self::with_output(Output::Record(capture))
+    }
+
+    fn with_output(output: Output<'a>) -> Self {
         Self {
-            inner: None,
+            output,
             open: 0,
             last_face: None,
-            pictures: None,
             image_urls: None,
-            capture: Some(capture),
             missing_font: false,
             paint_error: None,
         }
     }
 
     pub(crate) fn mark_op(&mut self, op: Op) {
-        if let Some(ops) = &mut self.capture {
+        if let Output::Record(ops) = &mut self.output {
             ops.push(op);
         }
     }
@@ -83,14 +89,14 @@ impl<'a> Surface<'a> {
             inner,
             color,
         };
-        if let Some(ops) = &mut self.capture {
+        if let Output::Record(ops) = &mut self.output {
             ops.push(Op::Solid(shape));
         } else {
             shape.replay(self.compatibility());
         }
     }
     pub(super) fn push_box_clip(&mut self, clip: &super::clip::Clip) {
-        if let Some(ops) = &mut self.capture {
+        if let Output::Record(ops) = &mut self.output {
             ops.push(Op::BoxClip(*clip));
         } else {
             line::replay_box_clip(self.compatibility(), *clip);
@@ -104,7 +110,7 @@ impl<'a> Surface<'a> {
         pattern: super::tiling::TilePattern,
         draw: impl FnOnce(&mut Surface<'_>) -> fulgur_core::Result<()>,
     ) -> fulgur_core::Result<()> {
-        if let Some(ops) = &mut self.capture {
+        if let Output::Record(ops) = &mut self.output {
             ops.push(Op::BeginTile(pattern));
             self.open += 1;
             let result = draw(self);
@@ -128,7 +134,7 @@ impl<'a> Surface<'a> {
     }
 
     pub(super) fn capture_gradient(&mut self, layer: Box<super::gradient::Layer>) {
-        if let Some(ops) = &mut self.capture {
+        if let Output::Record(ops) = &mut self.output {
             ops.push(Op::Gradient(layer));
         } else {
             layer.replay(self.compatibility());
@@ -136,11 +142,11 @@ impl<'a> Surface<'a> {
     }
 
     pub(super) fn recording(&self) -> bool {
-        self.capture.is_some()
+        matches!(self.output, Output::Record(_))
     }
 
     pub(crate) fn push_transform(&mut self, transform: &Transform) {
-        if let Some(ops) = &mut self.capture {
+        if let Output::Record(ops) = &mut self.output {
             ops.push(Op::Transform(*transform));
         } else {
             self.compatibility()
@@ -150,7 +156,7 @@ impl<'a> Surface<'a> {
     }
 
     pub(crate) fn push_opacity(&mut self, opacity: NormalizedF32) {
-        if let Some(ops) = &mut self.capture {
+        if let Output::Record(ops) = &mut self.output {
             ops.push(Op::Opacity(opacity));
         } else {
             self.compatibility().push_opacity(compat_unit(opacity));
@@ -161,13 +167,10 @@ impl<'a> Surface<'a> {
     /// Record an opaque clip union in a separate alpha group. Only
     /// transforms, nested clips and solid fills occur inside the mask.
     pub(super) fn push_clip_mask(&mut self, draw: impl FnOnce(&mut Surface<'_>)) {
-        if let Some(ops) = &mut self.capture {
+        if let Output::Record(ops) = &mut self.output {
             ops.push(Op::BeginMask);
             draw(self);
-            self.capture
-                .as_mut()
-                .expect("native clip commands")
-                .push(Op::ApplyMask);
+            self.mark_op(Op::ApplyMask);
             self.open += 1;
         } else {
             let mut builder = self.stream_builder();
@@ -186,7 +189,7 @@ impl<'a> Surface<'a> {
 
     /// Close the last push.
     pub(crate) fn pop(&mut self) {
-        if let Some(ops) = &mut self.capture {
+        if let Output::Record(ops) = &mut self.output {
             ops.push(Op::Pop);
         } else {
             self.compatibility().pop();
@@ -203,15 +206,18 @@ impl<'a> Surface<'a> {
     }
 
     pub(crate) fn finish(self) {
-        if let Some(inner) = self.inner {
-            inner.finish();
+        if let Output::Immediate(inner) = self.output {
+            inner.surface.finish();
         }
     }
 }
 
 impl<'a> Surface<'a> {
     pub(crate) fn compatibility(&mut self) -> &mut krilla::surface::Surface<'a> {
-        self.inner.as_mut().expect("materialized surface")
+        let Output::Immediate(inner) = &mut self.output else {
+            unreachable!("recording cannot use an immediate drawing surface");
+        };
+        &mut inner.surface
     }
     pub(crate) fn stream_builder(&mut self) -> krilla::stream::StreamBuilder<'_> {
         self.compatibility().stream_builder()

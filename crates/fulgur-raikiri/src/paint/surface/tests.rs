@@ -231,8 +231,8 @@ fn malformed_pictures_fail_before_cache_or_recording() {
         assert!(recording.picture(&pixels, size, true).is_err());
         assert!(immediate.picture(&pixels, size, true).is_err());
     }
-    assert!(immediate.pictures.is_none());
-    assert!(recording.pictures.is_none());
+    assert_eq!(immediate.converted_pictures(), 0);
+    assert_eq!(recording.converted_pictures(), 0);
     recording.finish();
     assert!(ops.is_empty());
     immediate.finish();
@@ -254,4 +254,10 @@ fn raster_urls_are_shared_only_until_the_surface_closes() {
     assert!(weak.upgrade().is_some());
     surface.finish();
     assert!(weak.upgrade().is_none());
+}
+
+#[test]
+fn recording_surface_does_not_embed_a_second_renderer() {
+    // One target pointer and a discriminant, regardless of backend size.
+    assert!(size_of::<Output>() <= size_of::<[usize; 2]>());
 }
