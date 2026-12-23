@@ -21,8 +21,8 @@ pub(super) fn links(
     }: super::PendingLinks,
     tags: &crate::tagging::native::Links,
     dests: Destinations<'_>,
-    quads: bool,
 ) -> Result<()> {
+    let quads = doc.version() >= (1, 6);
     let mut points = Vec::new();
     for PageLink {
         href, areas, tag, ..

@@ -387,7 +387,6 @@ impl<'a, W: Write> Sink<'a, '_, W> {
                     *links,
                     &link_tags,
                     destinations,
-                    self.settings.configuration.version() >= PdfVersion::Pdf16,
                 )?;
             }
             if let Some(form) = page.margin {
@@ -498,6 +497,7 @@ impl<'a, W: Write> Sink<'a, '_, W> {
         let height = bounds.height * PX_TO_PT;
         let settings = yuba::PageSettings::new(Rect::new(0., 0., bounds.width * PX_TO_PT, height))
             .with_rotation(attrs.rotation);
+        let version = self.doc.version();
         let mut page = self.doc.start_page_with(settings)?;
         if let Some(margin) = attrs.margin {
             if self.tags.is_some() {
@@ -528,9 +528,7 @@ impl<'a, W: Write> Sink<'a, '_, W> {
                     tags.record(index, order, page.begin_deferred_tag()?);
                 }
                 Op::Artifact(kind) => page.begin_artifact(kind)?,
-                Op::Pagination(kind)
-                    if self.settings.configuration.version() >= PdfVersion::Pdf17 =>
-                {
+                Op::Pagination(kind) if version >= (1, 7) => {
                     page.begin_pagination_artifact(kind)?
                 }
                 Op::Pagination(_) => page.begin_artifact(yuba::ArtifactType::Pagination)?,

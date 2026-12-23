@@ -3689,3 +3689,38 @@ fn custom_svg_callbacks_are_not_silently_ignored_by_streaming() {
         assert!(!produced);
     }
 }
+
+#[test]
+fn native_navigation_and_pagination_follow_pdf_header() {
+    use krilla::configure::{Configuration, PdfVersion::*};
+    let html = "<style>@page{size:300px 200px;margin:40px;@top-center{content:'Title'}}</style><p><a href='https://example.org'>One<br>Two</a></p>";
+    for (version, header, quads, header_tag) in [
+        (Pdf14, "1.4", false, false),
+        (Pdf15, "1.5", false, false),
+        (Pdf16, "1.6", true, false),
+        (Pdf17, "1.7", true, true),
+        (Pdf20, "2.0", true, true),
+    ] {
+        let settings = krilla::SerializeSettings {
+            configuration: Configuration::new_with_version(version),
+            compress_content_streams: false,
+            ..Default::default()
+        };
+        let bytes = via_writer(html, &Config::builder().tagged(true).build(), settings);
+        let doc = lopdf::Document::load_mem(&bytes).unwrap();
+        assert_eq!(doc.version, header);
+        let link = doc
+            .objects
+            .values()
+            .filter_map(|o| o.as_dict().ok())
+            .find(|d| {
+                d.get(b"Subtype")
+                    .and_then(lopdf::Object::as_name)
+                    .is_ok_and(|v| v == b"Link")
+            })
+            .unwrap();
+        assert_eq!(link.has(b"QuadPoints"), quads, "{header}");
+        let pdf = String::from_utf8_lossy(&bytes);
+        assert_eq!(pdf.contains("/Subtype /Header"), header_tag, "{header}");
+    }
+}
