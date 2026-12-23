@@ -149,14 +149,17 @@ fn invalid_ink_profile_is_not_silently_ignored() {
 #[ignore = "requires Ghostscript CMYK profile"]
 fn embedded_icc_is_preserved_in_both_backends() {
     for name in ["ps_cmyk", "default_cmyk"] {
-        check_embedded_cmyk(
-            &std::fs::read(format!("/usr/share/ghostscript/iccprofiles/{name}.icc")).unwrap(),
-        );
+        let profile =
+            std::fs::read(format!("/usr/share/ghostscript/iccprofiles/{name}.icc")).unwrap();
+        check_embedded_cmyk(&profile, false);
+        if name == "ps_cmyk" {
+            check_embedded_cmyk(&profile, true);
+        }
     }
 }
 
 #[cfg(feature = "raikiri")]
-fn check_embedded_cmyk(icc: &[u8]) {
+fn check_embedded_cmyk(icc: &[u8], rotate: bool) {
     use std::fmt::Write;
     let mut jpeg = JPEG.to_vec();
     let chunks = icc.chunks(32_000.min(icc.len().div_ceil(2)));
@@ -168,6 +171,11 @@ fn check_embedded_cmyk(icc: &[u8]) {
         marker.extend([i as u8 + 1, count]);
         marker.extend(part);
         jpeg.splice(2..2, marker);
+    }
+    if rotate {
+        // Little-endian TIFF orientation 6, clockwise quarter turn.
+        let app = b"\xff\xe1\x00\x22Exif\0\0II\x2a\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0";
+        jpeg.splice(2..2, app.iter().copied());
     }
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("local.jpg"), &jpeg).unwrap();
@@ -196,6 +204,20 @@ fn check_embedded_cmyk(icc: &[u8]) {
             })
             .collect();
         assert_eq!(images.len(), 1);
+        if rotate {
+            let stream = pdf.get_page_content(pdf.get_pages()[&1]);
+            let ops = lopdf::content::Content::decode(&stream).unwrap().operations;
+            let paint = ops.iter().position(|op| op.operator == "Do").unwrap();
+            let matrix = &ops[paint - 1];
+            assert_eq!(matrix.operator, "cm");
+            let values: Vec<_> = matrix
+                .operands
+                .iter()
+                .map(|v| v.as_float().unwrap())
+                .collect();
+            assert_eq!((values[0], values[3]), (0., 0.));
+            assert!(values[1] < 0. && values[2] > 0. && values[1].abs() > values[2]);
+        }
         assert!(images[0].content == jpeg);
         let space = images[0]
             .dict
@@ -212,7 +234,9 @@ fn check_embedded_cmyk(icc: &[u8]) {
         assert_eq!(profile.dict.get(b"N").unwrap().as_i64().unwrap(), 4);
         assert!(profile.get_plain_content().unwrap() == icc);
     };
-    check(engine.render_html_with(Backend::Blitz, HTML).unwrap());
+    if !rotate {
+        check(engine.render_html_with(Backend::Blitz, HTML).unwrap());
+    }
     let renderer = fulgur::raikiri_renderer(&engine).unwrap();
     for url in ["https://example.org/inks.jpg", "local.jpg", &inline] {
         let html = HTML.replace("https://example.org/inks.jpg", url);

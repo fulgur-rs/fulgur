@@ -210,7 +210,7 @@ enum Native {
 }
 
 enum Resource {
-    Image(yuba::ImageId),
+    Image(crate::images::NativeImage),
     Group(yuba::Group),
 }
 
@@ -219,7 +219,10 @@ impl Border {
         self,
         page: &mut yuba::Page<'_, W>,
         ctm: Matrix,
-        image: impl FnOnce(&mut yuba::Page<'_, W>, &Arc<DecodedImage>) -> std::io::Result<yuba::ImageId>,
+        image: impl FnOnce(
+            &mut yuba::Page<'_, W>,
+            &Arc<DecodedImage>,
+        ) -> std::io::Result<crate::images::NativeImage>,
     ) -> std::io::Result<()> {
         let (w, h) = self.geometry.image_size;
         let bounds = PageBox::new(0., 0., w as f32, h as f32);
@@ -269,7 +272,7 @@ impl Resource {
         match self {
             Self::Image(id) => {
                 page.content().transform([1., 0., 0., -1., 0., bounds.y2]);
-                page.draw_image(*id, bounds)?;
+                id.draw(page, bounds)?;
             }
             Self::Group(group) => page.draw_group(group)?,
         }

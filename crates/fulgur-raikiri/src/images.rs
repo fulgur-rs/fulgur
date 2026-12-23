@@ -6,6 +6,22 @@ use raikiri_traits::{
 };
 
 use bytes::Bytes;
+use yuba::ImageOrientation;
+
+#[derive(Clone, Copy)]
+pub(crate) struct NativeImage {
+    pub id: yuba::ImageId,
+    pub orientation: ImageOrientation,
+}
+impl NativeImage {
+    pub fn draw(
+        self,
+        page: &mut yuba::Page<'_, impl Write>,
+        bounds: yuba::PageBox,
+    ) -> io::Result<()> {
+        page.draw_image_oriented(self.id, bounds, self.orientation)
+    }
+}
 use raikiri_traits::{
     DecodedImage, ImagePixelSource,
     net::{FetchOutcome, NetworkError, NetworkProvider, Request},
@@ -66,16 +82,28 @@ fn original_candidate(data: &[u8]) -> bool {
         || (data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WEBP"))
 }
 
-// Only reuse still images whose stored orientation matches the layout.
+// Only reuse still images whose orientation we can reproduce in PDF.
 // Check actual chunks, since their compressed bodies can contain marker
 // strings. Leave ordinary untagged PNG/WebP pixels in the layout cache.
-fn keep_original(data: &[u8], oversized: bool) -> bool {
+fn original_orientation(data: &[u8], oversized: bool) -> Option<ImageOrientation> {
     if data.starts_with(&[0xff, 0xd8]) {
-        return data.ends_with(&[0xff, 0xd9])
-            && yuba::jpeg_metadata(data).is_ok_and(|meta| {
-                !meta.has_app1 && !meta.has_other_app2 && (!oversized || meta.icc_bytes != 0)
-            });
+        let meta = yuba::jpeg_metadata(data).ok()?;
+        if !data.ends_with(&[0xff, 0xd9])
+            || meta.has_other_app2
+            || (oversized && meta.icc_bytes == 0)
+        {
+            return None;
+        }
+        return if meta.has_app1 {
+            meta.orientation
+        } else {
+            Some(ImageOrientation::NoTransforms)
+        };
     }
+    keep_tagged_raster(data).then_some(ImageOrientation::NoTransforms)
+}
+
+fn keep_tagged_raster(data: &[u8]) -> bool {
     let png = data.starts_with(b"\x89PNG\r\n\x1a\n");
     if !original_candidate(data) {
         return false;
@@ -110,7 +138,7 @@ struct Original {
     _identity: Weak<DecodedImage>,
     // Cache negative results too for inline images. Otherwise every repeated
     // placement decodes the same data URL just to check for a profile.
-    bytes: Option<Payload>,
+    bytes: Option<(Payload, ImageOrientation)>,
 }
 
 enum Payload {
@@ -148,16 +176,16 @@ impl Cache {
         })
     }
 
-    fn load(&mut self, identity: usize) -> io::Result<Option<Bytes>> {
+    fn load(&mut self, identity: usize) -> io::Result<Option<(Bytes, ImageOrientation)>> {
         match self
             .entries
             .get(&identity)
             .and_then(|entry| entry.bytes.as_ref())
         {
             None => Ok(None),
-            Some(Payload::Shared(bytes)) => Ok(Some(bytes.clone())),
-            Some(Payload::Failed(err)) => Err(io::Error::new(err.kind(), err.clone())),
-            Some(Payload::Stored { offset, len }) => {
+            Some((Payload::Shared(bytes), orientation)) => Ok(Some((bytes.clone(), *orientation))),
+            Some((Payload::Failed(err), _)) => Err(io::Error::new(err.kind(), err.clone())),
+            Some((Payload::Stored { offset, len }, orientation)) => {
                 let file = self
                     .spill
                     .as_mut()
@@ -165,7 +193,7 @@ impl Cache {
                 file.seek(SeekFrom::Start(*offset))?;
                 let mut bytes = vec![0; *len];
                 file.read_exact(&mut bytes)?;
-                Ok(Some(bytes.into()))
+                Ok(Some((bytes.into(), *orientation)))
             }
         }
     }
@@ -174,7 +202,7 @@ impl Cache {
 #[derive(Default)]
 pub(crate) struct Originals(Mutex<Cache>);
 impl Originals {
-    pub fn get(&self, image: &Arc<DecodedImage>) -> io::Result<Option<Bytes>> {
+    pub fn get(&self, image: &Arc<DecodedImage>) -> io::Result<Option<(Bytes, ImageOrientation)>> {
         self.0.lock().unwrap().load(Arc::as_ptr(image) as usize)
     }
 
@@ -222,17 +250,18 @@ impl Originals {
             return;
         };
         let oversized = bytes.len() > image.rgba.len();
-        let keep = keep_original(&bytes, oversized);
-        if !inline && !keep {
+        let orientation = original_orientation(&bytes, oversized);
+        if !inline && orientation.is_none() {
             return;
         }
         let mut cache = self.0.lock().unwrap();
-        let bytes = keep.then(|| {
-            if oversized && !inline && !shared {
+        let bytes = orientation.map(|orientation| {
+            let payload = if oversized && !inline && !shared {
                 cache.store(&bytes)
             } else {
                 Payload::Shared(bytes)
-            }
+            };
+            (payload, orientation)
         });
         cache.entries.insert(
             identity,
@@ -334,17 +363,17 @@ mod tests {
                 id,
                 Original {
                     _identity: Weak::new(),
-                    bytes: Some(payload),
+                    bytes: Some((payload, ImageOrientation::NoTransforms)),
                 },
             );
         };
         insert(&mut cache, 1, b"first");
         insert(&mut cache, 2, b"second");
-        assert_eq!(cache.load(1)?.unwrap().as_ref(), b"first");
+        assert_eq!(cache.load(1)?.unwrap().0.as_ref(), b"first");
         // Appending after a read must not overwrite another image.
         insert(&mut cache, 3, b"third");
         for (id, expected) in [(3, b"third".as_slice()), (2, b"second"), (1, b"first")] {
-            assert_eq!(cache.load(id)?.unwrap().as_ref(), expected);
+            assert_eq!(cache.load(id)?.unwrap().0.as_ref(), expected);
         }
         cache.spill.as_mut().unwrap().set_len(5)?;
         assert_eq!(

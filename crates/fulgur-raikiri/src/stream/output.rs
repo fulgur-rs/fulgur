@@ -1,6 +1,7 @@
 //! Append-only delivery. PageSink's default stage methods decline tentative
 //! table output; a pipe cannot retract bytes after a late row changes layout.
 use super::*;
+use crate::images::NativeImage;
 use crate::tagging::{ArtifactType, margin_group, native::Native};
 mod checked;
 pub use checked::Validation;
@@ -179,7 +180,7 @@ pub(crate) struct Sink<'a, 'u, W: Write> {
     glyph_renderer: Option<crate::SvgGlyphRenderer>,
     doc: Doc<W>,
     failure: Rc<RefCell<Option<Error>>>,
-    original_ids: std::collections::HashMap<(usize, bool), yuba::ImageId>,
+    original_ids: std::collections::HashMap<(usize, bool), NativeImage>,
     pages: Vec<Record>,
     targets: navigation::Targets,
     margin_base: Option<url::Url>,
@@ -407,7 +408,7 @@ impl<'a, W: Write> Sink<'a, '_, W> {
         let mut image = |page: &mut yuba::Page<'_, W>,
                          pixels: &std::sync::Arc<raikiri_traits::DecodedImage>,
                          interpolate: bool|
-         -> std::io::Result<yuba::ImageId> {
+         -> std::io::Result<NativeImage> {
             let entry = images.entry((std::sync::Arc::as_ptr(pixels), interpolate));
             Ok(match entry {
                 std::collections::hash_map::Entry::Occupied(e) => *e.get(),
@@ -422,7 +423,7 @@ impl<'a, W: Write> Sink<'a, '_, W> {
                     if let Some(id) = self.original_ids.get(&key) {
                         return Ok(*e.insert(*id));
                     }
-                    if let Some(bytes) = self.resources.originals.get(pixels)? {
+                    if let Some((bytes, orientation)) = self.resources.originals.get(pixels)? {
                         // Layout may have converted tagged pixels to sRGB. Pair
                         // the source profile only with the original samples.
                         let original = if bytes.starts_with(&[0xff, 0xd8]) {
@@ -431,20 +432,29 @@ impl<'a, W: Write> Sink<'a, '_, W> {
                             Some(page.register_sized_image(&bytes, Default::default(), options)?)
                         };
                         if let Some((id, w, h)) = original {
-                            if (w, h) != (pixels.width, pixels.height) {
+                            use yuba::ImageOrientation::*;
+                            let size = match orientation {
+                                Rotate90 | Rotate270 | Rotate90FlipH | Rotate270FlipH => (h, w),
+                                _ => (w, h),
+                            };
+                            if size != (pixels.width, pixels.height) {
                                 return Err(std::io::Error::other("inconsistent image dimensions"));
                             }
+                            let id = NativeImage { id, orientation };
                             self.original_ids.insert(key, id);
                             return Ok(*e.insert(id));
                         }
                     }
-                    *e.insert(page.register_pixels_with_options(
-                        pixels.width,
-                        pixels.height,
-                        yuba::PixelFormat::Rgba,
-                        &pixels.rgba,
-                        options,
-                    )?)
+                    *e.insert(NativeImage {
+                        orientation: yuba::ImageOrientation::NoTransforms,
+                        id: page.register_pixels_with_options(
+                            pixels.width,
+                            pixels.height,
+                            yuba::PixelFormat::Rgba,
+                            &pixels.rgba,
+                            options,
+                        )?,
+                    })
                 }
             })
         };

@@ -198,7 +198,7 @@ impl RasterPlacement {
     pub(crate) fn emit<W: std::io::Write>(
         &self,
         page: &mut yuba::Page<'_, W>,
-        image: yuba::ImageId,
+        image: crate::images::NativeImage,
         size: Size,
         ctm: Transform,
         can_flush: bool,
@@ -209,7 +209,7 @@ impl RasterPlacement {
             p.content()
                 .save_state()
                 .transform([1., 0., 0., -1., x, y + size.height()]);
-            p.draw_image(image, bounds)?;
+            image.draw(p, bounds)?;
             p.content().restore_state();
             Ok(())
         };
