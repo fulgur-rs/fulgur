@@ -5329,6 +5329,7 @@ dependencies = [
  "flate2",
  "image",
  "pdf-writer",
+ "png 0.18.1",
  "read-fonts 0.39.2",
  "resvg 0.45.1",
  "subsetter",
