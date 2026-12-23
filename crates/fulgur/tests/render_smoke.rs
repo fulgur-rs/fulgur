@@ -105,7 +105,10 @@ fn tagged_render_with_noto(html: &str) -> Vec<u8> {
         .add_font_file(&font_path)
         .unwrap_or_else(|e| panic!("failed to load Noto Sans from {}: {e}", font_path.display()));
     assets.add_css("body { font-family: 'Noto Sans', sans-serif; }");
+    // Keep list markers on the bundled, embeddable font too. Platform
+    // fallbacks may prohibit the subset needed by the PDF writer.
     Engine::builder()
+        .system_fonts(false)
         .tagged(true)
         .lang("en")
         .assets(assets)
