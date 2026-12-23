@@ -19,18 +19,9 @@ struct PendingLinks {
     annotations: yuba::DeferredAnnotations,
 }
 
-struct Record {
-    id: Ref,
-    bounds: PaintRect,
-    pending: Option<Box<PendingLinks>>,
-    margin: Option<yuba::DeferredForm>,
-    space: RootSpace,
-}
-impl Record {
-    fn height(&self) -> f32 {
-        self.bounds.height * PX_TO_PT
-    }
-}
+mod index;
+use index::PageIndex;
+
 #[derive(Default, Clone, Copy)]
 struct Attributes<'a> {
     rotation: Option<i64>,
@@ -162,7 +153,7 @@ impl<'a, 'u, W: Write> Sink<'a, 'u, W> {
             doc,
             failure,
             original_ids: Default::default(),
-            pages: Vec::new(),
+            pages: PageIndex::default(),
             targets: Default::default(),
             margin_base: None,
             fonts: Default::default(),
@@ -182,7 +173,7 @@ pub(crate) struct Sink<'a, 'u, W: Write> {
     doc: Doc<W>,
     failure: Rc<RefCell<Option<Error>>>,
     original_ids: std::collections::HashMap<(usize, bool), NativeImage>,
-    pages: Vec<Record>,
+    pages: PageIndex,
     targets: navigation::Targets,
     margin_base: Option<url::Url>,
     fonts: crate::paint::PdfFonts,
@@ -303,14 +294,13 @@ impl<'a, W: Write> Sink<'a, '_, W> {
         if self.pages.is_empty() {
             self.doc.flush()?;
         }
-        self.pages.push(Record {
+        self.pages.push(
             id,
             bounds,
+            RootSpace::of_page(page),
             pending,
-            margin: margin.map(|(form, _)| form),
-            space: RootSpace::of_page(page),
-        });
-        Ok(())
+            margin.map(|(form, _)| form),
+        )
     }
 
     fn complete(self, summary: StreamSummary) -> Result<W> {
@@ -346,14 +336,13 @@ impl<'a, W: Write> Sink<'a, '_, W> {
             .unwrap_or_default();
         let destinations =
             std::mem::take(&mut self.targets).resolve(&mut self.doc, &self.pages, anchors)?;
-        for index in 0..self.pages.len() {
-            let pending = self.pages[index].pending.take();
-            let margin = self.pages[index].margin.take();
-            let page = &self.pages[index];
-            if let Some(links) = pending {
-                navigation::links(&mut self.doc, page, *links, &link_tags, &destinations)?;
+        for pending in std::mem::take(&mut self.pages.pending) {
+            let index = pending.index;
+            let page = self.pages.get(index).expect("registered deferred page");
+            if let Some(links) = pending.links {
+                navigation::links(&mut self.doc, &page, *links, &link_tags, &destinations)?;
             }
-            if let Some(form) = margin {
+            if let Some(form) = pending.margin {
                 let bounds = page.bounds;
                 let boxes = margins.remove(&(index as u32)).unwrap_or_default();
                 let mut painter = self.painter(self.margin_base.as_ref());

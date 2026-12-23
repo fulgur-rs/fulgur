@@ -1,5 +1,5 @@
 //! Emit external links with each page and resolve local targets after layout.
-use super::{Doc, Record};
+use super::{Doc, PageIndex, index::PageInfo};
 use crate::bookmarks::Entry;
 use crate::paint::navigation::{Area, Href, PageLink};
 use fulgur_core::{Error, Result, units::PX_TO_PT};
@@ -20,7 +20,7 @@ impl Targets {
     pub(super) fn resolve(
         self,
         doc: &mut Doc<impl std::io::Write>,
-        pages: &[Record],
+        pages: &PageIndex,
         anchors: &raikiri_html::AnchorIndex,
     ) -> Result<Vec<Option<Ref>>> {
         // Preserve first-use order regardless of the hash seed.
@@ -130,7 +130,7 @@ pub(super) fn emit_ready(
 
 pub(super) fn links(
     doc: &mut Doc<impl std::io::Write>,
-    page: &Record,
+    page: &PageInfo,
     super::PendingLinks {
         links,
         slots,
@@ -218,7 +218,7 @@ fn annotation<'a>(
 
 pub(super) fn outline(
     doc: &mut Doc<impl std::io::Write>,
-    pages: &[Record],
+    pages: &PageIndex,
     entries: Vec<Entry>,
 ) -> Result<()> {
     for entry in entries {
