@@ -3260,3 +3260,63 @@ fn writer_stream_mixed_cbdt() {
     }
     check_stream_color_font(data);
 }
+
+#[test]
+#[ignore = "requires qpdf and Poppler"]
+fn writer_stream_svg_glyphs() {
+    use skrifa::MetadataProvider;
+    let mut data = std::fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/.fonts/NotoSans-Regular.ttf"),
+    )
+    .unwrap();
+    let a = skrifa::FontRef::new(&data)
+        .unwrap()
+        .charmap()
+        .map('A')
+        .unwrap()
+        .to_u32() as u16;
+    let svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg"><g id="glyph{a}"><rect width="250" height="600" y="-600" fill="red"/><rect x="250" y="-600" width="250" height="600" fill="currentColor"/></g></svg>"#
+    );
+    let mut table: Vec<_> = [0, 0, 10, 0, 0, 1, a, a, 0, 14]
+        .into_iter()
+        .flat_map(u16::to_be_bytes)
+        .collect();
+    table.extend((svg.len() as u32).to_be_bytes());
+    table.extend(svg.as_bytes());
+    let offset = data.len().next_multiple_of(4);
+    let n = usize::from(u16::from_be_bytes([data[4], data[5]]));
+    let records = &mut data[12..12 + n * 16].as_chunks_mut::<16>().0;
+    let record = records.last_mut().unwrap();
+    assert_eq!(&record[..4], b"post");
+    record[..4].copy_from_slice(b"SVG ");
+    record[8..12].copy_from_slice(&(offset as u32).to_be_bytes());
+    record[12..].copy_from_slice(&(table.len() as u32).to_be_bytes());
+    records.sort_unstable();
+    data.resize(offset, 0);
+    data.extend(table);
+    let mut assets = fulgur_core::AssetBundle::new();
+    assets.add_font_bytes(data).unwrap();
+    let options = RenderOptions {
+        assets: Some(&assets),
+        system_fonts: false,
+        ..Default::default()
+    };
+    let html = "<style>@page{size:240px 120px;margin:0}body{margin:0;font:72px/1.5 'Noto Sans';color:blue}span{color:lime}</style>A<span>A</span>";
+    let (_, new, pdf) = shading_rasters_with_options(html, 240, 120, 0, options);
+    let pixel = |x: usize| new.as_chunks::<3>().0[60 * 240 + x];
+    assert_eq!(pixel(8), [255, 0, 0]);
+    assert_eq!(pixel(25), [0, 0, 255]);
+    assert_eq!(pixel(55), [255, 0, 0]);
+    assert_eq!(pixel(72), [0, 255, 0]);
+    let (dir, _) = input(html);
+    let path = dir.path().join("glyph.pdf");
+    std::fs::write(&path, pdf).unwrap();
+    let out = std::process::Command::new("pdftotext")
+        .arg(path)
+        .arg("-")
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), "AA");
+}

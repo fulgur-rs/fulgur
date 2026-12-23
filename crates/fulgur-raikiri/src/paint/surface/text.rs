@@ -107,7 +107,7 @@ impl Surface<'_> {
         let color_font = skrifa::FontRef::from_index(run.data.as_ref().as_ref(), run.index)
             .is_ok_and(|face| {
                 let styled = run.stroke.is_some() || run.gradient.is_some();
-                if face.svg().is_ok() || face.sbix().is_ok() && styled {
+                if (face.svg().is_ok() || face.sbix().is_ok()) && styled {
                     return true;
                 }
                 if face
@@ -333,6 +333,7 @@ impl Text {
     }
 
     fn draw<W: Write>(mut self, page: &mut yuba::Page<'_, W>, font: yuba::FontId) -> Result<()> {
+        page.set_svg_glyph_color([self.color.r, self.color.g, self.color.b]);
         let [r, g, b] = [self.color.r, self.color.g, self.color.b].map(|v| f32::from(v) / 255.);
         page.content()
             .save_state()

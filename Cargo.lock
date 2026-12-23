@@ -5343,9 +5343,12 @@ dependencies = [
  "image",
  "pdf-writer",
  "read-fonts 0.39.2",
+ "resvg 0.45.1",
  "subsetter",
+ "svgtypes 0.15.3",
  "tiny-skia-path 0.11.4",
  "ttf-parser",
+ "usvg 0.45.1",
  "xmp-writer",
  "zune-jpeg 0.5.17",
 ]
