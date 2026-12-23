@@ -75,6 +75,7 @@ pub struct Engine {
     data: Option<serde_json::Value>,
     output: Output,
     glyph_renderer: Option<crate::SvgGlyphRenderer>,
+    verification: Option<crate::Verification<'static>>,
     system_fonts: bool,
 }
 
@@ -142,6 +143,7 @@ impl Engine {
             output: Output::Native(Default::default(), OnceLock::new()),
             system_fonts: true,
             glyph_renderer: None,
+            verification: None,
         }
     }
 
@@ -178,6 +180,11 @@ impl Engine {
     /// The configured OpenType SVG glyph callback for native PDF output.
     pub fn svg_glyph_renderer(&self) -> Option<crate::SvgGlyphRenderer> {
         self.glyph_renderer
+    }
+
+    /// Strict validation policy used by ordinary PDF rendering methods.
+    pub fn verification(&self) -> Option<&crate::Verification<'static>> {
+        self.verification.as_ref()
     }
 
     fn cmyk_profile(&self) -> Option<&[u8]> {
@@ -229,7 +236,8 @@ impl Engine {
     /// fixed-width placeholders.
     pub fn render(&self, html: &str) -> Result<Vec<u8>> {
         let mut bytes = Vec::new();
-        if !self.config.pdf_ua && self.writer_settings().is_some() {
+        if self.verification.is_some() || (!self.config.pdf_ua && self.writer_settings().is_some())
+        {
             self.render_to(html, &mut bytes)?;
         } else {
             if self.glyph_renderer.is_some() {
@@ -255,15 +263,23 @@ impl Engine {
 
     /// Lay out the complete HTML input and write each finished page to a
     /// forward-only sink. The sink may contain a partial PDF on error.
-    /// Use [Self::render_html_checked_to] for PDF/UA. Legacy validators, CMYK
-    /// profiles and custom glyph callbacks require a separate renderer.
+    /// For PDF/UA configure [EngineBuilder::verifier] or use
+    /// [Self::render_html_checked_to]. Legacy validators, CMYK profiles and
+    /// custom legacy glyph callbacks cannot be streamed.
     pub fn render_to(&self, html: &str, output: &mut dyn std::io::Write) -> Result<()> {
+        if let Some(factory) = &self.verification {
+            let archive = factory.archive();
+            let (settings, targets) = self.checked_settings(archive)?;
+            return self
+                .write_checked(html, output, factory.strict(archive)?, settings, targets)
+                .map(drop);
+        }
         let pdf = self.writer_settings().ok_or_else(|| {
             crate::Error::Other("custom legacy settings cannot be streamed".into())
         })?;
         if self.config.pdf_ua {
             return Err(crate::Error::Other(
-                "Blitz writer does not yet support PDF/UA".into(),
+                "PDF/UA writer output requires a verifier".into(),
             ));
         }
         self.render_into(
@@ -286,22 +302,18 @@ impl Engine {
         out: &mut dyn std::io::Write,
         check: crate::Validation<'_, impl crate::validation::Verifier>,
     ) -> Result<Vec<crate::validation::Diagnostic>> {
-        let mut settings = self
-            .writer_settings()
-            .ok_or_else(|| crate::Error::Other("checked output requires native settings".into()))?;
-        let targets = crate::validation::Targets {
-            archive: check.archive,
-            ua1: self.config.pdf_ua,
-        };
-        settings.version = targets.pdf_version()?;
-        if !settings.xmp_metadata || settings.ascii_compatible {
-            return Err(crate::Error::Other(
-                "checked output requires XMP and binary PDF".into(),
-            ));
-        }
-        if targets.requires_tagging() && !self.config.effective_tagging() {
-            return Err(crate::Error::Other("PDF/A level A requires tagging".into()));
-        }
+        let (settings, targets) = self.checked_settings(check.archive)?;
+        self.write_checked(html, out, check, settings, targets)
+    }
+
+    fn write_checked(
+        &self,
+        html: &str,
+        out: &mut dyn std::io::Write,
+        check: crate::Validation<'_, impl crate::validation::Verifier>,
+        settings: PdfSettings,
+        targets: crate::validation::Targets,
+    ) -> Result<Vec<crate::validation::Diagnostic>> {
         let mut diagnostics = Vec::new();
         let target = crate::render::Checked {
             out,
@@ -319,6 +331,34 @@ impl Engine {
             ),
         )?;
         Ok(diagnostics)
+    }
+
+    fn checked_settings(
+        &self,
+        archive: Option<crate::validation::PdfA>,
+    ) -> Result<(PdfSettings, crate::validation::Targets)> {
+        let mut settings = self
+            .writer_settings()
+            .ok_or_else(|| crate::Error::Other("checked output requires native settings".into()))?;
+        let targets = crate::validation::Targets {
+            archive,
+            ua1: self.config.pdf_ua,
+        };
+        settings.version = targets.pdf_version()?;
+        if !settings.xmp_metadata || settings.ascii_compatible {
+            return Err(crate::Error::Other(
+                "checked output requires XMP and binary PDF".into(),
+            ));
+        }
+        if targets.requires_tagging() && !self.config.effective_tagging() {
+            return Err(crate::Error::Other("PDF/A level A requires tagging".into()));
+        }
+        if self.config.effective_tagging() && !settings.enable_tagging {
+            return Err(crate::Error::Other(
+                "PDF tagging is requested but PDF settings disable tagging".into(),
+            ));
+        }
+        Ok((settings, targets))
     }
 
     fn render_into(
@@ -1009,7 +1049,11 @@ impl Engine {
         // value `layout_to_drawables` used for parsing.
         let fonts = self.fonts();
 
-        if let Some(pdf) = self.writer_settings() {
+        let selected = match &output {
+            crate::render::Output::Native(pdf, ..) => Some(*pdf),
+            crate::render::Output::Legacy(..) => self.writer_settings(),
+        };
+        if let Some(pdf) = selected {
             if config.effective_tagging() && !pdf.enable_tagging {
                 return Err(crate::Error::Other(
                     "PDF tagging is requested but PDF settings disable tagging".into(),
@@ -1611,6 +1655,7 @@ pub struct EngineBuilder {
     data: Option<serde_json::Value>,
     output: Output,
     glyph_renderer: Option<crate::SvgGlyphRenderer>,
+    verification: Option<crate::Verification<'static>>,
     system_fonts: bool,
 }
 
@@ -1730,6 +1775,31 @@ impl EngineBuilder {
         self
     }
 
+    /// Require strict validation on ordinary Vec, writer, template and batch
+    /// output. Each document gets a fresh trusted verifier. Select PDF/A here
+    /// or enable [Self::pdf_ua]. Failures never retry without validation.
+    /// Explicit checked methods use their own [crate::Validation] instead.
+    pub fn verifier<V: crate::validation::Verifier + 'static>(
+        mut self,
+        archive: Option<crate::validation::PdfA>,
+        create: impl Fn() -> std::io::Result<V> + Send + Sync + 'static,
+    ) -> Self {
+        self.verification = Some(crate::Verification::new(archive, create));
+        self
+    }
+
+    /// Verify each document using a trusted veraPDF executable.
+    /// The program path must be independent of the HTML input.
+    #[cfg(feature = "verapdf")]
+    pub fn verapdf(
+        self,
+        program: impl Into<PathBuf>,
+        archive: Option<crate::validation::PdfA>,
+    ) -> Self {
+        let program = program.into();
+        self.verifier(archive, move || crate::validation::VeraPdf::new(&program))
+    }
+
     /// Select legacy output options, replacing any [Self::pdf_settings].
     pub fn serialize_settings(mut self, settings: SerializeSettings) -> Self {
         let pdf = native_settings(&settings);
@@ -1756,6 +1826,7 @@ impl EngineBuilder {
             output: self.output,
             system_fonts: self.system_fonts,
             glyph_renderer: self.glyph_renderer,
+            verification: self.verification,
         }
     }
 }

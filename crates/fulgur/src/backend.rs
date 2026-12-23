@@ -27,6 +27,10 @@ mod sealed {
 ///
 /// This trait is sealed: it is implemented only for [`Engine`], so methods can
 /// be added later without breaking implementors.
+///
+/// [crate::EngineBuilder::verifier] applies strict validation to all PDF
+/// outputs, including templates, batches and Raikiri input streaming.
+/// A rejected document can leave a partial stream. Discard it on error.
 pub trait EngineExt: sealed::Sealed {
     /// Renders `html` to PDF bytes with the chosen backend.
     ///
@@ -45,8 +49,8 @@ pub trait EngineExt: sealed::Sealed {
     /// the complete PDF. This applies styles from the entire document.
     ///
     /// # Errors
-    /// Discard partial output on failure. Blitz rejects PDF/UA and
-    /// custom serializer settings. Validation requires a checked renderer.
+    /// Discard partial output on failure. PDF/UA requires a verifier.
+    /// Legacy serializer callbacks cannot be streamed.
     fn render_html_to_with(
         &self,
         backend: Backend,
@@ -71,7 +75,7 @@ pub trait EngineExt: sealed::Sealed {
     ///
     /// # Errors
     /// Only the Raikiri backend supports streaming, with the `raikiri` feature.
-    /// Blitz and PDF/UA return errors. Input, asset, layout and
+    /// PDF/UA requires a verifier. Input, asset, layout and
     /// PDF serialization errors are propagated without a batch retry.
     fn render_streaming_with(&self, backend: Backend, input: &Path) -> Result<Vec<u8>>;
 
@@ -87,8 +91,8 @@ pub trait EngineExt: sealed::Sealed {
     /// Discard partial output if this returns an error.
     ///
     /// # Errors
-    /// Same restrictions as [Self::render_streaming_with]. PDF validators
-    /// are unsupported. Output and final flush errors are propagated.
+    /// Same restrictions as [Self::render_streaming_with]. Output,
+    /// verification and final flush errors are propagated.
     fn render_streaming_to_with(
         &self,
         backend: Backend,
@@ -171,6 +175,10 @@ pub fn raikiri_renderer(engine: &Engine) -> Result<fulgur_raikiri::Renderer<'_>>
     let renderer = fulgur_raikiri::Renderer::new(raikiri_options(engine))?;
     let renderer = match engine.svg_glyph_renderer() {
         Some(callback) => renderer.with_svg_glyph_renderer(callback),
+        None => renderer,
+    };
+    let renderer = match engine.verification() {
+        Some(factory) => renderer.with_verification(factory.borrowed()),
         None => renderer,
     };
     match engine.pdf_settings() {

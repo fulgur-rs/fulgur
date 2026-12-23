@@ -401,7 +401,7 @@ pub use asset::AssetBundle;
 pub use config::{Config, ConfigBuilder, Margin, PageSize};
 pub use engine::{Engine, EngineBuilder, LayoutOutput};
 pub use error::{Error, Result};
-pub use fulgur_pdf::{PdfSettings, PdfVersion, Validation};
+pub use fulgur_pdf::{PdfSettings, PdfVersion, Validation, Verification};
 pub use layout::{PageGeometry, PageLayout};
 pub use outline::build_outline;
 pub use yuba::{AssociationKind, Attachment, svg::GlyphRenderer as SvgGlyphRenderer, validation};

@@ -2,33 +2,7 @@
 use super::*;
 use yuba::validation::{CheckedWriter, Diagnostic, Mode, PdfA, Targets, Verifier};
 
-pub use fulgur_pdf::Validation;
-
-// Only renderer-wide factories need dynamic dispatch. Per-call Validation
-// keeps its concrete verifier and may borrow non-static state.
-trait FinishVerifier: Write {
-    fn finish(self: Box<Self>, targets: Targets) -> std::io::Result<Vec<Diagnostic>>;
-}
-
-impl<V: Verifier> FinishVerifier for V {
-    fn finish(self: Box<Self>, targets: Targets) -> std::io::Result<Vec<Diagnostic>> {
-        (*self).verify(targets)
-    }
-}
-
-impl Verifier for Box<dyn FinishVerifier + '_> {
-    fn verify(self, targets: Targets) -> std::io::Result<Vec<Diagnostic>> {
-        self.finish(targets)
-    }
-}
-
-type CreateVerifier<'a> =
-    dyn Fn() -> std::io::Result<Box<dyn FinishVerifier + 'a>> + Send + Sync + 'a;
-
-pub(crate) struct Verification<'a> {
-    archive: Option<PdfA>,
-    create: Box<CreateVerifier<'a>>,
-}
+pub use fulgur_pdf::{Validation, Verification};
 
 impl<'a> crate::Renderer<'a> {
     /// Require strict Yuba validation on every ordinary rendering method.
@@ -56,10 +30,14 @@ impl<'a> crate::Renderer<'a> {
         archive: Option<PdfA>,
         create: impl Fn() -> std::io::Result<V> + Send + Sync + 'a,
     ) -> Self {
-        self.verification = Some(Verification {
-            archive,
-            create: Box::new(move || Ok(Box::new(create()?))),
-        });
+        self.verification = Some(Verification::new(archive, create));
+        self
+    }
+
+    /// Apply the same strict verification policy as another layout backend.
+    #[must_use]
+    pub fn with_verification(mut self, verification: Verification<'a>) -> Self {
+        self.verification = Some(verification);
         self
     }
 
@@ -70,14 +48,9 @@ impl<'a> crate::Renderer<'a> {
         let Some(factory) = &self.verification else {
             return Ok(None);
         };
-        let mut archive = factory.archive;
+        let mut archive = factory.archive();
         self.checked_settings(config, &mut archive)?;
-        Ok(Some(Validation {
-            archive,
-            mode: Mode::Strict,
-            verifier: (factory.create)()?,
-            attachments: Vec::new(),
-        }))
+        Ok(Some(factory.strict(archive)?))
     }
 }
 
@@ -249,6 +222,7 @@ impl crate::Renderer<'_> {
             ));
         }
         check_glyph_renderer(settings)?;
+        settings.check_native_profile()?;
         if targets.requires_tagging() && !config.effective_tagging() {
             return Err(Error::Other("PDF/A level A requires tagging".into()));
         }

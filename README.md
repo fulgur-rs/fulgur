@@ -314,6 +314,32 @@ let engine = Engine::builder()
 let pdf = engine.render(html)?;
 ```
 
+### Verified output
+
+Enable the `verapdf` feature to apply strict validation on both backends.
+Supply a trusted executable path from your application configuration.
+This example checks PDF/A-2a and PDF/UA-1 together.
+
+```rust
+use fulgur::{Backend, Engine, EngineExt, validation::PdfA};
+
+fn report(out: &mut dyn std::io::Write) -> fulgur::Result<()> {
+    let engine = Engine::builder()
+        .pdf_ua(true)
+        .verapdf("/opt/verapdf/verapdf", Some(PdfA::A2a))
+        .build();
+    let html = "<!doctype html><html lang=en><title>Report</title><h1>Report</h1></html>";
+    engine.render_html_to_with(Backend::Raikiri, html, out)
+}
+```
+
+The same policy applies to byte vectors, templates, batches and streaming input.
+Each document gets a fresh verifier. The selected profiles determine the PDF
+version. Validation failure stops generation before the final declarations and
+index reach the writer. Discard any partial output on error. Use
+`EngineBuilder::verifier` for a custom verifier. Explicit checked methods use
+their own validation settings. Accessibility also requires human review.
+
 ### Layout output (advanced)
 
 `Engine::layout()` exposes the shared parse → style → layout stage as a

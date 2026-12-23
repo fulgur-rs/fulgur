@@ -90,6 +90,9 @@ impl Renderer<'_> {
     // single validator. Checked rendering resolves both from Yuba targets.
     pub(crate) fn pdf_settings(&self, config: &Config) -> Result<Settings> {
         let settings = self.render_settings(config)?;
+        if !settings.custom_callback() && !settings.requires_validation(config) {
+            settings.check_native_profile()?;
+        }
         if (settings.custom_callback() || settings.requires_validation(config))
             && self
                 .options
@@ -141,6 +144,22 @@ impl Settings {
 
     pub fn requires_validation(&self, config: &Config) -> bool {
         config.pdf_ua || self.validator() != Validator::None
+    }
+
+    // An opaque profile cannot be transferred to the native image writer.
+    // Refuse the document before any output, even for a verifier-backed job.
+    pub fn check_native_profile(&self) -> Result<()> {
+        if self
+            .legacy
+            .as_ref()
+            .is_some_and(|s| s.cmyk_profile.is_some())
+        {
+            return Err(Error::Other(
+                "native output needs original CMYK profile bytes in AssetBundle.cmyk_profile"
+                    .into(),
+            ));
+        }
+        Ok(())
     }
 
     pub fn custom_callback(&self) -> bool {

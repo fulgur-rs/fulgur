@@ -5,7 +5,7 @@ mod validation;
 pub use glyph::{GlyphRun, ShapedGlyph};
 use std::io::Write;
 pub use tagging::structure_tag;
-pub use validation::Validation;
+pub use validation::{Validation, Verification};
 pub use yuba::Page;
 pub use yuba::PdfVersion;
 
