@@ -5328,6 +5328,7 @@ dependencies = [
  "blake3",
  "flate2",
  "image",
+ "iri-string",
  "pdf-writer",
  "png 0.18.1",
  "read-fonts 0.39.2",
