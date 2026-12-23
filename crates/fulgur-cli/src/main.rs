@@ -209,9 +209,10 @@ fn init_logging() {
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
+#[cfg_attr(windows, path = "stdout_windows.rs")]
 mod stdout;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use stdout::StdoutIsolator;
 
 #[derive(Parser)]
@@ -867,7 +868,7 @@ fn main() {
             // parse-error recovery, and we want those on stderr where they
             // belong (a) so they don't corrupt the PDF stream in `-o -` mode,
             // and (b) so they don't pollute the user's terminal stdout in
-            // file-output mode. The isolator redirects fd 1 -> fd 2 for the
+            // file-output mode. The isolator redirects stdout to stderr for the
             // duration of the render.
             //
             // Install failure handling depends on the output mode:
@@ -878,7 +879,7 @@ fn main() {
             //   is blitz parse-error lines leaking to the user's terminal,
             //   which is UX noise but not a correctness bug.
             let to_stdout = output.as_os_str() == "-";
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             let stdout_isolator = {
                 let iso = StdoutIsolator::install();
                 if to_stdout && iso.is_none() {
@@ -887,7 +888,7 @@ fn main() {
                          Refusing to write PDF bytes without protection — \
                          dependency output could corrupt the stream. \
                          Retry with `-o <file>` or investigate the environment \
-                         (fd 1 closed? per-process fd limit reached?)."
+                         (check standard handles and open file limits)."
                     );
                     std::process::exit(1);
                 }
@@ -925,9 +926,9 @@ fn main() {
                 }
             };
             let result = if to_stdout {
-                #[cfg(unix)]
+                #[cfg(any(unix, windows))]
                 let mut out = stdout_isolator.as_ref().expect("stdout isolated above");
-                #[cfg(not(unix))]
+                #[cfg(not(any(unix, windows)))]
                 let mut out = std::io::stdout().lock();
                 buffered_output(&mut out, render)
             } else if !stream && verapdf.is_none() {

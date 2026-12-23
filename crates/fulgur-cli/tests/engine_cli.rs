@@ -444,7 +444,8 @@ fn pdf_version_controls_the_output_header() {
             );
             assert!(
                 out.stdout.starts_with(format!("%PDF-{version}").as_bytes()),
-                "{args:?}"
+                "{args:?}: unexpected prefix {:?}",
+                String::from_utf8_lossy(&out.stdout[..out.stdout.len().min(80)])
             );
         }
     }
