@@ -769,15 +769,14 @@ fn corner_to_angle_rad(
 /// **前提条件: `pos` に NaN を含まないこと。** `color_at` は position が全順序を
 /// 持つことを前提に区間を線形探索し、どれにも該当しなければ `unreachable!()` に
 /// 落ちる。NaN は「どの比較も false」なので、一つ混ざるだけでこの不変条件を破る。
-/// これは呼び出し側 (`resolve_gradient_stops`) が choke point で保証する契約で、
+/// これは呼び出し側 (`fixed_stops`) が choke point で保証する契約で、
 /// ここを NaN 耐性にして握り潰すべきではない (fulgur-0vzf)。
 ///
 /// `±inf` は比較が正しく順序づくので不変条件は破らない (端点合成に落ちて有限な
 /// 出力になる)。ただし `p1 - p0` が `inf` に飽和する極端な入力では補間 alpha が
 /// 0 に潰れて色が不正確になる — caller 側で非有限を弾いているのはこのため。
 ///
-/// 出力: `pos` が `[0, 1]` に収まる `(pos, rgba)` ベクタ。Krilla の
-/// `NormalizedF32` 制約をそのまま満たす。
+/// 出力: `pos` が `[0, 1]` に収まる `(pos, rgba)` ベクタ。
 ///
 /// アルゴリズム:
 /// - fast path: 全 stop が `[0, 1]` 内なら無変換
@@ -822,7 +821,7 @@ pub(crate) fn renormalize_stops_to_unit_range(stops: Vec<(f32, [u8; 4])>) -> Vec
         unreachable!("stops are monotonic and t is in [stops[0].0, stops[last].0]")
     };
 
-    // 上流 (`resolve_gradient_stops` の Auto fill / fr(0.0) / px(0.0) 等) は
+    // 上流 (`fixed_stops` の Auto fill / fr(0.0) / px(0.0) 等) は
     // exact 0.0 / 1.0 を保証するため、浮動小数 `==` 比較で十分。
     let has_stop_at_zero = stops.iter().any(|(p, _)| *p == 0.0);
     let has_stop_at_one = stops.iter().any(|(p, _)| *p == 1.0);
@@ -853,7 +852,7 @@ fn lerp_u8(a: u8, b: u8, alpha: f32) -> u8 {
     (av + (bv - av) * alpha).round().clamp(0.0, 255.0) as u8
 }
 
-/// `resolve_gradient_stops` 内の中間表現。position / Auto fixup 完了後に
+/// `fixed_stops` 内の中間表現。position / Auto fixup 完了後に
 /// `is_hint` を保持して `expand_interpolation_hints` に渡される。
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct ResolvedStop {
@@ -867,7 +866,7 @@ struct ResolvedStop {
 /// 入力契約:
 /// - 先頭末尾は必ず `is_hint=false` (convert 時に validate 済み)
 /// - 各 hint は前後を `is_hint=false` stop に挟まれる (連続 hint は convert で drop)
-/// - position は monotonic (resolve_gradient_stops の clamp 通過後)
+/// - position は monotonic (fixed_stops の clamp 通過後)
 ///
 /// アルゴリズム: hint 位置 H_norm に対し exponent = log(0.5) / log(H_norm)、
 /// 隣接 stop 間で t 等間隔の N=8 サンプル位置 / t.powf(exponent) で色補間。
@@ -928,8 +927,8 @@ fn expand_interpolation_hints(stops: Vec<ResolvedStop>) -> Vec<(f32, [u8; 4])> {
 /// Resolve CSS stops, retaining the original phase for periodic shading.
 ///
 /// **Unit contract:** `line_length` is a [`Px`] (CSS px, matching
-/// `GradientStopPosition::LengthPx`). Callers in pt-space (Krilla draw
-/// surface) tag with `.as_pt()` and convert with `.in_px()` before invoking.
+/// `GradientStopPosition::LengthPx`). Callers in pt-space
+/// tag with `.as_pt()` and convert with `.in_px()` before invoking.
 ///
 /// CSS Images Level 3 §3.5.1 の color-stop fixup に従って:
 ///   1. `LengthPx(px)` を `px / line_length` で fraction 化
@@ -1100,11 +1099,7 @@ fn resolve_stops(
     // renormalize: 範囲外 fraction は端点合成で [0, 1] 内表現に変換 (fulgur-n3zk)
     let renormalized = renormalize_stops_to_unit_range(expanded);
 
-    // 退化ケースの runtime guard。helper は有限 position に対しては常に
-    // len >= 2 を返すが、krilla の gradient は 2 stops 以上を要求するので、
-    // release build でも縮退した stop 列を krilla に渡さない (fulgur-0vzf)。
-    // 668f2031 で `debug_assert!` に落としたものを戻した: debug_assert は
-    // release で消えるため、不変条件が破れたときに保護が効かなかった。
+    // 端点の補間後も描画に必要な 2 点があることを確認する。
     if renormalized.len() < 2 {
         return None;
     }
@@ -1120,9 +1115,8 @@ fn resolve_gradient_stops(
     stops: &[crate::draw_primitives::GradientStop],
     line_length: Px,
     repeating: bool,
-) -> Option<Vec<krilla::paint::Stop>> {
-    resolve_stops(stops, line_length, repeating, false)
-        .map(|s| crate::surface::legacy_stops(&s.colors))
+) -> Option<Vec<(f32, [u8; 4])>> {
+    resolve_stops(stops, line_length, repeating, false).map(|s| s.colors)
 }
 
 /// `repeating-linear-gradient` / `repeating-radial-gradient` の周期展開。
@@ -1133,7 +1127,7 @@ fn resolve_gradient_stops(
 /// 前提なので、ここでは充分なオーバーラップを与える。
 ///
 /// `period <= 0` (degenerate) は CSS Images 3 §3.6 に従い「最終 stop の色で
-/// 塗りつぶす単色」として扱う。krilla は最低 2 stop 必要なので、`(0, last)`
+/// 塗りつぶす単色」として扱う。`(0, last)`
 /// と `(1, last)` の 2 stop を返す。`None` ではなく単色 fill を返すことで
 /// `repeating-linear-gradient(red 0%, blue 0%)` のような入力もブラウザと
 /// 同じ blue 単色描画になる (PR #244 coderabbit review より)。
@@ -1203,7 +1197,7 @@ fn expand_repeating_stops(stops: Vec<(f32, [u8; 4])>) -> Option<Vec<(f32, [u8; 4
 /// Draw a CSS linear-gradient over the origin rect.
 ///
 /// CSS angle convention (radians): 0 = "to top", π/2 = "to right",
-/// π = "to bottom", 3π/2 = "to left", clockwise. Krilla / fulgur use Y-down
+/// π = "to bottom", 3π/2 = "to left", clockwise. Fulgur uses Y-down
 /// (top-left origin) so "to top" means decreasing Y.
 ///
 /// The gradient line passes through the center of the origin rect with length
@@ -1248,7 +1242,7 @@ fn draw_linear_gradient(
     let y2 = cy_box + cos_neg * half;
 
     // length は pt 単位 (ow, oh が pt) だが、`GradientStopPosition::LengthPx` は
-    // CSS px で保持されている。`resolve_gradient_stops` は同一単位空間での
+    // CSS px で保持されている。`fixed_stops` は同一単位空間での
     // `px / line_length` で fraction 化するので、line_length も CSS px に揃える。
     // (例: 400px box → length = 300pt → px 換算で 400 → 50px / 400 = 0.125)
     let length_px = length.as_pt().in_px();
@@ -1269,8 +1263,8 @@ fn draw_linear_gradient(
 
 /// Draw a CSS radial-gradient over the origin rect.
 ///
-/// CSS Images 3 §3.6 の式に従い (cx, cy, rx, ry) を計算し、Krilla の
-/// `RadialGradient` (円のみサポート) に楕円を transform で表現する。
+/// CSS Images 3 §3.6 の式に従い (cx, cy, rx, ry) を計算し、
+/// 円形の放射グラデーションを座標変換して楕円を描く。
 #[allow(clippy::too_many_arguments)]
 fn draw_radial_gradient(
     surface: &mut dyn Surface<'_>,
@@ -1349,7 +1343,7 @@ fn draw_radial_gradient(
 
     // 符号ガードは NaN-blind なので、有限性を明示的に検査する (fulgur-0vzf)。
     // 中心座標も併せて見る: 半径が有限でも `position_x` / `position_y` 由来の
-    // cx / cy が非有限なら、そのまま krilla の focal / center 座標に流れる。
+    // cx / cy が非有限なら、そのまま放射グラデーションの focal / center 座標に流れる。
     if !rx.is_finite()
         || !ry.is_finite()
         || !cx.is_finite()
@@ -1368,20 +1362,19 @@ fn draw_radial_gradient(
         return;
     };
 
-    // Krilla の RadialGradient は円のみ。楕円は cr=rx + transform で y 軸を ry/rx に scale。
+    // 楕円は cr=rx + transform で y 軸を ry/rx に scale。
     // 合成 T(cx,cy) · S(1, ry/rx) · T(-cx,-cy) を直接展開:
     //   x → x
     //   y → sy*y + cy*(1 - sy)  (sy = ry/rx)
     // tiny_skia の Transform 行列 |sx kx tx; ky sy ty; 0 0 1| に当てはめると
     //   sx=1, kx=0, tx=0, ky=0, sy=sy, ty=cy*(1-sy)
-    // krilla::geom::Transform の `pre_concat` は pub(crate) で外部から chain できないため、
     // `from_row(sx, ky, kx, sy, tx, ty)` で行列直接構築する。
     let transform = if (rx - ry).abs() > f32::EPSILON {
         let scale_y = ry / rx;
         let ty = cy * (1.0 - scale_y);
         // 両オペランドが有限でも比が f32 の表現域を超えることがある
         // (`ry = f32::MAX` / `rx = f32::MIN_POSITIVE` など)。派生値も検査して
-        // 非有限な行列を krilla に渡さない (fulgur-0vzf)。
+        // 非有限な行列を描画先に渡さない (fulgur-0vzf)。
         if !scale_y.is_finite() || !ty.is_finite() {
             return;
         }
@@ -3783,6 +3776,27 @@ mod resolve_gradient_stops_tests {
     }
 
     #[test]
+    fn native_period_preserves_phase_hard_stops_and_alpha() {
+        let red = [255, 0, 0, 255];
+        let blue = [0, 0, 255, 64];
+        let stops = [
+            stop(px(-2.), red),
+            stop(px(0.), red),
+            stop(px(0.), blue),
+            stop(px(2.), blue),
+        ];
+        let ramp = super::resolve_stops(&stops, 4096.0_f32.as_px(), true, true).unwrap();
+        assert_eq!(ramp.interval, Some(-2. / 4096. ..2. / 4096.));
+        assert_eq!(
+            ramp.colors,
+            [(0., red), (0.5, red), (0.5, blue), (1., blue)]
+        );
+        let flat = super::resolve_stops(&stops[1..3], 4096.0_f32.as_px(), true, true).unwrap();
+        assert_eq!(flat.interval, None);
+        assert_eq!(flat.colors, [(0., blue), (1., blue)]);
+    }
+
+    #[test]
     fn fraction_only_passes_through() {
         let stops = vec![
             stop(fr(0.0), [255, 0, 0, 255]),
@@ -3790,8 +3804,8 @@ mod resolve_gradient_stops_tests {
         ];
         let out = resolve_gradient_stops(&stops, 100.0_f32.as_px(), false).unwrap();
         assert_eq!(out.len(), 2);
-        assert!((out[0].offset.get() - 0.0).abs() < 1e-6);
-        assert!((out[1].offset.get() - 1.0).abs() < 1e-6);
+        assert!((out[0].0 - 0.0).abs() < 1e-6);
+        assert!((out[1].0 - 1.0).abs() < 1e-6);
     }
 
     #[test]
@@ -3803,15 +3817,15 @@ mod resolve_gradient_stops_tests {
         // line_length = 100 → 50px = 0.5
         let out = resolve_gradient_stops(&stops, 100.0_f32.as_px(), false).unwrap();
         assert_eq!(out.len(), 2);
-        assert!((out[1].offset.get() - 0.5).abs() < 1e-6);
+        assert!((out[1].0 - 0.5).abs() < 1e-6);
     }
 
     #[test]
     fn auto_position_filled_at_endpoints() {
         let stops = vec![stop(Auto, [255, 0, 0, 255]), stop(Auto, [0, 0, 255, 255])];
         let out = resolve_gradient_stops(&stops, 100.0_f32.as_px(), false).unwrap();
-        assert!((out[0].offset.get() - 0.0).abs() < 1e-6);
-        assert!((out[1].offset.get() - 1.0).abs() < 1e-6);
+        assert!((out[0].0 - 0.0).abs() < 1e-6);
+        assert!((out[1].0 - 1.0).abs() < 1e-6);
     }
 
     #[test]
@@ -3822,7 +3836,7 @@ mod resolve_gradient_stops_tests {
             stop(fr(1.0), [0, 0, 255, 255]),
         ];
         let out = resolve_gradient_stops(&stops, 100.0_f32.as_px(), false).unwrap();
-        assert!((out[1].offset.get() - 0.5).abs() < 1e-6);
+        assert!((out[1].0 - 0.5).abs() < 1e-6);
     }
 
     #[test]
@@ -3836,9 +3850,9 @@ mod resolve_gradient_stops_tests {
         ];
         let out = resolve_gradient_stops(&stops, 100.0_f32.as_px(), false).unwrap();
         assert_eq!(out.len(), 3);
-        assert!((out[0].offset.get() - 0.0).abs() < 1e-6);
-        assert!((out[1].offset.get() - 0.5).abs() < 1e-6);
-        assert!((out[2].offset.get() - 1.0).abs() < 1e-6);
+        assert!((out[0].0 - 0.0).abs() < 1e-6);
+        assert!((out[1].0 - 0.5).abs() < 1e-6);
+        assert!((out[2].0 - 1.0).abs() < 1e-6);
     }
 
     #[test]
@@ -3853,8 +3867,8 @@ mod resolve_gradient_stops_tests {
         ];
         let out = resolve_gradient_stops(&stops, 30.0_f32.as_px(), false).unwrap();
         assert_eq!(out.len(), 2, "renormalize keeps 2 stops");
-        assert!((out[0].offset.get() - 0.0).abs() < 1e-6);
-        assert!((out[1].offset.get() - 1.0).abs() < 1e-6);
+        assert!((out[0].0 - 0.0).abs() < 1e-6);
+        assert!((out[1].0 - 1.0).abs() < 1e-6);
     }
 
     #[test]
@@ -3867,8 +3881,8 @@ mod resolve_gradient_stops_tests {
         ];
         let out = resolve_gradient_stops(&stops, 100.0_f32.as_px(), false).unwrap();
         assert_eq!(out.len(), 2, "renormalize keeps 2 stops");
-        assert!((out[0].offset.get() - 0.0).abs() < 1e-6);
-        assert!((out[1].offset.get() - 1.0).abs() < 1e-6);
+        assert!((out[0].0 - 0.0).abs() < 1e-6);
+        assert!((out[1].0 - 1.0).abs() < 1e-6);
     }
 
     #[test]
@@ -3879,8 +3893,8 @@ mod resolve_gradient_stops_tests {
             stop(fr(0.3), [0, 0, 255, 255]),
         ];
         let out = resolve_gradient_stops(&stops, 100.0_f32.as_px(), false).unwrap();
-        assert!((out[0].offset.get() - 0.6).abs() < 1e-6);
-        assert!((out[1].offset.get() - 0.6).abs() < 1e-6);
+        assert!((out[0].0 - 0.6).abs() < 1e-6);
+        assert!((out[1].0 - 0.6).abs() < 1e-6);
     }
 
     #[test]
@@ -4016,13 +4030,11 @@ mod resolve_gradient_stops_tests {
         ];
         for (i, (eo, ec)) in expected.iter().enumerate() {
             assert!(
-                (out[i].offset.get() - eo).abs() < 1e-5,
+                (out[i].0 - eo).abs() < 1e-5,
                 "stop[{i}] offset got {} expected {eo}",
-                out[i].offset.get()
+                out[i].0
             );
-            // krilla::paint::Stop にコンポーネントアクセスがないので
-            // RGB は output 個数だけ確認 (色の検証は VRT 側で行う)
-            let _ = ec;
+            assert_eq!(out[i].1, *ec, "stop[{i}] RGBA");
         }
     }
 
@@ -4043,8 +4055,8 @@ mod resolve_gradient_stops_tests {
         //   (0.75, blue), (0.75, red), (1.0, blue) → all in [0, 1] なので
         // renormalize fast path で 8 stops そのまま。
         assert_eq!(out.len(), 8);
-        let first = out.first().unwrap().offset.get();
-        let last = out.last().unwrap().offset.get();
+        let first = out.first().unwrap().0;
+        let last = out.last().unwrap().0;
         assert!((first - 0.0).abs() < 1e-5, "first offset {first}");
         assert!((last - 1.0).abs() < 1e-5, "last offset {last}");
     }
@@ -4062,8 +4074,8 @@ mod resolve_gradient_stops_tests {
         // 単色 fill: 2 stops at 0.0/1.0 で同色 (blue)。renormalize の fast path
         // (全 stop in [0, 1]) を通って 2 stops のまま。
         assert_eq!(out.len(), 2);
-        assert!((out[0].offset.get() - 0.0).abs() < 1e-5);
-        assert!((out[1].offset.get() - 1.0).abs() < 1e-5);
+        assert!((out[0].0 - 0.0).abs() < 1e-5);
+        assert!((out[1].0 - 1.0).abs() < 1e-5);
     }
 
     /// `repeating-linear-gradient(red 0%, blue 100%)`: period = 1.0。
@@ -4079,7 +4091,7 @@ mod resolve_gradient_stops_tests {
         // どちらも 2 stops で同じ位置。
         assert_eq!(repeat.len(), plain.len());
         for (r, p) in repeat.iter().zip(plain.iter()) {
-            assert!((r.offset.get() - p.offset.get()).abs() < 1e-5);
+            assert!((r.0 - p.0).abs() < 1e-5);
         }
     }
 
@@ -4095,9 +4107,9 @@ mod resolve_gradient_stops_tests {
         let out = resolve_gradient_stops(&stops, 100.0_f32.as_px(), true).unwrap();
         // forward = backward = 0 → 1 copy = 3 stops
         assert_eq!(out.len(), 3);
-        assert!((out[0].offset.get() - 0.0).abs() < 1e-5);
-        assert!((out[1].offset.get() - 0.5).abs() < 1e-5);
-        assert!((out[2].offset.get() - 1.0).abs() < 1e-5);
+        assert!((out[0].0 - 0.0).abs() < 1e-5);
+        assert!((out[1].0 - 0.5).abs() < 1e-5);
+        assert!((out[2].0 - 1.0).abs() < 1e-5);
     }
 
     /// `repeating-radial-gradient(red 0px, blue 25px)` を radius=100px で評価。
@@ -4114,8 +4126,8 @@ mod resolve_gradient_stops_tests {
         assert_eq!(out.len(), 8);
     }
 
-    fn offsets(stops: &[krilla::paint::Stop]) -> Vec<f32> {
-        stops.iter().map(|s| s.offset.get()).collect()
+    fn offsets(stops: &[(f32, [u8; 4])]) -> Vec<f32> {
+        stops.iter().map(|s| s.0).collect()
     }
 }
 
@@ -4435,11 +4447,6 @@ fn blur_stops(shadow_alpha_byte: u8, n: usize) -> Vec<(f32, [u8; 4])> {
         .collect()
 }
 #[cfg(test)]
-fn blur_stops_mask(a: u8, n: usize) -> Vec<krilla::paint::Stop> {
-    crate::surface::legacy_stops(&blur_stops(a, n))
-}
-
-#[cfg(test)]
 mod conic_helpers_tests {
     use super::{box_edge_at_angle, normalize_conic_stops, sample_conic_color};
     use crate::draw_primitives::{GradientStop, GradientStopPosition};
@@ -4628,52 +4635,45 @@ mod conic_helpers_tests {
 
 #[cfg(test)]
 mod blur_stops_tests {
-    use super::{blur_edge_alpha, blur_stops_mask};
+    use super::{blur_edge_alpha, blur_stops};
 
     #[test]
     fn blur_stops_mask_opaque_shadow_inner_edge() {
         // At t=0 (inner edge) with fully-opaque shadow, luma = blur_edge_alpha(0) * 1.0 ≈ 0.5
-        let stops = blur_stops_mask(255, 8);
+        let stops = blur_stops(255, 8);
         assert!(stops.len() >= 2);
         let first = &stops[0];
-        assert_eq!(first.offset, krilla::num::NormalizedF32::ZERO);
-        assert_eq!(first.opacity, krilla::num::NormalizedF32::ONE);
+        assert_eq!(first.0, 0.);
+        assert_eq!(first.1[3], 255);
         // luma at t=0: blur_edge_alpha(0) ≈ 0.5 → ~128
         let luma_byte = (blur_edge_alpha(0.0) * 255.0).round() as u8;
-        assert_eq!(
-            first.color,
-            krilla::color::rgb::Color::new(luma_byte, luma_byte, luma_byte).into()
-        );
+        assert_eq!(first.1, [luma_byte, luma_byte, luma_byte, 255]);
     }
 
     #[test]
     fn blur_stops_mask_outer_edge_is_black() {
         // At t=1 (outer edge), alpha ≈ 0 → luma ≈ 0 (black = fully transparent)
-        let stops = blur_stops_mask(255, 8);
+        let stops = blur_stops(255, 8);
         let last = &stops[stops.len() - 1];
-        assert_eq!(last.offset, krilla::num::NormalizedF32::ONE);
-        assert_eq!(last.opacity, krilla::num::NormalizedF32::ONE);
+        assert_eq!(last.0, 1.);
+        assert_eq!(last.1[3], 255);
         // blur_edge_alpha(1.0) < 0.005, so luma must be <= 1
         let luma_byte = (blur_edge_alpha(1.0) * 255.0).round() as u8;
         assert!(luma_byte <= 1);
-        assert_eq!(
-            last.color,
-            krilla::color::rgb::Color::new(luma_byte, luma_byte, luma_byte).into()
-        );
+        assert_eq!(last.1, [luma_byte, luma_byte, luma_byte, 255]);
     }
 
     #[test]
     fn blur_stops_mask_semi_transparent_shadow_scales_luma() {
         // Shadow with alpha=128 (~50%): luma should be halved vs fully-opaque shadow
-        let stops_full = blur_stops_mask(255, 4);
-        let stops_half = blur_stops_mask(128, 4);
+        let stops_full = blur_stops(255, 4);
+        let stops_half = blur_stops(128, 4);
         for (f, h) in stops_full.iter().zip(stops_half.iter()) {
-            // Extract the luma byte from the first stop's color (gray, so R=G=B)
-            // We can't easily inspect Color internals, but we can check that
-            // half-alpha stops are ≤ full-alpha stops by offset ordering.
-            assert_eq!(f.offset, h.offset);
-            assert_eq!(f.opacity, krilla::num::NormalizedF32::ONE);
-            assert_eq!(h.opacity, krilla::num::NormalizedF32::ONE);
+            assert_eq!(f.0, h.0);
+            let full = (blur_edge_alpha(f.0) * 255.).round() as u8;
+            let half = (blur_edge_alpha(h.0) * 128.).round() as u8;
+            assert_eq!(f.1, [full, full, full, 255]);
+            assert_eq!(h.1, [half, half, half, 255]);
         }
     }
 
@@ -4694,27 +4694,27 @@ mod blur_stops_tests {
     #[test]
     fn blur_stops_mask_zero_shadow_alpha_produces_all_black() {
         // shadow_alpha_byte=0 → shadow_a=0 → luma=0 for every stop
-        let stops = blur_stops_mask(0, 4);
+        let stops = blur_stops(0, 4);
         assert_eq!(stops.len(), 4);
         for s in &stops {
             assert_eq!(
-                s.color,
-                krilla::color::rgb::Color::new(0, 0, 0).into(),
+                s.1,
+                [0, 0, 0, 255],
                 "luma should be 0 for transparent shadow"
             );
-            assert_eq!(s.opacity, krilla::num::NormalizedF32::ONE);
+            assert_eq!(s.1[3], 255);
         }
     }
 
     #[test]
     fn blur_stops_mask_minimum_two_stops() {
         // n=2 is the minimum; first offset=0, last offset=1
-        let stops = blur_stops_mask(200, 2);
+        let stops = blur_stops(200, 2);
         assert_eq!(stops.len(), 2);
-        assert_eq!(stops[0].offset, krilla::num::NormalizedF32::ZERO);
-        assert_eq!(stops[1].offset, krilla::num::NormalizedF32::ONE);
-        assert_eq!(stops[0].opacity, krilla::num::NormalizedF32::ONE);
-        assert_eq!(stops[1].opacity, krilla::num::NormalizedF32::ONE);
+        assert_eq!(stops[0].0, 0.);
+        assert_eq!(stops[1].0, 1.);
+        assert_eq!(stops[0].1[3], 255);
+        assert_eq!(stops[1].1[3], 255);
     }
 }
 
@@ -5943,8 +5943,8 @@ mod tile_position_tests {
         ];
         let out = resolve_gradient_stops(&stops, 100.0_f32.as_px(), false).unwrap();
         assert_eq!(out.len(), 2);
-        assert_eq!(out[0].offset, krilla::num::NormalizedF32::ZERO);
-        assert_eq!(out[1].offset, krilla::num::NormalizedF32::ONE);
+        assert_eq!(out[0].0, 0.);
+        assert_eq!(out[1].0, 1.);
     }
 
     #[test]
@@ -6005,7 +6005,7 @@ mod tile_position_tests {
         ];
         let out = resolve_gradient_stops(&stops, 100.0_f32.as_px(), false).unwrap();
         assert_eq!(out.len(), 3);
-        let mid_offset = out[1].offset.get();
+        let mid_offset = out[1].0;
         assert!((mid_offset - 0.5).abs() < 1e-5, "mid offset={mid_offset}");
     }
 
@@ -6034,10 +6034,10 @@ mod tile_position_tests {
         ];
         let out = resolve_gradient_stops(&stops, 100.0_f32.as_px(), false).unwrap();
         assert_eq!(out.len(), 3);
-        assert_eq!(out[0].offset, krilla::num::NormalizedF32::ZERO);
-        let mid = out[1].offset.get();
+        assert_eq!(out[0].0, 0.);
+        let mid = out[1].0;
         assert!((mid - 0.5).abs() < 1e-5, "mid={mid}");
-        assert_eq!(out[2].offset, krilla::num::NormalizedF32::ONE);
+        assert_eq!(out[2].0, 1.);
     }
 
     #[test]
@@ -6061,8 +6061,8 @@ mod tile_position_tests {
         let out = resolve_gradient_stops(&stops, 100.0_f32.as_px(), true).unwrap();
         // repeating expands: many copies needed to cover [0, 1]
         assert!(out.len() > 2, "repeating should expand beyond 2 stops");
-        assert_eq!(out[0].offset, krilla::num::NormalizedF32::ZERO);
-        assert_eq!(out.last().unwrap().offset, krilla::num::NormalizedF32::ONE);
+        assert_eq!(out[0].0, 0.);
+        assert_eq!(out.last().unwrap().0, 1.);
     }
 }
 

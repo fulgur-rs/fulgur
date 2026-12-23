@@ -579,7 +579,7 @@ impl<'doc, W: Write> Surface<'doc> for Native<'_, '_, W> {
 }
 
 type PaintCell<'a> = dyn FnMut(&mut dyn Surface<'_>) + 'a;
-pub(crate) fn legacy_stops(stops: &[(f32, [u8; 4])]) -> Vec<krilla::paint::Stop> {
+fn legacy_stops(stops: &[(f32, [u8; 4])]) -> Vec<krilla::paint::Stop> {
     stops
         .iter()
         .map(|&(p, [r, g, b, a])| krilla::paint::Stop {
