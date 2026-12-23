@@ -104,11 +104,25 @@ fn copy_text_fonts(tree: &Tree, db: &mut yuba::svg::usvg::fontdb::Database) -> O
     db.set_monospace_family(fonts.family_name(&Family::Monospace));
     db.set_cursive_family(fonts.family_name(&Family::Cursive));
     db.set_fantasy_family(fonts.family_name(&Family::Fantasy));
+    // Loading a collection registers every face. Deduplicate before copying
+    // a file or parsing the collection again for another selected face.
+    let multiple = faces.len() > 1;
+    let mut buffers = std::collections::HashSet::new();
+    let mut paths = std::collections::HashSet::new();
     for id in faces {
-        let (source, _) = fonts.face_source(id)?;
-        let bytes = match source {
-            Source::Binary(bytes) | Source::SharedFile(_, bytes) => bytes,
-            Source::File(_) => fonts.with_face_data(id, |data, _| Arc::new(data.to_vec()))?,
+        let bytes = match &fonts.face(id)?.source {
+            Source::Binary(bytes) | Source::SharedFile(_, bytes) => {
+                if multiple && !buffers.insert(Arc::as_ptr(bytes).cast::<()>()) {
+                    continue;
+                }
+                bytes.clone()
+            }
+            Source::File(path) => {
+                if multiple && !paths.insert(path) {
+                    continue;
+                }
+                fonts.with_face_data(id, |data, _| Arc::new(data.to_vec()))?
+            }
         };
         if db
             .load_font_source(yuba::svg::usvg::fontdb::Source::Binary(bytes))
@@ -474,6 +488,52 @@ mod tests {
             .with_node_id(Some(1))
             .with_node_id(Some(2));
         assert_eq!(svg.node_id, Some(2));
+    }
+
+    #[test]
+    #[ignore = "requires Noto Sans CJK Regular collection"]
+    fn pdf_tree_loads_each_collection_once_across_faces() {
+        let path = std::env::var_os("YUBA_TEST_FONT")
+            .unwrap_or_else(|| "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc".into());
+        for file in [false, true] {
+            let mut options = sandboxed_options();
+            if file {
+                options.fontdb_mut().load_font_file(&path).unwrap();
+            } else {
+                options
+                    .fontdb_mut()
+                    .load_font_data(std::fs::read(&path).unwrap());
+            }
+            let tree = Tree::from_str(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="180" height="80">
+                    <text x="10" y="30" font-family="Noto Sans CJK JP">日本</text>
+                    <text x="10" y="60" font-family="Noto Sans CJK SC">中文</text>
+                </svg>"#,
+                &options,
+            )
+            .unwrap();
+            let converted = pdf_tree(&tree).unwrap();
+            assert_eq!(glyph_count(converted.root()), 4);
+            let indices: Vec<_> = converted
+                .root()
+                .children()
+                .iter()
+                .filter_map(|node| {
+                    let yuba::svg::usvg::Node::Text(text) = node else {
+                        return None;
+                    };
+                    let id = text.layouted().first()?.positioned_glyphs.first()?.font;
+                    let face = converted.fontdb().face(id)?;
+                    Some(face.index)
+                })
+                .collect();
+            assert_eq!(indices, [0, 2], "file={file}");
+            assert_eq!(
+                converted.fontdb().faces().count(),
+                tree.fontdb().faces().count(),
+                "file={file}"
+            );
+        }
     }
 
     #[test]
