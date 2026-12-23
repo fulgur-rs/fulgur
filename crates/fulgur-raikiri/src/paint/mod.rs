@@ -364,8 +364,8 @@ impl<'a, D: PageTarget> Painter<'a, D> {
         };
         let mut svg = svg::SvgCache::default();
         let mut raster = raster::RasterCache::new(resources.image_pixel_source_ref(), base);
-        svg.assets.fonts = fonts.instances.clone();
-        raster.scene_assets.fonts = fonts.instances.clone();
+        svg.fonts = fonts.instances.clone();
+        raster.fonts = fonts.instances.clone();
         Self {
             pdf,
             fonts,

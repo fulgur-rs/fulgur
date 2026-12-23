@@ -7,12 +7,12 @@ use krilla::{
     paint::{Fill, FillRule},
 };
 use lopdf::content::Operation;
-use raikiri_traits::PaintColor;
 use raikiri_traits::vector::{
     Dash, FontFace, FontVariation, Glyph, GradientStop, Group, LineCap as SceneCap,
     LineJoin as SceneJoin, Node, PaintOrder, Path as ScenePath, PathSegment, RasterImage,
     SpreadMethod as SceneSpread, Stroke as SceneStroke, TextRun, VectorImage,
 };
+use raikiri_traits::{DecodedImage, PaintColor};
 use skrifa::MetadataProvider;
 
 const FONT: &[u8] = include_bytes!("../../../../../fulgur-ruby/spec/fixtures/noto_sans.ttf");
@@ -48,18 +48,18 @@ fn scene_of(children: Vec<Node>) -> VectorImage {
 }
 
 /// The scene drawn alone on a page, as PDF.
-fn pdf_of(scene: &VectorImage, assets: &mut SceneAssets) -> lopdf::Document {
+fn pdf_of(scene: &VectorImage, fonts: &PdfFonts) -> lopdf::Document {
     let mut pdf = krilla::Document::new();
     let mut page = pdf.start_page_with(PageSettings::from_wh(200.0, 200.0).unwrap());
     let mut surface = Surface::new(page.surface());
-    paint(&mut surface, scene, assets).unwrap();
+    paint(&mut surface, scene, fonts).unwrap();
     surface.finish();
     page.finish();
     lopdf::Document::load_mem(&pdf.finish().unwrap()).unwrap()
 }
 
 fn drawn(scene: &VectorImage) -> (lopdf::Document, Vec<Operation>) {
-    let pdf = pdf_of(scene, &mut SceneAssets::default());
+    let pdf = pdf_of(scene, &PdfFonts::default());
     let operations = operations_of(&pdf);
     (pdf, operations)
 }
@@ -184,7 +184,7 @@ fn drawn_after_a_fill_was_left_set(scene: &VectorImage) -> Vec<Operation> {
         opacity: krilla::num::NormalizedF32::ONE,
         rule: FillRule::NonZero,
     }));
-    paint(&mut surface, scene, &mut SceneAssets::default()).unwrap();
+    paint(&mut surface, scene, &PdfFonts::default()).unwrap();
     surface.finish();
     page.finish();
     operations_of(&lopdf::Document::load_mem(&pdf.finish().unwrap()).unwrap())
@@ -632,10 +632,10 @@ fn pictures_are_drawn_sized_by_their_group_and_converted_once() {
         .push(Node::Image(RasterImage::new(pixels.clone())));
     let mut right = Group::new(PaintTransform::new(5.0, 0.0, 0.0, 5.0, 100.0, 0.0));
     right.children.push(Node::Image(RasterImage::new(pixels)));
-    let mut assets = SceneAssets::default();
+    let fonts = PdfFonts::default();
     let pdf = pdf_of(
         &scene_of(vec![Node::Group(left), Node::Group(right)]),
-        &mut assets,
+        &fonts,
     );
     assert_eq!(count(&operations_of(&pdf), "Do"), 2);
     assert_eq!(image_objects(&pdf), 1);
@@ -923,12 +923,12 @@ fn only_variations_that_move_an_axis_make_their_own_instance_of_the_font() {
     let mut fixed = fixture.run("A", 20.0, 10.0, 90.0);
     fixed.variations = vec![FontVariation::new(*b"wght", 700.0)];
     runs.push(Node::Text(fixed));
-    let mut assets = SceneAssets::default();
-    let pdf = pdf_of(&scene_of(runs), &mut assets);
+    let fonts = PdfFonts::default();
+    let pdf = pdf_of(&scene_of(runs), &fonts);
     assert_eq!(text_of(&pdf), "AAAAAAA");
     // The default, weight 700 and weight 300 of the font with the axis, and
     // the default of the font without it.
-    assert_eq!(assets.fonts.len(), 4);
+    assert_eq!(fonts.len(), 4);
     // A face that is not a font has no axes to vary.
     let broken: Arc<dyn AsRef<[u8]> + Send + Sync> = Arc::new(vec![0u8; 16]);
     assert!(
@@ -1145,16 +1145,42 @@ fn malformed_dash_cannot_silently_drop_a_stroke_or_force_replay() {
     let mut shape = filled(square(0., 0., 40.), solid(1., 0., 0.));
     shape.stroke = Some(stroke);
     let scene = scene_of(vec![Node::Path(shape)]);
-    let mut assets = SceneAssets::default();
+    let fonts = PdfFonts::default();
     let mut ops = vec![];
     let mut surface = Surface::record(&mut ops);
-    assert!(paint(&mut surface, &scene, &mut assets).is_err());
+    assert!(paint(&mut surface, &scene, &fonts).is_err());
     surface.finish();
     assert!(ops.is_empty());
     let mut pdf = krilla::Document::new();
     let mut page = pdf.start_page_with(PageSettings::from_wh(200., 200.).unwrap());
     let mut surface = Surface::new(page.surface());
-    assert!(paint(&mut surface, &scene, &mut assets).is_err());
+    assert!(paint(&mut surface, &scene, &fonts).is_err());
     surface.finish();
     page.finish();
+}
+
+#[test]
+fn converted_picture_identity_expires_with_its_surface() {
+    let pixels = picture(2, 2, 200);
+    let scene = scene_of(vec![Node::Image(RasterImage::new(pixels.clone()))]);
+    let fonts = PdfFonts::default();
+    let mut pdf = krilla::Document::new();
+    let mut page = pdf.start_page_with(PageSettings::from_wh(20., 20.).unwrap());
+    let mut surface = Surface::new(page.surface());
+    for _ in 0..3 {
+        paint(&mut surface, &scene, &fonts).unwrap();
+    }
+    assert_eq!(Arc::weak_count(&pixels), 1);
+    surface.finish();
+    assert_eq!(Arc::weak_count(&pixels), 0);
+    page.finish();
+    pdf.finish().unwrap();
+    let mut ops = Vec::new();
+    let mut surface = Surface::record(&mut ops);
+    paint(&mut surface, &scene, &fonts).unwrap();
+    surface.finish();
+    assert_eq!(Arc::weak_count(&pixels), 0);
+    assert!(
+        matches!(&ops[..], [crate::paint::surface::Op::Raster {pixels:p, ..}] if Arc::ptr_eq(&pixels, p))
+    );
 }

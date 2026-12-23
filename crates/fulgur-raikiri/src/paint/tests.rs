@@ -609,11 +609,11 @@ fn html_and_svg_use_one_pdf_font_instance() {
     assert_eq!(painter.fonts.instances.len(), 1);
     assert!(std::sync::Arc::ptr_eq(
         &painter.fonts.instances.0,
-        &painter.svg.assets.fonts.0
+        &painter.svg.fonts.0
     ));
     assert!(std::sync::Arc::ptr_eq(
         &painter.fonts.instances.0,
-        &painter.raster.scene_assets.fonts.0
+        &painter.raster.fonts.0
     ));
     let pdf = lopdf::Document::load_mem(&painter.finish(None).unwrap()).unwrap();
     let text = pdf.extract_text(&[1]).unwrap();

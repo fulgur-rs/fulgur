@@ -1,6 +1,55 @@
 //! Compact regularly spaced backgrounds before recording the page.
 use crate::paint::tiling::Grid;
+use raikiri_traits::DecodedImage;
+use std::{
+    collections::HashMap,
+    sync::{Arc, Weak},
+};
 use yuba::geom::{Size, Transform};
+
+/// Only the immediate renderer needs split channels. The weak reference
+/// keeps the allocation address unique without holding the original RGBA.
+#[derive(Default)]
+pub(super) struct Pictures {
+    converted: HashMap<(usize, bool), (Weak<DecodedImage>, krilla::image::Image)>,
+}
+
+impl super::Surface<'_> {
+    pub(in crate::paint) fn picture(
+        &mut self,
+        pixels: &Arc<DecodedImage>,
+        size: Size,
+        smooth: bool,
+    ) -> fulgur_core::Result<()> {
+        if !crate::paint::raster::valid_rgba(pixels) {
+            return Err(fulgur_core::Error::PdfGeneration(
+                "invalid RGBA image dimensions".into(),
+            ));
+        }
+        if self.capture_raster(pixels, size, None, smooth) {
+            return Ok(());
+        }
+        let key = (Arc::as_ptr(pixels) as usize, smooth);
+        let pictures = self.pictures.get_or_insert_with(Default::default);
+        let image = match pictures.converted.entry(key) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.get().1.clone(),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                let image = crate::paint::raster::krilla_image(pixels, smooth)?;
+                entry.insert((Arc::downgrade(pixels), image.clone()));
+                image
+            }
+        };
+        self.draw_image(image, size);
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(in crate::paint) fn converted_pictures(&self) -> usize {
+        self.pictures
+            .as_ref()
+            .map_or(0, |cache| cache.converted.len())
+    }
+}
 
 #[derive(Default)]
 pub(crate) enum RasterPlacement {

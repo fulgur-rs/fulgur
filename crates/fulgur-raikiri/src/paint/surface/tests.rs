@@ -217,3 +217,24 @@ fn consecutive_runs_share_face_inspection_but_validate_each_placement() {
     doc.finish().unwrap();
     assert_eq!(Arc::strong_count(&data), 1);
 }
+
+#[test]
+fn malformed_pictures_fail_before_cache_or_recording() {
+    let mut pdf = krilla::Document::new();
+    let mut page = pdf.start_page_with(PageSettings::from_wh(20., 20.).unwrap());
+    let mut immediate = Surface::new(page.surface());
+    let mut ops = Vec::new();
+    let mut recording = Surface::record(&mut ops);
+    let size = yuba::geom::Size::from_wh(2., 2.).unwrap();
+    for (w, h, len) in [(2, 2, 15), (1, 1, 5), (0, 1, 0), (u32::MAX, u32::MAX, 4)] {
+        let pixels = std::sync::Arc::new(raikiri_traits::DecodedImage::new(w, h, vec![0; len]));
+        assert!(recording.picture(&pixels, size, true).is_err());
+        assert!(immediate.picture(&pixels, size, true).is_err());
+    }
+    assert!(immediate.pictures.is_none());
+    assert!(recording.pictures.is_none());
+    recording.finish();
+    assert!(ops.is_empty());
+    immediate.finish();
+    page.finish();
+}

@@ -22,7 +22,7 @@ use raikiri_traits::{
 use url::Url;
 
 use super::svg::rect_clip;
-use super::svg::scene::{self, SceneAssets};
+use super::svg::scene;
 
 #[derive(Clone, Hash)]
 struct Pixels {
@@ -53,11 +53,20 @@ impl CustomImage for Pixels {
     }
 }
 
+pub(super) fn valid_rgba(pixels: &DecodedImage) -> bool {
+    pixels.width != 0
+        && pixels.height != 0
+        && (pixels.width as usize)
+            .checked_mul(pixels.height as usize)
+            .and_then(|count| count.checked_mul(4))
+            == Some(pixels.rgba.len())
+}
+
 /// The Krilla image of straight RGBA8 `pixels`. The color and alpha
 /// channels are split once for PDF, so repeated placements should share the
 /// returned image. `interpolate` asks viewers to smooth it when scaled.
 pub(super) fn krilla_image(pixels: &DecodedImage, interpolate: bool) -> Result<Image> {
-    // Page validates the RGBA dimensions.
+    // Both placement and background lookup have validated the RGBA dimensions.
     let count = pixels.rgba.len() / 4;
     let mut colors = Vec::with_capacity(count * 3);
     let has_alpha = pixels
@@ -152,8 +161,7 @@ pub(super) struct RasterCache<'a> {
     urls: HashMap<Box<str>, Option<Url>>,
     /// Raster pixels left for the document's blurred box shadows.
     pub(super) box_shadows: super::shadow::Budget,
-    /// Fonts and pictures of the scenes of SVG images, converted for Krilla.
-    pub(super) scene_assets: SceneAssets,
+    pub(super) fonts: super::PdfFonts,
 }
 
 impl<'a> RasterCache<'a> {
@@ -164,7 +172,7 @@ impl<'a> RasterCache<'a> {
             images: HashMap::new(),
             urls: HashMap::new(),
             box_shadows: super::shadow::Budget::default(),
-            scene_assets: SceneAssets::default(),
+            fonts: super::PdfFonts::default(),
         }
     }
 
@@ -273,12 +281,7 @@ impl<'a> RasterCache<'a> {
             placement.rect.y,
         ));
         let result = match &placement.content {
-            ImageContent::Raster(pixels) if surface.capture_raster(pixels, size, None, true) => {
-                Ok(())
-            }
-            ImageContent::Raster(pixels) => self
-                .image(&placement.url, pixels)
-                .map(|image| surface.draw_image(image, size)),
+            ImageContent::Raster(pixels) => surface.picture(pixels, size, true),
             ImageContent::Vector(scene) => self.draw_tile(surface, scene, size),
             _ => Ok(()),
         };
@@ -300,7 +303,7 @@ impl<'a> RasterCache<'a> {
     ) -> Result<()> {
         let path = rect_clip(0.0, 0.0, size.width(), size.height(), "tile")?;
         surface.push_box_clip(&path);
-        let result = scene::paint(surface, tile, &mut self.scene_assets);
+        let result = scene::paint(surface, tile, &self.fonts);
         surface.pop();
         result
     }
@@ -459,13 +462,7 @@ impl<'a> RasterCache<'a> {
         let pixels =
             self.source?
                 .get_decoded_at_size(url, ImageRasterSize { width, height }, None)?;
-        let bytes = (pixels.width as usize)
-            .checked_mul(pixels.height as usize)
-            .and_then(|count| count.checked_mul(4));
-        if pixels.width == 0 || pixels.height == 0 || bytes != Some(pixels.rgba.len()) {
-            return None;
-        }
-        Some(pixels)
+        valid_rgba(&pixels).then_some(pixels)
     }
 
     /// [`Self::resolve`], remembered per `url()` value.

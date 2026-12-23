@@ -5,71 +5,21 @@
 //! so the output keeps vector paths, shadings, clip paths, opacity groups and
 //! selectable text instead of pixels.
 
-use std::collections::HashMap;
 use std::ops::Range;
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 
 use crate::paint::surface::{PlacedGlyph, SolidPath, Surface, Text, TextGradient, TextStroke};
 use crate::paint::transform::matrix as transform;
 use fulgur_core::Result;
-use krilla::image::Image;
+use raikiri_traits::PaintTransform;
 use raikiri_traits::vector as scene;
-use raikiri_traits::{DecodedImage, PaintTransform};
 use skrifa::MetadataProvider;
 use yuba::geom::{NormalizedF32, Size};
 
-use crate::paint::raster::krilla_image;
+use crate::paint::PdfFonts;
 
 /// The tolerance within which two linear transforms count as the same one.
 const LINEAR_EPSILON: f32 = 1e-4;
-
-/// Fonts and pictures converted for Krilla, shared by the scenes of one cache
-/// so that a face or a picture is converted once there.
-#[derive(Default)]
-pub(in crate::paint) struct SceneAssets {
-    pub(in crate::paint) fonts: crate::paint::PdfFonts,
-    /// Converted pictures by the address of their pixels, which the weak
-    /// reference keeps unique.
-    images: HashMap<usize, Vec<ConvertedImage>>,
-}
-
-struct ConvertedImage {
-    _pixels: Weak<DecodedImage>,
-    smooth: bool,
-    image: Image,
-}
-
-impl SceneAssets {
-    fn image(&mut self, picture: &scene::RasterImage) -> Result<Image> {
-        self.pixels(&picture.image, picture.smooth)
-    }
-
-    /// The pixels as an image for Krilla, converted once for each way of
-    /// smoothing them.
-    pub(in crate::paint) fn pixels(
-        &mut self,
-        pixels: &Arc<DecodedImage>,
-        smooth: bool,
-    ) -> Result<Image> {
-        let key = Arc::as_ptr(pixels) as usize;
-        let converted = self.images.entry(key).or_default();
-        if let Some(known) = converted.iter().find(|known| known.smooth == smooth) {
-            return Ok(known.image.clone());
-        }
-        let image = krilla_image(pixels, smooth)?;
-        converted.push(ConvertedImage {
-            _pixels: Arc::downgrade(pixels),
-            smooth,
-            image: image.clone(),
-        });
-        Ok(image)
-    }
-
-    #[cfg(test)]
-    pub(in crate::paint) fn converted_images(&self) -> usize {
-        self.images.values().map(Vec::len).sum()
-    }
-}
 
 /// The variation coordinates that make `face` differ from its default
 /// instance. The parser lists every axis of the text's style, such as the
@@ -102,9 +52,9 @@ fn instance_coords(
 pub(in crate::paint) fn paint(
     surface: &mut Surface<'_>,
     scene: &scene::VectorImage,
-    assets: &mut SceneAssets,
+    fonts: &PdfFonts,
 ) -> Result<()> {
-    group(surface, &scene.root, assets, PaintTransform::IDENTITY)
+    group(surface, &scene.root, fonts, PaintTransform::IDENTITY)
 }
 
 /// Whether [`paint`] can draw `scene` without distorting it. Krilla strokes
@@ -140,7 +90,7 @@ fn is_similarity(transform: PaintTransform) -> bool {
 fn group(
     surface: &mut Surface<'_>,
     group: &scene::Group,
-    assets: &mut SceneAssets,
+    fonts: &PdfFonts,
     parent: PaintTransform,
 ) -> Result<()> {
     if group.opacity <= 0.0 || group.clip.as_deref().is_some_and(clip_covers_nothing) {
@@ -155,7 +105,7 @@ fn group(
     let result = group
         .children
         .iter()
-        .try_for_each(|child| node(surface, child, assets, current));
+        .try_for_each(|child| node(surface, child, fonts, current));
     for _ in 0..pushed {
         surface.pop();
     }
@@ -165,20 +115,19 @@ fn group(
 fn node(
     surface: &mut Surface<'_>,
     node: &scene::Node,
-    assets: &mut SceneAssets,
+    fonts: &PdfFonts,
     current: PaintTransform,
 ) -> Result<()> {
     match node {
-        scene::Node::Group(inner) => group(surface, inner, assets, current)?,
+        scene::Node::Group(inner) => group(surface, inner, fonts, current)?,
         scene::Node::Path(shape) => path(surface, shape, current)?,
-        scene::Node::Text(run) => text(surface, run, assets),
+        scene::Node::Text(run) => text(surface, run, fonts),
         scene::Node::Image(picture) => {
             let (width, height) = (picture.image.width as f32, picture.image.height as f32);
-            if let Some(size) = Size::from_wh(width, height)
-                && !surface.capture_raster(&picture.image, size, None, picture.smooth)
-            {
-                surface.draw_image(assets.image(picture)?, size);
-            }
+            let size = Size::from_wh(width, height).ok_or_else(|| {
+                fulgur_core::Error::PdfGeneration("invalid SVG image size".into())
+            })?;
+            surface.picture(&picture.image, size, picture.smooth)?;
         }
         _ => {}
     }
@@ -655,7 +604,7 @@ fn clip_path(surface: &mut Surface<'_>, shape: &scene::Path) {
 
 // Text
 
-fn text(surface: &mut Surface<'_>, run: &scene::TextRun, assets: &mut SceneAssets) {
+fn text(surface: &mut Surface<'_>, run: &scene::TextRun, fonts: &PdfFonts) {
     if run.glyphs.is_empty()
         || run.font_size.is_nan()
         || run.font_size <= 0.0
@@ -684,7 +633,7 @@ fn text(surface: &mut Surface<'_>, run: &scene::TextRun, assets: &mut SceneAsset
         {
             end += 1;
         }
-        text_batch(surface, run, &run.glyphs[start..end], assets, linear);
+        text_batch(surface, run, &run.glyphs[start..end], fonts, linear);
         start = end;
     }
 }
@@ -811,7 +760,7 @@ fn text_batch(
     surface: &mut Surface<'_>,
     run: &scene::TextRun,
     glyphs: &[scene::Glyph],
-    assets: &mut SceneAssets,
+    fonts: &PdfFonts,
     [a, b, c, d]: [f32; 4],
 ) {
     let linear = PaintTransform::new(a, b, c, d, 0.0, 0.0);
@@ -877,7 +826,7 @@ fn text_batch(
             outlined: false,
             glyphs: positioned,
         },
-        &assets.fonts,
+        fonts,
     );
     if moved {
         surface.pop();

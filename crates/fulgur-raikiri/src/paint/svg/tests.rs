@@ -316,9 +316,9 @@ fn paint_without_groups(html: &str) -> (lopdf::Document, usize) {
         None,
     )
     .unwrap();
+    let kept = surface.converted_pictures();
     surface.finish();
     pdf_page.finish();
-    let kept = svg.converted_images();
     (
         lopdf::Document::load_mem(&pdf.finish().unwrap()).unwrap(),
         kept,

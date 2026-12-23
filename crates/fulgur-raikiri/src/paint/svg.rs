@@ -14,9 +14,7 @@ mod tests;
 /// What the inline SVGs of one PDF share while they are drawn.
 #[derive(Default)]
 pub(super) struct SvgCache {
-    /// Fonts and pictures converted for Krilla, so that a face or a picture
-    /// that several SVGs draw is converted once.
-    pub(super) assets: scene::SceneAssets,
+    pub(super) fonts: super::PdfFonts,
 }
 
 impl SvgCache {
@@ -58,20 +56,14 @@ impl SvgCache {
             surface.push_opacity(NormalizedF32::new(alpha).unwrap_or(NormalizedF32::ONE));
         }
         let result = match &svg.content {
-            ImageContent::Vector(picture) => scene::paint(surface, picture, &mut self.assets),
+            ImageContent::Vector(picture) => scene::paint(surface, picture, &self.fonts),
             ImageContent::Raster(pixels) => {
                 // The pixels are the CSS pixel grid at the layout's scale.
                 let scale = page.svg_raster_scale();
                 let drawn =
                     Size::from_wh(pixels.width as f32 / scale, pixels.height as f32 / scale)
                         .unwrap_or(size);
-                if surface.capture_raster(pixels, drawn, None, true) {
-                    Ok(())
-                } else {
-                    self.assets.pixels(pixels, true).map(|image| {
-                        surface.draw_image(image, drawn);
-                    })
-                }
+                surface.picture(pixels, drawn, true)
             }
             _ => Err(Error::PdfGeneration("unknown inline SVG content".into())),
         };
@@ -82,11 +74,6 @@ impl SvgCache {
         surface.pop();
         surface.pop();
         result
-    }
-
-    #[cfg(test)]
-    pub(super) fn converted_images(&self) -> usize {
-        self.assets.converted_images()
     }
 }
 
