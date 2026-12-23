@@ -1,16 +1,21 @@
 //! Record operations supported by Yuba. Materialize a compatibility page
 //! on the first other operation. Track pushes so errors can unwind safely.
 
-use krilla::geom::{Path, Transform};
+use krilla::geom::Path;
 use krilla::mask::Mask;
 use krilla::num::NormalizedF32;
 use krilla::paint::FillRule;
 use raikiri_html::image_geometry::BackgroundTiles;
+use yuba::geom::Transform;
 
 mod line;
 mod text;
 pub(super) use line::{Area, Line};
 pub(super) use text::{PlacedGlyph, Text, TextGradient, TextStroke};
+
+pub(in crate::paint) fn compat_transform(t: Transform) -> krilla::geom::Transform {
+    krilla::geom::Transform::from_row(t.sx, t.ky, t.kx, t.sy, t.tx, t.ty)
+}
 
 type Create<'a> = Box<dyn FnOnce() -> krilla::surface::Surface<'a> + 'a>;
 
@@ -112,7 +117,7 @@ impl<'a> Surface<'a> {
                 } => match super::raster::krilla_image(&pixels, interpolate) {
                     Ok(image) => {
                         for (x, y) in raster_positions(grid.as_deref()) {
-                            surface.push_transform(&Transform::from_translate(x, y));
+                            surface.push_transform(&krilla::geom::Transform::from_translate(x, y));
                             surface.draw_image(image.clone(), size);
                             surface.pop();
                         }
@@ -120,7 +125,7 @@ impl<'a> Surface<'a> {
                     Err(e) => self.replay_error = Some(e),
                 },
                 Op::Clip(_, path) => surface.push_clip_path(&path, &FillRule::NonZero),
-                Op::Transform(t) => surface.push_transform(&t),
+                Op::Transform(t) => surface.push_transform(&compat_transform(t)),
                 Op::Pop => surface.pop(),
                 Op::Solid(shape) => shape.replay(surface),
                 Op::Text(run) => self.missing_font |= !run.replay(surface, fonts),
@@ -210,7 +215,8 @@ impl<'a> Surface<'a> {
         if let Some(Some(ops)) = &mut self.capture {
             ops.push(Op::Transform(*transform));
         } else {
-            self.compatibility().push_transform(transform);
+            self.compatibility()
+                .push_transform(&compat_transform(*transform));
         }
         self.open += 1;
     }

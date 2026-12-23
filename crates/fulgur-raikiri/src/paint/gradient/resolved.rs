@@ -20,7 +20,7 @@ pub(in crate::paint) struct Resolved {
 
 impl Resolved {
     pub(in crate::paint) fn compatibility(self) -> Paint {
-        let transform = self.transform;
+        let transform = crate::paint::surface::compat_transform(self.transform);
         // The compatibility renderer repeats the original angular range
         // itself and has a smaller budget for interpolated samples.
         let (source, start_angle, end_angle, repeat) = if let Some((raw, repeat)) = self.sweep {
@@ -311,7 +311,7 @@ impl Layer {
         } else {
             self.gradient.transform
         };
-        let matrix = [t.sx(), t.ky(), t.kx(), t.sy(), t.tx(), t.ty()];
+        let matrix = [t.sx, t.ky, t.kx, t.sy, t.tx, t.ty];
         // The gradient transform affects the shading only. Map the clip
         // back into shading space so the box stays fixed.
         let inverse = t
@@ -322,14 +322,7 @@ impl Layer {
         } else {
             Cow::Owned(
                 path.into_owned()
-                    .transform(yuba::geom::Transform::from_row(
-                        inverse.sx(),
-                        inverse.ky(),
-                        inverse.kx(),
-                        inverse.sy(),
-                        inverse.tx(),
-                        inverse.ty(),
-                    ))
+                    .transform(inverse)
                     .ok_or_else(|| std::io::Error::other("invalid shading clip"))?,
             )
         };
@@ -415,9 +408,7 @@ impl Resolved {
             None
         } else {
             let b = bounds()?;
-            let t = g.transform;
-            let local =
-                yuba::geom::Transform::from_row(t.sx(), t.ky(), t.kx(), t.sy(), t.tx(), t.ty());
+            let local = g.transform;
             Some(
                 local
                     .invert()
@@ -454,8 +445,7 @@ impl Resolved {
         bounds: impl FnOnce() -> Result<yuba::geom::Rect>,
         draw: impl FnOnce(&mut yuba::Page<'_, W>, &yuba::Pattern) -> Result<()>,
     ) -> Result<()> {
-        let t = self.transform;
-        let local = yuba::geom::Transform::from_row(t.sx(), t.ky(), t.kx(), t.sy(), t.tx(), t.ty());
+        let local = self.transform;
         let pattern = page.gradient_pattern(ids.0, ctm.pre_concat(local))?;
 
         let Some(alpha) = ids.1 else {

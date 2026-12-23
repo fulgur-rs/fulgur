@@ -35,7 +35,6 @@ use fulgur_core::units::PX_TO_PT;
 use fulgur_core::{Error, Result};
 use krilla::annotation::Annotation;
 use krilla::color::rgb;
-use krilla::geom::Transform;
 use krilla::num::NormalizedF32;
 use krilla::page::PageSettings;
 use krilla::paint::Fill;
@@ -54,6 +53,7 @@ use raikiri_html::{
 use shape::{Edges, RoundedRect, Slice};
 use std::collections::HashMap;
 use surface::Surface;
+use yuba::geom::Transform;
 use yuba::{geom::Path, paint::FillRule};
 
 /// Draw every page of `document` and return the PDF bytes, with the pages
@@ -1040,7 +1040,7 @@ fn paint_ordered(
             PaintEvent::PushTransform(own) => {
                 // Transforms share the surface stack with clips and groups.
                 active.clear(surface);
-                surface.push_transform(&transform::to_krilla(*own));
+                surface.push_transform(&transform::matrix(*own));
                 spaces.push(space * *own);
             }
             PaintEvent::PopTransform => {

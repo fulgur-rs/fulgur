@@ -5,9 +5,10 @@ use std::sync::{Arc, Weak};
 
 use super::surface::Surface;
 use fulgur_core::{Error, Result};
-use krilla::geom::{Size, Transform};
+use krilla::geom::Size;
 use krilla::image::{BitsPerComponent, CustomImage, Image, ImageColorspace};
 use krilla::num::NormalizedF32;
+use yuba::geom::Transform;
 
 use raikiri_html::computed::{
     ComputedBackgroundRepeat, ComputedBackgroundSize, ComputedCssPosition,

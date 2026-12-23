@@ -11,7 +11,6 @@ use super::shape::RoundedRect;
 use super::surface::{Area, Surface};
 use super::tiling;
 use krilla::color::rgb;
-use krilla::geom::Transform;
 use krilla::num::NormalizedF32;
 use krilla::paint::{
     Fill, LinearGradient as KrillaLinear, Paint, RadialGradient as KrillaRadial, SpreadMethod,
@@ -29,6 +28,7 @@ use raikiri_html::image_geometry::background_tiles;
 pub(super) use resolved::Resolved;
 use resolved::Stop;
 pub(crate) use resolved::{GradientIds, Layer};
+use yuba::geom::Transform;
 
 /// Draw the gradient `gradient` of the background layer `layer`.
 ///

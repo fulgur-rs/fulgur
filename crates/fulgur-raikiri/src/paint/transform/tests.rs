@@ -35,3 +35,14 @@ fn bounds_enclose_the_moved_corners() {
         PaintRect::new(-6.0, 1.0, 4.0, 3.0)
     );
 }
+
+#[test]
+fn native_matrix_preserves_css_axis_order_and_translation() {
+    let transform = PaintTransform::new(1.0, 2.0, -3.0, 4.0, 5.0, 7.0);
+    let matrix: yuba::geom::Transform = super::matrix(transform);
+    for (x, y) in [(0., 0.), (1., 0.), (0., 1.), (11., 13.)] {
+        let mut p = yuba::geom::Point::from_xy(x, y);
+        matrix.map_point(&mut p);
+        assert_eq!((p.x, p.y), transform.apply((x, y)));
+    }
+}

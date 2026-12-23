@@ -579,17 +579,11 @@ impl<'a, W: Write> Sink<'a, '_, W> {
                 }
                 Op::Transform(t) => {
                     stack.push(Frame::Transform(ctm, pattern_ctm));
-                    let matrix = Matrix::from_row(t.sx(), t.ky(), t.kx(), t.sy(), t.tx(), t.ty());
-                    ctm = ctm.pre_concat(matrix);
-                    pattern_ctm = pattern_ctm.pre_concat(matrix);
-                    page.content().save_state().transform([
-                        t.sx(),
-                        t.ky(),
-                        t.kx(),
-                        t.sy(),
-                        t.tx(),
-                        t.ty(),
-                    ]);
+                    ctm = ctm.pre_concat(t);
+                    pattern_ctm = pattern_ctm.pre_concat(t);
+                    page.content()
+                        .save_state()
+                        .transform([t.sx, t.ky, t.kx, t.sy, t.tx, t.ty]);
                 }
                 Op::FilledPath(path, rule, c) => {
                     let fill = yuba::paint::Fill {

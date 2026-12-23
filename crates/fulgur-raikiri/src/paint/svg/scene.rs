@@ -10,9 +10,10 @@ use std::ops::Range;
 use std::sync::{Arc, Weak};
 
 use crate::paint::surface::{PlacedGlyph, Surface, Text, TextGradient, TextStroke};
+use crate::paint::transform::matrix as transform;
 use fulgur_core::Result;
 use krilla::color::rgb;
-use krilla::geom::{Path, PathBuilder, Point, Size, Transform};
+use krilla::geom::{Path, PathBuilder, Point, Size};
 use krilla::image::Image;
 use krilla::num::NormalizedF32;
 use krilla::paint::{
@@ -919,10 +920,6 @@ fn invert(transform: PaintTransform) -> Option<PaintTransform> {
 
 // Paints
 
-fn transform(value: PaintTransform) -> Transform {
-    Transform::from_row(value.a, value.b, value.c, value.d, value.e, value.f)
-}
-
 fn unit(value: f32) -> NormalizedF32 {
     NormalizedF32::new(value.clamp(0.0, 1.0)).unwrap_or(NormalizedF32::ONE)
 }
@@ -972,7 +969,9 @@ fn krilla_paint(paint: &scene::Paint, to_space: PaintTransform) -> (Paint, f32) 
                 y1: gradient.start.1,
                 x2: gradient.end.0,
                 y2: gradient.end.1,
-                transform: transform(to_space * gradient.transform),
+                transform: crate::paint::surface::compat_transform(transform(
+                    to_space * gradient.transform,
+                )),
                 spread_method: spread(gradient.spread),
                 stops: stops(&gradient.stops),
                 anti_alias: false,
@@ -988,7 +987,9 @@ fn krilla_paint(paint: &scene::Paint, to_space: PaintTransform) -> (Paint, f32) 
                 cx: gradient.center.0,
                 cy: gradient.center.1,
                 cr: gradient.radius,
-                transform: transform(to_space * gradient.transform),
+                transform: crate::paint::surface::compat_transform(transform(
+                    to_space * gradient.transform,
+                )),
                 spread_method: spread(gradient.spread),
                 stops: stops(&gradient.stops),
                 anti_alias: false,
