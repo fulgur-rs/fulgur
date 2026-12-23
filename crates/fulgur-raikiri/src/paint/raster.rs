@@ -1,11 +1,10 @@
 //! Cached raster pixels inside the existing page paint stack.
 
-use std::collections::HashMap;
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
+use std::{collections::HashMap, rc::Rc};
 
 use super::surface::Surface;
-use fulgur_core::{Error, Result};
-use krilla::image::{BitsPerComponent, CustomImage, Image, ImageColorspace};
+use fulgur_core::Result;
 use yuba::geom::{NormalizedF32, Size, Transform};
 
 use raikiri_html::computed::{
@@ -24,35 +23,6 @@ use url::Url;
 use super::svg::rect_clip;
 use super::svg::scene;
 
-#[derive(Clone, Hash)]
-struct Pixels {
-    width: u32,
-    height: u32,
-    colors: Arc<Vec<u8>>,
-    alpha: Option<Arc<Vec<u8>>>,
-}
-
-impl CustomImage for Pixels {
-    fn color_channel(&self) -> &[u8] {
-        self.colors.as_slice()
-    }
-    fn alpha_channel(&self) -> Option<&[u8]> {
-        self.alpha.as_ref().map(|alpha| alpha.as_slice())
-    }
-    fn bits_per_component(&self) -> BitsPerComponent {
-        BitsPerComponent::Eight
-    }
-    fn size(&self) -> (u32, u32) {
-        (self.width, self.height)
-    }
-    fn icc_profile(&self) -> Option<&[u8]> {
-        None
-    }
-    fn color_space(&self) -> ImageColorspace {
-        ImageColorspace::Rgb
-    }
-}
-
 pub(super) fn valid_rgba(pixels: &DecodedImage) -> bool {
     pixels.width != 0
         && pixels.height != 0
@@ -60,38 +30,6 @@ pub(super) fn valid_rgba(pixels: &DecodedImage) -> bool {
             .checked_mul(pixels.height as usize)
             .and_then(|count| count.checked_mul(4))
             == Some(pixels.rgba.len())
-}
-
-/// The Krilla image of straight RGBA8 `pixels`. The color and alpha
-/// channels are split once for PDF, so repeated placements should share the
-/// returned image. `interpolate` asks viewers to smooth it when scaled.
-pub(super) fn krilla_image(pixels: &DecodedImage, interpolate: bool) -> Result<Image> {
-    // Both placement and background lookup have validated the RGBA dimensions.
-    let count = pixels.rgba.len() / 4;
-    let mut colors = Vec::with_capacity(count * 3);
-    let has_alpha = pixels
-        .rgba
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .any(|pixel| pixel[3] != 255);
-    let mut alpha = has_alpha.then(|| Vec::with_capacity(count));
-    for pixel in pixels.rgba.as_chunks::<4>().0 {
-        colors.extend_from_slice(&pixel[..3]);
-        if let Some(alpha) = &mut alpha {
-            alpha.push(pixel[3]);
-        }
-    }
-    Image::from_custom(
-        Pixels {
-            width: pixels.width,
-            height: pixels.height,
-            colors: Arc::new(colors),
-            alpha: alpha.map(Arc::new),
-        },
-        interpolate,
-    )
-    .map_err(Error::PdfGeneration)
 }
 
 /// Above this threshold, reuse a single vector cell on regular grids.
@@ -137,28 +75,12 @@ pub(super) struct BackgroundLayer<'s> {
     pub svg: SvgChoice,
 }
 
-/// Converted images kept per URL, one per raster size drawn, so that an
-/// image drawn at two sizes in turn is not converted again each time.
-const SIZES_PER_URL: usize = 4;
-
-/// A converted image and the source pixels it came from. The pixels are
-/// held weakly: the converted image owns its own channels, and a strong
-/// reference would keep the source's RGBA buffer alive after the source
-/// evicts it.
-struct Converted {
-    pixels: Weak<DecodedImage>,
-    width: u32,
-    height: u32,
-    image: Image,
-}
+/// Parsed CSS image URLs live only for the current drawing surface.
+pub(super) type ImageUrls = HashMap<Box<str>, Option<Rc<Url>>>;
 
 pub(super) struct RasterCache<'a> {
     source: Option<&'a dyn ImagePixelSource>,
     base: Url,
-    /// Converted images by URL, oldest first.
-    images: HashMap<Box<str>, Vec<Converted>>,
-    /// Resolved `url()` values, so a `data:` URL is parsed once.
-    urls: HashMap<Box<str>, Option<Url>>,
     /// Raster pixels left for the document's blurred box shadows.
     pub(super) box_shadows: super::shadow::Budget,
     pub(super) fonts: super::PdfFonts,
@@ -169,39 +91,9 @@ impl<'a> RasterCache<'a> {
         Self {
             source,
             base,
-            images: HashMap::new(),
-            urls: HashMap::new(),
             box_shadows: super::shadow::Budget::default(),
             fonts: super::PdfFonts::default(),
         }
-    }
-
-    fn image(&mut self, url: &Url, pixels: &Arc<DecodedImage>) -> Result<Image> {
-        // The pixel source returns the same pixels for the same size while
-        // it keeps them, so the pixels identify the converted image.
-        if let Some(converted) = self.images.get(url.as_str()).and_then(|images| {
-            images
-                .iter()
-                .find(|converted| std::ptr::eq(converted.pixels.as_ptr(), Arc::as_ptr(pixels)))
-        }) {
-            return Ok(converted.image.clone());
-        }
-        let image = krilla_image(pixels, true)?;
-        let images = self.images.entry(url.as_str().into()).or_default();
-        // Pixels of the same size that the source no longer returns are stale.
-        images.retain(|converted| {
-            (converted.width, converted.height) != (pixels.width, pixels.height)
-        });
-        if images.len() == SIZES_PER_URL {
-            images.remove(0);
-        }
-        images.push(Converted {
-            pixels: Arc::downgrade(pixels),
-            width: pixels.width,
-            height: pixels.height,
-            image: image.clone(),
-        });
-        Ok(image)
     }
 
     pub(super) fn paint(
@@ -326,7 +218,7 @@ impl<'a> RasterCache<'a> {
         let Some(source) = self.source else {
             return Ok(());
         };
-        let Some(url) = self.resolve_cached(layer.url) else {
+        let Some(url) = self.resolve_cached(surface, layer.url) else {
             return Ok(());
         };
         let Some(intrinsic) = source.intrinsic_size(&url) else {
@@ -402,16 +294,10 @@ impl<'a> RasterCache<'a> {
             tiles.width,
             tiles.height,
         )?;
-        if surface.recording() {
-            area.clip(surface);
-            surface.capture_raster(&pixels, size, Some(grid), true);
-        } else {
-            let image = self.image(&url, &pixels)?;
-            area.clip(surface);
-            grid.replay(surface.compatibility(), image, size);
-        }
+        area.clip(surface);
+        let result = surface.place_picture(&pixels, size, grid, true);
         surface.pop();
-        Ok(())
+        result
     }
 
     /// Draws `tile` once at every position of the grid `(xs, ys)`.
@@ -435,24 +321,17 @@ impl<'a> RasterCache<'a> {
 
     /// The resolved URL and natural size of a `url()` image, or `None` when
     /// it cannot be fetched or decoded.
-    pub(super) fn natural_size(&mut self, raw: &str) -> Option<(Url, ImageIntrinsicSize)> {
-        let url = self.resolve_cached(raw)?;
+    pub(super) fn natural_size(
+        &self,
+        surface: &mut Surface<'_>,
+        raw: &str,
+    ) -> Option<(Rc<Url>, ImageIntrinsicSize)> {
+        let url = self.resolve_cached(surface, raw)?;
         let natural = self.source?.intrinsic_size(&url)?;
         Some((url, natural))
     }
 
     /// The image at `url` decoded for drawing at `width` × `height` px.
-    pub(super) fn sized_image(
-        &mut self,
-        url: &Url,
-        width: f32,
-        height: f32,
-    ) -> Result<Option<Image>> {
-        self.sized_pixels(url, width, height)
-            .map(|pixels| self.image(url, &pixels))
-            .transpose()
-    }
-
     pub(super) fn sized_pixels(
         &self,
         url: &Url,
@@ -466,12 +345,13 @@ impl<'a> RasterCache<'a> {
     }
 
     /// [`Self::resolve`], remembered per `url()` value.
-    fn resolve_cached(&mut self, raw: &str) -> Option<Url> {
-        if let Some(url) = self.urls.get(raw) {
+    pub(super) fn resolve_cached(&self, surface: &mut Surface<'_>, raw: &str) -> Option<Rc<Url>> {
+        let urls = surface.image_urls.get_or_insert_with(Default::default);
+        if let Some(url) = urls.get(raw) {
             return url.clone();
         }
-        let url = self.resolve(raw);
-        self.urls.insert(raw.into(), url.clone());
+        let url = self.resolve(raw).map(Rc::new);
+        urls.insert(raw.into(), url.clone());
         url
     }
 
@@ -504,10 +384,12 @@ mod tests {
 
     #[test]
     fn images_without_a_pixel_source_are_unavailable() {
-        let mut cache = RasterCache::for_tests(None);
+        let cache = RasterCache::for_tests(None);
         let url = url::Url::parse("file:///a.png").unwrap();
-        assert!(cache.natural_size("a.png").is_none());
-        assert!(cache.sized_image(&url, 10.0, 10.0).unwrap().is_none());
+        let mut ops = vec![];
+        let mut surface = super::Surface::record(&mut ops);
+        assert!(cache.natural_size(&mut surface, "a.png").is_none());
+        assert!(cache.sized_pixels(&url, 10.0, 10.0).is_none());
     }
 
     #[test]
@@ -555,48 +437,50 @@ mod tests {
             ))
         };
         let source = Sizes(vec![image(16), image(24)]);
-        let mut cache = RasterCache::for_tests(Some(&source));
+        let cache = RasterCache::for_tests(Some(&source));
         let url = url::Url::parse("data:image/svg+xml,<svg/>").unwrap();
+        let mut pdf = krilla::Document::new();
+        let mut page = pdf.start_page();
+        let mut surface = super::Surface::new(page.surface());
         for side in [16.0, 24.0, 16.0, 24.0] {
-            assert!(cache.sized_image(&url, side, side).unwrap().is_some());
+            let pixels = cache.sized_pixels(&url, side, side).unwrap();
+            let size = super::Size::from_wh(side, side).unwrap();
+            surface.picture(&pixels, size, true).unwrap();
+            let grid = crate::paint::surface::RasterPlacement::background(
+                vec![0., 10.],
+                vec![0.],
+                10.,
+                10.,
+            )
+            .unwrap();
+            surface.place_picture(&pixels, size, grid, true).unwrap();
         }
-        assert_eq!(cache.images.get(url.as_str()).unwrap().len(), 2);
-
-        // Past four sizes the oldest goes.
-        let source = Sizes((1..=5).map(image).collect());
-        let mut cache = RasterCache::for_tests(Some(&source));
-        for side in 1..=5 {
-            assert!(cache.sized_image(&url, side as f32, 1.0).unwrap().is_some());
-        }
-        let widths: Vec<_> = cache
-            .images
-            .get(url.as_str())
-            .unwrap()
-            .iter()
-            .map(|converted| converted.width)
-            .collect();
-        assert_eq!(widths, [2, 3, 4, 5]);
-
-        // New pixels of a cached size replace the stale entry.
-        let fresh = image(5);
-        cache.image(&url, &fresh).unwrap();
-        let cached = cache.images.get(url.as_str()).unwrap();
-        assert_eq!(cached.len(), 4);
-        // The cache does not keep the source's pixels alive.
-        assert_eq!(std::sync::Arc::strong_count(&fresh), 1);
-        assert!(std::ptr::eq(
-            cached[3].pixels.as_ptr(),
-            std::sync::Arc::as_ptr(&fresh)
-        ));
+        assert_eq!(surface.converted_pictures(), 2);
+        let fresh = image(16);
+        surface
+            .picture(&fresh, super::Size::from_wh(16., 16.).unwrap(), true)
+            .unwrap();
+        assert_eq!(surface.converted_pictures(), 3);
+        assert_eq!(super::Arc::strong_count(&fresh), 1);
+        assert_eq!(super::Arc::weak_count(&fresh), 1);
+        surface.finish();
+        assert_eq!(super::Arc::weak_count(&fresh), 0);
+        page.finish();
+        pdf.finish().unwrap();
     }
 
     #[test]
     fn url_values_resolve_once() {
-        let mut cache = RasterCache::for_tests(None);
+        let cache = RasterCache::for_tests(None);
+        let mut ops = vec![];
+        let mut surface = super::Surface::record(&mut ops);
         let long = format!("data:image/png;base64,{}", "A".repeat(4096));
         for raw in [long.as_str(), "a.png", long.as_str(), "#x"] {
-            assert_eq!(cache.resolve_cached(raw), cache.resolve(raw));
+            assert_eq!(
+                cache.resolve_cached(&mut surface, raw).as_deref(),
+                cache.resolve(raw).as_ref()
+            );
         }
-        assert_eq!(cache.urls.len(), 3);
+        assert_eq!(surface.image_urls.as_ref().unwrap().len(), 3);
     }
 }

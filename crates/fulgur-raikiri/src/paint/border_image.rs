@@ -58,27 +58,25 @@ pub(super) fn paint(
     };
     match &image.source {
         ComputedBackgroundImage::Url(url) => {
-            let Some((url, natural)) = raster.natural_size(url) else {
+            let Some((url, natural)) = raster.natural_size(surface, url) else {
                 return Ok(false);
             };
             let Some(geometry) = geometry(Some(natural)) else {
                 return Ok(true);
             };
             let (width, height) = geometry.image_size;
+            let Some(pixels) = raster.sized_pixels(&url, width as f32, height as f32) else {
+                return Ok(false);
+            };
             if surface.recording() {
-                let Some(pixels) = raster.sized_pixels(&url, width as f32, height as f32) else {
-                    return Ok(false);
-                };
                 surface.capture_border(Border {
                     geometry,
                     source: Native::Pixels(pixels),
                 });
-                return Ok(true);
+            } else {
+                let image = surface.converted_picture(&pixels, true)?;
+                draw(surface.compatibility(), &geometry, &Source::Image(image))?;
             }
-            let Some(image) = raster.sized_image(&url, width as f32, height as f32)? else {
-                return Ok(false);
-            };
-            draw(surface.compatibility(), &geometry, &Source::Image(image))?;
             Ok(true)
         }
         ComputedBackgroundImage::Gradient(gradient) => {

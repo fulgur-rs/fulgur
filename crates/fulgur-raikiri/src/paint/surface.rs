@@ -30,6 +30,7 @@ pub(crate) struct Surface<'a> {
     open: usize,
     last_face: Option<text::FaceInfo>,
     pictures: Option<Box<raster::Pictures>>,
+    pub(super) image_urls: Option<Box<super::raster::ImageUrls>>,
     capture: Option<&'a mut Vec<Op>>,
     pub(super) missing_font: bool,
     pub(super) paint_error: Option<fulgur_core::Error>,
@@ -42,6 +43,7 @@ impl<'a> Surface<'a> {
             open: 0,
             last_face: None,
             pictures: None,
+            image_urls: None,
             capture: None,
             missing_font: false,
             paint_error: None,
@@ -54,6 +56,7 @@ impl<'a> Surface<'a> {
             open: 0,
             last_face: None,
             pictures: None,
+            image_urls: None,
             capture: Some(capture),
             missing_font: false,
             paint_error: None,
@@ -136,25 +139,6 @@ impl<'a> Surface<'a> {
         self.capture.is_some()
     }
 
-    pub(super) fn capture_raster(
-        &mut self,
-        pixels: &std::sync::Arc<raikiri_traits::DecodedImage>,
-        size: yuba::geom::Size,
-        grid: Option<RasterPlacement>,
-        interpolate: bool,
-    ) -> bool {
-        let Some(ops) = &mut self.capture else {
-            return false;
-        };
-        ops.push(Op::Raster {
-            pixels: pixels.clone(),
-            size,
-            grid: grid.unwrap_or_default(),
-            interpolate,
-        });
-        true
-    }
-
     pub(crate) fn push_transform(&mut self, transform: &Transform) {
         if let Some(ops) = &mut self.capture {
             ops.push(Op::Transform(*transform));
@@ -228,9 +212,6 @@ impl<'a> Surface<'a> {
 impl<'a> Surface<'a> {
     pub(crate) fn compatibility(&mut self) -> &mut krilla::surface::Surface<'a> {
         self.inner.as_mut().expect("materialized surface")
-    }
-    pub(crate) fn draw_image(&mut self, image: krilla::image::Image, size: yuba::geom::Size) {
-        self.compatibility().draw_image(image, compat_size(size))
     }
     pub(crate) fn stream_builder(&mut self) -> krilla::stream::StreamBuilder<'_> {
         self.compatibility().stream_builder()

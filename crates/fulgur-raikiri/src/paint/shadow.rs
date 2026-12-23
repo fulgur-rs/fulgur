@@ -11,7 +11,6 @@
 
 use super::surface::Surface;
 use super::text_clip::{Pen, append_run};
-use krilla::image::Image;
 use raikiri_html::computed::CssColor;
 use raikiri_html::{PositionedGlyphRun, TextShadow};
 use yuba::geom::{Size, Transform};
@@ -104,20 +103,7 @@ pub(super) fn draw(surface: &mut Surface<'_>, image: ShadowRaster) {
         return;
     };
     surface.push_transform(&Transform::from_translate(image.x, image.y));
-    if surface.recording() {
-        // Blurred coverage has already been sampled at the chosen scale.
-        let pixels = std::sync::Arc::new(raikiri_traits::DecodedImage::new(
-            image.pixel_width,
-            image.pixel_height,
-            image.rgba,
-        ));
-        surface.capture_raster(&pixels, size, None, false);
-    } else {
-        surface.draw_image(
-            Image::from_rgba8(image.rgba, image.pixel_width, image.pixel_height),
-            size,
-        );
-    }
+    surface.shadow_picture(image.rgba, image.pixel_width, image.pixel_height, size);
     surface.pop();
 }
 

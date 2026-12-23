@@ -1,5 +1,6 @@
 //! Compact regularly spaced backgrounds before recording the page.
 use crate::paint::tiling::Grid;
+use krilla::image::{BitsPerComponent, CustomImage, Image, ImageColorspace};
 use raikiri_traits::DecodedImage;
 use std::{
     collections::HashMap,
@@ -15,10 +16,43 @@ pub(super) struct Pictures {
 }
 
 impl super::Surface<'_> {
+    /// Shadows are generated for a single placement. Do not cache their channels.
+    pub(in crate::paint) fn shadow_picture(
+        &mut self,
+        rgba: Vec<u8>,
+        width: u32,
+        height: u32,
+        size: Size,
+    ) {
+        if let Some(ops) = &mut self.capture {
+            ops.push(super::Op::Raster {
+                pixels: Arc::new(DecodedImage::new(width, height, rgba)),
+                size,
+                grid: RasterPlacement::Single,
+                interpolate: false,
+            });
+        } else {
+            self.compatibility().draw_image(
+                Image::from_rgba8(rgba, width, height),
+                super::compat_size(size),
+            );
+        }
+    }
+
     pub(in crate::paint) fn picture(
         &mut self,
         pixels: &Arc<DecodedImage>,
         size: Size,
+        smooth: bool,
+    ) -> fulgur_core::Result<()> {
+        self.place_picture(pixels, size, RasterPlacement::Single, smooth)
+    }
+
+    pub(in crate::paint) fn place_picture(
+        &mut self,
+        pixels: &Arc<DecodedImage>,
+        size: Size,
+        grid: RasterPlacement,
         smooth: bool,
     ) -> fulgur_core::Result<()> {
         if !crate::paint::raster::valid_rgba(pixels) {
@@ -26,21 +60,36 @@ impl super::Surface<'_> {
                 "invalid RGBA image dimensions".into(),
             ));
         }
-        if self.capture_raster(pixels, size, None, smooth) {
-            return Ok(());
+        if let Some(ops) = &mut self.capture {
+            ops.push(super::Op::Raster {
+                pixels: pixels.clone(),
+                size,
+                grid,
+                interpolate: smooth,
+            });
+        } else {
+            let image = self.converted_picture(pixels, smooth)?;
+            grid.replay(self.compatibility(), image, size);
         }
+        Ok(())
+    }
+
+    pub(in crate::paint) fn converted_picture(
+        &mut self,
+        pixels: &Arc<DecodedImage>,
+        smooth: bool,
+    ) -> fulgur_core::Result<Image> {
         let key = (Arc::as_ptr(pixels) as usize, smooth);
         let pictures = self.pictures.get_or_insert_with(Default::default);
         let image = match pictures.converted.entry(key) {
             std::collections::hash_map::Entry::Occupied(entry) => entry.get().1.clone(),
             std::collections::hash_map::Entry::Vacant(entry) => {
-                let image = crate::paint::raster::krilla_image(pixels, smooth)?;
+                let image = split_channels(pixels, smooth)?;
                 entry.insert((Arc::downgrade(pixels), image.clone()));
                 image
             }
         };
-        self.draw_image(image, size);
-        Ok(())
+        Ok(image)
     }
 
     #[cfg(test)]
@@ -49,6 +98,67 @@ impl super::Surface<'_> {
             .as_ref()
             .map_or(0, |cache| cache.converted.len())
     }
+}
+
+#[derive(Clone, Hash)]
+struct Pixels {
+    width: u32,
+    height: u32,
+    colors: Arc<Vec<u8>>,
+    alpha: Option<Arc<Vec<u8>>>,
+}
+
+impl CustomImage for Pixels {
+    fn color_channel(&self) -> &[u8] {
+        self.colors.as_slice()
+    }
+    fn alpha_channel(&self) -> Option<&[u8]> {
+        self.alpha.as_ref().map(|alpha| alpha.as_slice())
+    }
+    fn bits_per_component(&self) -> BitsPerComponent {
+        BitsPerComponent::Eight
+    }
+    fn size(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+    fn icc_profile(&self) -> Option<&[u8]> {
+        None
+    }
+    fn color_space(&self) -> ImageColorspace {
+        ImageColorspace::Rgb
+    }
+}
+
+/// The Krilla image of straight RGBA8 `pixels`. The color and alpha
+/// channels are split once for PDF, so repeated placements should share the
+/// returned image. `interpolate` asks viewers to smooth it when scaled.
+fn split_channels(pixels: &DecodedImage, interpolate: bool) -> fulgur_core::Result<Image> {
+    // Both placement and background lookup have validated the RGBA dimensions.
+    let count = pixels.rgba.len() / 4;
+    let mut colors = Vec::with_capacity(count * 3);
+    let has_alpha = pixels
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .any(|pixel| pixel[3] != 255);
+    let mut alpha = has_alpha.then(|| Vec::with_capacity(count));
+    for pixel in pixels.rgba.as_chunks::<4>().0 {
+        colors.extend_from_slice(&pixel[..3]);
+        if let Some(alpha) = &mut alpha {
+            alpha.push(pixel[3]);
+        }
+    }
+    Image::from_custom(
+        Pixels {
+            width: pixels.width,
+            height: pixels.height,
+            colors: Arc::new(colors),
+            alpha: alpha.map(Arc::new),
+        },
+        interpolate,
+    )
+    .map_err(fulgur_core::Error::PdfGeneration)
 }
 
 #[derive(Default)]

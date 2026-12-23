@@ -296,8 +296,14 @@ Ordinary PNG/JPEG images use the layout-resolved URL, intrinsic dimensions,
 same cached pixels without fetching resources, and clips the object to its
 content box and active ancestor overflow while sharing opacity groups.
 Relative local URLs retain the input-directory boundary and resource limits.
-Unavailable images produce an explicit resolver fallback and are omitted;
-repeated sources share one PDF image resource. PNG list markers reuse the same
+The painter shares parsed CSS background and border URLs within each drawing
+surface and releases them when that surface closes. The layout resolver has
+a separate document-wide cache. In raikiri-net 0.0.18 it accepts up to 256
+sources within a 128 MiB budget that includes URL keys, RGBA pixels and SVG
+source bytes. New images beyond those limits are unavailable, even when
+their decoded pixels would match an earlier image. Unavailable images
+produce a resolver fallback and are omitted. Repeated sources share one
+PDF image resource. PNG list markers reuse the same
 cache at Raikiri's outside or inline atomic placement, with first-fragment
 ownership, ancestor clipping, and item opacity. Missing marker sources retain
 text fallback, and explicit `::marker` content takes priority. Image bundle URLs

@@ -87,7 +87,7 @@ fn recorded_rasters_and_opacity_use_native_values() {
     let size = yuba::geom::Size::from_wh(30., 40.).unwrap();
     surface.push_opacity(alpha);
     let pixels = std::sync::Arc::new(raikiri_traits::DecodedImage::new(1, 1, vec![0, 0, 0, 255]));
-    assert!(surface.capture_raster(&pixels, size, None, false));
+    surface.picture(&pixels, size, false).unwrap();
     surface.pop();
     surface.finish();
     assert!(
@@ -237,4 +237,21 @@ fn malformed_pictures_fail_before_cache_or_recording() {
     assert!(ops.is_empty());
     immediate.finish();
     page.finish();
+}
+
+#[test]
+fn raster_urls_are_shared_only_until_the_surface_closes() {
+    use std::rc::Rc;
+    let cache = crate::paint::raster::RasterCache::for_tests(None);
+    let mut ops = Vec::new();
+    let mut surface = Surface::record(&mut ops);
+    let raw = format!("data:image/png;base64,{}", "A".repeat(65536));
+    let first = cache.resolve_cached(&mut surface, &raw).unwrap();
+    let second = cache.resolve_cached(&mut surface, &raw).unwrap();
+    assert!(Rc::ptr_eq(&first, &second));
+    let weak = Rc::downgrade(&first);
+    drop((first, second));
+    assert!(weak.upgrade().is_some());
+    surface.finish();
+    assert!(weak.upgrade().is_none());
 }
