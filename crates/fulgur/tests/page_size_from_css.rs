@@ -60,10 +60,13 @@ fn media_box(bytes: Vec<u8>) -> (f32, f32) {
         .get_all_pages()
         .expect("walk PDF page tree");
     let page = pages.into_iter().next().expect("at least one page");
-    let bounds = flpdf::PageObjectHelper::from_object_handle(page, &mut pdf)
-        .media_box()
-        .expect("read MediaBox")
-        .expect("page must have a MediaBox");
+    let media = flpdf::PageObjectHelper::from_object_handle(page, &mut pdf)
+        .get_media_box()
+        .expect("read MediaBox");
+    assert!(media.try_is_rectangle().expect("validate MediaBox"));
+    let bounds = media
+        .try_get_array_as_rectangle()
+        .expect("page must have a rectangular MediaBox");
     assert!(!pdf.any_warnings(), "unexpected PDF reader warnings");
     (
         (bounds.urx - bounds.llx) as f32,
