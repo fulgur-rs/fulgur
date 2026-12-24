@@ -982,3 +982,32 @@ fn anonymous_inline_block_inherits_link_and_uses_local_offsets()
     assert!(!pdf.any_warnings());
     Ok(())
 }
+
+#[test]
+fn inline_note_scope_owns_figures_and_surrounding_runs() -> Result<(), Box<dyn std::error::Error>> {
+    let engine = inline_figure_engine();
+    for (role, text, lang) in [
+        ("doc-footnote", "", ""),
+        ("doc-endnote", "Caption", "lang=fr"),
+    ] {
+        let bytes = engine.render(&format!(r#"<!doctype html><p>Before<span role="{role}" {lang}>{text}<img width=16 height=16 src="figure.png" alt="Note diagram">{text}</span>After</p>"#))?;
+        let (pdf, doc) = open_structure(bytes)?;
+        let p = doc.try_get_key(b"/K")?.try_get_array_item(0)?;
+        let kids = p.try_get_key(b"/K")?.try_get_array_as_vector()?;
+        assert_eq!(kids.len(), 3);
+        let note = &kids[1];
+        assert_eq!(note.try_get_key(b"/S")?.try_get_name()?, b"/Note");
+        if !lang.is_empty() {
+            assert_eq!(note.try_get_key(b"/Lang")?.try_get_utf8_value()?, b"fr");
+        }
+        let note_kids = note.try_get_key(b"/K")?.try_get_array_as_vector()?;
+        let index = usize::from(!text.is_empty());
+        assert_eq!(note_kids.len(), 1 + 2 * index);
+        let figure = &note_kids[index];
+        assert_eq!(figure.try_get_key(b"/S")?.try_get_name()?, b"/Figure");
+        assert!(figure.try_get_key(b"/P")?.is_same_object_as(note));
+        assert_eq!(first_page_mark(figure)?.1, 1 + index as i64);
+        assert!(!pdf.any_warnings());
+    }
+    Ok(())
+}

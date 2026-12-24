@@ -56,6 +56,16 @@ impl InlineTags {
             };
             let lang = get_attr(elem, "lang").filter(|s| !s.trim().is_empty());
             let role = match elem.name.local.as_ref() {
+                // Flattened spans can lose their standalone structure node
+                // when all their children move into the paragraph run list.
+                "span"
+                    if fulgur_pdf::is_document_note(
+                        &super::PdfTag::Span,
+                        get_attr(elem, "role"),
+                    ) =>
+                {
+                    Role::Note
+                }
                 "code" => Role::Code,
                 "q" => Role::Quote,
                 "a" if get_attr(elem, "href").is_some_and(|s| !s.trim().is_empty()) => Role::Link,
