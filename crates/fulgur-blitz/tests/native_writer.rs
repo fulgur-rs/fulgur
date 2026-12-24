@@ -902,3 +902,21 @@ fn inline_block_before_figure_keeps_its_reading_position() -> Result<(), Box<dyn
     }
     Ok(())
 }
+
+#[test]
+fn inline_block_before_figure_preserves_notes() -> Result<(), Box<dyn std::error::Error>> {
+    let engine = inline_figure_engine();
+    for role in ["doc-footnote", "doc-endnote"] {
+        let bytes = engine.render(&format!(r#"<!doctype html><p>A<span role="{role}" lang="fr" style="display:inline-block">Note</span><img width=20 height=20 src="figure.png" alt="図">C</p>"#))?;
+        let (pdf, doc) = open_structure(bytes)?;
+        let p = doc.try_get_key(b"/K")?.try_get_array_item(0)?;
+        let kids = p.try_get_key(b"/K")?.try_get_array_as_vector()?;
+        let note = &kids[1];
+        assert_eq!(note.try_get_key(b"/S")?.try_get_name()?, b"/Note");
+        assert_eq!(note.try_get_key(b"/Lang")?.try_get_utf8_value()?, b"fr");
+        assert_eq!(first_page_mark(note)?.1, 1);
+        assert!(note.try_get_key(b"/P")?.is_same_object_as(&p));
+        assert!(!pdf.any_warnings());
+    }
+    Ok(())
+}

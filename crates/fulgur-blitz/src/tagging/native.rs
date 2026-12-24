@@ -32,6 +32,23 @@ pub(crate) struct NativeTags {
     image_links: BTreeMap<usize, (usize, Option<TagId>)>,
 }
 
+// Resolve the same semantics for block children and inline leaves.
+fn structure_tag(drawables: &Drawables, node: NodeId, has_content: bool) -> (Tag, bool) {
+    let mut tag = fulgur_pdf::structure_tag(&drawables.semantics[&node].tag);
+    // Inline wrappers may be flattened into the enclosing paragraph.
+    // Do not give a contentless wrapper an independent note ID.
+    let note = drawables.note_nodes.contains(&node) && has_content;
+    let list_note = note && tag.role == Role::LBody;
+    if note && !list_note {
+        tag = Tag::new(Role::Note);
+    } else if let Some(&role) = drawables.grouping_roles.get(&node) {
+        tag = Tag::new(role);
+    }
+    tag.language = drawables.tag_languages.get(&node).cloned();
+    tag.alt = drawables.semantics[&node].alt_text.clone();
+    (tag, list_note)
+}
+
 impl NativeTags {
     pub fn record(
         &mut self,
@@ -172,9 +189,7 @@ impl NativeTags {
             match mark {
                 Item::Mark(content) => doc.attach_tag(owner, &content)?,
                 Item::Child(node) => {
-                    let mut tag = fulgur_pdf::structure_tag(&drawables.semantics[&node].tag);
-                    tag.alt = drawables.semantics[&node].alt_text.clone();
-                    tag.language = drawables.tag_languages.get(&node).cloned();
+                    let (tag, _) = structure_tag(drawables, node, self.nodes.contains_key(&node));
                     let child = doc.tag(Some(owner), tag)?;
                     if let Some(entry) = self.nodes.remove(&node) {
                         for (_, _, item) in entry.marks {
@@ -281,17 +296,11 @@ impl NativeTags {
             {
                 continue;
             }
-            let mut tag = fulgur_pdf::structure_tag(&semantic.tag);
-            // Inline wrappers may be flattened into the enclosing paragraph.
-            // Do not give a contentless wrapper an independent note ID.
-            let note = drawables.note_nodes.contains(&node)
-                && (self.nodes.contains_key(&node) || children.contains_key(&Some(node)));
-            let list_note = note && tag.role == Role::LBody;
-            if note && !list_note {
-                tag = Tag::new(Role::Note);
-            } else if let Some(&role) = drawables.grouping_roles.get(&node) {
-                tag = Tag::new(role);
-            }
+            let (mut tag, list_note) = structure_tag(
+                drawables,
+                node,
+                self.nodes.contains_key(&node) || children.contains_key(&Some(node)),
+            );
             if matches!(tag.role, Role::TD | Role::TH) {
                 if let Some(&(cols, rows)) = drawables.cell_spans.get(&node) {
                     tag.col_span = cols;
@@ -308,8 +317,6 @@ impl NativeTags {
                     .filter(|id| matches!(drawables.semantics[*id].tag, super::PdfTag::Tr))
                     .count()
             });
-            tag.language = drawables.tag_languages.get(&node).cloned();
-            tag.alt = semantic.alt_text.clone();
             let entry = self.nodes.remove(&node).unwrap_or_default();
             tag.title = entry.title;
             if tag.title.is_none() && matches!(semantic.tag, super::PdfTag::H { .. }) {
