@@ -560,6 +560,14 @@ pub(super) fn extract_paragraph(
                     }
 
                     if !glyphs.is_empty() {
+                        if ctx.capture_inline {
+                            Arc::make_mut(&mut out.inline_tags).capture(
+                                doc,
+                                node.id,
+                                brush.id,
+                                glyphs[0].text_range.start,
+                            );
+                        }
                         let run_text = Arc::clone(&text);
                         let run_x_offset = glyph_run.offset().as_px().in_pt();
                         items.push(LineItem::Text(ShapedGlyphRun {

@@ -885,6 +885,7 @@ impl Engine {
             column_styles,
             multicol_geometry,
             pagination_geometry,
+            capture_inline: self.config.effective_tagging(),
             link_cache: Default::default(),
             // Use the resolved `@page` content box so percentage-based
             // fixed/abs descendants size against the same viewport that
@@ -1215,6 +1216,7 @@ impl Engine {
             column_styles,
             multicol_geometry,
             pagination_geometry,
+            capture_inline: true,
             link_cache: Default::default(),
             viewport_size_px: Some((
                 self.config.content_width().as_pt().in_px().to_f32(),
@@ -1318,6 +1320,7 @@ impl Engine {
             column_styles,
             multicol_geometry,
             pagination_geometry,
+            capture_inline: true,
             link_cache: Default::default(),
             viewport_size_px: Some((content_w_px, content_h_px)),
         };

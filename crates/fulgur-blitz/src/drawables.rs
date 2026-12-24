@@ -450,6 +450,8 @@ pub struct Drawables {
     pub link_spans: Vec<(NodeId, LinkSpanEntry)>,
     /// Tagged PDF roles keyed by the node that owns the painted content.
     pub semantics: BTreeMap<NodeId, crate::tagging::SemanticEntry>,
+    /// Source ranges for inline structure flattened by the text shaper.
+    pub(crate) inline_tags: std::sync::Arc<crate::tagging::InlineTags>,
     /// Explicit language changes. Descendants inherit through the structure tree.
     pub tag_languages: BTreeMap<NodeId, String>,
     /// HTML groups with a more specific role than Div.
@@ -506,6 +508,7 @@ impl Default for Drawables {
             bookmark_anchors: BTreeMap::new(),
             link_spans: Vec::new(),
             semantics: BTreeMap::new(),
+            inline_tags: Default::default(),
             tag_languages: BTreeMap::new(),
             grouping_roles: BTreeMap::new(),
             note_nodes: Default::default(),

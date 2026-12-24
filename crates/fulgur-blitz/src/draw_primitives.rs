@@ -564,7 +564,7 @@ impl TagCollector {
         mark: crate::surface::Mark,
         title: Option<String>,
     ) {
-        self.native.record(node, title, None, mark)
+        self.native.record(node, title, None, None, mark)
     }
     pub fn new() -> Self {
         Self {

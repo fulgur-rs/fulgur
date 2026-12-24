@@ -116,7 +116,9 @@ pub(crate) fn render_document(
     };
 
     let mut tag_collector = if config.effective_tagging() {
-        Some(crate::draw_primitives::TagCollector::new())
+        let mut collector = crate::draw_primitives::TagCollector::new();
+        collector.native.inline = drawables.inline_tags.clone();
+        Some(collector)
     } else {
         None
     };
@@ -999,6 +1001,14 @@ pub(crate) fn dispatch_inline_box_content(
     }
 }
 
+fn needs_run_tags(
+    d: &Drawables,
+    target: Option<usize>,
+    p: &crate::drawables::ParagraphEntry,
+) -> bool {
+    target.is_some_and(|id| d.inline_tags.runs.contains_key(&id)) || para_has_link_runs(p)
+}
+
 /// Use per-run tagging for linked text, images and inline boxes so a
 /// paragraph mark does not suppress nested linked figures.
 fn para_has_link_runs(entry: &crate::drawables::ParagraphEntry) -> bool {
@@ -1245,7 +1255,9 @@ pub(crate) fn dispatch_fragment(
         if para_for_block.is_some() || img_for_block.is_some() || svg_for_block.is_some() {
             let run_tag_node_id = run_tag_target(drawables, node_id);
             let use_run_tagging = para_for_block
-                .map(|p| canvas.tag_collector.is_some() && para_has_link_runs(p))
+                .map(|p| {
+                    canvas.tag_collector.is_some() && needs_run_tags(drawables, run_tag_node_id, p)
+                })
                 .unwrap_or(false)
                 && run_tag_node_id.is_some();
             let tag_info = if use_run_tagging {
@@ -1321,8 +1333,9 @@ pub(crate) fn dispatch_fragment(
     }
     if let Some(para) = drawables.paragraphs.get(&node_id) {
         let run_tag_node_id = run_tag_target(drawables, node_id);
-        let use_run_tagging =
-            canvas.tag_collector.is_some() && para_has_link_runs(para) && run_tag_node_id.is_some();
+        let use_run_tagging = canvas.tag_collector.is_some()
+            && needs_run_tags(drawables, run_tag_node_id, para)
+            && run_tag_node_id.is_some();
         let tag_info = if use_run_tagging {
             canvas.link_run_node_id = run_tag_node_id;
             None
@@ -1481,7 +1494,7 @@ fn paint_multicol_paragraph_slices(
         && drawables
             .paragraphs
             .get(&source_node_id)
-            .is_some_and(para_has_link_runs)
+            .is_some_and(|p| needs_run_tags(drawables, run_tag_node_id, p))
         && run_tag_node_id.is_some();
     if use_run_tagging {
         canvas.link_run_node_id = run_tag_node_id;
@@ -2027,7 +2040,7 @@ fn draw_under_clip(
         if let Some(p) = para_for_block {
             let run_tag_node_id = run_tag_target(drawables, node_id);
             let use_run_tagging = canvas.tag_collector.is_some()
-                && para_has_link_runs(p)
+                && needs_run_tags(drawables, run_tag_node_id, p)
                 && run_tag_node_id.is_some();
             let tag_info = if use_run_tagging {
                 canvas.link_run_node_id = run_tag_node_id;
@@ -2405,7 +2418,7 @@ fn draw_under_opacity(
             if let Some(p) = para_for_block {
                 let run_tag_node_id = run_tag_target(drawables, node_id);
                 let use_run_tagging = canvas.tag_collector.is_some()
-                    && para_has_link_runs(p)
+                    && needs_run_tags(drawables, run_tag_node_id, p)
                     && run_tag_node_id.is_some();
                 let tag_info = if use_run_tagging {
                     canvas.link_run_node_id = run_tag_node_id;
@@ -3347,7 +3360,7 @@ fn draw_list_item_with_block(
         if let Some(p) = paragraph {
             let run_tag_node_id = run_tag_target(drawables, node_id);
             let use_run_tagging = canvas.tag_collector.is_some()
-                && para_has_link_runs(p)
+                && needs_run_tags(drawables, run_tag_node_id, p)
                 && run_tag_node_id.is_some();
             let tag_info = if use_run_tagging {
                 canvas.link_run_node_id = run_tag_node_id;
@@ -4109,6 +4122,7 @@ impl<'a> MarginBoxRenderer<'a> {
                 column_styles: crate::column_css::ColumnStyleTable::new(),
                 multicol_geometry: crate::multicol_layout::MulticolGeometryTable::new(),
                 pagination_geometry: geometry,
+                capture_inline: false,
                 link_cache: Default::default(),
                 viewport_size_px: None,
             };

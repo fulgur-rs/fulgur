@@ -10,11 +10,12 @@ use yuba::{AnnotationTag, ContentId, Document, Role, Tag, TagId};
 #[derive(Default)]
 struct Entry {
     title: Option<String>,
-    marks: Vec<(Option<usize>, ContentId)>,
+    marks: Vec<(Option<usize>, Option<NodeId>, ContentId)>,
 }
 
 #[derive(Default)]
 pub(crate) struct NativeTags {
+    pub inline: std::sync::Arc<super::InlineTags>,
     nodes: BTreeMap<NodeId, Entry>,
     links: BTreeMap<usize, Option<AnnotationTag>>,
     figures: BTreeMap<NodeId, usize>,
@@ -29,6 +30,7 @@ impl NativeTags {
         node: NodeId,
         title: Option<String>,
         span: Option<usize>,
+        scope: Option<NodeId>,
         id: ContentId,
     ) {
         let entry = self.nodes.entry(node).or_default();
@@ -38,7 +40,7 @@ impl NativeTags {
         if let Some(ptr) = span {
             self.links.entry(ptr).or_default();
         }
-        entry.marks.push((span, id));
+        entry.marks.push((span, scope, id));
     }
 
     pub fn link_figure(&mut self, node: NodeId, ptr: usize) {
@@ -54,12 +56,14 @@ impl NativeTags {
         doc: &mut Document<impl Write>,
         parent: &TagId,
         ptr: usize,
+        language: Option<String>,
     ) -> io::Result<TagId> {
         let pending = self.image_links.get_mut(&ptr);
         if let Some((_, Some(link))) = pending.as_deref() {
             return Ok(link.clone());
         }
-        let tag = Tag::new(Role::Link);
+        let mut tag = Tag::new(Role::Link);
+        tag.language = language;
         let link = if let Some(reserved) = self.links.remove(&ptr).flatten() {
             doc.tag_annotations(parent, tag, reserved)?
         } else {
@@ -85,6 +89,72 @@ impl NativeTags {
         Ok(slot.as_mut())
     }
 
+    fn attach_marks(
+        &mut self,
+        doc: &mut Document<impl Write>,
+        parent: &TagId,
+        marks: Vec<(Option<usize>, Option<NodeId>, ContentId)>,
+    ) -> io::Result<()> {
+        // Keep the shared prefix open across changes of font, page or inline role.
+        #[derive(Clone, Copy, PartialEq)]
+        enum Scope {
+            Link(usize),
+            Node(NodeId),
+        }
+        let mut open: Vec<(Scope, TagId)> = Vec::new();
+        let mut path = Vec::new();
+        for (span, leaf, mark) in marks {
+            path.clear();
+            let mut link = span;
+            let mut next = leaf;
+            while let Some(id) = next {
+                let node = &self.inline.nodes[&id];
+                next = node.parent;
+                if node.role == Role::Link {
+                    if let Some(ptr) = link.take() {
+                        path.push((Scope::Link(ptr), Some(id)));
+                    }
+                } else {
+                    path.push((Scope::Node(id), Some(id)));
+                }
+            }
+            if let Some(ptr) = link {
+                path.push((Scope::Link(ptr), None));
+            }
+            path.reverse();
+            let common = open
+                .iter()
+                .zip(&path)
+                .take_while(|(a, b)| a.0 == b.0)
+                .count();
+            for (scope, id) in open.drain(common..).rev() {
+                if !matches!(scope, Scope::Link(ptr) if self.image_links.contains_key(&ptr)) {
+                    doc.close_tag(&id)?;
+                }
+            }
+            for &(scope, source) in &path[common..] {
+                let owner = open.last().map_or(parent, |x| &x.1);
+                let language = source.and_then(|id| self.inline.nodes[&id].language.clone());
+                let child = match scope {
+                    Scope::Link(ptr) => self.open_link(doc, owner, ptr, language)?,
+                    Scope::Node(id) => {
+                        let mut tag = Tag::new(self.inline.nodes[&id].role);
+                        tag.language = language;
+                        doc.tag(Some(owner), tag)?
+                    }
+                };
+                open.push((scope, child));
+            }
+            doc.attach_tag(open.last().map_or(parent, |x| &x.1), &mark)?;
+        }
+        for (scope, id) in open.into_iter().rev() {
+            if !matches!(scope, Scope::Link(ptr) if self.image_links.contains_key(&ptr)) {
+                doc.close_tag(&id)?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn finish(
         mut self,
         doc: &mut Document<impl Write>,
@@ -105,6 +175,14 @@ impl NativeTags {
                 continue;
             };
             let semantic = &drawables.semantics[&node];
+            // Flattened spans already own their marks within the paragraph.
+            if matches!(semantic.tag, super::PdfTag::Span)
+                && self.inline.nodes.contains_key(&node)
+                && !self.nodes.contains_key(&node)
+                && !children.contains_key(&Some(node))
+            {
+                continue;
+            }
             let mut tag = fulgur_pdf::structure_tag(&semantic.tag);
             // Inline wrappers may be flattened into the enclosing paragraph.
             // Do not give a contentless wrapper an independent note ID.
@@ -143,7 +221,7 @@ impl NativeTags {
                     .and_then(crate::render::heading_title_of);
             }
             let id = if let Some(ptr) = self.figures.remove(&node) {
-                let link = self.open_link(doc, parent, ptr)?;
+                let link = self.open_link(doc, parent, ptr, None)?;
                 let figure = doc.tag(Some(&link), tag)?;
                 let (remaining, _) = self.image_links.get_mut(&ptr).unwrap();
                 *remaining -= 1;
@@ -164,21 +242,7 @@ impl NativeTags {
             } else {
                 id
             };
-            let mut marks = entry.marks.into_iter().peekable();
-            while let Some((span, mark)) = marks.next() {
-                let Some(ptr) = span else {
-                    doc.attach_tag(&id, &mark)?;
-                    continue;
-                };
-                let link = self.open_link(doc, &id, ptr)?;
-                doc.attach_tag(&link, &mark)?;
-                while let Some((_, mark)) = marks.next_if(|(next, _)| *next == span) {
-                    doc.attach_tag(&link, &mark)?;
-                }
-                if !self.image_links.contains_key(&ptr) {
-                    doc.close_tag(&link)?;
-                }
-            }
+            self.attach_marks(doc, &id, entry.marks)?;
             stack.push((
                 id,
                 child_rows,

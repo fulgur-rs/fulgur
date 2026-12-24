@@ -781,6 +781,9 @@ fn checked_ua_grouping_notes_and_reference_links() {
         engine
             .render_html_to_with(backend, GROUPING_HTML, &mut io::sink())
             .unwrap();
+        engine
+            .render_html_to_with(backend, INLINE_HTML, &mut io::sink())
+            .unwrap();
         let mut bytes = Vec::new();
         engine
             .render_html_to_with(backend, NOTES_HTML, &mut bytes)
@@ -941,16 +944,6 @@ const GROUPING_HTML: &str = "<!doctype html><html lang=en><title>Essay</title><b
 
 #[test]
 fn native_grouping_preserves_html_hierarchy() -> Result<(), Box<dyn std::error::Error>> {
-    fn child(
-        parent: &flpdf::ObjectHandle,
-        index: i64,
-        role: &[u8],
-    ) -> Result<flpdf::ObjectHandle, Box<dyn std::error::Error>> {
-        let node = parent.try_get_key(b"/K")?.try_get_array_item(index)?;
-        assert_eq!(node.try_get_key(b"/S")?.try_get_name()?, role);
-        assert!(node.try_get_key(b"/P")?.is_same_object_as(parent));
-        Ok(node)
-    }
     let engine = Engine::builder().tagged(true).build();
     for &backend in BACKENDS {
         let bytes = engine.render_html_with(backend, GROUPING_HTML)?;
@@ -972,6 +965,69 @@ fn native_grouping_preserves_html_hierarchy() -> Result<(), Box<dyn std::error::
         child(&quote, 1, b"/P")?;
         child(&section, 1, b"/Div")?;
         child(&article, 1, b"/Note")?;
+        assert!(!pdf.any_warnings(), "{backend:?}");
+    }
+    Ok(())
+}
+
+fn child(
+    parent: &flpdf::ObjectHandle,
+    index: i64,
+    role: &[u8],
+) -> Result<flpdf::ObjectHandle, Box<dyn std::error::Error>> {
+    let node = parent.try_get_key(b"/K")?.try_get_array_item(index)?;
+    assert_eq!(node.try_get_key(b"/S")?.try_get_name()?, role);
+    assert!(node.try_get_key(b"/P")?.is_same_object_as(parent));
+    Ok(node)
+}
+
+const INLINE_HTML: &str = "<!doctype html><html lang=en><title>Text</title><style>q::before,q::after{content:none}</style><body>
+  <p>Start <q lang=fr>voir <code lang=en>main</code></q> end</p>
+  <p style='break-before:page'><em lang=es>Hola</em> <a href='#end'><code>go</code></a></p>
+  <p id=end><span lang=it>Fine</span></p></body></html>";
+
+#[test]
+fn native_inline_roles_keep_their_content() -> Result<(), Box<dyn std::error::Error>> {
+    let engine = Engine::builder().tagged(true).build();
+    for &backend in BACKENDS {
+        let bytes = engine.render_html_with(backend, INLINE_HTML)?;
+        let mut pdf = flpdf::Pdf::open_with_options(
+            io::Cursor::new(bytes),
+            flpdf::PdfOpenOptions {
+                repair: false,
+                ..Default::default()
+            },
+        )?;
+        let doc = pdf
+            .root_handle()?
+            .try_get_key(b"/StructTreeRoot")?
+            .try_get_key(b"/K")?;
+        let first = child(&doc, 0, b"/P")?;
+        let quote = child(&first, 1, b"/Quote")?;
+        let code = child(&quote, 1, b"/Code")?;
+        let second = child(&doc, 1, b"/P")?;
+        let span = child(&second, 0, b"/Span")?;
+        let link = child(&second, 2, b"/Link")?;
+        let go = child(&link, 0, b"/Code")?;
+        assert_eq!(
+            link.try_get_key(b"/K")?
+                .try_get_array_item(1)?
+                .try_get_key(b"/Type")?
+                .try_get_name()?,
+            b"/OBJR"
+        );
+        let third = child(&doc, 2, b"/P")?;
+        assert_eq!(third.try_get_key(b"/K")?.try_get_array_n_items()?, 1);
+        let italian = child(&third, 0, b"/Span")?;
+        for node in [&quote, &code, &span, &go, &italian] {
+            assert!(!node.try_get_key(b"/K")?.try_get_array_item(0)?.is_null());
+        }
+        for (node, lang) in [(quote, "fr"), (code, "en"), (span, "es"), (italian, "it")] {
+            assert_eq!(
+                node.try_get_key(b"/Lang")?.try_get_utf8_value()?,
+                lang.as_bytes()
+            );
+        }
         assert!(!pdf.any_warnings(), "{backend:?}");
     }
     Ok(())

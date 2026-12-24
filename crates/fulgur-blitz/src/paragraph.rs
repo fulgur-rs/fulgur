@@ -510,16 +510,13 @@ pub struct InlineBoxRenderCtx<'a> {
     pub margin_top_pt: f32,
 }
 
-/// Tracks the currently-open per-run tagged region while `draw_shaped_lines`
-/// walks the line items. Each transition between link spans (or to/from
-/// non-link content) closes the previous region and opens a new one.
+/// Consecutive glyph runs share an MCID while both the enclosing link
+/// and the innermost semantic element stay the same.
 struct RunRegionTracker {
-    /// Paragraph NodeId under which `ParagraphRunItem`s are recorded.
+    /// Paragraph or synthetic list body that owns the runs.
     node_id: crate::drawables::NodeId,
-    /// `Some(ptr)` while a region is open; `ptr` is `None` for non-link
-    /// content or `Some(arc_ptr)` for content under an `<a>` span.
-    /// `None` means no region is currently open.
-    open_span_ptr: Option<Option<usize>>,
+    /// The link pointer and inline DOM node of the open region.
+    open_region: Option<(Option<usize>, Option<usize>)>,
     /// Identifier returned by the matching `start_tagged` call.
     open_identifier: Option<crate::surface::Mark>,
 }
@@ -528,12 +525,12 @@ impl RunRegionTracker {
     fn new(node_id: crate::drawables::NodeId) -> Self {
         Self {
             node_id,
-            open_span_ptr: None,
+            open_region: None,
             open_identifier: None,
         }
     }
 
-    /// Switch to the region identified by `new_span_ptr`, opening/closing
+    /// Switch to the region identified by `new_span_ptr` and `scope`, opening/closing
     /// `start_tagged` regions as needed and recording closed regions on
     /// `canvas.tag_collector`.
     ///
@@ -544,8 +541,13 @@ impl RunRegionTracker {
     /// so any link on the run falls through to `emit_link_annotations`'s
     /// unwired-fallback path (`add_annotation`) — no `add_tagged_annotation`
     /// call with an OBJR that would fail the later tag-tree consistency check.
-    fn transition_to(&mut self, canvas: &mut Canvas<'_, '_>, new_span_ptr: Option<usize>) {
-        if self.open_span_ptr == Some(new_span_ptr) {
+    fn transition_to(
+        &mut self,
+        canvas: &mut Canvas<'_, '_>,
+        new_span_ptr: Option<usize>,
+        scope: Option<usize>,
+    ) {
+        if self.open_region == Some((new_span_ptr, scope)) {
             return;
         }
         self.close(canvas);
@@ -556,14 +558,14 @@ impl RunRegionTracker {
             return;
         };
         canvas.in_marked_content = true;
-        self.open_span_ptr = Some(new_span_ptr);
+        self.open_region = Some((new_span_ptr, scope));
         self.open_identifier = Some(id);
     }
 
     /// Close the currently-open region (if any) and record it as a
     /// `ParagraphRunItem` on the tag collector.
     fn close(&mut self, canvas: &mut Canvas<'_, '_>) {
-        let Some(span_ptr) = self.open_span_ptr.take() else {
+        let Some((span_ptr, scope)) = self.open_region.take() else {
             return;
         };
         canvas.surface.end_span();
@@ -571,11 +573,11 @@ impl RunRegionTracker {
         let id = self
             .open_identifier
             .take()
-            .expect("open_identifier set whenever open_span_ptr is");
+            .expect("open_identifier set whenever open_region is");
         let Some(tc) = canvas.tag_collector.as_mut() else {
             return;
         };
-        tc.native.record(self.node_id, None, span_ptr, id)
+        tc.native.record(self.node_id, None, span_ptr, scope, id)
     }
 }
 
@@ -619,7 +621,15 @@ pub fn draw_shaped_lines(
             match item {
                 LineItem::Text(run) => {
                     if let Some(tracker) = run_region.as_mut() {
-                        tracker.transition_to(canvas, link_span_ptr(run.link.as_ref()));
+                        let scope = canvas.tag_collector.as_ref().and_then(|tc| {
+                            tc.native
+                                .inline
+                                .runs
+                                .get(&tracker.node_id)?
+                                .get(&run.glyphs.first()?.text_range.start)
+                                .copied()
+                        });
+                        tracker.transition_to(canvas, link_span_ptr(run.link.as_ref()), scope);
                     }
                     if run.glyphs.is_empty() {
                         continue;
@@ -647,7 +657,7 @@ pub fn draw_shaped_lines(
                 }
                 LineItem::Image(img) => {
                     if let Some(tracker) = run_region.as_mut() {
-                        tracker.transition_to(canvas, link_span_ptr(img.link.as_ref()));
+                        tracker.transition_to(canvas, link_span_ptr(img.link.as_ref()), None);
                     }
                     if !img.visible {
                         continue;

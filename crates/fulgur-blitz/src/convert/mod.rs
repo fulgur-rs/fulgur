@@ -149,6 +149,7 @@ pub struct ConvertContext<'a> {
     /// the emitted PDF (LinkCollector dedupes by `Arc::ptr_eq`). A single
     /// long-lived cache guarantees pointer identity across the whole tree.
     pub(crate) link_cache: LinkCache,
+    pub(crate) capture_inline: bool,
     /// Initial CB approximation: page area dimensions in CSS px.
     /// `position: fixed` resolves its containing block against the viewport
     /// (CSS 2.1 §10.1.5). See `positioned::resolve_cb_for_absolute`.
@@ -241,6 +242,12 @@ pub fn dom_to_drawables(
     drawables.root_id = Some(root.id);
     drawables.body_id = find_body_id_in_dom(doc);
     record_semantics_pass(doc, &mut drawables);
+    let inline = Arc::make_mut(&mut drawables.inline_tags);
+    for (&li, &body) in &drawables.li_lbody_ids {
+        if let Some(runs) = inline.runs.remove(&li) {
+            inline.runs.insert(body, runs);
+        }
+    }
     drawables
 }
 
@@ -916,7 +923,7 @@ fn convert_multicol_paragraph_slices(
             // simplified version of the per-line shaping in
             // `inline_root::extract_paragraph` covering only `GlyphRun`s
             // — see this function's doc comment for scope notes.
-            let all_lines = shape_paragraph_glyph_runs(doc, layout_ref, &text, ctx);
+            let all_lines = shape_paragraph_glyph_runs(doc, layout_ref, &text, ctx, source_id, out);
             if all_lines.is_empty() {
                 continue;
             }
@@ -1017,6 +1024,8 @@ fn shape_paragraph_glyph_runs(
     parley_layout: &parley::Layout<blitz_dom::node::TextBrush>,
     text: &std::sync::Arc<str>,
     ctx: &mut ConvertContext<'_>,
+    owner: usize,
+    out: &mut crate::drawables::Drawables,
 ) -> Vec<ShapedLine> {
     let mut shaped_lines = Vec::new();
     for line in parley_layout.lines() {
@@ -1073,6 +1082,14 @@ fn shape_paragraph_glyph_runs(
                 }
 
                 if !glyphs.is_empty() {
+                    if ctx.capture_inline {
+                        Arc::make_mut(&mut out.inline_tags).capture(
+                            doc,
+                            owner,
+                            brush.id,
+                            glyphs[0].text_range.start,
+                        );
+                    }
                     let run_text = std::sync::Arc::clone(text);
                     let run_x_offset = glyph_run.offset().as_px().in_pt();
                     items.push(LineItem::Text(ShapedGlyphRun {
@@ -1361,6 +1378,7 @@ mod semantics_tests {
             column_styles,
             multicol_geometry,
             pagination_geometry,
+            capture_inline: true,
             link_cache: Default::default(),
             viewport_size_px: Some((595.0, 842.0)),
         };
@@ -2238,6 +2256,7 @@ mod edge_case_tests {
             column_styles,
             multicol_geometry,
             pagination_geometry,
+            capture_inline: true,
             link_cache: Default::default(),
             viewport_size_px: Some((595.0, 842.0)),
         };
