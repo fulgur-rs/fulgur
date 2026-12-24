@@ -6,6 +6,8 @@ use flpdf::content_stream::{ParseControl, parse_content_operations};
 /// inspect direct page drawing, without following Form XObjects.
 #[derive(Debug, Default)]
 pub struct PageOps {
+    /// Decoded /Contents bytes, excluding the separators inserted by this reader.
+    pub decoded_bytes: usize,
     pub m: usize,
     pub l: usize,
     pub re: usize,
@@ -26,6 +28,7 @@ pub fn page_ops(bytes: Vec<u8>) -> PageOps {
             let data = stream
                 .get_stream_data(flpdf::DecodeLevel::Generalized)
                 .expect("decode page stream");
+            ops.decoded_bytes += data.len();
             content.extend_from_slice(&data);
             content.push(b'\n');
         }

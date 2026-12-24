@@ -2,7 +2,7 @@ mod support;
 use support::content_stream::page_ops;
 
 use fulgur::config::PageSize;
-use fulgur::engine::Engine;
+use fulgur::{AssetBundle, Engine};
 use std::path::PathBuf;
 
 fn render_example(name: &str) -> Vec<u8> {
@@ -15,8 +15,19 @@ fn render_example(name: &str) -> Vec<u8> {
         .join(name);
     let html = std::fs::read_to_string(root.join("index.html")).unwrap();
 
+    // The file size includes both font subsets. Keep the budget independent
+    // of which sans-serif faces happen to be installed on the test host.
+    let mut assets = AssetBundle::default();
+    for file in ["NotoSans-Regular.ttf", "NotoSans-Bold.ttf"] {
+        assets
+            .add_font_file(root.join("../.fonts").join(file))
+            .unwrap();
+    }
+    assets.add_css("body { font-family: 'Noto Sans' !important; }");
     let engine = Engine::builder()
         .page_size(PageSize::A4)
+        .system_fonts(false)
+        .assets(assets)
         .base_path(root)
         .build();
 
@@ -29,6 +40,7 @@ fn table_header_uses_rect_for_uniform_borders() {
     let size = pdf.len();
     let counts = page_ops(pdf);
 
+    assert!(counts.bt > 0, "table text was not rendered");
     // Thresholds are measured baseline × ~1.2 safety margin. A regression
     // that disables the rect branch pushes m+l back to ~1500.
     assert!(counts.m < 220, "got m={} l={}", counts.m, counts.l);
@@ -38,8 +50,13 @@ fn table_header_uses_rect_for_uniform_borders() {
         counts.m,
         counts.l,
     );
-    // Size bound catches content-stream verbosity regressions (redundant
-    // gs state, duplicated paths) that operator counts alone miss.
+    // Repeated graphics state and paths can compress well. Budget the
+    // decoded page content separately (about 53 kB with bundled fonts).
+    assert!(
+        counts.decoded_bytes < 64_000,
+        "decoded page content {} B",
+        counts.decoded_bytes,
+    );
     assert!(size < 44_032, "PDF size {size} B");
 }
 
