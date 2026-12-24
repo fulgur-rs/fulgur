@@ -13,6 +13,27 @@ mod staging;
 #[cfg(test)]
 mod tests;
 
+type PageMargins = (u32, Vec<MarginBox>);
+
+// Both the layout summary and the pending page list are in page order.
+// Skip boxes for pages that did not paint margins, but keep the next
+// page's boxes when the current page has no entry.
+fn take_margins(
+    margins: &mut std::vec::IntoIter<PageMargins>,
+    index: u32,
+) -> Option<Vec<MarginBox>> {
+    while let Some((page, _)) = margins.as_slice().first() {
+        if *page > index {
+            return None;
+        }
+        let (page, boxes) = margins.next()?;
+        if page == index {
+            return Some(boxes);
+        }
+    }
+    None
+}
+
 struct PendingLinks {
     links: Box<[navigation::PendingLink]>,
     slots: Box<[yuba::AnnotationSlot]>,
@@ -103,7 +124,7 @@ impl<W: Write> LayoutWriter<W> {
             Default::default(),
         )?;
         sink.paint_layout(layout, &mut collector)?;
-        sink.finish_document(layout.anchors(), BTreeMap::new())
+        sink.finish_document(layout.anchors(), Vec::new())
     }
 }
 
@@ -305,16 +326,13 @@ impl<'a, W: Write> Sink<'a, '_, W> {
 
     fn complete(self, summary: StreamSummary) -> Result<W> {
         crate::images::check_limits(&summary.warnings)?;
-        self.finish_document(
-            &summary.anchors,
-            summary.page_count_margin_boxes.into_iter().collect(),
-        )
+        self.finish_document(&summary.anchors, summary.page_count_margin_boxes)
     }
 
     fn finish_document(
         self,
         anchors: &raikiri_html::AnchorIndex,
-        margins: BTreeMap<u32, Vec<MarginBox>>,
+        margins: Vec<PageMargins>,
     ) -> Result<W> {
         let xmp = self.settings.xmp_metadata;
         self.finalize(anchors, margins, |doc, metadata| {
@@ -325,7 +343,7 @@ impl<'a, W: Write> Sink<'a, '_, W> {
     fn finalize<T>(
         mut self,
         anchors: &raikiri_html::AnchorIndex,
-        mut margins: BTreeMap<u32, Vec<MarginBox>>,
+        margins: Vec<PageMargins>,
         finish: impl FnOnce(Doc<W>, &yuba::Metadata<'_>) -> Result<T>,
     ) -> Result<T> {
         let link_tags = self
@@ -336,6 +354,7 @@ impl<'a, W: Write> Sink<'a, '_, W> {
             .unwrap_or_default();
         let destinations =
             std::mem::take(&mut self.targets).resolve(&mut self.doc, &self.pages, anchors)?;
+        let mut margins = margins.into_iter();
         for pending in std::mem::take(&mut self.pages.pending) {
             let index = pending.index;
             let page = self.pages.get(index).expect("registered deferred page");
@@ -344,7 +363,7 @@ impl<'a, W: Write> Sink<'a, '_, W> {
             }
             if let Some(form) = pending.margin {
                 let bounds = page.bounds;
-                let boxes = margins.remove(&(index as u32)).unwrap_or_default();
+                let boxes = take_margins(&mut margins, index as u32).unwrap_or_default();
                 let mut painter = self.painter(self.margin_base.as_ref());
                 painter.margin_form(&boxes)?;
                 self.write_paint(
@@ -355,6 +374,7 @@ impl<'a, W: Write> Sink<'a, '_, W> {
                 )?;
             }
         }
+        drop(margins);
         if self.pages.is_empty() {
             self.doc.start_page(595., 842.)?.finish()?;
         }
