@@ -186,10 +186,12 @@ mod tests {
     #[test]
     fn heading_levels_do_not_reclassify_links_or_list_items() {
         let heading = |name: &str, role: &str, level: &str| {
-            heading_tag(name, |key| match key {
-                "role" => Some(role),
-                "aria-level" => Some(level),
-                _ => None,
+            let attrs = [("role", role), ("aria-level", level)];
+            heading_tag(name, |key| {
+                attrs
+                    .iter()
+                    .find(|(name, _)| *name == key)
+                    .map(|(_, value)| *value)
             })
         };
         assert_eq!(
@@ -202,6 +204,13 @@ mod tests {
         );
         assert_eq!(heading("h4", "", "invalid"), Some(PdfTag::H { level: 4 }));
         assert_eq!(heading("p", "doc-footnote heading", "1"), None);
+        assert_eq!(heading("p", " \t\n", "1"), None);
+        assert_eq!(heading_tag("div", |_| None), None);
+        assert_eq!(
+            heading_tag("span", |key| (key == "role").then_some("  HEADING note")),
+            Some(PdfTag::H { level: 2 })
+        );
+        assert_eq!(heading_tag("h3", |_| None), Some(PdfTag::H { level: 3 }));
         for name in ["a", "li", "table", "th"] {
             assert_eq!(heading(name, "heading", "1"), None);
         }
