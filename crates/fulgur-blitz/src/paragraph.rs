@@ -775,21 +775,28 @@ pub fn draw_shaped_lines(
                         });
                     }
 
+                    // Interleave direct Figure children with the surrounding
+                    // text. Other linked figures keep their semantic parent.
+                    if let (Some(ctx), Some(node), Some(tags)) = (
+                        inline_box_ctx,
+                        ib.node_id,
+                        canvas.tag_collector.as_deref_mut(),
+                    ) && let Some(entry) = ctx.drawables.semantics.get(&node)
+                        && matches!(entry.tag, crate::tagging::PdfTag::Figure)
+                    {
+                        let span = link_span_ptr(ib.link.as_ref());
+                        if let Some(parent) =
+                            saved_link_run_node_id.filter(|id| entry.parent == Some(*id))
+                        {
+                            tags.native.inline_figure(parent, node, span);
+                        } else if let Some(ptr) = span {
+                            tags.native.link_figure(node, ptr);
+                        }
+                    }
+
                     // Link rect built after the opacity block ends, so link
                     // hit-areas remain intact even for opacity<1.0 boxes.
                     if let Some(link_span) = ib.link.as_ref() {
-                        // Inline images dispatch their own Figure content, so
-                        // no text span is opened to associate the annotation.
-                        if let (Some(ctx), Some(node), Some(tags)) = (
-                            inline_box_ctx,
-                            ib.node_id,
-                            canvas.tag_collector.as_deref_mut(),
-                        ) && ctx.drawables.semantics.get(&node).is_some_and(|entry| {
-                            matches!(entry.tag, crate::tagging::PdfTag::Figure)
-                        }) {
-                            tags.native
-                                .link_figure(node, Arc::as_ptr(link_span) as usize);
-                        }
                         let rect = crate::draw_primitives::Rect {
                             x: ox,
                             y: oy,

@@ -282,20 +282,63 @@ fn tagged_writer_joins_marks_and_annotations_in_reading_order() {
     assert!(engine.render(html).unwrap() == sink.bytes);
 }
 
-#[test]
-fn tagged_figure_owns_its_painted_image() {
+fn figure_assets() -> AssetBundle {
     let mut assets = AssetBundle::new();
     let mut png = io::Cursor::new(Vec::new());
     image::RgbImage::new(2, 2)
         .write_to(&mut png, image::ImageFormat::Png)
         .unwrap();
     assets.add_image("figure.png", png.into_inner());
-    let engine = Engine::builder().tagged(true).assets(assets).build();
+    assets
+}
+
+#[test]
+fn tagged_figure_owns_its_painted_image() {
+    let engine = Engine::builder()
+        .tagged(true)
+        .assets(figure_assets())
+        .build();
     let pdf = engine.render(r#"<!doctype html><img style="display:block;width:40px;height:40px" src="figure.png" alt="sample">"#).unwrap();
     let text = String::from_utf8_lossy(&pdf);
     assert!(text.contains("/S /Figure"));
     assert!(text.contains("/Alt (sample)"));
     check_page_roles(pdf, &[b"/Figure"], false).unwrap();
+}
+
+#[test]
+fn inline_image_owns_its_mark_between_text_runs() -> Result<(), Box<dyn std::error::Error>> {
+    let engine = Engine::builder()
+        .tagged(true)
+        .assets(figure_assets())
+        .build();
+    let bytes = engine.render(r#"<!doctype html><p>Before<img style="width:40px;height:40px" src="figure.png" alt="図">After</p>"#)?;
+    check_page_roles(bytes.clone(), &[b"/P", b"/Figure", b"/P"], false)?;
+    let mut pdf = flpdf::Pdf::open_with_options(
+        io::Cursor::new(bytes),
+        flpdf::PdfOpenOptions {
+            repair: false,
+            ..Default::default()
+        },
+    )?;
+    let doc = pdf
+        .root_handle()?
+        .try_get_key(b"/StructTreeRoot")?
+        .try_get_key(b"/K")?;
+    let p = doc.try_get_key(b"/K")?.try_get_array_item(0)?;
+    let kids = p.try_get_key(b"/K")?.try_get_array_as_vector()?;
+    assert_eq!(kids.len(), 3);
+    let figure = &kids[1];
+    assert!(figure.try_get_key(b"/P")?.is_same_object_as(&p));
+    assert_eq!(figure.try_get_key(b"/S")?.try_get_name()?, b"/Figure");
+    assert_eq!(
+        figure.try_get_key(b"/Alt")?.try_get_utf8_value()?,
+        "図".as_bytes()
+    );
+    assert_eq!(page_mark(&p, &kids[0])?.1, 0);
+    assert_eq!(first_page_mark(figure)?.1, 1);
+    assert_eq!(page_mark(&p, &kids[2])?.1, 2);
+    assert!(!pdf.any_warnings());
+    Ok(())
 }
 
 #[test]
@@ -404,6 +447,13 @@ fn anonymous_paragraphs_keep_source_order_around_blocks() -> Result<(), Box<dyn 
 // an integer. An explicit marked-content reference carries its own /Pg.
 fn first_page_mark(owner: &flpdf::ObjectHandle) -> flpdf::Result<(flpdf::ObjectHandle, i64)> {
     let mark = owner.try_get_key(b"/K")?.try_get_array_item(0)?;
+    page_mark(owner, &mark)
+}
+
+fn page_mark(
+    owner: &flpdf::ObjectHandle,
+    mark: &flpdf::ObjectHandle,
+) -> flpdf::Result<(flpdf::ObjectHandle, i64)> {
     if mark.try_is_integer()? {
         Ok((owner.try_get_key(b"/Pg")?, mark.try_get_int_value()?))
     } else {
@@ -455,9 +505,18 @@ fn check_page_roles(
                         assert_eq!(nums.try_get_array_item(0)?.try_get_int_value()?, key);
                         let mcid = props.try_get_key(b"/MCID")?.try_get_int_value()?;
                         let owner = nums.try_get_array_item(1)?.try_get_array_item(mcid)?;
-                        let (target, mark) = first_page_mark(&owner)?;
-                        assert_eq!(mark, mcid);
-                        assert!(target.is_same_object_as(&page));
+                        let mut matches = 0;
+                        for kid in owner.try_get_key(b"/K")?.try_get_array_as_vector()? {
+                            if kid.try_is_integer()?
+                                || kid.try_get_key(b"/Type")?.try_get_name()? == b"/MCR"
+                            {
+                                let (target, mark) = page_mark(&owner, &kid)?;
+                                if mark == mcid && target.is_same_object_as(&page) {
+                                    matches += 1;
+                                }
+                            }
+                        }
+                        assert_eq!(matches, 1, "owner must reference MCID {mcid} exactly once");
                         owner.try_get_key(b"/S")?.try_get_name()?
                     });
                 }
@@ -633,10 +692,14 @@ fn plain_text_shares_the_color_and_baseline_graphics_state() {
 #[ignore = "requires veraPDF"]
 fn checked_mixed_content_includes_links_and_lists() -> Result<(), Box<dyn std::error::Error>> {
     use fulgur_blitz::{Validation, validation};
-    let engine = Engine::builder().pdf_ua(true).tagged(true).build();
+    let engine = Engine::builder()
+        .assets(figure_assets())
+        .pdf_ua(true)
+        .tagged(true)
+        .build();
     let verifier =
         validation::VeraPdf::new(std::env::var_os("VERAPDF").unwrap_or_else(|| "verapdf".into()))?;
-    let html = "<!doctype html><html lang=en><title>Mixed</title><body>Intro<h1>Title</h1>Before <a href='https://example.org/'>link</a> after<section>Start<p>Paragraph</p>End</section><ul><li>One<p>Two</p>Three</li></ul>End</body></html>";
+    let html = "<!doctype html><html lang=en><title>Mixed</title><body>Intro<h1>Title</h1>Before <a href='https://example.org/'>link</a> after<p>Before<img width=20 height=20 alt=Chart src='figure.png'>After</p><section>Start<p>Paragraph</p>End</section><ul><li>One<p>Two</p>Three</li></ul>End</body></html>";
     let mut out = Vec::new();
     let diagnostics = engine.render_html_checked_to(
         html,

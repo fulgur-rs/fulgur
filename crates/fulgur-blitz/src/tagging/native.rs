@@ -2,15 +2,20 @@
 //! leaves the writer immediately, only its MCID handles wait for this pass.
 use crate::drawables::{Drawables, NodeId};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io::{self, Write},
 };
 use yuba::{AnnotationTag, ContentId, Document, Role, Tag, TagId};
 
+enum Item {
+    Mark(ContentId),
+    Figure(NodeId),
+}
+
 #[derive(Default)]
 struct Entry {
     title: Option<String>,
-    marks: Vec<(Option<usize>, Option<NodeId>, ContentId)>,
+    marks: Vec<(Option<usize>, Option<NodeId>, Item)>,
 }
 
 #[derive(Default)]
@@ -18,8 +23,11 @@ pub(crate) struct NativeTags {
     pub inline: std::sync::Arc<super::InlineTags>,
     nodes: BTreeMap<NodeId, Entry>,
     links: BTreeMap<usize, Option<AnnotationTag>>,
+    // Inline images appear in the run list at their reading position.
+    // Skip their duplicate entry in the semantic child list.
+    inline_figures: BTreeSet<NodeId>,
     figures: BTreeMap<NodeId, usize>,
-    // Text marks are attached before the child Figure nodes. Share their
+    // Other figures are attached after their parent’s marks. Share their
     // Link until its final image is attached, including across pages.
     image_links: BTreeMap<usize, (usize, Option<TagId>)>,
 }
@@ -40,7 +48,20 @@ impl NativeTags {
         if let Some(ptr) = span {
             self.links.entry(ptr).or_default();
         }
-        entry.marks.push((span, scope, id));
+        entry.marks.push((span, scope, Item::Mark(id)));
+    }
+
+    pub fn inline_figure(&mut self, parent: NodeId, node: NodeId, span: Option<usize>) {
+        if self.inline_figures.insert(node) {
+            if let Some(ptr) = span {
+                self.links.entry(ptr).or_default();
+            }
+            self.nodes
+                .entry(parent)
+                .or_default()
+                .marks
+                .push((span, None, Item::Figure(node)));
+        }
     }
 
     pub fn link_figure(&mut self, node: NodeId, ptr: usize) {
@@ -93,7 +114,8 @@ impl NativeTags {
         &mut self,
         doc: &mut Document<impl Write>,
         parent: &TagId,
-        marks: Vec<(Option<usize>, Option<NodeId>, ContentId)>,
+        marks: Vec<(Option<usize>, Option<NodeId>, Item)>,
+        drawables: &Drawables,
     ) -> io::Result<()> {
         // Keep the shared prefix open across changes of font, page or inline role.
         #[derive(Clone, Copy, PartialEq)]
@@ -145,7 +167,25 @@ impl NativeTags {
                 };
                 open.push((scope, child));
             }
-            doc.attach_tag(open.last().map_or(parent, |x| &x.1), &mark)?;
+            let owner = open.last().map_or(parent, |x| &x.1);
+            match mark {
+                Item::Mark(content) => doc.attach_tag(owner, &content)?,
+                Item::Figure(node) => {
+                    let mut tag = Tag::new(Role::Figure);
+                    tag.alt = drawables.semantics[&node].alt_text.clone();
+                    tag.language = drawables.tag_languages.get(&node).cloned();
+                    let figure = doc.tag(Some(owner), tag)?;
+                    if let Some(entry) = self.nodes.remove(&node) {
+                        for (_, _, item) in entry.marks {
+                            let Item::Mark(content) = item else {
+                                return Err(io::Error::other("nested inline image"));
+                            };
+                            doc.attach_tag(&figure, &content)?;
+                        }
+                    }
+                    doc.close_tag(&figure)?;
+                }
+            }
         }
         for (scope, id) in open.into_iter().rev() {
             if !matches!(scope, Scope::Link(ptr) if self.image_links.contains_key(&ptr)) {
@@ -174,6 +214,9 @@ impl NativeTags {
                 doc.close_tag(&id)?;
                 continue;
             };
+            if self.inline_figures.remove(&node) {
+                continue;
+            }
             let semantic = &drawables.semantics[&node];
             // Flattened spans already own their marks within the paragraph.
             if matches!(semantic.tag, super::PdfTag::Span)
@@ -242,14 +285,18 @@ impl NativeTags {
             } else {
                 id
             };
-            self.attach_marks(doc, &id, entry.marks)?;
+            self.attach_marks(doc, &id, entry.marks, drawables)?;
             stack.push((
                 id,
                 child_rows,
                 children.remove(&Some(node)).unwrap_or_default().into_iter(),
             ));
         }
-        if !self.nodes.is_empty() || !self.figures.is_empty() || !children.is_empty() {
+        if !self.nodes.is_empty()
+            || !self.figures.is_empty()
+            || !self.inline_figures.is_empty()
+            || !children.is_empty()
+        {
             return Err(io::Error::other("unreachable tagged layout node"));
         }
         Ok(())
