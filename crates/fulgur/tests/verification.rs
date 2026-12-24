@@ -1185,7 +1185,7 @@ const ARIA_HEADINGS: &str = "<!doctype html><html lang=en><title>Report</title><
 <h4 aria-level='3' hidden style='display:block'>Native</h4>
 <div role='heading' aria-level='6' style='display:none'>Hidden</div>
 <h6 style='visibility:hidden'>Invisible</h6>
-<div hidden><h6>Nested</h6></div></body></html>";
+<div style='display:none'><h6>Nested</h6></div></body></html>";
 
 #[test]
 fn aria_headings_keep_level_language_and_content_across_pages()

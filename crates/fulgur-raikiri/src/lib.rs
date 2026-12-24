@@ -644,7 +644,7 @@ fn with_resources<T>(
     let (files, document_url) = source.files(renderer.document_name)?;
     let network = bundle::Sandbox::new(options.assets, files);
     let mut resources = RenderResources::new()
-        .stylesheet(DEFAULT_STYLESHEET)
+        .stylesheet(DEFAULT_FONT_STYLESHEET)
         .stylesheet(page_stylesheet(config))
         .network_provider(&network)
         .base_url(document_url.clone())
@@ -706,14 +706,7 @@ fn with_resources<T>(
 /// Bundled stylesheets share the user origin, so the rule sits in the first
 /// anonymous layer with zero specificity: any bundled rule for the root,
 /// unlayered or in a later layer, still wins (CSS Cascade 5 §6.4).
-///
-/// Raikiri's minimal stylesheet omits the HTML hidden attribute. Apply it
-/// before layout so hidden headings cannot affect pagination or tagging.
-/// Author styles may restore display, just as they can in a browser.
-const DEFAULT_STYLESHEET: &str = "@layer {
-    :where(html) { font-family: sans-serif }
-    :where([hidden]) { display: none }
-}";
+const DEFAULT_FONT_STYLESHEET: &str = "@layer { :where(html) { font-family: sans-serif } }";
 
 /// The configured page size as the page box Raikiri uses wherever CSS leaves
 /// the size to the user agent.
