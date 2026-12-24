@@ -197,14 +197,54 @@ impl<'a> Painter<'a> {
         })
     }
 
-    pub(crate) fn margin_form(&mut self, boxes: &[MarginBox]) -> Result<()> {
-        draw_margins(
-            Surface::record(&mut self.ops),
-            boxes,
-            &mut self.state.fonts,
-            &mut self.state.svg,
-            &mut self.state.raster,
-        )
+    /// Paint the final boxes, borrowing their shared running layouts only
+    /// for this form. Links use the final clip and origin, in box order.
+    pub(crate) fn margin_form(
+        &mut self,
+        boxes: &[MarginBox],
+        placements: &[raikiri_html::PageCountRunningElement],
+        layouts: &[raikiri_html::RunningElementLayout],
+        targets: &LinkTargets<'_>,
+    ) -> Result<Vec<PageLink>> {
+        let mut links = Vec::new();
+        let mut placements = placements.iter().peekable();
+        draw_page(Surface::record(&mut self.ops), |surface| {
+            for (index, b) in boxes.iter().enumerate() {
+                let running = if let Some(p) = placements.next_if(|p| p.margin_box == index) {
+                    let layout = layouts
+                        .get(p.layout)
+                        .ok_or_else(|| Error::Layout("missing running layout".into()))?;
+                    for mut link in margin_links(&layout.page(), p.origin, b.rect, targets) {
+                        link.owner = layout
+                            .source_node(link.owner)
+                            .ok_or_else(|| Error::Layout("unknown running link owner".into()))?;
+                        links.push(link);
+                    }
+                    Some(margin::Running {
+                        layout,
+                        origin: p.origin,
+                    })
+                } else {
+                    None
+                };
+                margin::paint_box(
+                    surface,
+                    b,
+                    running,
+                    &mut self.state.fonts,
+                    &mut self.state.svg,
+                    &mut self.state.raster,
+                    Default::default(),
+                )?;
+            }
+            Ok(())
+        })?;
+        if placements.next().is_some() {
+            return Err(Error::Layout(
+                "missing margin box for running element".into(),
+            ));
+        }
+        Ok(links)
     }
 
     pub(crate) fn into_ops(self) -> Result<Vec<surface::Op>> {
@@ -313,8 +353,7 @@ impl<'a> PaintState<'a> {
                     canvas::paint_page(surface, tags, raster, page, root.as_ref(), space)?;
             }
             // The margin boxes are drawn before the page body.
-            let running =
-                margin::paint(surface, Some(page), margin_boxes, fonts, svg, raster, tags)?;
+            let running = margin::paint(surface, page, margin_boxes, fonts, svg, raster, tags)?;
             if let Some(alpha) = group {
                 surface.push_opacity(alpha);
                 canvas_owner =
@@ -368,27 +407,6 @@ impl<'a> PaintState<'a> {
         }
         Ok(())
     }
-}
-
-fn draw_margins(
-    surface: Surface<'_>,
-    margin_boxes: &[MarginBox],
-    fonts: &mut FontCache,
-    svg: &mut svg::SvgCache,
-    raster: &mut raster::RasterCache<'_>,
-) -> Result<()> {
-    draw_page(surface, |surface| {
-        margin::paint(
-            surface,
-            None,
-            margin_boxes,
-            fonts,
-            svg,
-            raster,
-            &mut Tags::disabled(),
-        )
-    })?;
-    Ok(())
 }
 
 fn page_area(page: &Page<'_>) -> RoundedRect {

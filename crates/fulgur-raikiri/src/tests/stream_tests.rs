@@ -985,6 +985,17 @@ fn native_pdf_settings_deliver_complete_page_content_before_eof() {
 }
 
 fn check_early_settings(tagged: bool, settings: PdfSettings) {
+    check_early_input(tagged, settings, false);
+}
+
+#[test]
+fn running_count_body_arrives_before_end_of_input() {
+    for tagged in [false, true] {
+        check_early_input(tagged, PdfSettings::default(), true);
+    }
+}
+
+fn check_early_input(tagged: bool, settings: PdfSettings, running: bool) {
     use std::io::Read;
     let (mut reader, mut pipe) = std::io::pipe().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
@@ -1014,7 +1025,18 @@ fn check_early_settings(tagged: bool, settings: PdfSettings) {
         "{PAGE_CSS}<style>@page{{@bottom-center{{content:counter(pages)}}}}p{{background:linear-gradient(red,blue);border:2px dashed blue;box-shadow:1px 2px 3px gray}}</style>"
     );
     let mut arrived = 0;
-    let html = long_input(&css, 8, |i| format!("<p>page {i}</p>"));
+    let mut html = long_input(&css, 8, |i| format!("<p>page {i}</p>"));
+    if running {
+        html = html.replace(
+            "</head><body>",
+            concat!(
+                "<style>@page{@top-center{content:element(h)}} header{position:running(h)} ",
+                "header a{display:block;width:30px;height:10px;background:red}</style>",
+                "</head><body><header><a href='https://example.org/deferred' ",
+                "aria-label='Later'></a></header>"
+            ),
+        );
+    }
     renderer
         .render_generated_streaming_to(
             None,
@@ -1064,6 +1086,15 @@ fn check_early_settings(tagged: bool, settings: PdfSettings) {
         }
     }
     assert!(pdf.extract_text(&[1]).unwrap().contains("page 0"));
+    if running {
+        let early = &data[..arrived];
+        let uri = b"https://example.org/deferred";
+        assert!(!early.windows(uri.len()).any(|s| s == uri));
+        assert_eq!(
+            pdf.get_page_annotations(pdf.get_pages()[&1]).unwrap().len(),
+            1
+        );
+    }
     let ids = pdf.get_page_contents(pdf.get_pages()[&1]);
     assert!(!ids.is_empty());
     for id in ids {
@@ -5487,4 +5518,143 @@ fn short_producer_writes_reach_the_parser_at_input_boundaries() {
         );
         assert!(result.is_err());
     }
+}
+
+fn running_count_input(last: usize) -> String {
+    long_input(
+        "<style>@page { size:300px 200px; margin:40px;
+        @top-center { content:element(header) }
+        @bottom-center { content:counter(pages) } }
+        body,p { margin:0 } p { break-after:page }
+        header { position:running(header); background:#ff0000; width:60px; height:20px }
+        header a { display:block; background:#008000; width:25px; height:12px }
+        </style>",
+        last,
+        |i| match i {
+            0 => "<header><a href='#end' aria-label='Last'></a></header><p>First</p>".into(),
+            n if n == last => "<p id=end>Last</p>".into(),
+            _ => format!("<p>Page {i}</p>"),
+        },
+    )
+}
+
+#[test]
+fn running_count_links_follow_final_placement() {
+    // The two-digit total shares the header row with the running box.
+    let html = running_count_input(11)
+        .replace("@bottom-center", "@top-right")
+        .replace("></a>", ">Last</a>");
+    for tagged in [false, true] {
+        let (batch, streamed) = both(&html, &Config::builder().tagged(tagged).build());
+        let placements = |bytes: &[u8]| {
+            let pdf = lopdf::Document::load_mem(bytes).unwrap();
+            let pages = pdf.get_pages();
+            assert_eq!(pages.len(), 12);
+            pages
+                .iter()
+                .map(|(&n, &id)| {
+                    assert_eq!(destinations(&pdf, n), [pages[&12]], "page {n}");
+                    let annotation = pdf.get_page_annotations(id).unwrap()[0];
+                    assert_eq!(annotation.has(b"StructParent"), tagged);
+                    annotation.get(b"Rect").unwrap().as_array().unwrap().clone()
+                })
+                .collect::<Vec<_>>()
+        };
+        let expected = placements(&batch);
+        assert_eq!(placements(&streamed), expected);
+    }
+}
+
+#[test]
+#[ignore = "requires pdftoppm"]
+fn running_count_pixels_match_batch() {
+    let (batch, streamed) = both(&running_count_input(3), &Config::default());
+    let dir = tempfile::tempdir().unwrap();
+    for (name, data) in [("batch", batch), ("stream", streamed)] {
+        std::fs::write(dir.path().join("out.pdf"), data).unwrap();
+        assert!(
+            std::process::Command::new("pdftoppm")
+                .current_dir(dir.path())
+                .args(["-r", "96", "out.pdf", name])
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    for page in 1..=4 {
+        let read = |name| std::fs::read(dir.path().join(format!("{name}-{page}.ppm"))).unwrap();
+        let expected = read("batch");
+        assert!(expected.windows(3).any(|rgb| rgb == [0, 128, 0]));
+        assert!(expected == read("stream"), "page {page}");
+    }
+}
+
+#[cfg(feature = "verapdf")]
+#[test]
+#[ignore = "requires veraPDF, qpdf and Poppler"]
+fn checked_running_count_keeps_link_structure_and_placement() {
+    let html = running_count_input(3).replace(
+        "<html><head>",
+        "<html lang=en><head><title>Running links</title>",
+    );
+    let (dir, path) = input(&html);
+    let mut pdf = Vec::new();
+    Renderer::new(RenderOptions::default())
+        .unwrap()
+        .with_verapdf(
+            std::env::var_os("VERAPDF").unwrap_or_else(|| "verapdf".into()),
+            Some(validation::PdfA::A2u),
+        )
+        .render_streaming_to(&path, &Config::builder().pdf_ua(true).build(), &mut pdf)
+        .unwrap();
+    let raster = raster_pdf(dir.path(), &pdf, 300, 200);
+    assert!(raster.windows(3).any(|rgb| rgb == [0, 128, 0]));
+    let mut strict = flpdf::Pdf::open_with_options(
+        std::io::Cursor::new(pdf),
+        flpdf::PdfOpenOptions {
+            repair: false,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        flpdf::PageDocumentHelper::new(&mut strict)
+            .get_all_pages()
+            .unwrap()
+            .len(),
+        4
+    );
+    assert!(!strict.any_warnings());
+}
+
+#[test]
+fn running_count_external_link_follows_body_destinations() {
+    let html = running_count_input(3)
+        .replace("href='#end'", "href='https://example.org/header'")
+        .replace(
+            "<p>First</p>",
+            "<p><a href='#missing'>Skip</a> <a href='#end'>Next</a></p>",
+        );
+    let bytes = via_writer(
+        &html,
+        &Config::builder().tagged(true).build(),
+        Default::default(),
+    );
+    let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+    let pages = pdf.get_pages();
+    let links = pdf.get_page_annotations(pages[&1]).unwrap();
+    assert_eq!(links.len(), 2);
+    assert!(links.iter().all(|l| l.has(b"StructParent")));
+    let action = |index: usize| links[index].get(b"A").unwrap().as_dict().unwrap();
+    let dest = pdf
+        .dereference(action(0).get(b"D").unwrap())
+        .unwrap()
+        .1
+        .as_array()
+        .unwrap();
+    assert_eq!(dest[0].as_reference().unwrap(), pages[&4]);
+    assert_eq!(
+        action(1).get(b"URI").unwrap().as_str().unwrap(),
+        b"https://example.org/header"
+    );
 }

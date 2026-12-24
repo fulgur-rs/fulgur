@@ -15,6 +15,30 @@ mod tests;
 
 type PageMargins = (u32, Vec<MarginBox>);
 
+#[derive(Default)]
+struct FinalMargins {
+    boxes: Vec<PageMargins>,
+    running: Vec<raikiri_html::PageCountRunningElement>,
+    layouts: Vec<raikiri_html::RunningElementLayout>,
+}
+
+fn split_summary(summary: StreamSummary) -> (raikiri_html::AnchorIndex, FinalMargins) {
+    (
+        summary.anchors,
+        FinalMargins {
+            boxes: summary.page_count_margin_boxes,
+            running: summary.page_count_running_elements,
+            layouts: summary.page_count_running_layouts,
+        },
+    )
+}
+
+struct MarginForm {
+    form: yuba::DeferredForm,
+    kind: ArtifactType,
+    running: bool,
+}
+
 // Both the layout summary and the pending page list are in page order.
 // Skip boxes for pages that did not paint margins, but keep the next
 // page's boxes when the current page has no entry.
@@ -124,7 +148,7 @@ impl<W: Write> LayoutWriter<W> {
             Default::default(),
         )?;
         sink.paint_layout(layout, &mut collector)?;
-        sink.finish_document(layout.anchors(), Vec::new())
+        sink.finish_document(layout.anchors(), FinalMargins::default())
     }
 }
 
@@ -277,7 +301,15 @@ impl<'a, W: Write> Sink<'a, '_, W> {
             outline.add_stream_page(page, events)?;
         }
         let margin = if deferred {
-            Some((self.doc.reserve_form()?, margin_group(&boxes)))
+            let running = boxes.iter().any(|b| b.running.is_some());
+            if running && let Some(tags) = &mut self.tags {
+                tags.prepare_running_links(page, &boxes)?;
+            }
+            Some(MarginForm {
+                form: self.doc.reserve_form()?,
+                kind: margin_group(&boxes),
+                running,
+            })
         } else {
             None
         };
@@ -291,24 +323,30 @@ impl<'a, W: Write> Sink<'a, '_, W> {
         painter: Painter<'_>,
         links: Vec<PageLink>,
         rotation: Option<i64>,
-        margin: Option<(yuba::DeferredForm, ArtifactType)>,
+        margin: Option<MarginForm>,
     ) -> Result<()> {
         let bounds = page.geometry().page_box;
-        let annotations = !links.is_empty();
+        let running = margin.as_ref().is_some_and(|m| m.running);
+        let annotations = running || !links.is_empty();
         let attrs = Attributes {
             rotation,
             annotations,
-            margin: margin.as_ref().map(|(form, kind)| (form, *kind)),
+            margin: margin.as_ref().map(|m| (&m.form, m.kind)),
         };
         let (id, annotations) = self.write_paint(bounds, painter.into_ops()?, attrs, None)?;
         let pending = match annotations {
             Some(list) => navigation::emit_ready(
                 &mut self.doc,
                 bounds.height * PX_TO_PT,
-                list,
+                PendingLinks {
+                    annotations: list,
+                    slots: Box::default(),
+                    links: Box::default(),
+                },
                 links,
                 &mut self.targets,
                 self.tags.as_deref_mut(),
+                running,
             )?,
             None => None,
         };
@@ -320,19 +358,20 @@ impl<'a, W: Write> Sink<'a, '_, W> {
             bounds,
             RootSpace::of_page(page),
             pending,
-            margin.map(|(form, _)| form),
+            margin.map(|m| m.form),
         )
     }
 
     fn complete(self, summary: StreamSummary) -> Result<W> {
         crate::images::check_limits(&summary.warnings)?;
-        self.finish_document(&summary.anchors, summary.page_count_margin_boxes)
+        let (anchors, margins) = split_summary(summary);
+        self.finish_document(&anchors, margins)
     }
 
     fn finish_document(
         self,
         anchors: &raikiri_html::AnchorIndex,
-        margins: Vec<PageMargins>,
+        margins: FinalMargins,
     ) -> Result<W> {
         let xmp = self.settings.xmp_metadata;
         self.finalize(anchors, margins, |doc, metadata| {
@@ -340,12 +379,76 @@ impl<'a, W: Write> Sink<'a, '_, W> {
         })
     }
 
+    // Resolve running links before closing the structure tree or freezing
+    // the destination index. Both summary lists are in page order.
+    fn finish_margins(
+        &mut self,
+        pending: &mut [index::PendingPage],
+        margins: FinalMargins,
+    ) -> Result<()> {
+        let mut boxes = margins.boxes.into_iter();
+        let mut running = margins.running.as_slice();
+        for p in pending {
+            let Some(form) = p.margin.take() else {
+                continue;
+            };
+            let page = self.pages.get(p.index).expect("registered deferred page");
+            let number = p.index as u32;
+            let boxes = take_margins(&mut boxes, number).unwrap_or_default();
+            while running.first().is_some_and(|r| r.page < number) {
+                running = &running[1..];
+            }
+            let count = running.iter().take_while(|r| r.page == number).count();
+            let (placements, rest) = running.split_at(count);
+            running = rest;
+            let base_url = self.margin_base.as_ref();
+            let mut painter = self.painter(base_url);
+            let targets = LinkTargets {
+                base_url,
+                document_url: self.document_url,
+            };
+            let mut links = painter.margin_form(&boxes, placements, &margins.layouts, &targets)?;
+            self.write_paint(
+                page.bounds,
+                painter.into_ops()?,
+                Attributes::default(),
+                Some(form),
+            )?;
+            if boxes.iter().any(|b| b.running.is_some()) {
+                let list = p
+                    .links
+                    .take()
+                    .ok_or_else(|| Error::PdfGeneration("missing running annotations".into()))?;
+                if let Some(tags) = &mut self.tags {
+                    for link in &mut links {
+                        link.tag = tags.running_link(
+                            link.owner,
+                            matches!(link.href, crate::paint::navigation::Href::Internal(_)),
+                        );
+                    }
+                }
+                p.links = navigation::emit_ready(
+                    &mut self.doc,
+                    page.height(),
+                    *list,
+                    links,
+                    &mut self.targets,
+                    self.tags.as_deref_mut(),
+                    false,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
     fn finalize<T>(
         mut self,
         anchors: &raikiri_html::AnchorIndex,
-        margins: Vec<PageMargins>,
+        margins: FinalMargins,
         finish: impl FnOnce(Doc<W>, &yuba::Metadata<'_>) -> Result<T>,
     ) -> Result<T> {
+        let mut pending = std::mem::take(&mut self.pages.pending);
+        self.finish_margins(&mut pending, margins)?;
         let link_tags = self
             .tags
             .take()
@@ -354,27 +457,12 @@ impl<'a, W: Write> Sink<'a, '_, W> {
             .unwrap_or_default();
         let destinations =
             std::mem::take(&mut self.targets).resolve(&mut self.doc, &self.pages, anchors)?;
-        let mut margins = margins.into_iter();
-        for pending in std::mem::take(&mut self.pages.pending) {
-            let index = pending.index;
-            let page = self.pages.get(index).expect("registered deferred page");
-            if let Some(links) = pending.links {
+        for p in pending {
+            if let Some(links) = p.links {
+                let page = self.pages.get(p.index).expect("registered deferred page");
                 navigation::links(&mut self.doc, &page, *links, &link_tags, &destinations)?;
             }
-            if let Some(form) = pending.margin {
-                let bounds = page.bounds;
-                let boxes = take_margins(&mut margins, index as u32).unwrap_or_default();
-                let mut painter = self.painter(self.margin_base.as_ref());
-                painter.margin_form(&boxes)?;
-                self.write_paint(
-                    bounds,
-                    painter.into_ops()?,
-                    Attributes::default(),
-                    Some(form),
-                )?;
-            }
         }
-        drop(margins);
         if self.pages.is_empty() {
             self.doc.start_page(595., 842.)?.finish()?;
         }

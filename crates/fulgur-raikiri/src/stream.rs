@@ -40,9 +40,7 @@ thread_local! {
 /// these differences, which keep delivered pages final: `<style>` elements
 /// inside `<body>` are ignored, as is a `position: fixed` element that
 /// starts after the first page was delivered. A heading whose element has
-/// no fragment of its own gets no bookmark. On a page whose margin boxes
-/// show the page count, a margin box that shows a running element draws
-/// that element's text instead.
+/// no fragment of its own gets no bookmark.
 ///
 /// # Errors
 /// Returns the errors of [`crate::render_with_options`], and an error when
