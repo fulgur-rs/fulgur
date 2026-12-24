@@ -1011,3 +1011,56 @@ fn inline_note_scope_owns_figures_and_surrounding_runs() -> Result<(), Box<dyn s
     }
     Ok(())
 }
+
+#[test]
+fn anonymous_inline_block_retains_enclosing_language() -> Result<(), Box<dyn std::error::Error>> {
+    let engine = inline_figure_engine();
+    for (lang, markup, nested) in [
+        (
+            "fr",
+            r#"<span lang="fr"><label style="display:inline-block"><img width=16 height=16 src="figure.png" alt="Diagramme"></label></span>"#,
+            false,
+        ),
+        (
+            "de",
+            r#"<span lang="fr"><label lang="de" style="display:inline-block"><img width=16 height=16 src="figure.png" alt="Diagramme"></label></span>"#,
+            false,
+        ),
+        (
+            "fr",
+            r#"<span lang="fr"><label style="display:inline-block"><label style="display:inline-block">Avant<code><img width=16 height=16 src="figure.png" alt="Diagramme"></code>Après</label></label></span>"#,
+            true,
+        ),
+    ] {
+        let bytes = engine.render(&format!(r#"<!doctype html><p>{markup}</p>"#))?;
+        let (pdf, doc) = open_structure(bytes)?;
+        let p = doc.try_get_key(b"/K")?.try_get_array_item(0)?;
+        let kids = p.try_get_key(b"/K")?.try_get_array_as_vector()?;
+        assert_eq!(kids.len(), 1);
+        let scope = &kids[0];
+        assert_eq!(scope.try_get_key(b"/S")?.try_get_name()?, b"/Span");
+        assert_eq!(scope.try_get_key(b"/Lang")?.try_get_utf8_value()?, b"fr");
+        let mut content = scope.try_get_key(b"/K")?.try_get_array_as_vector()?;
+        if lang != "fr" {
+            assert_eq!(
+                content[0].try_get_key(b"/Lang")?.try_get_utf8_value()?,
+                lang.as_bytes()
+            );
+            content = content[0].try_get_key(b"/K")?.try_get_array_as_vector()?;
+        }
+        let figure = if nested {
+            assert_eq!(content.len(), 3);
+            assert_eq!(content[1].try_get_key(b"/S")?.try_get_name()?, b"/Code");
+            content[1].try_get_key(b"/K")?.try_get_array_item(0)?
+        } else {
+            content[0].clone()
+        };
+        assert_eq!(
+            figure.try_get_key(b"/Alt")?.try_get_utf8_value()?,
+            b"Diagramme"
+        );
+        assert_eq!(first_page_mark(&figure)?.1, i64::from(nested));
+        assert!(!pdf.any_warnings());
+    }
+    Ok(())
+}

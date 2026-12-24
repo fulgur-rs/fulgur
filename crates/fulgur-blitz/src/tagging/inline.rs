@@ -8,7 +8,7 @@ use yuba::Role;
 #[derive(Debug, Clone, Default)]
 pub(crate) struct InlineTags {
     pub runs: BTreeMap<NodeId, BTreeMap<usize, NodeId>>,
-    pub figure_scopes: BTreeMap<NodeId, NodeId>,
+    pub box_scopes: BTreeMap<NodeId, NodeId>,
     pub nodes: BTreeMap<NodeId, InlineNode>,
 }
 
@@ -19,6 +19,12 @@ pub(crate) struct InlineNode {
     pub language: Option<String>,
 }
 
+fn anonymous(doc: &BaseDocument, node: NodeId) -> bool {
+    doc.get_node(node)
+        .and_then(|n| n.element_data())
+        .is_some_and(|elem| super::classify_element(elem.name.local.as_ref()).is_none())
+}
+
 impl InlineTags {
     pub fn capture(&mut self, doc: &BaseDocument, owner: NodeId, brush: NodeId, start: usize) {
         if let Some(leaf) = self.capture_path(doc, owner, brush) {
@@ -26,17 +32,18 @@ impl InlineTags {
         }
     }
 
-    // An image has no glyph byte offset. Its own lang belongs on Figure,
-    // so start the shared scope path at its DOM parent.
-    pub fn capture_figure(
+    // Inline boxes have no glyph byte offset. Capture the parent scope
+    // before converting their children. A figure keeps its own language.
+    pub fn capture_box(
         &mut self,
         doc: &BaseDocument,
         owner: NodeId,
-        image: NodeId,
+        child: NodeId,
         parent: NodeId,
     ) {
-        if let Some(leaf) = self.capture_path(doc, owner, parent) {
-            self.figure_scopes.insert(image, leaf);
+        let start = if anonymous(doc, child) { child } else { parent };
+        if let Some(leaf) = self.capture_path(doc, owner, start) {
+            self.box_scopes.insert(child, leaf);
         }
     }
 
@@ -47,6 +54,17 @@ impl InlineTags {
         for _ in 0..crate::MAX_DOM_DEPTH {
             let Some(id) = current else { break };
             if id == owner {
+                // An anonymous box contributes runs to its outer paragraph.
+                // Join the local path to the inherited prefix, including
+                // direct children for which there is no local path.
+                if let Some(&prefix) = self.box_scopes.get(&owner)
+                    && anonymous(doc, owner)
+                {
+                    if let Some(child) = previous {
+                        self.nodes.get_mut(&child).unwrap().parent = Some(prefix);
+                    }
+                    return leaf.or(Some(prefix));
+                }
                 break;
             }
             let Some(node) = doc.get_node(id) else { break };

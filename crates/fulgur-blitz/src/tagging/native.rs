@@ -73,7 +73,7 @@ impl NativeTags {
             if let Some(ptr) = span {
                 self.links.entry(ptr).or_default();
             }
-            let scope = self.inline.figure_scopes.get(&node).copied();
+            let scope = self.inline.box_scopes.get(&node).copied();
             self.nodes
                 .entry(parent)
                 .or_default()
