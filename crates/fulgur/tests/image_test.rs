@@ -121,7 +121,7 @@ fn explicitly_collapsed_image_is_not_embedded() {
         !pdf.get_all_objects()
             .unwrap()
             .iter()
-            .any(|object| object.is_image(false).unwrap()),
+            .any(|object| object.is_image_with_options(false).unwrap()),
         "unreferenced image payload"
     );
     assert!(!pdf.any_warnings());

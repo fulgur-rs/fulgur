@@ -27,7 +27,7 @@ serde_json = "1"
 libc = "0.2"
 
 [dev-dependencies]
-flpdf = "0.10"
+flpdf = "0.11"
 tempfile = "3"
 lopdf = "0.45"
 image = { version = "0.25", default-features = false, features = ["png"] }

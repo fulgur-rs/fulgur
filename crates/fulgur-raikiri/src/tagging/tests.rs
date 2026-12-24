@@ -902,7 +902,12 @@ fn stream_pdf(html: &str) -> Document {
         },
     )
     .unwrap();
-    assert!(!flpdf::pages::page_refs(&mut strict).unwrap().is_empty());
+    assert!(
+        !flpdf::PageDocumentHelper::new(&mut strict)
+            .get_all_pages()
+            .unwrap()
+            .is_empty()
+    );
     assert!(!strict.any_warnings());
     Document::load_mem(&bytes).unwrap()
 }

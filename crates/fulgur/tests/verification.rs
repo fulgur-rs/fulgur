@@ -633,7 +633,7 @@ fn table_caption_precedes_rows_in_the_logical_tree() -> Result<(), Box<dyn std::
                         .root_handle()?
                         .try_get_key(b"/StructTreeRoot")?
                         .try_get_key(b"/ParentTree")?;
-                    let owners = flpdf::NumberTree::new(parents, false)
+                    let owners = flpdf::NumberTree::new_with_options(parents, false)
                         .find_object(&mut pdf, key)?
                         .expect("page parent array");
                     assert!(owners.try_get_array_item(mcid)?.is_same_object_as(&caption));
@@ -705,7 +705,8 @@ fn table_semantics_preserve_spans_scope_and_header_order() -> Result<(), Box<dyn
                         .expect("data cell headers")
                         .try_get_array_as_vector()?;
                     assert_eq!(refs.len(), 2);
-                    let mut ids = flpdf::NameTree::new(root.try_get_key(b"/IDTree")?, false);
+                    let mut ids =
+                        flpdf::NameTree::new_with_options(root.try_get_key(b"/IDTree")?, false);
                     for (name, target) in refs.iter().zip([later, group]) {
                         let id = name.try_get_string_value()?;
                         assert_eq!(id, target.try_get_key(b"/ID")?.try_get_string_value()?);

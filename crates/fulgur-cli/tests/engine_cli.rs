@@ -641,7 +641,12 @@ fn font_compression_is_opt_in_for_both_engines_and_streaming()
                     ..Default::default()
                 },
             )?;
-            assert_eq!(flpdf::pages::page_refs(&mut pdf)?.len(), 2);
+            assert_eq!(
+                flpdf::PageDocumentHelper::new(&mut pdf)
+                    .get_all_pages()?
+                    .len(),
+                2
+            );
             let mut decoded = [Vec::new(), Vec::new()];
             for (id, entry) in pdf.get_xref_table() {
                 if !matches!(entry, flpdf::XrefEntry::Uncompressed { .. }) {
