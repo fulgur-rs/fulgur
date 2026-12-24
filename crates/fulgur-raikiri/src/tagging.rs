@@ -231,6 +231,9 @@ fn classify(
     if is_decorative_image(dom, node, ids) {
         return None;
     }
+    if let Some(heading) = fulgur_core::tagging::heading_tag(name, |key| dom.attr(node, key)) {
+        return Some((heading, None));
+    }
     // Keep the shared HTML classification for role overrides such as
     // doc-footnote, even when the PDF has a more specific inline role.
     match name {

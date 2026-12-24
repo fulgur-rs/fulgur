@@ -73,7 +73,8 @@ impl InlineTags {
                 continue;
             };
             let lang = get_attr(elem, "lang").filter(|s| !s.trim().is_empty());
-            let role = match elem.name.local.as_ref() {
+            let name = elem.name.local.as_ref();
+            let role = match name {
                 // Flattened spans can lose their standalone structure node
                 // when all their children move into the paragraph run list.
                 "span"
@@ -83,6 +84,15 @@ impl InlineTags {
                     ) =>
                 {
                     Role::Note
+                }
+                "span" => {
+                    if let Some(heading) = super::heading_tag(name, |key| get_attr(elem, key)) {
+                        fulgur_pdf::structure_tag(&heading).role
+                    } else if lang.is_some() {
+                        Role::Span
+                    } else {
+                        continue;
+                    }
                 }
                 "code" => Role::Code,
                 "q" => Role::Quote,

@@ -113,6 +113,29 @@ pub struct SemanticEntry {
     pub alt_text: Option<String>,
 }
 
+/// Resolve the numbered heading role for text containers and native headings.
+/// PDF 1.x provides H1 through H6. A generic heading without a usable level
+/// follows the browser fallback of 2. Preserve a native heading's own level.
+pub fn heading_tag<'a>(name: &str, attr: impl Fn(&str) -> Option<&'a str>) -> Option<PdfTag> {
+    let fallback = match name {
+        "div" | "p" | "span"
+            if attr("role")?
+                .split_ascii_whitespace()
+                .next()?
+                .eq_ignore_ascii_case("heading") =>
+        {
+            2
+        }
+        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => name.as_bytes()[1] - b'0',
+        _ => return None,
+    };
+    let level = attr("aria-level")
+        .and_then(|s| s.trim().parse::<u32>().ok())
+        .filter(|&n| n > 0)
+        .map_or(fallback, |n| n.min(6) as u8);
+    Some(PdfTag::H { level })
+}
+
 /// Map an HTML element local name to a `PdfTag` when the element has a
 /// known semantic mapping. Returns `None` for elements that should not
 /// participate in the StructTree (text-only wrappers, custom elements,
@@ -159,6 +182,30 @@ pub fn classify_element(local_name: &str) -> Option<PdfTag> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn heading_levels_do_not_reclassify_links_or_list_items() {
+        let heading = |name: &str, role: &str, level: &str| {
+            heading_tag(name, |key| match key {
+                "role" => Some(role),
+                "aria-level" => Some(level),
+                _ => None,
+            })
+        };
+        assert_eq!(
+            heading("div", "heading", " 7 "),
+            Some(PdfTag::H { level: 6 })
+        );
+        assert_eq!(
+            heading("span", "heading", "0"),
+            Some(PdfTag::H { level: 2 })
+        );
+        assert_eq!(heading("h4", "", "invalid"), Some(PdfTag::H { level: 4 }));
+        assert_eq!(heading("p", "doc-footnote heading", "1"), None);
+        for name in ["a", "li", "table", "th"] {
+            assert_eq!(heading(name, "heading", "1"), None);
+        }
+    }
 
     #[test]
     fn classify_element_recognises_block_text() {

@@ -517,6 +517,14 @@ fn walk_semantics(
     };
 
     let child_override = if let Some(elem) = node.element_data() {
+        // No descendant can restore a box under display:none. In particular,
+        // an unpainted heading must not affect the PDF/UA heading sequence.
+        if node
+            .primary_styles()
+            .is_some_and(|s| s.clone_display().is_none())
+        {
+            return;
+        }
         // CaptionRestructurePass lifts the caption into a layout-only div.
         // Restore the table as its semantic parent, even for bottom captions.
         if elem.name.local.as_ref() == "div"
@@ -544,9 +552,20 @@ fn walk_semantics(
         let tag = if Some(node_id) == out.body_id && out.paragraphs.contains_key(&node_id) {
             Some(crate::tagging::PdfTag::P)
         } else {
-            crate::tagging::classify_element(elem.name.local.as_ref())
+            let name = elem.name.local.as_ref();
+            // A flattened span owns its heading role in the paragraph's
+            // inline scopes. Keep the wrapper collapsible in that case.
+            if name == "span" && out.inline_tags.nodes.contains_key(&node_id) {
+                Some(PdfTag::Span)
+            } else {
+                crate::tagging::heading_tag(name, |key| get_attr(elem, key))
+                    .or_else(|| crate::tagging::classify_element(name))
+            }
         };
-        if let Some(mut tag) = tag {
+        // Visibility can be restored on descendants, so keep walking them.
+        if let Some(mut tag) =
+            tag.filter(|kind| !matches!(kind, PdfTag::H { .. }) || extract_opacity_visible(node).1)
+        {
             // CSS list-style-type を読んで ListNumbering をオーバーライド
             if matches!(tag, crate::tagging::PdfTag::L { .. }) {
                 if let Some(styles) = node.primary_styles() {
