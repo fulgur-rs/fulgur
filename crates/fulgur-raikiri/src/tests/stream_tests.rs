@@ -1043,12 +1043,12 @@ fn check_early_input(tagged: bool, settings: PdfSettings, running: bool) {
             &Config::builder().tagged(tagged).build(),
             &mut pipe,
             |input| {
-                input.write_all(&html.as_bytes()[..65536])?;
-                input.flush()?;
+                // A producer can block after the first KiB, without flushing.
+                input.write_all(&html.as_bytes()[..1024])?;
                 arrived = rx
                     .recv_timeout(std::time::Duration::from_secs(10))
                     .expect("page body before EOF");
-                input.write_all(&html.as_bytes()[65536..])?;
+                input.write_all(&html.as_bytes()[1024..])?;
                 Ok(())
             },
         )

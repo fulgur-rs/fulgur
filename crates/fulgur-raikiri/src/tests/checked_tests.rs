@@ -241,17 +241,15 @@ fn check_early_delivery_mode(renderer: &Renderer<'_>, archive: Option<PdfA>, mod
         .tagged(true)
         .build();
     let produce = |input: &mut dyn Write| -> Result<()> {
-        input.write_all(b"<html lang=en><head><title>Report</title><style>p{break-after:page}</style></head><body>")?;
-        write!(
-            input,
-            "{}<!--{}-->",
+        let head = format!(
+            "<html lang=en><head><title>Report</title><style>p{{break-after:page}}</style></head><body>{}<!--{}",
             "<p>Body</p>".repeat(4),
-            "x".repeat(70 * 1024)
-        )?;
-        input.flush()?;
+            "x".repeat(1024)
+        );
+        input.write_all(&head.as_bytes()[..1024])?;
         rx.recv_timeout(std::time::Duration::from_secs(10))
             .expect("text before EOF");
-        input.write_all(b"<p>End</p></body></html>")?;
+        input.write_all(b"--><p>End</p></body></html>")?;
         Ok(())
     };
     let check_diagnostics = |errors: &[Diagnostic]| {
