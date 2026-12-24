@@ -5658,3 +5658,46 @@ fn running_count_external_link_follows_body_destinations() {
         b"https://example.org/header"
     );
 }
+
+#[test]
+fn resolved_margin_form_precedes_the_tail() {
+    let html = long_input(
+        "<style>@page{size:300px 200px;margin:40px;@bottom-center{content:counter(page) '/' counter(pages)}}p{margin:0;break-after:page}</style>",
+        8,
+        |i| format!("<p>Page {i}</p>"),
+    );
+    let (_dir, path) = input(&html);
+    let config = Config::default();
+    let owned = render_streaming(&path, &config, &Default::default()).unwrap();
+    for data in [owned, via_writer(&html, &config, Default::default())] {
+        let pdf = lopdf::Document::load_mem(&data).unwrap();
+        let pages = pdf.get_pages();
+        assert_eq!(pages.len(), 9);
+        let first = pdf.get_dictionary(pages[&1]).unwrap();
+        let resources = pdf
+            .dereference(first.get(b"Resources").unwrap())
+            .unwrap()
+            .1
+            .as_dict()
+            .unwrap();
+        let form = resources
+            .get(b"XObject")
+            .unwrap()
+            .as_dict()
+            .unwrap()
+            .get(b"FulgurMarginBoxes")
+            .unwrap()
+            .as_reference()
+            .unwrap();
+        let offset = |id: lopdf::ObjectId| {
+            let Some(lopdf::xref::XrefEntry::Normal { offset, .. }) = pdf.reference_table.get(id.0)
+            else {
+                panic!("missing stream offset")
+            };
+            *offset
+        };
+        assert!(offset(pdf.get_page_contents(pages[&1])[0]) < offset(form));
+        assert!(offset(form) < offset(pdf.get_page_contents(pages[&9])[0]));
+        assert_eq!(margin_text(&pdf, 1).trim(), "1/9");
+    }
+}

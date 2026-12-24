@@ -65,16 +65,3 @@ fn discarding_staged_pages_allows_repainting_from_page_zero() {
     let pdf = lopdf::Document::load_mem(&bytes).unwrap();
     assert_eq!(pdf.get_pages().len(), 1);
 }
-
-#[test]
-fn ordered_margins_skip_unpainted_pages_and_preserve_later_entries() {
-    let entries = vec![(0, vec![]), (2, vec![]), (6, vec![])];
-    let mut margins = entries.into_iter();
-    assert!(take_margins(&mut margins, 1).is_none());
-    assert_eq!(margins.as_slice()[0].0, 2);
-    assert!(take_margins(&mut margins, 2).is_some());
-    assert!(take_margins(&mut margins, 3).is_none());
-    assert!(take_margins(&mut margins, 6).is_some());
-    assert!(margins.as_slice().is_empty());
-    assert!(take_margins(&mut margins, 9).is_none());
-}
