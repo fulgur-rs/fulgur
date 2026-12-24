@@ -132,7 +132,7 @@ pub fn classify_element(local_name: &str) -> Option<PdfTag> {
         "h5" => Some(PdfTag::H { level: 5 }),
         "h6" => Some(PdfTag::H { level: 6 }),
         "div" | "blockquote" | "section" | "article" | "main" | "aside" | "nav" | "header"
-        | "footer" => Some(PdfTag::Div),
+        | "footer" | "caption" => Some(PdfTag::Div),
         "span" => Some(PdfTag::Span),
         "img" => Some(PdfTag::Figure),
         "ul" => Some(PdfTag::L {
@@ -190,6 +190,7 @@ mod tests {
             "nav",
             "header",
             "footer",
+            "caption",
         ] {
             assert_eq!(classify_element(tag), Some(PdfTag::Div), "tag = {tag}");
         }

@@ -582,7 +582,63 @@ fn required_profiles_survive_backend_selection_and_reject_unverified_output() {
     }
 }
 
-const TABLE_HTML: &str = "<html lang=en><title>Report</title><body><table>
+const CAPTION_HTML: &str = "<!doctype html><html lang=en><title>Report</title><body>
+    <table><caption>Sales</caption><thead><tr><th scope=col>Year</th></tr></thead>
+    <tbody><tr><td>2026</td></tr></tbody></table></body></html>";
+
+#[test]
+fn table_caption_precedes_rows_in_the_logical_tree() -> Result<(), Box<dyn std::error::Error>> {
+    for (style, visible) in [
+        ("caption-side:top", true),
+        ("caption-side:bottom", true),
+        ("display:none", false),
+        ("visibility:hidden", false),
+    ] {
+        let html = CAPTION_HTML.replace("<caption>", &format!("<caption style='{style}'>"));
+        let engine = Engine::builder()
+            .tagged(true)
+            .template("caption", &html)
+            .build();
+        for &backend in BACKENDS {
+            let check = |bytes: Vec<u8>| -> Result<(), Box<dyn std::error::Error>> {
+                let mut pdf = flpdf::Pdf::open_with_options(
+                    io::Cursor::new(bytes),
+                    flpdf::PdfOpenOptions {
+                        repair: false,
+                        ..Default::default()
+                    },
+                )?;
+                let document = pdf
+                    .root_handle()?
+                    .try_get_key(b"/StructTreeRoot")?
+                    .try_get_key(b"/K")?;
+                let table = child(&document, 0, b"/Table")?;
+                let offset = i64::from(visible);
+                assert_eq!(
+                    table.try_get_key(b"/K")?.try_get_array_n_items()?,
+                    usize::from(visible) + 2
+                );
+                if visible {
+                    let caption = child(&table, 0, b"/Caption")?;
+                    let mark = caption.try_get_key(b"/K")?.try_get_array_item(0)?;
+                    assert_eq!(mark.try_get_key(b"/Type")?.try_get_name()?, b"/MCR");
+                }
+                child(&table, offset, b"/THead")?;
+                child(&table, offset + 1, b"/TBody")?;
+                assert!(!pdf.any_warnings(), "{backend:?}");
+                Ok(())
+            };
+            check(engine.render_html_with(backend, &html)?)?;
+            #[cfg(feature = "raikiri")]
+            if matches!(backend, Backend::Raikiri) {
+                check(engine.render_template_streaming_with(backend)?)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+const TABLE_HTML: &str = "<!doctype html><html lang=en><title>Report</title><body><table>
       <tr><th scope='COLGROUP' colspan='2' id='group'>Group</th></tr>
       <tr><th scope='rowgroup' rowspan='2' id='r'>Row</th>
       <td headers='later group later unknown'>Value</td></tr>
@@ -651,7 +707,7 @@ fn table_semantics_preserve_spans_scope_and_header_order() {
 #[cfg(feature = "blitz-verapdf")]
 #[test]
 #[ignore = "requires veraPDF"]
-fn checked_ua_table_spans_and_forward_headers() {
+fn checked_ua_table_captions_spans_and_forward_headers() {
     let engine = Engine::builder()
         .pdf_ua(true)
         .verapdf(
@@ -663,6 +719,9 @@ fn checked_ua_table_spans_and_forward_headers() {
         let mut bytes = Vec::new();
         engine
             .render_html_to_with(backend, TABLE_HTML, &mut bytes)
+            .unwrap();
+        engine
+            .render_html_to_with(backend, CAPTION_HTML, &mut io::sink())
             .unwrap();
         let text = String::from_utf8_lossy(&bytes);
         assert!(text.contains("pdfuaid:part"));
