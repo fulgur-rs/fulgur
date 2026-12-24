@@ -76,7 +76,7 @@ impl PdfSettings {
         verifier: V,
     ) -> std::io::Result<yuba::Document<CheckedWriter<W, V>>> {
         let mut doc = yuba::Document::new_checked(out, targets, verifier)?;
-        self.configure(&mut doc)?;
+        self.configure(&mut doc);
         if self.no_device_cs && targets.archive.is_none() {
             doc.use_srgb()?;
         }
