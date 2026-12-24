@@ -5,7 +5,6 @@ use super::{
     accessible_name, classify, image_name, is_decorative_image,
 };
 use crate::paint::surface::Op;
-use smallvec::SmallVec;
 use std::io::{self, Write};
 use yuba::{Document, Role, Tag, TagId};
 
@@ -40,9 +39,42 @@ enum Item {
     Element(usize),
     Content(yuba::ContentId),
 }
-// A paragraph usually has a single marked sequence and no metadata.
-// Keep its first child inline, allocating attributes only on demand.
-type Items = SmallVec<[(Order, Item); 1]>;
+// Splitting one text node into several glyph runs leaves its reading
+// position unchanged. Store that key once until another position appears.
+#[derive(Default)]
+enum Items {
+    #[default]
+    Empty,
+    One(Order, Item),
+    Shared(Order, Vec<Item>),
+    Mixed(Vec<(Order, Item)>),
+}
+
+impl Items {
+    fn push(&mut self, (key, item): (Order, Item)) {
+        match self {
+            Self::Empty => *self = Self::One(key, item),
+            Self::One(..) => {
+                let Self::One(previous, first) = std::mem::take(self) else {
+                    unreachable!()
+                };
+                *self = if previous == key {
+                    Self::Shared(key, vec![first, item])
+                } else {
+                    Self::Mixed(vec![(previous, first), (key, item)])
+                };
+            }
+            Self::Shared(previous, items) if *previous == key => items.push(item),
+            Self::Shared(previous, items) => {
+                let mut mixed = Vec::with_capacity(items.len() + 1);
+                mixed.extend(items.drain(..).map(|item| (*previous, item)));
+                mixed.push((key, item));
+                *self = Self::Mixed(mixed);
+            }
+            Self::Mixed(items) => items.push((key, item)),
+        }
+    }
+}
 struct Element {
     role: Role,
     items: Items,
@@ -58,7 +90,7 @@ impl Element {
     fn new(role: Role) -> Self {
         Self {
             role,
-            items: Items::new(),
+            items: Items::default(),
             properties: None,
         }
     }
@@ -357,8 +389,8 @@ impl Native {
         )];
         while let Some((_, parent, rows, items)) = stack.last_mut() {
             match items.next() {
-                Some((_, Item::Content(content))) => doc.attach_tag(parent, &content)?,
-                Some((_, Item::Element(child))) => {
+                Some(Item::Content(content)) => doc.attach_tag(parent, &content)?,
+                Some(Item::Element(child)) => {
                     let element = &mut elements[child];
                     let Properties {
                         mut tag,
@@ -376,11 +408,7 @@ impl Native {
                     };
                     let link = pending_link.then_some((child, link_name));
                     headers.apply(child, &mut tag);
-                    let child_rows = rows.child(&mut tag, || {
-                        items.as_slice().iter().filter(|(_, item)| {
-                            matches!(item, Item::Element(index) if elements[*index].role == Role::TR)
-                        }).count()
-                    });
+                    let child_rows = rows.child(&mut tag, || items.remaining_rows(&elements));
                     let id = if let Some(reserved) = reserved {
                         doc.tag_annotations(parent, tag, *reserved)?
                     } else {
@@ -402,12 +430,50 @@ impl Native {
     }
 }
 
-fn ordered(element: &mut Element) -> smallvec::IntoIter<[(Order, Item); 1]> {
-    let mut items = std::mem::take(&mut element.items);
-    if !items.is_sorted_by_key(|(order, _)| *order) {
-        items.sort_by_key(|(order, _)| *order);
+enum Ordered {
+    One(Option<Item>),
+    Shared(std::vec::IntoIter<Item>),
+    Mixed(std::vec::IntoIter<(Order, Item)>),
+}
+
+impl Ordered {
+    fn remaining_rows(&self, elements: &[Element]) -> usize {
+        let row = |item: &Item| matches!(item, Item::Element(i) if elements[*i].role == Role::TR);
+        match self {
+            Self::One(items) => usize::from(items.as_ref().is_some_and(row)),
+            Self::Shared(items) => items.as_slice().iter().filter(|item| row(item)).count(),
+            Self::Mixed(items) => items
+                .as_slice()
+                .iter()
+                .filter(|(_, item)| row(item))
+                .count(),
+        }
     }
-    items.into_iter()
+}
+
+impl Iterator for Ordered {
+    type Item = Item;
+    fn next(&mut self) -> Option<Item> {
+        match self {
+            Self::One(items) => items.take(),
+            Self::Shared(items) => items.next(),
+            Self::Mixed(items) => items.next().map(|(_, item)| item),
+        }
+    }
+}
+
+fn ordered(element: &mut Element) -> Ordered {
+    match std::mem::take(&mut element.items) {
+        Items::Empty => Ordered::One(None),
+        Items::One(_, item) => Ordered::One(Some(item)),
+        Items::Shared(_, items) => Ordered::Shared(items.into_iter()),
+        Items::Mixed(mut items) => {
+            if !items.is_sorted_by_key(|(order, _)| *order) {
+                items.sort_by_key(|(order, _)| *order);
+            }
+            Ordered::Mixed(items.into_iter())
+        }
+    }
 }
 
 fn convert(kind: &PdfTag) -> Element {
@@ -447,7 +513,28 @@ mod storage_tests {
     fn one_child_and_default_attributes_stay_inline() {
         let mut e = Element::new(Role::P);
         e.items.push(((7, 0, 0, 0), Item::Element(3)));
-        assert!(!e.items.spilled());
+        assert!(matches!(e.items, Items::One(..)));
         assert!(e.properties.is_none());
+    }
+
+    #[test]
+    fn equal_keys_share_storage_and_keep_stable_order_after_a_late_insert() {
+        let mut e = Element::new(Role::P);
+        for i in 0..1024 {
+            e.items.push(((7, 0, 0, 0), Item::Element(i)));
+        }
+        let Items::Shared(_, items) = &e.items else {
+            panic!("expected one shared key")
+        };
+        let bytes = items.capacity() * size_of::<Item>();
+        assert!(bytes <= 1024 * size_of::<Item>(), "{bytes} bytes");
+        e.items.push(((7, 1, 2, 5), Item::Element(1024)));
+        e.items.push(((6, 0, 0, 0), Item::Element(1025)));
+        e.items.push(((7, 0, 0, 0), Item::Element(1026)));
+        let actual = ordered(&mut e).map(|item| match item {
+            Item::Element(i) => i,
+            Item::Content(_) => unreachable!(),
+        });
+        assert!(actual.eq([1025].into_iter().chain(0..1024).chain([1026, 1024])));
     }
 }
