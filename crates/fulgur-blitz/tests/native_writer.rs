@@ -920,3 +920,65 @@ fn inline_block_before_figure_preserves_notes() -> Result<(), Box<dyn std::error
     }
     Ok(())
 }
+
+#[test]
+fn anonymous_inline_block_keeps_text_and_figure_marks_separate()
+-> Result<(), Box<dyn std::error::Error>> {
+    let engine = inline_figure_engine();
+    let bytes = engine.render(r#"<!doctype html><p>A<img width=16 height=16 src="figure.png" alt="First"><label style="display:inline-block">B<img width=16 height=16 src="figure.png" alt="Chart">C</label>D</p>"#)?;
+    check_page_roles(
+        bytes.clone(),
+        &[b"/P", b"/Figure", b"/P", b"/Figure", b"/P"],
+        false,
+    )?;
+    let (pdf, doc) = open_structure(bytes)?;
+    let p = doc.try_get_key(b"/K")?.try_get_array_item(0)?;
+    let kids = p.try_get_key(b"/K")?.try_get_array_as_vector()?;
+    assert_eq!(kids.len(), 6);
+    assert_eq!(
+        kids[3].try_get_key(b"/Alt")?.try_get_utf8_value()?,
+        b"Chart"
+    );
+    assert_eq!(first_page_mark(&kids[3])?.1, 3);
+    assert!(!pdf.any_warnings());
+    Ok(())
+}
+
+#[test]
+fn anonymous_inline_block_image_without_other_runs() -> Result<(), Box<dyn std::error::Error>> {
+    let engine = inline_figure_engine();
+    for prefix in ["", r#"<a href="https://example.org/">link</a>"#] {
+        let bytes = engine.render(&format!(r#"<!doctype html><p>{prefix}<label style="display:inline-block"><img width=16 height=16 src="figure.png" alt="Chart"></label></p>"#))?;
+        let (pdf, doc) = open_structure(bytes)?;
+        let p = doc.try_get_key(b"/K")?.try_get_array_item(0)?;
+        let kids = p.try_get_key(b"/K")?.try_get_array_as_vector()?;
+        let figure = kids.last().unwrap();
+        assert_eq!(figure.try_get_key(b"/S")?.try_get_name()?, b"/Figure");
+        assert_eq!(figure.try_get_key(b"/Alt")?.try_get_utf8_value()?, b"Chart");
+        assert_eq!(first_page_mark(figure)?.1, i64::from(!prefix.is_empty()));
+        assert!(!pdf.any_warnings());
+    }
+    Ok(())
+}
+
+#[test]
+fn anonymous_inline_block_inherits_link_and_uses_local_offsets()
+-> Result<(), Box<dyn std::error::Error>> {
+    let engine = inline_figure_engine();
+    let bytes = engine.render(r#"<!doctype html><p><code>A</code><a href="https://example.org/"><label style="display:inline-block">B<img width=16 height=16 src="figure.png" alt="Chart">C</label></a>D</p>"#)?;
+    let (pdf, doc) = open_structure(bytes)?;
+    let p = doc.try_get_key(b"/K")?.try_get_array_item(0)?;
+    let kids = p.try_get_key(b"/K")?.try_get_array_as_vector()?;
+    assert_eq!(kids.len(), 3);
+    assert_eq!(kids[0].try_get_key(b"/S")?.try_get_name()?, b"/Code");
+    assert_eq!(kids[1].try_get_key(b"/S")?.try_get_name()?, b"/Link");
+    let linked = kids[1].try_get_key(b"/K")?.try_get_array_as_vector()?;
+    assert_eq!(linked.len(), 4);
+    assert_eq!(page_mark(&kids[1], &linked[0])?.1, 1);
+    assert_eq!(first_page_mark(&linked[1])?.1, 2);
+    assert_eq!(page_mark(&kids[1], &linked[2])?.1, 3);
+    assert_eq!(linked[3].try_get_key(b"/Type")?.try_get_name()?, b"/OBJR");
+    assert_eq!(page_mark(&p, &kids[2])?.1, 4);
+    assert!(!pdf.any_warnings());
+    Ok(())
+}

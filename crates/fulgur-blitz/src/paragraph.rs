@@ -613,6 +613,11 @@ pub fn draw_shaped_lines(
         (true, Some(node_id)) => Some(RunRegionTracker::new(node_id)),
         _ => None,
     };
+    let anonymous = canvas
+        .tag_collector
+        .as_ref()
+        .and_then(|tags| tags.anonymous_run);
+    let inherited_link = anonymous.and_then(|(_, link)| link);
     for line in lines {
         let line_top_abs = y + line_top;
         let baseline_y = y + line.baseline;
@@ -625,11 +630,15 @@ pub fn draw_shaped_lines(
                             tc.native
                                 .inline
                                 .runs
-                                .get(&tracker.node_id)?
+                                .get(&anonymous.map_or(tracker.node_id, |(source, _)| source))?
                                 .get(&run.glyphs.first()?.text_range.start)
                                 .copied()
                         });
-                        tracker.transition_to(canvas, link_span_ptr(run.link.as_ref()), scope);
+                        tracker.transition_to(
+                            canvas,
+                            link_span_ptr(run.link.as_ref()).or(inherited_link),
+                            scope,
+                        );
                     }
                     if run.glyphs.is_empty() {
                         continue;
@@ -657,7 +666,11 @@ pub fn draw_shaped_lines(
                 }
                 LineItem::Image(img) => {
                     if let Some(tracker) = run_region.as_mut() {
-                        tracker.transition_to(canvas, link_span_ptr(img.link.as_ref()), None);
+                        tracker.transition_to(
+                            canvas,
+                            link_span_ptr(img.link.as_ref()).or(inherited_link),
+                            None,
+                        );
                     }
                     if !img.visible {
                         continue;
@@ -691,11 +704,8 @@ pub fn draw_shaped_lines(
                     }
                 }
                 LineItem::InlineBox(ib) => {
-                    // Close any open per-run tag region and clear
-                    // `link_run_node_id` before dispatching inline-box
-                    // content. `start_tagged` is non-nestable here.
-                    // leaving a region open or having `link_run_node_id` set
-                    // while the sub-dispatch also calls `start_tagged` panics.
+                    // End the previous run before dispatch. Nested figures
+                    // and semantic blocks need to open their own marks.
                     if let Some(tracker) = run_region.as_mut() {
                         tracker.close(canvas);
                     }
@@ -745,13 +755,20 @@ pub fn draw_shaped_lines(
                         let off_x = ox.to_f32() - geo_x_pt;
                         let off_y = oy.to_f32() - geo_y_pt;
 
-                        // An anonymous inline block has no semantic node to open
-                        // a mark of its own. Give its text a paragraph run.
-                        if let Some(tracker) = run_region.as_mut()
-                            && !ctx.drawables.semantics.contains_key(&content_id)
-                            && ctx.drawables.paragraphs.contains_key(&content_id)
-                        {
-                            tracker.transition_to(canvas, link_span_ptr(ib.link.as_ref()), None);
+                        // Tag text runs individually. Wrapping the dispatch in
+                        // one mark would suppress nested figures and links.
+                        if let Some(tags) = canvas.tag_collector.as_deref_mut() {
+                            tags.anonymous_run = None;
+                            if saved_link_run_node_id.is_some()
+                                && !ctx.drawables.semantics.contains_key(&content_id)
+                                && ctx.drawables.paragraphs.contains_key(&content_id)
+                            {
+                                canvas.link_run_node_id = saved_link_run_node_id;
+                                tags.anonymous_run = Some((
+                                    content_id,
+                                    link_span_ptr(ib.link.as_ref()).or(inherited_link),
+                                ));
+                            }
                         }
 
                         let link_affine = crate::draw_primitives::Affine2D::translation(
@@ -784,8 +801,8 @@ pub fn draw_shaped_lines(
                         });
                     }
 
-                    if let Some(tracker) = run_region.as_mut() {
-                        tracker.close(canvas);
+                    if let Some(tags) = canvas.tag_collector.as_deref_mut() {
+                        tags.anonymous_run = anonymous;
                     }
                     // Flattened inline spans share the paragraph's run list.
                     // Keep figures inside independent blocks in their own tree.
@@ -799,7 +816,7 @@ pub fn draw_shaped_lines(
                             crate::tagging::PdfTag::Figure | crate::tagging::PdfTag::Span
                         )
                     {
-                        let span = link_span_ptr(ib.link.as_ref());
+                        let span = link_span_ptr(ib.link.as_ref()).or(inherited_link);
                         if let Some(parent) = saved_link_run_node_id
                             .filter(|&owner| ctx.drawables.is_inline_child_of(entry.parent, owner))
                         {

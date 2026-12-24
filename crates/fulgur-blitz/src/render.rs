@@ -1019,9 +1019,12 @@ fn has_link_or_figure(entry: &crate::drawables::ParagraphEntry, d: &Drawables) -
             crate::paragraph::LineItem::InlineBox(ib) => {
                 ib.link.is_some()
                     || ib.node_id.is_some_and(|node| {
-                        d.semantics.get(&node).is_some_and(|entry| {
-                            matches!(entry.tag, crate::tagging::PdfTag::Figure)
-                        })
+                        match d.semantics.get(&node) {
+                            Some(entry) => matches!(entry.tag, crate::tagging::PdfTag::Figure),
+                            // Anonymous paragraphs can contain figures even
+                            // when there are no links in the outer paragraph.
+                            None => d.paragraphs.contains_key(&node),
+                        }
                     })
             }
         })
