@@ -178,7 +178,7 @@ fn producer_fragmentainer_clip_is_applied_before_its_opacity_group() {
     };
     assert_eq!(alpha.get(), 0.5);
     let mut content = pdf_writer::Content::new();
-    clip.emit(&mut content);
+    clip.emit(&mut content).unwrap();
     assert_eq!(
         String::from_utf8_lossy(&content.finish()).trim(),
         "q\n20 20 10 10 re\nW\nn"

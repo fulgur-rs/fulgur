@@ -678,14 +678,11 @@ impl<'a, W: Write> Sink<'a, '_, W> {
                         color: yuba::paint::Color::Rgb(c.r, c.g, c.b),
                     };
                     if c.a == 255 {
-                        yuba::paint::fill_path(page.content(), path.as_ref(), fill);
+                        yuba::paint::fill_path(page.content(), path.as_ref(), fill)?;
                     } else {
                         page.with_transparency(
                             yuba::Transparency::opacity(f32::from(c.a) / 255.),
-                            |p| {
-                                yuba::paint::fill_path(p.content(), path.as_ref(), fill);
-                                Ok(())
-                            },
+                            |p| yuba::paint::fill_path(p.content(), path.as_ref(), fill),
                         )?;
                     }
                 }
@@ -693,11 +690,11 @@ impl<'a, W: Write> Sink<'a, '_, W> {
                 Op::Stroke(path, line) => line.emit(&mut page, path.as_ref())?,
                 Op::PathClip(path, rule) => {
                     stack.push(Frame::Clip(None));
-                    yuba::paint::clip_path(page.content().save_state(), path.as_ref(), rule);
+                    yuba::paint::clip_path(page.content().save_state(), path.as_ref(), rule)?;
                 }
                 Op::BoxClip(clip) => {
                     stack.push(Frame::Clip(clip.glyph_bounds()));
-                    clip.emit(page.content())
+                    clip.emit(page.content())?
                 }
                 Op::Raster {
                     pixels,
@@ -714,13 +711,10 @@ impl<'a, W: Write> Sink<'a, '_, W> {
                         form.is_none() && groups == 0,
                     )?;
                 }
-                Op::Solid(shape) if shape.alpha() == 255 => shape.emit(page.content()),
+                Op::Solid(shape) if shape.alpha() == 255 => shape.emit(page.content())?,
                 Op::Solid(shape) => page.with_transparency(
                     yuba::Transparency::opacity(f32::from(shape.alpha()) / 255.),
-                    |p| {
-                        shape.emit(p.content());
-                        Ok(())
-                    },
+                    |p| shape.emit(p.content()),
                 )?,
                 Op::Pop => {
                     match stack
@@ -806,6 +800,11 @@ pub(crate) fn test_page(size: (f32, f32), ops: Vec<Op>) -> Vec<u8> {
 
 #[cfg(test)]
 pub(crate) fn test_pages(pages: impl IntoIterator<Item = ((f32, f32), Vec<Op>)>) -> Vec<u8> {
+    try_test_pages(pages).unwrap()
+}
+
+#[cfg(test)]
+fn try_test_pages(pages: impl IntoIterator<Item = ((f32, f32), Vec<Op>)>) -> Result<Vec<u8>> {
     let resources = crate::images::Resources {
         inner: RenderResources::new(),
         cmyk_profile: None,
@@ -821,12 +820,10 @@ pub(crate) fn test_pages(pages: impl IntoIterator<Item = ((f32, f32), Vec<Op>)>)
         None,
         Vec::new(),
         Default::default(),
-    )
-    .unwrap();
+    )?;
     for ((w, h), ops) in pages {
         let bounds = PaintRect::new(0., 0., w / PX_TO_PT, h / PX_TO_PT);
-        sink.write_paint(bounds, ops, Attributes::default(), None)
-            .unwrap();
+        sink.write_paint(bounds, ops, Attributes::default(), None)?;
     }
-    sink.doc.finish().unwrap()
+    Ok(sink.doc.finish()?)
 }

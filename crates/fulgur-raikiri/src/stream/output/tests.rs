@@ -65,3 +65,30 @@ fn discarding_staged_pages_allows_repainting_from_page_zero() {
     let pdf = lopdf::Document::load_mem(&bytes).unwrap();
     assert_eq!(pdf.get_pages().len(), 1);
 }
+
+#[test]
+fn invalid_path_operands_reach_the_render_caller() {
+    use raikiri_html::computed::CssColor;
+    use yuba::{geom::PathBuilder, paint::FillRule};
+    let mut builder = PathBuilder::new();
+    builder.move_to(0., 0.);
+    builder.line_to(1., -2_147_483_648.);
+    builder.close();
+    let path = builder.finish().unwrap();
+    let rule = FillRule::NonZero;
+    for ops in [
+        vec![Op::FilledPath(path.clone().into(), rule, CssColor::BLACK)],
+        vec![Op::FilledPath(
+            path.clone().into(),
+            rule,
+            CssColor {
+                a: 128,
+                ..CssColor::BLACK
+            },
+        )],
+        vec![Op::PathClip(path.into(), rule), Op::Pop],
+    ] {
+        let result = try_test_pages([((100., 100.), ops)]);
+        assert!(matches!(result, Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::InvalidData));
+    }
+}
