@@ -222,6 +222,11 @@ impl Native {
                 if let Some(language) = dom.attr(node, "lang").filter(|s| !s.trim().is_empty()) {
                     element.properties().tag.language = Some(language.to_owned());
                 }
+                if kind == PdfTag::Span
+                    && let Some(expanded) = super::abbreviation(dom, node, name, self.version)
+                {
+                    element.properties().tag.expanded = Some(expanded.to_owned());
+                }
                 if matches!(kind, PdfTag::Figure) {
                     element.properties().tag.alt = image_name(dom, node, &self.ids);
                 }

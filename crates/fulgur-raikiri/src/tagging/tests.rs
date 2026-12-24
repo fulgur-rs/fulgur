@@ -894,8 +894,13 @@ fn stream_pdf(html: &str) -> Document {
             Ok(())
         })
         .unwrap();
+    parse_without_repair(bytes)
+}
+
+fn parse_without_repair(bytes: Vec<u8>) -> Document {
+    let pdf = Document::load_mem(&bytes).unwrap();
     let mut strict = flpdf::Pdf::open_with_options(
-        std::io::Cursor::new(bytes.clone()),
+        std::io::Cursor::new(bytes),
         flpdf::PdfOpenOptions {
             repair: false,
             ..Default::default()
@@ -909,7 +914,7 @@ fn stream_pdf(html: &str) -> Document {
             .is_empty()
     );
     assert!(!strict.any_warnings());
-    Document::load_mem(&bytes).unwrap()
+    pdf
 }
 
 #[test]
@@ -1690,4 +1695,77 @@ fn ruby_keeps_inline_links_languages_and_visible_punctuation() {
         assert!(tree.contains("P[Span[#]] P[Span[Span[#]]]"), "{tree}");
         assert!(tree.contains("Ruby[RB[Link[# @]] RT[#]]"), "{tree}");
     }
+}
+
+const ABBR_HTML: &str = "<html lang=en><title>Terms</title>\
+<p><abbr title=' Portable Document Format '>PDF</abbr> <abbr title=' '>x</abbr> <abbr>y</abbr></p>\
+<p style='break-before:page'><a href='https://example.org/'><abbr lang=ja title='人工知能'>AI</abbr></a></p></html>";
+
+#[test]
+fn abbreviation_expansions_follow_pdf_version_and_preserve_language() {
+    use crate::{PdfSettings, PdfVersion, RenderOptions, Renderer};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("abbr.html");
+    std::fs::write(&path, ABBR_HTML).unwrap();
+    for version in [
+        PdfVersion::V1_4,
+        PdfVersion::V1_5,
+        PdfVersion::V1_6,
+        PdfVersion::V1_7,
+        PdfVersion::V2_0,
+    ] {
+        let renderer = Renderer::new(RenderOptions::default())
+            .unwrap()
+            .with_pdf_settings(PdfSettings {
+                version,
+                ..Default::default()
+            });
+        for bytes in [
+            renderer.render(&path, &tagged()).unwrap(),
+            renderer.render_streaming(&path, &tagged()).unwrap(),
+        ] {
+            let pdf = parse_without_repair(bytes);
+            assert_eq!(pdf.get_pages().len(), 2);
+            let spans = elements(&pdf, b"Span");
+            let japanese = spans
+                .iter()
+                .find(|s| s.has(b"Lang") && text(s, b"Lang") == "ja")
+                .unwrap();
+            assert!(
+                outline(&pdf).contains("Link[Span[#] @]"),
+                "{}",
+                outline(&pdf)
+            );
+            if version == PdfVersion::V1_4 {
+                assert_eq!(spans.len(), 1);
+                assert!(!japanese.has(b"E"));
+                continue;
+            }
+            assert_eq!(spans.len(), 2);
+            assert_eq!(text(japanese, b"E"), "人工知能");
+            assert_eq!(
+                text(spans.iter().find(|s| !s.has(b"Lang")).unwrap(), b"E"),
+                "Portable Document Format"
+            );
+            assert!(
+                spans
+                    .iter()
+                    .all(|s| !s.has(b"ActualText") && !s.has(b"Alt"))
+            );
+        }
+    }
+}
+
+#[cfg(feature = "verapdf")]
+#[test]
+#[ignore = "requires veraPDF"]
+fn abbreviation_expansions_pass_pdf_ua() {
+    let pdf = tagged_pdf(&ABBR_HTML.replace("abbr", "acronym"), &pdf_ua());
+    assert_eq!(
+        elements(&pdf, b"Span")
+            .iter()
+            .filter(|s| s.has(b"E"))
+            .count(),
+        2
+    );
 }

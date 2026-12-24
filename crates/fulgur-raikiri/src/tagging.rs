@@ -274,6 +274,20 @@ impl StructureRole {
     }
 }
 
+fn abbreviation<'a>(
+    dom: DomView<'a>,
+    node: NodeId,
+    name: &str,
+    version: (u8, u8),
+) -> Option<&'a str> {
+    if version < (1, 5) || !matches!(name, "abbr" | "acronym") {
+        return None;
+    }
+    dom.attr(node, "title")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
 /// The HTML mapping of [`classify_element`], refined by the element's
 /// attributes and computed style. Preserve inline code, quotations and
 /// language changes even on otherwise transparent text wrappers.
@@ -334,6 +348,7 @@ fn classify(
             scope: TableHeaderScope::from_html(dom.attr(node, "scope")),
         },
         Some(kind) => kind,
+        None if abbreviation(dom, node, name, version).is_some() => PdfTag::Span,
         None if dom
             .attr(node, "lang")
             .is_some_and(|lang| !lang.trim().is_empty()) =>
