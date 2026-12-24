@@ -981,7 +981,7 @@ fn child(
     Ok(node)
 }
 
-const INLINE_HTML: &str = "<!doctype html><html lang=en><title>Text</title><style>q::before,q::after{content:none}</style><body>
+const INLINE_HTML: &str = "<!doctype html><html lang=en><title>Text</title><style>code{font-family:inherit}q::before,q::after{content:none}</style><body>
   <p>Start <q lang=fr>voir <code lang=en>main</code></q> end</p>
   <p style='break-before:page'><em lang=es>Hola</em> <a href='#end'><code>go</code></a></p>
   <p id=end><span lang=it>Fine</span></p></body></html>";

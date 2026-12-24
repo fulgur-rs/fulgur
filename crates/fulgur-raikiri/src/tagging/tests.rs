@@ -1419,7 +1419,7 @@ fn streamed_grouping_spans_pages() {
 }
 
 const INLINE_ROLES: &str = "<!doctype html><html lang=en><title>Terms</title>\
-<style>q::before,q::after{content:none}</style>\
+<style>code{font-family:inherit}q::before,q::after{content:none}</style>\
 <p>Start <q lang=fr>voir <code lang=en>main</code></q> end</p>\
 <p style='break-before:page'><em lang=es>Hola</em> <a href='#next'><code>go</code></a></p>\
 <p id=next><i lang=''>Finish</i></p></html>";
