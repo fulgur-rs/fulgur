@@ -144,6 +144,7 @@ fn bookmark_author_level_label_and_none() {
         <h1 style='bookmark-level:-1'>Negative</h1>
         <h1 style='bookmark-label:""'>Empty</h1>
         <h1 style='display:none'>Display hidden</h1>
+        <section hidden><h1>Nested hidden</h1></section>
         <h1 style='visibility:hidden'>Invisible</h1>"#
     ));
     let bytes = render(&path, &Config::builder().bookmarks(true).build()).unwrap();
