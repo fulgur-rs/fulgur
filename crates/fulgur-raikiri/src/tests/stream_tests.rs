@@ -1154,6 +1154,81 @@ fn via_writer(html: &str, config: &Config, settings: PdfSettings) -> Vec<u8> {
 }
 
 #[test]
+fn pending_link_storage_preserves_mixed_regions()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    use crate::PdfVersion::{V1_4, V1_7};
+    let html = r#"<style>
+        @page { size: 400px 400px; margin: 0 }
+        body { margin: 0; font-size: 12px }
+        a { display: block; width: 100px; margin: 20px }
+        .turned { transform: rotate(15deg) }
+        </style>
+        <a href='#end'>plain</a>
+        <a href='#missing'>absent</a>
+        <a href='https://example.org'>web</a>
+        <a class=turned href='#end'>rotated</a>
+        <p><a style='display:inline;margin:0' href='#end'>one<br>two</a></p>
+        <p id=end style='break-before:page'>target</p>"#;
+    for (version, quads) in [(V1_4, false), (V1_7, true)] {
+        let bytes = via_writer(
+            html,
+            &Config::builder().tagged(true).build(),
+            PdfSettings {
+                version,
+                ..Default::default()
+            },
+        );
+        let mut doc = flpdf::Pdf::open_with_options(
+            std::io::Cursor::new(bytes),
+            flpdf::PdfOpenOptions {
+                repair: false,
+                ..Default::default()
+            },
+        )?;
+        let pages = flpdf::pages::page_refs(&mut doc)?;
+        assert_eq!(pages.len(), 2);
+        let refs = doc
+            .get_object_handle(pages[0])
+            .try_get_key(b"/Annots")?
+            .try_get_array_as_vector()?;
+        assert_eq!(refs.len(), if quads { 4 } else { 5 });
+        let tree = doc
+            .root_handle()?
+            .try_get_key(b"/StructTreeRoot")?
+            .try_get_key(b"/ParentTree")?;
+        let mut parents = flpdf::NumberTree::new(tree, false);
+        for (i, link) in refs.iter().enumerate() {
+            let key = link.try_get_key(b"/StructParent")?.try_get_int_value()?;
+            let owner = parents.find_object(&mut doc, key)?.expect("link parent");
+            assert_eq!(owner.try_get_key(b"/S")?.try_get_name()?, b"/Link");
+            let action = link.try_get_key(b"/A")?;
+            if i == 1 {
+                assert_eq!(action.try_get_key(b"/S")?.try_get_name()?, b"/URI");
+            } else {
+                let dest = action.try_get_key(b"/D")?.try_get_array_as_vector()?;
+                assert_eq!(dest[0].object_ref(), Some(pages[1]));
+            }
+            let coords = link.try_get_key(b"/QuadPoints")?;
+            let points = if coords.is_null() {
+                None
+            } else {
+                Some(coords.try_get_array_as_vector()?.len())
+            };
+            assert_eq!(
+                points,
+                match (quads, i) {
+                    (true, 2) => Some(8),
+                    (true, 3) => Some(16),
+                    _ => None,
+                }
+            );
+        }
+        assert!(!doc.any_warnings());
+    }
+    Ok(())
+}
+
+#[test]
 fn writer_stream_navigation() {
     check_writer_navigation("");
 }
