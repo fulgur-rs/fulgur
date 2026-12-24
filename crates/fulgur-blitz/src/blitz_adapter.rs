@@ -159,6 +159,7 @@ pub fn parse_and_layout(
     );
     resolve(&mut doc);
     relayout_position_fixed(&mut doc, viewport_width.to_f32(), viewport_height.to_f32());
+    mirror_rtl_table_columns(&mut doc);
     doc
 }
 
@@ -449,11 +450,30 @@ fn parse_inner(
         font_ctx,
         base_url: Some(base_url.unwrap_or_else(|| "file:///".to_string())),
         net_provider,
+        ua_stylesheets: Some(vec![
+            blitz_dom::DEFAULT_CSS.to_string(),
+            DIR_ATTRIBUTE_CSS.to_string(),
+        ]),
         ..DocumentConfig::default()
     };
 
     HtmlDocument::from_html(html, config)
 }
+
+/// User-agent rules that map the `dir` attribute to `direction`, from the
+/// HTML spec's bidi rendering section.
+///
+/// Blitz 0.2's default stylesheet maps it with Gecko's internal
+/// `:-moz-dir-attr-rtl` pseudo-classes, which Stylo's Servo build does not
+/// parse, so those rules are dropped and `dir="rtl"` leaves `direction` at
+/// `ltr`. `dir="auto"` would need bidi analysis of the content, which no
+/// selector can express, so it only isolates.
+const DIR_ATTRIBUTE_CSS: &str = r#"
+@namespace url(http://www.w3.org/1999/xhtml);
+[dir="ltr" i] { direction: ltr; unicode-bidi: isolate; }
+[dir="rtl" i] { direction: rtl; unicode-bidi: isolate; }
+[dir="auto" i] { unicode-bidi: isolate; }
+"#;
 
 /// Apply a sequence of DOM passes to a parsed document.
 pub fn apply_passes(doc: &mut HtmlDocument, passes: &[Box<dyn DomPass>], ctx: &PassContext<'_>) {
@@ -627,6 +647,103 @@ pub fn set_viewport_size_px(doc: &mut HtmlDocument, width_px: f32, height_px: f3
     let mut new_viewport = doc.viewport().clone();
     new_viewport.window_size = (width_px as u32, height_px as u32);
     doc.set_viewport(new_viewport);
+}
+
+/// Put the columns of right-to-left tables in right-to-left order.
+///
+/// Blitz 0.2 lays a table out as a Taffy grid, and Taffy 0.9 grids ignore
+/// `direction`, so the first column of a `direction: rtl` table lands on
+/// the left. CSS 2.1 §17.5 puts it on the right. Column widths do not depend
+/// on the direction, so mirroring each cell's `x` inside the table's
+/// content box (between its start and end padding edges) gives the
+/// right-to-left layout. A `position: relative` offset is part of the
+/// cell's `x` but belongs to the cell, not its column, so it keeps its
+/// physical direction. Cells hold their own content in cell-relative
+/// coordinates, so their subtrees need no change.
+///
+/// Mirroring is its own inverse, so this must run exactly once, after the
+/// last pass that lays tables out (`resolve`, `relayout_position_fixed`,
+/// `multicol_layout::run_pass`) and before anything reads cell positions.
+pub fn mirror_rtl_table_columns(doc: &mut HtmlDocument) {
+    use ::style::properties::longhands::direction::computed_value::T as Dir;
+    use ::style::values::specified::box_::DisplayInside;
+
+    let rtl_tables: Vec<usize> = doc
+        .tree()
+        .iter()
+        .filter(|(_, node)| node.flags.is_table_root())
+        .filter(|(_, node)| {
+            node.primary_styles()
+                .is_some_and(|s| matches!(s.get_inherited_box().clone_direction(), Dir::Rtl))
+        })
+        .map(|(node_id, _)| node_id)
+        .collect();
+
+    for table_id in rtl_tables {
+        let Some(table) = doc.get_node(table_id) else {
+            continue;
+        };
+        let cells: Vec<usize> = table
+            .layout_children
+            .borrow()
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .copied()
+            .filter(|&id| {
+                doc.get_node(id)
+                    .and_then(|cell| cell.primary_styles())
+                    .is_some_and(|s| s.clone_display().inside() == DisplayInside::TableCell)
+            })
+            .collect();
+        let unrounded_axis = mirror_axis(&table.unrounded_layout);
+        let final_axis = mirror_axis(&table.final_layout);
+        for cell_id in cells {
+            if let Some(cell) = doc.get_node_mut(cell_id) {
+                let offset = relative_x_offset(cell);
+                mirror_x(&mut cell.unrounded_layout, unrounded_axis, offset);
+                mirror_x(&mut cell.final_layout, final_axis, offset);
+            }
+        }
+    }
+}
+
+/// The sum of a box's start and end content edges: a child at `x` with
+/// width `w` mirrors to `axis - x - w`.
+fn mirror_axis(layout: &taffy::Layout) -> f32 {
+    let start = layout.border.left + layout.padding.left;
+    let end = layout.size.width - layout.border.right - layout.padding.right;
+    start + end
+}
+
+/// Mirror a cell's column slot and put its relative offset back on top.
+fn mirror_x(layout: &mut taffy::Layout, axis: f32, relative_offset: f32) {
+    layout.location.x = axis - layout.location.x - layout.size.width + 2.0 * relative_offset;
+}
+
+/// The horizontal `position: relative` offset Taffy added to a grid item's
+/// `x`: `left`, else minus `right`, with percentages of the item's grid
+/// area, which for a table cell is the cell's own width.
+fn relative_x_offset(cell: &blitz_dom::Node) -> f32 {
+    use ::style::computed_values::position::T as Position;
+    use ::style::values::computed::Length;
+    use ::style::values::generics::position::GenericInset;
+
+    let Some(styles) = cell.primary_styles() else {
+        return 0.0;
+    };
+    if styles.clone_position() != Position::Relative {
+        return 0.0;
+    }
+    let basis = Length::new(cell.unrounded_layout.size.width);
+    let resolve = |inset: &::style::values::computed::position::Inset| match inset {
+        GenericInset::LengthPercentage(lp) => Some(lp.resolve(basis).px()),
+        _ => None,
+    };
+    let position = styles.get_position();
+    resolve(&position.left)
+        .or_else(|| resolve(&position.right).map(|right| -right))
+        .unwrap_or(0.0)
 }
 
 /// Re-run Taffy layout on every `position: fixed` subtree using the page area
