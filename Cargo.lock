@@ -5246,7 +5246,7 @@ dependencies = [
 [[package]]
 name = "yuba"
 version = "0.1.0"
-source = "git+https://github.com/fulgur-rs/yuba.git?rev=8047f66dd60fe1be507af39bbeaa807206312b50#8047f66dd60fe1be507af39bbeaa807206312b50"
+source = "git+https://github.com/fulgur-rs/yuba.git?rev=ec15d1e4e7143f5905bba802820d9bba0e84c23c#ec15d1e4e7143f5905bba802820d9bba0e84c23c"
 dependencies = [
  "blake3",
  "flate2",
@@ -5258,6 +5258,7 @@ dependencies = [
  "read-fonts 0.39.2",
  "resvg",
  "roxmltree 0.21.1",
+ "skrifa 0.42.1",
  "subsetter",
  "svgtypes 0.16.1",
  "tempfile",

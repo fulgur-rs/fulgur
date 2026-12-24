@@ -690,3 +690,60 @@ fn font_compression_is_opt_in_for_both_engines_and_streaming()
     }
     Ok(())
 }
+
+#[test]
+#[cfg(feature = "raikiri")]
+fn raikiri_creation_date_keeps_the_offset_in_info_and_xmp() -> Result<(), Box<dyn std::error::Error>>
+{
+    let dir = TempDir::new()?;
+    let html = dir.path().join("report.html");
+    std::fs::write(&html, HTML)?;
+    for (date, expected) in [
+        ("2026-10-07T01:02:03+09:00", "D:20261007010203+09'00"),
+        ("2026-10-07T01:02:03-03:30", "D:20261007010203-03'30"),
+    ] {
+        for stream in [false, true] {
+            let mut args = vec![
+                "render",
+                html.to_str().unwrap(),
+                "--engine",
+                "raikiri",
+                "--creation-date",
+                date,
+                "-o",
+                "-",
+            ];
+            if stream {
+                args.push("--stream");
+            }
+            let output = run_cli(&args);
+            assert!(
+                output.status.success(),
+                "{args:?} {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let mut pdf = flpdf::Pdf::open_with_options(
+                std::io::Cursor::new(output.stdout),
+                flpdf::PdfOpenOptions {
+                    repair: false,
+                    ..Default::default()
+                },
+            )?;
+            let info = pdf.trailer().try_get_key(b"/Info")?;
+            assert_eq!(
+                info.try_get_key(b"/CreationDate")?.try_get_utf8_value()?,
+                expected.as_bytes()
+            );
+            let xmp = pdf
+                .root_handle()?
+                .try_get_key(b"/Metadata")?
+                .get_stream_data(flpdf::DecodeLevel::Generalized)?;
+            assert!(
+                std::str::from_utf8(&xmp)?
+                    .contains(&format!("<xmp:CreateDate>{date}</xmp:CreateDate>"))
+            );
+            assert!(!pdf.any_warnings());
+        }
+    }
+    Ok(())
+}
