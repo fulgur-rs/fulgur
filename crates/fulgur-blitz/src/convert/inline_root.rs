@@ -590,6 +590,8 @@ pub(super) fn extract_paragraph(
                     // Paragraph dispatch adds the container inset itself.
                     let mut x = positioned.x;
                     let mut width = positioned.width;
+                    let mut top = positioned.y;
+                    let mut height = positioned.height;
                     if let Some(box_node) = doc.get_node(node_id) {
                         if positioned::is_absolutely_positioned(box_node) {
                             if is_pseudo_node(doc, box_node) {
@@ -598,8 +600,22 @@ pub(super) fn extract_paragraph(
                         } else {
                             let container = &node.unrounded_layout;
                             let layout = &box_node.unrounded_layout;
-                            x = layout.location.x - container.padding.left - container.border.left;
+                            // Avoid subtracting insets from an already correct
+                            // Parley coordinate when the leading margin is zero.
+                            let margin = box_node.style.margin;
+                            let zero = taffy::LengthPercentageAuto::length(0.);
+                            if margin.left != zero {
+                                x = layout.location.x
+                                    - container.padding.left
+                                    - container.border.left;
+                            }
+                            if margin.top != zero {
+                                top = layout.location.y
+                                    - container.padding.top
+                                    - container.border.top;
+                            }
                             width = layout.size.width;
+                            height = layout.size.height;
                         }
                     }
                     // Mark before recursing so we can compute the inline-box
@@ -623,16 +639,19 @@ pub(super) fn extract_paragraph(
                         .insert(node_id, descendants);
 
                     let link = ctx.link_cache.lookup(doc, node_id);
-                    let height = positioned.height.as_px().in_pt();
+                    let height = height.as_px().in_pt();
                     // Read baseline from `out` (Drawables). The Drawables-aware
                     // lookup queries `out.paragraphs[node_id]` (and
                     // `block_styles[node_id]` for top-inset) directly.
-                    let baseline_shift =
-                        inline_box_baseline_offset_from_drawables(doc, out, node_id)
-                            .map(|bo| height - bo)
-                            .unwrap_or(crate::units::Pt::ZERO);
-                    let computed_y =
-                        positioned.y.as_px().in_pt() - accumulated_line_top + baseline_shift;
+                    // A content baseline is measured from the border box.
+                    // Without one, align the bottom margin edge and offset
+                    // the painted box by the resolved top margin.
+                    let computed_y = inline_box_baseline_offset_from_drawables(doc, out, node_id)
+                        .map(|bo| {
+                            positioned.y.as_px().in_pt() - accumulated_line_top
+                                + (positioned.height.as_px().in_pt() - bo)
+                        })
+                        .unwrap_or_else(|| top.as_px().in_pt() - accumulated_line_top);
                     let visible = doc
                         .get_node(node_id)
                         .map(super::style::extract_opacity_visible)

@@ -110,3 +110,21 @@ fn anchor_does_not_make_horizontal_margins_clickable() {
         "{placed:?}"
     );
 }
+
+#[test]
+fn vertical_margins_do_not_enlarge_the_link_around_an_empty_box() {
+    let html = r#"<!doctype html><p style="margin:0"><a href="https://margin.test"><span style="display:inline-block;width:40px;height:20px;margin-top:40px;margin-bottom:12px;background:red"></span></a></p>"#;
+    let placed = only_link(html, "https://margin.test");
+    let original = only_link(
+        &html.replace("margin-top:40px;margin-bottom:12px", "margin:0"),
+        "https://margin.test",
+    );
+    assert!(
+        (placed.rect.ury - placed.rect.lly - 15.).abs() < 0.05,
+        "{placed:?}"
+    );
+    assert!(
+        (original.rect.ury - placed.rect.ury - 30.).abs() < 0.05,
+        "{placed:?} {original:?}"
+    );
+}
