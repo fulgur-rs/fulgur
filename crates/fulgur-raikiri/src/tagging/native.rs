@@ -1,8 +1,8 @@
 //! Capture semantics while each layout window is live. Keep source IDs,
 //! structure attributes and Yuba handles, never glyph runs or page DOMs.
 use super::{
-    ArtifactType, GeneratedKind, HashMap, HashSet, Ids, NodeId, Page, PdfTag, RunSource, Target,
-    accessible_name, classify, image_name, is_decorative_image,
+    ArtifactType, GeneratedKind, HashMap, HashSet, Ids, NodeId, Page, PdfTag, RunSource,
+    StructureRole, Target, accessible_name, classify, image_name, is_decorative_image,
 };
 use crate::paint::surface::Op;
 use std::io::{self, Write};
@@ -76,7 +76,7 @@ impl Items {
     }
 }
 struct Element {
-    role: Role,
+    role: StructureRole,
     items: Items,
     properties: Option<Box<Properties>>,
 }
@@ -87,9 +87,9 @@ struct Properties {
     pending_link: bool,
 }
 impl Element {
-    fn new(role: Role) -> Self {
+    fn new(role: impl Into<StructureRole>) -> Self {
         Self {
-            role,
+            role: role.into(),
             items: Items::default(),
             properties: None,
         }
@@ -97,7 +97,7 @@ impl Element {
     fn properties(&mut self) -> &mut Properties {
         self.properties.get_or_insert_with(|| {
             Box::new(Properties {
-                tag: Tag::new(self.role),
+                tag: self.role.tag(),
                 link_name: None,
                 reserved: None,
                 pending_link: false,
@@ -110,6 +110,7 @@ use fulgur_pdf::{HeaderRefs, TableLinks};
 
 pub(crate) struct Native {
     root: TagId,
+    pdf2: bool,
     elements: Vec<Element>,
     containers: HashMap<NodeId, usize>,
     labels: HashMap<NodeId, usize>,
@@ -125,6 +126,7 @@ impl Native {
         let root = doc.tag(None, Tag::new(Role::Document))?;
         Ok(Self {
             root,
+            pdf2: doc.version() >= (2, 0),
             elements: vec![Element::new(Role::Document)],
             containers: HashMap::new(),
             labels: HashMap::new(),
@@ -198,7 +200,7 @@ impl Native {
         }
         for node in path.into_iter().rev() {
             if let Some(name) = dom.local_name(node)
-                && let Some((kind, role)) = classify(page, dom, node, name, &self.ids)
+                && let Some((kind, role)) = classify(page, dom, node, name, &self.ids, self.pdf2)
                 && (!matches!(kind, PdfTag::Figure | PdfTag::H { .. }) || visible(page, node))
             {
                 let note = fulgur_pdf::is_document_note(&kind, dom.attr(node, "role"));
@@ -217,7 +219,7 @@ impl Native {
                 }
                 if matches!(kind, PdfTag::Th { .. } | PdfTag::Td) {
                     if let Some(tables) = &mut self.tables {
-                        let id = (element.role == Role::TH)
+                        let id = (element.role == Role::TH.into())
                             .then(|| dom.attr(node, "id"))
                             .flatten()
                             .filter(|s| !s.is_empty());
@@ -306,7 +308,7 @@ impl Native {
 
     fn link_index(&mut self, index: usize, deferred: bool) -> Option<std::num::NonZeroUsize> {
         let element = &mut self.elements[index];
-        if element.role != Role::Link {
+        if element.role != Role::Link.into() {
             return None;
         }
         if deferred {
@@ -441,7 +443,7 @@ impl Native {
                     } = match element.properties.take() {
                         Some(p) => *p,
                         None => Properties {
-                            tag: Tag::new(element.role),
+                            tag: element.role.tag(),
                             link_name: None,
                             reserved: None,
                             pending_link: false,
@@ -479,7 +481,8 @@ enum Ordered {
 
 impl Ordered {
     fn remaining_rows(&self, elements: &[Element]) -> usize {
-        let row = |item: &Item| matches!(item, Item::Element(i) if elements[*i].role == Role::TR);
+        let row =
+            |item: &Item| matches!(item, Item::Element(i) if elements[*i].role == Role::TR.into());
         match self {
             Self::One(items) => usize::from(items.as_ref().is_some_and(row)),
             Self::Shared(items) => items.as_slice().iter().filter(|item| row(item)).count(),
@@ -552,10 +555,16 @@ mod storage_tests {
 
     #[test]
     fn one_child_and_default_attributes_stay_inline() {
-        let mut e = Element::new(Role::P);
-        e.items.push(((7, 0, 0, 0), Item::Element(3)));
-        assert!(matches!(e.items, Items::One(..)));
-        assert!(e.properties.is_none());
+        for role in [
+            Role::P.into(),
+            StructureRole::Pdf2(yuba::Role2::Strong),
+            StructureRole::Pdf2(yuba::Role2::Em),
+        ] {
+            let mut e = Element::new(role);
+            e.items.push(((7, 0, 0, 0), Item::Element(3)));
+            assert!(matches!(e.items, Items::One(..)));
+            assert!(e.properties.is_none());
+        }
     }
 
     #[test]

@@ -251,6 +251,29 @@ fn index_ids(dom: DomView<'_>) -> HashMap<String, NodeId> {
     ids
 }
 
+// Store the vocabulary with the role so unadorned emphasis does not
+// require a separate allocation for tag properties.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StructureRole {
+    Standard(yuba::Role),
+    Pdf2(yuba::Role2),
+}
+
+impl From<yuba::Role> for StructureRole {
+    fn from(role: yuba::Role) -> Self {
+        Self::Standard(role)
+    }
+}
+
+impl StructureRole {
+    fn tag(self) -> yuba::Tag {
+        match self {
+            Self::Standard(role) => yuba::Tag::new(role),
+            Self::Pdf2(role) => yuba::Tag::pdf2(role),
+        }
+    }
+}
+
 /// The HTML mapping of [`classify_element`], refined by the element's
 /// attributes and computed style. Preserve inline code, quotations and
 /// language changes even on otherwise transparent text wrappers.
@@ -260,7 +283,8 @@ fn classify(
     node: NodeId,
     name: &str,
     ids: &Ids,
-) -> Option<(PdfTag, Option<yuba::Role>)> {
+    pdf2: bool,
+) -> Option<(PdfTag, Option<StructureRole>)> {
     if is_decorative_image(dom, node, ids) {
         return None;
     }
@@ -270,8 +294,12 @@ fn classify(
     // Keep the shared HTML classification for role overrides such as
     // doc-footnote, even when the PDF has a more specific inline role.
     match name {
-        "code" => return Some((PdfTag::Span, Some(yuba::Role::Code))),
-        "q" => return Some((PdfTag::Span, Some(yuba::Role::Quote))),
+        "strong" if pdf2 => {
+            return Some((PdfTag::Span, Some(StructureRole::Pdf2(yuba::Role2::Strong))));
+        }
+        "em" if pdf2 => return Some((PdfTag::Span, Some(StructureRole::Pdf2(yuba::Role2::Em)))),
+        "code" => return Some((PdfTag::Span, Some(yuba::Role::Code.into()))),
+        "q" => return Some((PdfTag::Span, Some(yuba::Role::Quote.into()))),
         "a" if dom
             .attr(node, "href")
             .is_some_and(|href| !href.trim().is_empty()) =>
@@ -306,7 +334,7 @@ fn classify(
         }
         None => return None,
     };
-    Some((kind, fulgur_pdf::grouping_role(name)))
+    Some((kind, fulgur_pdf::grouping_role(name).map(Into::into)))
 }
 
 fn list_numbering(style: &ComputedListStyleType) -> ListNumbering {

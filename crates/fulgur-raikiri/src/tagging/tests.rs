@@ -1549,3 +1549,58 @@ fn implicit_names_skip_hidden_descendants_but_explicit_labels_can_be_hidden() {
         assert_eq!(text(annotation, b"Contents"), "Open");
     }
 }
+
+#[test]
+fn pdf2_emphasis_keeps_nested_content_and_language() {
+    use crate::{PdfSettings, PdfVersion, RenderOptions, Renderer};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("inline.html");
+    std::fs::write(&path, "<html lang=en><p>Start <strong>important <em lang=fr>mot</em></strong> end</p><p style='break-before:page'><em>again</em></p></html>").unwrap();
+    for version in [
+        PdfVersion::V1_4,
+        PdfVersion::V1_5,
+        PdfVersion::V1_6,
+        PdfVersion::V1_7,
+        PdfVersion::V2_0,
+    ] {
+        let renderer = Renderer::new(RenderOptions::default())
+            .unwrap()
+            .with_pdf_settings(PdfSettings {
+                version,
+                ..Default::default()
+            });
+        for bytes in [
+            renderer.render(&path, &tagged()).unwrap(),
+            renderer.render_streaming(&path, &tagged()).unwrap(),
+        ] {
+            let pdf = Document::load_mem(&bytes).unwrap();
+            assert_eq!(pdf.get_pages().len(), 2);
+            if version != PdfVersion::V2_0 {
+                assert_eq!(text(elements(&pdf, b"Span")[0], b"Lang"), "fr");
+                assert!(elements(&pdf, b"Strong").is_empty());
+                assert!(elements(&pdf, b"Em").is_empty());
+                continue;
+            }
+            let tree = outline(&pdf);
+            assert!(tree.contains("P[# Strong[# Em[#]] #]"), "{tree}");
+            let emphasis = elements(&pdf, b"Em");
+            assert_eq!(emphasis.len(), 2);
+            let strong = elements(&pdf, b"Strong")[0];
+            let ns = strong.get(b"NS").unwrap().as_reference().unwrap();
+            assert_eq!(
+                text(pdf.get_dictionary(ns).unwrap(), b"NS"),
+                "https://www.iso.org/pdf2/ssn"
+            );
+            assert!(
+                emphasis
+                    .iter()
+                    .all(|e| e.get(b"NS").unwrap().as_reference().unwrap() == ns)
+            );
+            assert!(
+                emphasis
+                    .iter()
+                    .any(|e| e.has(b"Lang") && text(e, b"Lang") == "fr")
+            );
+        }
+    }
+}
