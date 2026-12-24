@@ -5594,6 +5594,27 @@ fn running_count_without_links_needs_no_annotation_arrays() {
 }
 
 #[test]
+fn running_count_links_skip_the_first_occurrence_page() {
+    let html = running_count_input(4).replace(
+        "content:element(header)",
+        "width:60px; content:element(header, first-except)",
+    );
+    let bytes = via_writer(
+        &html,
+        &Config::builder().tagged(true).build(),
+        Default::default(),
+    );
+    let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+    let pages = pdf.get_pages();
+    assert_eq!(pages.len(), 5);
+    assert!(destinations(&pdf, 1).is_empty());
+    for n in 2..=5 {
+        assert_eq!(destinations(&pdf, n), [pages[&5]]);
+        assert!(pdf.get_page_annotations(pages[&n]).unwrap()[0].has(b"StructParent"));
+    }
+}
+
+#[test]
 fn running_count_preserves_links_after_complex_header_content() {
     let prefix = "<span></span>".repeat(80);
     let html = running_count_input(4).replace("<header>", &format!("<header>{prefix}"));
