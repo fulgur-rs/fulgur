@@ -8,6 +8,7 @@ use yuba::Role;
 #[derive(Debug, Clone, Default)]
 pub(crate) struct InlineTags {
     pub runs: BTreeMap<NodeId, BTreeMap<usize, NodeId>>,
+    pub figure_scopes: BTreeMap<NodeId, NodeId>,
     pub nodes: BTreeMap<NodeId, InlineNode>,
 }
 
@@ -20,6 +21,26 @@ pub(crate) struct InlineNode {
 
 impl InlineTags {
     pub fn capture(&mut self, doc: &BaseDocument, owner: NodeId, brush: NodeId, start: usize) {
+        if let Some(leaf) = self.capture_path(doc, owner, brush) {
+            self.runs.entry(owner).or_default().insert(start, leaf);
+        }
+    }
+
+    // An image has no glyph byte offset. Its own lang belongs on Figure,
+    // so start the shared scope path at its DOM parent.
+    pub fn capture_figure(
+        &mut self,
+        doc: &BaseDocument,
+        owner: NodeId,
+        image: NodeId,
+        parent: NodeId,
+    ) {
+        if let Some(leaf) = self.capture_path(doc, owner, parent) {
+            self.figure_scopes.insert(image, leaf);
+        }
+    }
+
+    fn capture_path(&mut self, doc: &BaseDocument, owner: NodeId, brush: NodeId) -> Option<NodeId> {
         let mut current = Some(brush);
         let mut leaf = None;
         let mut previous = None;
@@ -58,8 +79,6 @@ impl InlineTags {
             );
             previous = Some(id);
         }
-        if let Some(leaf) = leaf {
-            self.runs.entry(owner).or_default().insert(start, leaf);
-        }
+        leaf
     }
 }

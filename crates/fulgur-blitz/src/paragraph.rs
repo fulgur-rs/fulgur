@@ -775,8 +775,8 @@ pub fn draw_shaped_lines(
                         });
                     }
 
-                    // Interleave direct Figure children with the surrounding
-                    // text. Other linked figures keep their semantic parent.
+                    // Flattened inline spans share the paragraph's run list.
+                    // Keep figures inside independent blocks in their own tree.
                     if let (Some(ctx), Some(node), Some(tags)) = (
                         inline_box_ctx,
                         ib.node_id,
@@ -785,8 +785,8 @@ pub fn draw_shaped_lines(
                         && matches!(entry.tag, crate::tagging::PdfTag::Figure)
                     {
                         let span = link_span_ptr(ib.link.as_ref());
-                        if let Some(parent) =
-                            saved_link_run_node_id.filter(|id| entry.parent == Some(*id))
+                        if let Some(parent) = saved_link_run_node_id
+                            .filter(|&owner| ctx.drawables.is_inline_child_of(entry.parent, owner))
                         {
                             tags.native.inline_figure(parent, node, span);
                         } else if let Some(ptr) = span {

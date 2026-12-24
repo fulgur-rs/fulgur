@@ -342,6 +342,104 @@ fn inline_image_owns_its_mark_between_text_runs() -> Result<(), Box<dyn std::err
 }
 
 #[test]
+fn inline_figure_inherits_its_surrounding_role_and_language()
+-> Result<(), Box<dyn std::error::Error>> {
+    let engine = Engine::builder()
+        .tagged(true)
+        .assets(figure_assets())
+        .build();
+    for (wrapper, role) in [
+        ("code", "/Code"),
+        ("span", "/Span"),
+        ("a href='https://example.org/'", "/Link"),
+    ] {
+        let end = wrapper.split_whitespace().next().unwrap();
+        let html = format!(
+            r#"<!doctype html><html lang=en><body><p><{wrapper} lang=fr>Avant<img width=20 height=20 src="figure.png" alt="図" lang=ja>Après</{end}></p></body></html>"#
+        );
+        let bytes = engine.render(&html)?;
+        let mut pdf = flpdf::Pdf::open_with_options(
+            io::Cursor::new(bytes),
+            flpdf::PdfOpenOptions {
+                repair: false,
+                ..Default::default()
+            },
+        )?;
+        let doc = pdf
+            .root_handle()?
+            .try_get_key(b"/StructTreeRoot")?
+            .try_get_key(b"/K")?;
+        let p = doc.try_get_key(b"/K")?.try_get_array_item(0)?;
+        let children = p.try_get_key(b"/K")?.try_get_array_as_vector()?;
+        assert_eq!(children.len(), 1, "{wrapper} was split around the image");
+        let scope = &children[0];
+        assert_eq!(scope.try_get_key(b"/S")?.try_get_name()?, role.as_bytes());
+        assert_eq!(scope.try_get_key(b"/Lang")?.try_get_utf8_value()?, b"fr");
+        let kids = scope.try_get_key(b"/K")?.try_get_array_as_vector()?;
+        assert_eq!(kids.len(), if role == "/Link" { 4 } else { 3 });
+        let figure = &kids[1];
+        assert_eq!(figure.try_get_key(b"/S")?.try_get_name()?, b"/Figure");
+        assert!(figure.try_get_key(b"/P")?.is_same_object_as(scope));
+        assert_eq!(figure.try_get_key(b"/Lang")?.try_get_utf8_value()?, b"ja");
+        assert_eq!(page_mark(scope, &kids[0])?.1, 0);
+        assert_eq!(first_page_mark(figure)?.1, 1);
+        assert_eq!(page_mark(scope, &kids[2])?.1, 2);
+        assert!(!pdf.any_warnings());
+    }
+    Ok(())
+}
+
+#[test]
+fn linked_images_preserve_nested_language_scopes() -> Result<(), Box<dyn std::error::Error>> {
+    let engine = Engine::builder()
+        .tagged(true)
+        .assets(figure_assets())
+        .build();
+    let bytes = engine.render(r#"<!doctype html><p><span lang=fr><span lang=de><a href="https://example.org/" lang=it>Uno<img width=16 height=16 src="figure.png" alt="A">Due<img width=16 height=16 src="figure.png" alt="B">Tre</a></span></span></p>"#)?;
+    let mut pdf = flpdf::Pdf::open_with_options(
+        io::Cursor::new(bytes),
+        flpdf::PdfOpenOptions {
+            repair: false,
+            ..Default::default()
+        },
+    )?;
+    let mut owner = pdf
+        .root_handle()?
+        .try_get_key(b"/StructTreeRoot")?
+        .try_get_key(b"/K")?;
+    for (role, lang) in [
+        ("/P", None),
+        ("/Span", Some("fr")),
+        ("/Span", Some("de")),
+        ("/Link", Some("it")),
+    ] {
+        let kids = owner.try_get_key(b"/K")?.try_get_array_as_vector()?;
+        assert_eq!(kids.len(), 1, "expected only {role}");
+        let child = &kids[0];
+        assert!(child.try_get_key(b"/P")?.is_same_object_as(&owner));
+        assert_eq!(child.try_get_key(b"/S")?.try_get_name()?, role.as_bytes());
+        if let Some(lang) = lang {
+            assert_eq!(
+                child.try_get_key(b"/Lang")?.try_get_utf8_value()?,
+                lang.as_bytes()
+            );
+        }
+        owner = child.clone();
+    }
+    let kids = owner.try_get_key(b"/K")?.try_get_array_as_vector()?;
+    assert_eq!(kids.len(), 6);
+    for (index, alt) in [(1, b"A"), (3, b"B")] {
+        let figure = &kids[index];
+        assert_eq!(figure.try_get_key(b"/Alt")?.try_get_utf8_value()?, alt);
+        assert!(figure.try_get_key(b"/P")?.is_same_object_as(&owner));
+        assert_eq!(first_page_mark(figure)?.1, index as i64);
+    }
+    assert_eq!(kids[5].try_get_key(b"/Type")?.try_get_name()?, b"/OBJR");
+    assert!(!pdf.any_warnings());
+    Ok(())
+}
+
+#[test]
 fn multi_page_link_owns_the_annotation_on_each_page() {
     use lopdf::Object;
     let engine = Engine::builder().tagged(true).lang("en").build();

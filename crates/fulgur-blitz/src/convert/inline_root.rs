@@ -593,6 +593,16 @@ pub(super) fn extract_paragraph(
                     let mut top = positioned.y;
                     let mut height = positioned.height;
                     if let Some(box_node) = doc.get_node(node_id) {
+                        if ctx.capture_inline
+                            && let Some(parent) = box_node.parent
+                            && parent != node.id
+                            && box_node
+                                .element_data()
+                                .is_some_and(|e| e.name.local.as_ref() == "img")
+                        {
+                            Arc::make_mut(&mut out.inline_tags)
+                                .capture_figure(doc, node.id, node_id, parent);
+                        }
                         if positioned::is_absolutely_positioned(box_node) {
                             if is_pseudo_node(doc, box_node) {
                                 continue;

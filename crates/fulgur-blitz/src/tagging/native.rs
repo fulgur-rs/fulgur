@@ -25,7 +25,7 @@ pub(crate) struct NativeTags {
     links: BTreeMap<usize, Option<AnnotationTag>>,
     // Inline images appear in the run list at their reading position.
     // Skip their duplicate entry in the semantic child list.
-    inline_figures: BTreeSet<NodeId>,
+    inline_children: BTreeSet<NodeId>,
     figures: BTreeMap<NodeId, usize>,
     // Other figures are attached after their parent’s marks. Share their
     // Link until its final image is attached, including across pages.
@@ -52,15 +52,16 @@ impl NativeTags {
     }
 
     pub fn inline_figure(&mut self, parent: NodeId, node: NodeId, span: Option<usize>) {
-        if self.inline_figures.insert(node) {
+        if self.inline_children.insert(node) {
             if let Some(ptr) = span {
                 self.links.entry(ptr).or_default();
             }
+            let scope = self.inline.figure_scopes.get(&node).copied();
             self.nodes
                 .entry(parent)
                 .or_default()
                 .marks
-                .push((span, None, Item::Figure(node)));
+                .push((span, scope, Item::Figure(node)));
         }
     }
 
@@ -195,6 +196,40 @@ impl NativeTags {
         Ok(())
     }
 
+    fn fold_inline_figures(
+        &mut self,
+        drawables: &Drawables,
+        children: &mut BTreeMap<Option<NodeId>, Vec<NodeId>>,
+    ) {
+        // Collapse a flattened span only after all its structural children
+        // have moved into runs. A span can also contain independent blocks.
+        let mut moved = BTreeMap::<NodeId, usize>::new();
+        let mut folded = Vec::new();
+        for &figure in &self.inline_children {
+            let mut parent = drawables.semantics[&figure].parent;
+            while let Some(id) = parent {
+                let wrapper = &drawables.semantics[&id];
+                if !matches!(wrapper.tag, super::PdfTag::Span) || self.nodes.contains_key(&id) {
+                    break;
+                }
+                let count = moved.entry(id).or_default();
+                *count += 1;
+                if *count != children[&Some(id)].len() {
+                    break;
+                }
+                folded.push(id);
+                parent = wrapper.parent;
+            }
+        }
+        // Process children before their parents regardless of DOM node IDs.
+        for id in folded {
+            for child in children.remove(&Some(id)).unwrap() {
+                self.inline_children.remove(&child);
+            }
+            self.inline_children.insert(id);
+        }
+    }
+
     pub fn finish(
         mut self,
         doc: &mut Document<impl Write>,
@@ -203,6 +238,7 @@ impl NativeTags {
     ) -> io::Result<()> {
         // A heap stack keeps deep HTML from consuming the process stack.
         let mut children = drawables.semantic_children();
+        self.fold_inline_figures(drawables, &mut children);
         let mut stack = vec![(
             root,
             fulgur_pdf::RowContext::default(),
@@ -214,7 +250,7 @@ impl NativeTags {
                 doc.close_tag(&id)?;
                 continue;
             };
-            if self.inline_figures.remove(&node) {
+            if self.inline_children.remove(&node) {
                 continue;
             }
             let semantic = &drawables.semantics[&node];
@@ -294,7 +330,7 @@ impl NativeTags {
         }
         if !self.nodes.is_empty()
             || !self.figures.is_empty()
-            || !self.inline_figures.is_empty()
+            || !self.inline_children.is_empty()
             || !children.is_empty()
         {
             return Err(io::Error::other("unreachable tagged layout node"));

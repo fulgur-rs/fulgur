@@ -525,6 +525,26 @@ impl Default for Drawables {
 }
 
 impl Drawables {
+    /// Only flattened spans can intervene between an inline image and
+    /// the paragraph that owns its runs. Inline blocks have their own runs.
+    pub(crate) fn is_inline_child_of(&self, mut parent: Option<NodeId>, owner: NodeId) -> bool {
+        while let Some(id) = parent {
+            if id == owner {
+                return true;
+            }
+            let Some(wrapper) = self.semantics.get(&id) else {
+                break;
+            };
+            if !matches!(wrapper.tag, crate::tagging::PdfTag::Span)
+                || self.paragraphs.contains_key(&id)
+            {
+                break;
+            }
+            parent = wrapper.parent;
+        }
+        false
+    }
+
     pub(crate) fn semantic_children(&self) -> BTreeMap<Option<NodeId>, Vec<NodeId>> {
         let mut children = BTreeMap::new();
         for (&id, entry) in &self.semantics {
