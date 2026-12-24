@@ -23,7 +23,7 @@ fn an_item_is_clipped_by_the_fragment_it_lies_in() {
 fn rectangular_clips_emit_one_rectangle_and_invalid_clips_stay_empty() {
     let emit = |shape| {
         let mut content = pdf_writer::Content::new();
-        Clip { shape }.emit(&mut content);
+        Clip { shape }.emit(&mut content).unwrap();
         String::from_utf8(content.finish().as_slice().to_vec()).unwrap()
     };
     assert_eq!(

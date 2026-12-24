@@ -154,7 +154,7 @@ impl Layer {
                     let c = s.color;
                     (s.offset.get(), [c.r, c.g, c.b, c.a])
                 }),
-            )
+            )?
         {
             return Ok(());
         }
@@ -271,7 +271,7 @@ impl Layer {
                     color: yuba::paint::Color::Gray(255),
                     rule,
                 },
-            );
+            )?;
             let mask = page.end_group(yuba::GroupOptions::default())?;
             page.with_transparency(
                 yuba::Transparency {

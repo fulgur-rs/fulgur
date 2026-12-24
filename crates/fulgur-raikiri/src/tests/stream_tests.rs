@@ -4526,7 +4526,7 @@ fn native_svg_glyph_callback_reaches_all_page_writers() {
         assert_eq!(glyph.foreground, [0, 0, 255]);
         let rect = yuba::geom::Rect::from_xywh(0., -600., 500., 600.).unwrap();
         surface.set_fill(Some(yuba::paint::Color::Rgb(0, 255, 0).into()));
-        surface.draw_path(&yuba::geom::PathBuilder::from_rect(rect));
+        surface.draw_path(&yuba::geom::PathBuilder::from_rect(rect))?;
         Ok(Some(rect))
     });
     let (dir, path) = input(
@@ -4622,7 +4622,7 @@ fn native_svg_glyph_checked_output() {
         CALLS.fetch_add(1, Ordering::Relaxed);
         let rect = yuba::geom::Rect::from_xywh(0., -700., 600., 700.).unwrap();
         surface.set_fill(Some(yuba::paint::Color::Rgb(0, 0, 255).into()));
-        surface.draw_path(&yuba::geom::PathBuilder::from_rect(rect));
+        surface.draw_path(&yuba::geom::PathBuilder::from_rect(rect))?;
         Ok(Some(rect))
     });
     let (_dir, path) = input(
