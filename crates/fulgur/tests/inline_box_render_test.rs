@@ -2,6 +2,17 @@
 
 use fulgur::engine::Engine;
 
+mod support;
+use support::links::{Link, Target, read};
+
+fn only_link(html: &str, uri: &str) -> Link {
+    let mut links = read(render(html));
+    assert_eq!(links.len(), 1, "{links:?}");
+    let link = links.pop().unwrap();
+    assert_eq!(link.target, Target::Uri(uri.into()));
+    link
+}
+
 fn render(html: &str) -> Vec<u8> {
     let engine = Engine::builder().build();
     engine.render(html).expect("render ok")
@@ -32,15 +43,9 @@ fn inline_block_with_background_produces_output() {
 #[test]
 fn inline_block_inside_anchor_gets_link_rect() {
     let html = r#"<!DOCTYPE html><html><body><p><a href="https://example.com"><span style="display:inline-block;width:40px;height:20px;background:red"></span></a></p></body></html>"#;
-    let bytes = render(html);
-    // krilla emits link annotations as /Annot objects carrying /Link subtype
-    // and /URI destinations. At least one of these markers must appear when
-    // an inline-block is wrapped in <a href>.
-    let s = String::from_utf8_lossy(&bytes);
-    assert!(
-        s.contains("/Link") || s.contains("/URI"),
-        "expected a link annotation in the PDF for an inline-block inside <a>"
-    );
+    let link = only_link(html, "https://example.com");
+    assert!(link.rect.urx - link.rect.llx >= 29.9);
+    assert!(link.rect.ury - link.rect.lly >= 14.9);
 }
 
 #[test]
@@ -51,16 +56,9 @@ fn inline_block_inside_anchor_does_not_emit_duplicate_links() {
     // paragraph. The same `<a href>` would then spawn two separate
     // `Arc<LinkSpan>` — one for the inline-box rect and one for the inner
     // glyph run — defeating `LinkCollector`'s `Arc::ptr_eq`-based dedup and
-    // emitting the URI twice. The unique marker below lets us count the
-    // number of times the href is embedded in the PDF.
+    // emitting two overlapping annotations.
     let html = r#"<!DOCTYPE html><html><body><p><a href="https://example-unique.invalid"><span style="display:inline-block;width:40px;height:20px;background:red">x</span></a></p></body></html>"#;
-    let bytes = render(html);
-    let needle = b"example-unique.invalid";
-    let count = bytes.windows(needle.len()).filter(|w| *w == needle).count();
-    assert_eq!(
-        count, 1,
-        "expected the unique anchor href to appear exactly once in the PDF, got {count}"
-    );
+    only_link(html, "https://example-unique.invalid");
 }
 
 #[test]
@@ -69,15 +67,8 @@ fn hidden_inline_block_anchor_does_not_emit_link_rect() {
     // rect — the `!ib.visible` guard in `draw_shaped_lines` skips the whole
     // InlineBox arm before link emission. Since `visibility` inherits, the
     // inner anchor is also hidden and should contribute nothing to the PDF.
-    // The unique href below acts as the marker; it must not appear at all.
     let html = r#"<!DOCTYPE html><html><body><p><a href="https://hidden-inline-box-marker.invalid"><span style="visibility:hidden;display:inline-block;width:40px;height:20px;background:red">x</span></a></p></body></html>"#;
-    let bytes = render(html);
-    let needle = b"hidden-inline-box-marker.invalid";
-    let present = bytes.windows(needle.len()).any(|w| w == needle);
-    assert!(
-        !present,
-        "hidden inline-block anchor should not leak a /Link entry"
-    );
+    assert!(read(render(html)).is_empty());
 }
 
 #[test]
@@ -86,22 +77,36 @@ fn inline_block_link_at_horizontal_offset_produces_link_annotation() {
     // the offset transform on link_collector in addition to the surface,
     // otherwise the link annotation rect is placed at the body-relative
     // geometry position instead of the inline-flow position (ox, oy).
-    // This test verifies that a link inside an inline-block at a large
-    // horizontal offset still produces a /Link annotation (smoke test for
-    // the v2 path; full coordinate correctness is validated by VRT).
+    // The 200 CSS pixel margin shifts the hit area by 150 PDF points.
     let html = r#"<!DOCTYPE html><html><body><p>
         <span style="display:inline-block;margin-left:200px;width:100px;height:20px;">
             <a href="https://offset-inline-box-link.invalid">click</a>
         </span>
     </p></body></html>"#;
-    let bytes = render(html);
-    let s = String::from_utf8_lossy(&bytes);
+    let uri = "https://offset-inline-box-link.invalid";
+    let shifted = only_link(html, uri);
+    let original = only_link(&html.replace("margin-left:200px", "margin-left:0"), uri);
     assert!(
-        s.contains("/Link") || s.contains("/URI"),
-        "expected a link annotation for an inline-block anchor at a horizontal offset"
+        (shifted.rect.llx - original.rect.llx - 150.).abs() < 0.05,
+        "{shifted:?} {original:?}"
+    );
+}
+
+#[test]
+fn anchor_does_not_make_horizontal_margins_clickable() {
+    let html = r#"<!doctype html><p style="padding:12px;border:2px solid">
+      <a href="https://margin.test"><span style="display:inline-block;width:40px;height:20px;margin-left:48px;margin-right:16px;background:red"></span></a></p>"#;
+    let placed = only_link(html, "https://margin.test");
+    let original = only_link(
+        &html.replace("margin-left:48px;margin-right:16px", "margin:0"),
+        "https://margin.test",
     );
     assert!(
-        s.contains("offset-inline-box-link.invalid"),
-        "expected the href URI to appear in the PDF"
+        (placed.rect.llx - original.rect.llx - 36.).abs() < 0.05,
+        "{placed:?} {original:?}"
+    );
+    assert!(
+        (placed.rect.urx - placed.rect.llx - 30.).abs() < 0.05,
+        "{placed:?}"
     );
 }

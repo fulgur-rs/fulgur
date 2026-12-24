@@ -585,11 +585,21 @@ pub(super) fn extract_paragraph(
                 }
                 parley::PositionedLayoutItem::InlineBox(positioned) => {
                     let node_id = positioned.id as usize;
+                    // Parley reserves the margin box. Blitz has already
+                    // resolved both margins in the unrounded border box.
+                    // Paragraph dispatch adds the container inset itself.
+                    let mut x = positioned.x;
+                    let mut width = positioned.width;
                     if let Some(box_node) = doc.get_node(node_id) {
-                        if positioned::is_absolutely_positioned(box_node)
-                            && is_pseudo_node(doc, box_node)
-                        {
-                            continue;
+                        if positioned::is_absolutely_positioned(box_node) {
+                            if is_pseudo_node(doc, box_node) {
+                                continue;
+                            }
+                        } else {
+                            let container = &node.unrounded_layout;
+                            let layout = &box_node.unrounded_layout;
+                            x = layout.location.x - container.padding.left - container.border.left;
+                            width = layout.size.width;
                         }
                     }
                     // Mark before recursing so we can compute the inline-box
@@ -630,9 +640,9 @@ pub(super) fn extract_paragraph(
                         .unwrap_or(true);
                     items.push(LineItem::InlineBox(InlineBoxItem {
                         node_id: content,
-                        width: positioned.width.as_px().in_pt(),
+                        width: width.as_px().in_pt(),
                         height,
-                        x_offset: positioned.x.as_px().in_pt(),
+                        x_offset: x.as_px().in_pt(),
                         computed_y,
                         link,
                         opacity: 1.0,
