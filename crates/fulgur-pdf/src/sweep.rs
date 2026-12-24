@@ -61,10 +61,17 @@ pub fn fill_opaque_sweep<W: Write>(
     let dy = (b.top() - cy).abs().max((b.bottom() - cy).abs());
     // Chords span at most 1/8 turn and must stay outside the clip.
     let radius = dx.hypot(dy) * 1.1;
-    if !(radius + cx.abs().max(cy.abs())).is_finite() {
+    let extent = radius + cx.abs().max(cy.abs());
+    if !extent.is_finite() {
         return Ok(false);
     }
     page.with_clip_path(path, FillRule::NonZero, |page| {
+        // pdf-writer 0.14 cannot encode either sign of 2^31 reliably.
+        // Use native shading when the generated fan could hit that value.
+        // Check inside the scope so an invalid clip still returns its error.
+        if extent.max(b.width()).max(b.height()) >= 2_147_483_648. {
+            return Ok(false);
+        }
         let c = page.content();
         let base = angle.rem_euclid(360.).to_radians();
         // Lay a solid base under the fan. Extend each band beneath its
@@ -97,6 +104,46 @@ pub fn fill_opaque_sweep<W: Write>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unsupported_sweeps_fall_back_without_leaking_graphics_state() -> std::io::Result<()> {
+        let mut doc = yuba::Document::new(Vec::new())?;
+        let mut page = doc.start_page(50., 50.)?;
+        let path = yuba::geom::PathBuilder::from_rect(
+            yuba::geom::Rect::from_xywh(0., 0., 50., 50.).unwrap(),
+        );
+        let white = [255; 4];
+        let black = [0, 0, 0, 255];
+        let ramp = [(0., white), (1., black)];
+        for stops in [
+            &[][..],
+            &[(0.5, white), (1., black)],
+            &[(0., white), (1., [0; 4])],
+            &[(0., white), (0.5, black)],
+        ] {
+            assert!(!fill_opaque_sweep(
+                &mut page,
+                &path,
+                [0.; 3],
+                stops.iter().copied()
+            )?);
+        }
+        let long = (0..=10).map(|i| (i as f32 / 10., if i % 2 == 0 { white } else { black }));
+        assert!(!fill_opaque_sweep(&mut page, &path, [0.; 3], long)?);
+        for x in [f32::MAX, -2_147_483_648., -1_073_741_824.] {
+            assert!(!fill_opaque_sweep(&mut page, &path, [x, 0., 0.], ramp)?);
+        }
+        // The clip vertices fit, but the derived base rectangle width does not.
+        let wide = yuba::geom::PathBuilder::from_rect(
+            yuba::geom::Rect::from_ltrb(-1_073_741_824., 0., 1_073_741_824., 1.).unwrap(),
+        );
+        assert!(!fill_opaque_sweep(&mut page, &wide, [0.; 3], ramp)?);
+        assert_eq!(page.content().state_nesting_depth(), 0);
+        assert!(fill_opaque_sweep(&mut page, &path, [25., 25., 0.], ramp)?);
+        page.finish()?;
+        doc.finish()?;
+        Ok(())
+    }
 
     #[test]
     fn invalid_clip_is_not_a_shading_fallback() -> std::io::Result<()> {

@@ -1779,6 +1779,39 @@ fn writer_stream_nested_opacity_uses_groups() {
     assert!(pdf.extract_text(&[1]).unwrap().contains("outside"));
 }
 
+// Ten full-contrast ramps exceed the fan budget.
+const LONG_SWEEP: &str = "<style>@page{size:640px 640px;margin:0}body{margin:0}div{width:640px;height:640px;background:conic-gradient(black,white,black,white,black,white,black,white,black,white,black)}</style><div></div>";
+
+#[test]
+fn writer_stream_long_opaque_sweep_uses_masked_mesh() {
+    let bytes = via_writer(LONG_SWEEP, &Config::default(), Default::default());
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(text.contains("/ShadingType 6"));
+    assert!(text.contains("/S /Alpha"));
+    assert!(!text.contains("/Subtype /Image"));
+}
+
+#[test]
+#[ignore = "requires pdftoppm, qpdf and Ghostscript"]
+fn writer_stream_long_opaque_sweep_pixels() {
+    let (full, streamed, pdf) = shading_rasters(LONG_SWEEP, 640, 640);
+    assert!(full == streamed);
+    for pixels in [streamed, gs_raster(&pdf, 640, 640)] {
+        // Check each authored stop, allowing for pixel-center rounding.
+        for i in 0..10 {
+            let angle = std::f32::consts::TAU * i as f32 / 10.;
+            let x = (320. + 260. * angle.sin()) as usize;
+            let y = (320. - 260. * angle.cos()) as usize;
+            let rgb = &pixels[(640 * y + x) * 3..][..3];
+            let expected = if i % 2 == 0 { 0 } else { 255 };
+            assert!(
+                rgb.iter().all(|c| c.abs_diff(expected) < 20),
+                "stop {i}: {rgb:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn writer_stream_native_gradient_shapes() {
     let html = SHADINGS.replace("40deg,red,blue,red", "40deg,red,rgba(0,0,255,.5),red");
