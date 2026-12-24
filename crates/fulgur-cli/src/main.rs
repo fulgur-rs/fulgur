@@ -118,6 +118,8 @@ fn checked_render(
         validation::{Mode, VeraPdf},
     };
 
+    #[cfg(not(feature = "raikiri"))]
+    let _ = (stream, limits);
     let mut files = Vec::new();
     let mut names = std::collections::HashSet::new();
     for path in paths {
@@ -141,18 +143,7 @@ fn checked_render(
     };
     match backend {
         EngineChoice::Blitz => {
-            let expanded;
-            let html = match source {
-                RenderInput::Html(html) => html,
-                RenderInput::Template => {
-                    expanded = engine.expand_template()?;
-                    &expanded
-                }
-                RenderInput::File(path) => {
-                    unreachable!("Blitz received a direct input path {path:?}")
-                }
-            };
-            engine.render_html_checked_to(html, out, check)?;
+            engine.render_html_checked_to(&source.blitz_html(engine)?, out, check)?;
         }
         #[cfg(feature = "raikiri")]
         EngineChoice::Raikiri => {
@@ -190,8 +181,6 @@ fn checked_render(
         #[cfg(not(feature = "raikiri"))]
         EngineChoice::Raikiri => unreachable!("feature checked before rendering"),
     }
-    #[cfg(not(feature = "raikiri"))]
-    let _ = (stream, limits);
     Ok(())
 }
 
@@ -199,6 +188,19 @@ enum RenderInput<'a> {
     Html(String),
     Template,
     File(&'a Path),
+}
+
+impl RenderInput<'_> {
+    fn blitz_html(&self, engine: &Engine) -> fulgur::Result<std::borrow::Cow<'_, str>> {
+        use std::borrow::Cow;
+        match self {
+            Self::Html(html) => Ok(Cow::Borrowed(html)),
+            Self::Template => engine.expand_template().map(Cow::Owned),
+            Self::File(path) => Err(fulgur::Error::Other(format!(
+                "Blitz received a direct input path {path:?}"
+            ))),
+        }
+    }
 }
 
 /// Forwards `log::warn!` / `log::error!` from `fulgur` (e.g. the unknown
@@ -973,13 +975,7 @@ fn main() {
                         }
                     };
                 }
-                match &source {
-                    RenderInput::Html(html) => engine.render_to(html, out),
-                    RenderInput::Template => engine.render_to(&engine.expand_template()?, out),
-                    RenderInput::File(path) => {
-                        unreachable!("Blitz received a direct input path {path:?}")
-                    }
-                }
+                engine.render_to(&source.blitz_html(&engine)?, out)
             };
             let result = if to_stdout {
                 #[cfg(any(unix, windows))]
@@ -1122,6 +1118,14 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blitz_rejects_direct_paths_before_io() {
+        let engine = Engine::builder().build();
+        let source = RenderInput::File(Path::new("missing.html"));
+        let error = source.blitz_html(&engine).unwrap_err();
+        assert!(matches!(error, fulgur::Error::Other(message) if message.contains("Blitz")));
+    }
 
     #[test]
     fn ordinary_output_preserves_existing_file_on_late_failure() {
