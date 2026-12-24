@@ -268,6 +268,12 @@ In PDF 2.0, `<strong>` and `<em>` use the standard `Strong` and `Em` roles.
 In PDF 1.x their text stays in the enclosing element unless a language
 override needs a separate tag. A nonempty `lang` on an otherwise unclassified wrapper creates a `Span` for inline text
 or a `Div` for block content. Each language override applies to its own subtree.
+From PDF 1.5, a word written with `<ruby>` groups its base text in one
+`RB` and its direct `<rt>` readings in one `RT` under a single `Ruby`.
+For example, `<ruby>東<rt>とう</rt>京<rt>きょう</rt></ruby>` gives the
+base 東京 and the reading とうきょう. Visible fallback parentheses use
+`RP`. Incomplete pairs use ordinary spans. PDF 1.4 keeps the original
+inline content without ruby roles.
 Text, images and list markers belong to their element in document order.
 Text outside any classified element gets its own `P`.
 Backgrounds, borders, text decorations, column rules and margin boxes

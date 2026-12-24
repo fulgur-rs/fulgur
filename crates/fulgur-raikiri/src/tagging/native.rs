@@ -110,7 +110,7 @@ use fulgur_pdf::{HeaderRefs, TableLinks};
 
 pub(crate) struct Native {
     root: TagId,
-    pdf2: bool,
+    version: (u8, u8),
     elements: Vec<Element>,
     containers: HashMap<NodeId, usize>,
     labels: HashMap<NodeId, usize>,
@@ -126,7 +126,7 @@ impl Native {
         let root = doc.tag(None, Tag::new(Role::Document))?;
         Ok(Self {
             root,
-            pdf2: doc.version() >= (2, 0),
+            version: doc.version(),
             elements: vec![Element::new(Role::Document)],
             containers: HashMap::new(),
             labels: HashMap::new(),
@@ -200,7 +200,15 @@ impl Native {
         }
         for node in path.into_iter().rev() {
             if let Some(name) = dom.local_name(node)
-                && let Some((kind, role)) = classify(page, dom, node, name, &self.ids, self.pdf2)
+                && let Some((kind, role)) = classify(
+                    page,
+                    dom,
+                    node,
+                    name,
+                    &self.ids,
+                    self.version,
+                    self.elements[parent].role,
+                )
                 && (!matches!(kind, PdfTag::Figure | PdfTag::H { .. }) || visible(page, node))
             {
                 let note = fulgur_pdf::is_document_note(&kind, dom.attr(node, "role"));
@@ -429,11 +437,17 @@ impl Native {
             root,
             fulgur_pdf::RowContext::default(),
             ordered(&mut elements[0]),
+            elements.len(),
         )];
-        while let Some((_, parent, rows, items)) = stack.last_mut() {
+        while let Some((_, parent, rows, items, _)) = stack.last_mut() {
             match items.next() {
                 Some(Item::Content(content)) => doc.attach_tag(parent, &content)?,
                 Some(Item::Element(child)) => {
+                    // Synthesized RB and RT nodes live only for this subtree.
+                    let saved_len = elements.len();
+                    if elements[child].role == Role::Ruby.into() {
+                        group_ruby(&mut elements, child);
+                    }
                     let element = &mut elements[child];
                     let Properties {
                         mut tag,
@@ -457,10 +471,17 @@ impl Native {
                     } else {
                         doc.tag(Some(parent), tag)?
                     };
-                    stack.push((link, id, child_rows, ordered(&mut elements[child])));
+                    stack.push((
+                        link,
+                        id,
+                        child_rows,
+                        ordered(&mut elements[child]),
+                        saved_len,
+                    ));
                 }
                 None => {
-                    let (link, id, _, _) = stack.pop().unwrap();
+                    let (link, id, _, _, saved_len) = stack.pop().unwrap();
+                    elements.truncate(saved_len);
                     if let Some((index, name)) = link {
                         links.insert(index, (id, name));
                     } else {
@@ -470,6 +491,81 @@ impl Native {
             }
         }
         Ok(links)
+    }
+}
+
+// A ruby word can have a separate reading for each character. Collect
+// all base text in one RB and all readings in one RT after paint order
+// has been resolved. Keep existing indices for links and nested tags.
+fn group_ruby(elements: &mut Vec<Element>, ruby: usize) {
+    fn span(element: &mut Element) {
+        element.role = Role::Span.into();
+        if let Some(p) = &mut element.properties {
+            p.tag.role = Role::Span;
+        }
+    }
+    let children: Vec<_> = ordered(&mut elements[ruby]).collect();
+    let mut bases = 0;
+    let mut readings = 0;
+    let mut punctuation = [None; 2];
+    let mut valid = true;
+    for child in &children {
+        match child {
+            Item::Element(i) if elements[*i].role == Role::RT.into() => readings += 1,
+            Item::Element(i) if elements[*i].role == Role::RP.into() => {
+                let slot = &mut punctuation[usize::from(readings != 0)];
+                valid &= slot.replace(*i).is_none();
+            }
+            _ => bases += 1,
+        }
+    }
+    let key = (0, 0, 0, 0);
+    if !valid || bases == 0 || readings == 0 {
+        // Incomplete or hidden pairs still have readable content. Avoid
+        // orphan RT and RP roles and preserve the original reading order.
+        span(&mut elements[ruby]);
+        for child in children {
+            if let Item::Element(i) = child
+                && (elements[i].role == Role::RT.into() || elements[i].role == Role::RP.into())
+            {
+                span(&mut elements[i]);
+            }
+            elements[ruby].items.push((key, child));
+        }
+        return;
+    }
+    let mut base = Element::new(Role::RB);
+    let mut text = Element::new(Role::RT);
+    let mut single = None;
+    for child in children {
+        match child {
+            Item::Element(i) if elements[i].role == Role::RT.into() => {
+                if readings == 1 {
+                    single = Some(i);
+                } else if elements[i].properties.is_some() {
+                    span(&mut elements[i]);
+                    text.items.push((key, child));
+                } else {
+                    for item in ordered(&mut elements[i]) {
+                        text.items.push((key, item));
+                    }
+                }
+            }
+            Item::Element(i) if elements[i].role == Role::RP.into() => {}
+            _ => base.items.push((key, child)),
+        }
+    }
+    let rb = elements.len();
+    elements.push(base);
+    let rt = single.unwrap_or_else(|| {
+        elements.push(text);
+        elements.len() - 1
+    });
+    for index in [Some(rb), punctuation[0], Some(rt), punctuation[1]]
+        .into_iter()
+        .flatten()
+    {
+        elements[ruby].items.push((key, Item::Element(index)));
     }
 }
 

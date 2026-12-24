@@ -1604,3 +1604,90 @@ fn pdf2_emphasis_keeps_nested_content_and_language() {
         }
     }
 }
+
+const RUBY_HTML: &str = "<html lang=ja><title>読み</title>\
+<p>前<ruby>東<rt>とう</rt>京<rt>きょう</rt></ruby>後</p>\
+<p style='break-before:page'><ruby lang=ja><span>漢字</span><rp>（</rp><rt lang=en>kanji</rt><rp>）</rp></ruby></p></html>";
+
+#[test]
+fn ruby_pairs_group_base_text_and_readings_across_versions() {
+    use crate::{PdfSettings, PdfVersion, RenderOptions, Renderer};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ruby.html");
+    std::fs::write(&path, RUBY_HTML).unwrap();
+    for version in [
+        PdfVersion::V1_4,
+        PdfVersion::V1_5,
+        PdfVersion::V1_6,
+        PdfVersion::V1_7,
+        PdfVersion::V2_0,
+    ] {
+        let renderer = Renderer::new(RenderOptions::default())
+            .unwrap()
+            .with_pdf_settings(PdfSettings {
+                version,
+                ..Default::default()
+            });
+        for bytes in [
+            renderer.render(&path, &tagged()).unwrap(),
+            renderer.render_streaming(&path, &tagged()).unwrap(),
+        ] {
+            let pdf = Document::load_mem(&bytes).unwrap();
+            let tree = outline(&pdf);
+            assert_eq!(pdf.get_pages().len(), 2);
+            if version == PdfVersion::V1_4 {
+                for role in [b"Ruby".as_slice(), b"RB", b"RT", b"RP"] {
+                    assert!(elements(&pdf, role).is_empty(), "{tree}");
+                }
+                continue;
+            }
+            assert_eq!(elements(&pdf, b"Ruby").len(), 2, "{tree}");
+            assert_eq!(elements(&pdf, b"RB").len(), 2, "{tree}");
+            assert_eq!(elements(&pdf, b"RT").len(), 2, "{tree}");
+            assert!(tree.contains("P[# Ruby[RB[# #] RT[# #]] #]"), "{tree}");
+            assert!(tree.contains("P[Ruby[RB[Span[#]] RT[#]]]"), "{tree}");
+            assert!(
+                elements(&pdf, b"RT")
+                    .iter()
+                    .any(|e| e.has(b"Lang") && text(e, b"Lang") == "en")
+            );
+            assert!(
+                elements(&pdf, b"Ruby")
+                    .iter()
+                    .any(|e| e.has(b"Lang") && text(e, b"Lang") == "ja")
+            );
+        }
+    }
+}
+
+#[cfg(feature = "verapdf")]
+#[test]
+#[ignore = "requires veraPDF"]
+fn ruby_pairs_pass_pdf_ua() {
+    let pdf = tagged_pdf(RUBY_HTML, &pdf_ua());
+    assert_eq!(elements(&pdf, b"Ruby").len(), 2);
+}
+
+#[test]
+fn ruby_keeps_inline_links_languages_and_visible_punctuation() {
+    let html = "<html lang=ja><p><ruby>東<rt lang=en>to</rt>京<rt lang=fr>kyo</rt></ruby></p>\
+    <p><ruby>字<rp style='display:inline'>(</rp><rt>じ</rt><rp style='display:inline'>)</rp></ruby></p>\
+    <p><ruby>空<rt style='display:none'>から</rt></ruby></p>\
+    <p><ruby><rt lang=ja>よみ</rt></ruby></p>\
+    <p><ruby><a href='https://example.com'>日</a><rt>にち</rt></ruby></p></html>";
+    for pdf in [tagged_pdf(html, &tagged()), stream_pdf(html)] {
+        let tree = outline(&pdf);
+        assert_eq!(elements(&pdf, b"Ruby").len(), 3, "{tree}");
+        assert!(tree.contains("Ruby[RB[# #] RT[Span[#] Span[#]]]"), "{tree}");
+        for lang in ["en", "fr", "ja"] {
+            assert!(
+                elements(&pdf, b"Span")
+                    .iter()
+                    .any(|e| e.has(b"Lang") && text(e, b"Lang") == lang)
+            );
+        }
+        assert!(tree.contains("Ruby[RB[#] RP[#] RT[#] RP[#]]"), "{tree}");
+        assert!(tree.contains("P[Span[#]] P[Span[Span[#]]]"), "{tree}");
+        assert!(tree.contains("Ruby[RB[Link[# @]] RT[#]]"), "{tree}");
+    }
+}

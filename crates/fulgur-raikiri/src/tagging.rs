@@ -283,7 +283,8 @@ fn classify(
     node: NodeId,
     name: &str,
     ids: &Ids,
-    pdf2: bool,
+    version: (u8, u8),
+    parent: StructureRole,
 ) -> Option<(PdfTag, Option<StructureRole>)> {
     if is_decorative_image(dom, node, ids) {
         return None;
@@ -294,10 +295,24 @@ fn classify(
     // Keep the shared HTML classification for role overrides such as
     // doc-footnote, even when the PDF has a more specific inline role.
     match name {
-        "strong" if pdf2 => {
+        "strong" if version >= (2, 0) => {
             return Some((PdfTag::Span, Some(StructureRole::Pdf2(yuba::Role2::Strong))));
         }
-        "em" if pdf2 => return Some((PdfTag::Span, Some(StructureRole::Pdf2(yuba::Role2::Em)))),
+        "em" if version >= (2, 0) => {
+            return Some((PdfTag::Span, Some(StructureRole::Pdf2(yuba::Role2::Em))));
+        }
+        "rt" | "rp"
+            if parent == yuba::Role::Ruby.into()
+                && dom.parent(node).and_then(|n| dom.local_name(n)) == Some("ruby") =>
+        {
+            let role = if name == "rt" {
+                yuba::Role::RT
+            } else {
+                yuba::Role::RP
+            };
+            return Some((PdfTag::Span, Some(role.into())));
+        }
+        "ruby" if version >= (1, 5) => return Some((PdfTag::Span, Some(yuba::Role::Ruby.into()))),
         "code" => return Some((PdfTag::Span, Some(yuba::Role::Code.into()))),
         "q" => return Some((PdfTag::Span, Some(yuba::Role::Quote.into()))),
         "a" if dom
