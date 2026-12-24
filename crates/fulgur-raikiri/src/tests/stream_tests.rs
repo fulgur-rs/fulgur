@@ -5460,3 +5460,31 @@ fn writer_stream_omits_outlines_beyond_fractional_page_clips() {
         );
     }
 }
+
+#[test]
+fn short_producer_writes_reach_the_parser_at_input_boundaries() {
+    let renderer = Renderer::new(RenderOptions::default()).unwrap();
+    for (boundary, flush) in [(1024, false), (1024, true), (65536, true)] {
+        let mut delivered = false;
+        let result = renderer.render_generated_streaming_to(
+            None,
+            &Config::default(),
+            &mut Vec::new(),
+            |input| {
+                input.write_all(b"<body>")?;
+                if flush {
+                    input.flush()?;
+                }
+                input.write_all(&vec![b' '; boundary - 7])?;
+                input.write_all(&[0xff])?;
+                delivered = true;
+                Ok(())
+            },
+        );
+        assert!(
+            !delivered,
+            "producer continued past invalid UTF-8 at {boundary}"
+        );
+        assert!(result.is_err());
+    }
+}
