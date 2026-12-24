@@ -16,7 +16,36 @@ mod tests;
 struct MarginForm {
     form: yuba::DeferredForm,
     kind: ArtifactType,
-    running: bool,
+    running_links: bool,
+}
+
+// The final page count can change the width of a running box. Test the
+// source subtree for anchors instead of relying on preliminary link geometry.
+fn may_have_running_links(page: &raikiri_html::Page<'_>, boxes: &[MarginBox]) -> bool {
+    let dom = page.dom();
+    let mut stack = smallvec::SmallVec::<[_; 16]>::new();
+    // Bound speculative work on repeated, complex headers. Falling back to
+    // reserving annotations never limits the size of a running element.
+    let mut budget = 64;
+    for running in boxes.iter().filter_map(|b| b.running.as_ref()) {
+        let Some(node) = page.running_element(&running.name, running.fetch) else {
+            return true;
+        };
+        stack.push(node);
+        while let Some(node) = stack.pop() {
+            if dom.local_name(node) == Some("a") && dom.attr(node, "href").is_some() {
+                return true;
+            }
+            for child in dom.children(node) {
+                if budget == 0 {
+                    return true;
+                }
+                budget -= 1;
+                stack.push(child);
+            }
+        }
+    }
+    false
 }
 
 struct PendingLinks {
@@ -285,14 +314,14 @@ impl<'a, W: Write> Sink<'a, '_, W> {
             outline.add_stream_page(page, events)?;
         }
         let margin = if deferred {
-            let running = boxes.iter().any(|b| b.running.is_some());
-            if running && let Some(tags) = &mut self.tags {
+            let running_links = may_have_running_links(page, &boxes);
+            if running_links && let Some(tags) = &mut self.tags {
                 tags.prepare_running_links(page, &boxes)?;
             }
             Some(MarginForm {
                 form: self.doc.reserve_form()?,
                 kind: margin_group(&boxes),
-                running,
+                running_links,
             })
         } else {
             None
@@ -310,8 +339,8 @@ impl<'a, W: Write> Sink<'a, '_, W> {
         margin: Option<MarginForm>,
     ) -> Result<()> {
         let bounds = page.geometry().page_box;
-        let running = margin.as_ref().is_some_and(|m| m.running);
-        let annotations = running || !links.is_empty();
+        let running_links = margin.as_ref().is_some_and(|m| m.running_links);
+        let annotations = running_links || !links.is_empty();
         let attrs = Attributes {
             rotation,
             annotations,
@@ -330,7 +359,7 @@ impl<'a, W: Write> Sink<'a, '_, W> {
                 links,
                 &mut self.targets,
                 self.tags.as_deref_mut(),
-                running,
+                running_links,
             )?,
             None => None,
         };
@@ -383,7 +412,7 @@ impl<'a, W: Write> Sink<'a, '_, W> {
             Attributes::default(),
             Some(form),
         )?;
-        if boxes.iter().any(|b| b.running.is_some()) {
+        if !links.is_empty() {
             let p = &mut self.pages.pending[pos];
             let list = p
                 .links
