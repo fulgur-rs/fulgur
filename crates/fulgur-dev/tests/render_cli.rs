@@ -731,7 +731,8 @@ fn invalid_render_inputs_never_write_a_pdf() {
         (&["--stdin", "--data", "-"][..], ""),
         (&["doc.html", "--data", "-"], "invalid"),
         (&["--stdin", "--stream"], ""),
-        (&["doc.html", "--stream", "-d", "-"], ""),
+        (&["doc.html", "--stream", "-d", "-"], "invalid"),
+        (&["doc.html", "--template-fuel", "20"], ""),
         (&["--stdin", "doc.html"], ""),
     ] {
         let result = pipe_render(dir.path(), "raikiri", args, input);
@@ -782,7 +783,11 @@ fn template_assets_resolve_beside_the_input_symlink() {
     std::os::unix::fs::symlink(source, job.join("doc.html")).unwrap();
     std::fs::write(job.join("page.css"), "@page {size:200pt 300pt; margin:0}").unwrap();
     for engine in ["blitz", "raikiri"] {
-        for args in [&["job/doc.html"][..], &["job/doc.html", "--data", "-"]] {
+        let mut cases = vec![&["job/doc.html"][..], &["job/doc.html", "--data", "-"]];
+        if engine == "raikiri" {
+            cases.push(&["job/doc.html", "--data", "-", "--stream"]);
+        }
+        for args in cases {
             let out = pipe_render(
                 dir.path(),
                 engine,
@@ -984,4 +989,94 @@ mod ua_verifier;
 #[test]
 fn ordinary_output_does_not_validate() {
     ua_verifier::ordinary_output(env!("CARGO_BIN_EXE_fulgur-dev"), &["blitz", "raikiri"]);
+}
+
+#[test]
+fn streaming_template_delivers_page_content_before_late_expansion_failure()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("live.html"),
+        r#"<style>@page{size:300px 240px;margin:32px;@bottom-center{content:counter(pages)}}
+        p{break-after:page}</style>
+        {% for i in range(8) %}<p><a href="live.html#end">Live {{ i }}</a></p>{% endfor %}
+        <!--{% for i in range(70000) %}x{% endfor %}-->
+        {% if fail %}{{ missing() }}{% endif %}<p id=end>Tail</p>"#,
+    )
+    .unwrap();
+    let args = ["live.html", "--stream", "--data", "-", "--tagged"];
+    let early = pipe_render(dir.path(), "raikiri", &args, r#"{"fail":true}"#);
+    assert!(!early.status.success());
+    assert!(!early.stdout.windows(5).any(|s| s == b"%%EOF"));
+    let result = pipe_render(dir.path(), "raikiri", &args, r#"{"fail":false}"#);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(result.stdout.starts_with(&early.stdout));
+    let mut pdf = flpdf::Pdf::open_with_options(
+        std::io::Cursor::new(result.stdout),
+        flpdf::PdfOpenOptions {
+            repair: false,
+            ..Default::default()
+        },
+    )?;
+    let pages = flpdf::PageDocumentHelper::new(&mut pdf).get_all_pages()?;
+    assert_eq!(pages.len(), 9);
+    let links = pages[0]
+        .try_get_key(b"/Annots")?
+        .try_get_array_as_vector()?;
+    let action = links[0].try_get_key(b"/A")?;
+    assert_eq!(action.try_get_key(b"/S")?.try_get_name()?, b"/GoTo");
+    let dest = action.try_get_key(b"/D")?.try_get_array_as_vector()?;
+    assert_eq!(
+        dest[0].object_ref().unwrap(),
+        pages[8].object_ref().unwrap()
+    );
+
+    // Match the encoded first page at its xref offset, excluding headers
+    // or a matching stream elsewhere in the partial document.
+    pdf.get_all_objects()?;
+    let xref = pdf.get_xref_table();
+    let streams = pages[0].get_page_contents()?;
+    assert!(!streams.is_empty());
+    for stream in streams {
+        let flpdf::XrefEntry::Uncompressed { offset } = xref[&stream.object_ref().unwrap()] else {
+            panic!("missing page content offset");
+        };
+        let body = stream.get_raw_stream_data()?;
+        assert!(!body.is_empty());
+        let prefix = &early.stdout[usize::try_from(offset)?..];
+        let start = prefix.windows(7).position(|s| s == b"stream\n").unwrap() + 7;
+        assert_eq!(prefix.get(start..start + body.len()), Some(body.as_slice()));
+    }
+    assert!(!pdf.any_warnings());
+    Ok(())
+}
+
+#[test]
+fn template_fuel_preserves_existing_file_on_both_engines() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("live.html");
+    let dest = dir.path().join("result.pdf");
+    std::fs::write(&dest, b"previous").unwrap();
+    std::fs::write(&input, "{% for i in range(100) %}{{ i }}{% endfor %}").unwrap();
+    std::fs::write(dir.path().join("data.json"), "{}").unwrap();
+    for (engine, stream) in [("blitz", false), ("raikiri", false), ("raikiri", true)] {
+        let mut args = vec![
+            OsStr::new("-d"),
+            OsStr::new("data.json"),
+            OsStr::new("--template-fuel"),
+            OsStr::new("20"),
+        ];
+        if stream {
+            args.push(OsStr::new("--stream"));
+        }
+        let result = run_with_args(&input, &dest, Some(engine), dir.path(), &args);
+        assert!(!result.status.success());
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert!(error.contains("ran out of fuel"), "{error}");
+        assert_eq!(std::fs::read(&dest).unwrap(), b"previous");
+    }
 }
