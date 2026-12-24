@@ -10650,11 +10650,14 @@ h2 { string-set: chapter-title content(text); }
     #[test]
     fn has_forced_break_below_returns_false_at_depth_limit_and_for_missing_node() {
         let doc = parse(
-            r#"<html><body><div id="d" style="break-after: page"><p id="p">x</p></div></body></html>"#,
+            r#"<html><body><div id="d"><p id="p" style="break-after: page">x</p></div></body></html>"#,
             600.0,
         );
         let styles = blitz_adapter::extract_column_style_table(&doc, &[]);
         let d = find_by_id(&doc, "d").unwrap();
+        // Positive control: the break on `p` is found at depth 0, so the
+        // depth-limit `false` below can only come from the depth guard.
+        assert!(has_forced_break_below(&doc, d, Some(&styles), 0));
         assert!(!has_forced_break_below(
             &doc,
             d,
