@@ -274,8 +274,25 @@ impl LineWidths {
         }
     }
 
-    fn narrow(&self, quads: &mut [[(f32, f32); 4]]) {
+    fn narrow(&self, quads: &mut [[(f32, f32); 4]], style: &super::ComputedValues) {
+        use super::ComputedLengthPercentageOrCalc::Px;
+        use raikiri_style::ComputedPadding::Linear;
+
         if self.unsupported || self.lines.len() != quads.len() {
+            return;
+        }
+        // A percentage needs the containing block. Decorated fragments
+        // split across lines can also have different start and end edges.
+        // Keep layout geometry when these edges cannot be inferred.
+        let (Linear(Px(left_pad)), Linear(Px(right_pad))) =
+            (&style.padding.left, &style.padding.right)
+        else {
+            return;
+        };
+        let border = super::border::widths(style);
+        let start = left_pad.max(0.) + border.left;
+        let end = right_pad.max(0.) + border.right;
+        if quads.len() != 1 && (start > 0. || end > 0.) {
             return;
         }
         for (quad, &(y, left, right)) in quads.iter_mut().zip(&self.lines) {
@@ -289,6 +306,8 @@ impl LineWidths {
                 && a.0 <= left
                 && right <= b.0
             {
+                let left = (left - start).max(a.0);
+                let right = (right + end).min(b.0);
                 quad[0].0 = left;
                 quad[3].0 = left;
                 quad[1].0 = right;
@@ -322,14 +341,13 @@ pub(crate) fn links(
     }
     links.filter_map(move |mut link| {
         if let Some(width) = widths.get(&link.owner)
-            && page
-                .computed(link.owner)
-                .is_some_and(|style| style.display == ComputedDisplay::Inline)
+            && let Some(style) = page.computed(link.owner)
+            && style.display == ComputedDisplay::Inline
             && dom
                 .children(link.owner)
                 .all(|n| dom.kind(n) == Some(NodeKind::Text) || dom.local_name(n) == Some("br"))
         {
-            width.narrow(&mut link.paint_quads);
+            width.narrow(&mut link.paint_quads, style);
         }
         if link.target.is_empty() {
             return None;

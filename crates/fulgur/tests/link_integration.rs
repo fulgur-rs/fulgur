@@ -278,3 +278,20 @@ fn adjacent_links_do_not_cover_each_other_or_the_intervening_text() {
     );
     assert!(links[0].rect.urx + 10. < links[1].rect.llx, "{links:?}");
 }
+
+#[cfg(feature = "raikiri")]
+#[test]
+fn inline_link_includes_padding_and_border_but_not_adjacent_text() {
+    use fulgur::{Backend, EngineExt};
+    let html = r#"<!doctype html>
+        <p><a href="https://example.org/plain">Click</a></p>
+        <p><a href="https://example.org/padded" style="padding:0 24px;background:yellow">Click</a>Next</p>
+        <p><a href="https://example.org/border" style="padding-left:8px;border-right:4px solid">Click</a>Next</p>"#;
+    let links = read(engine().render_html_with(Backend::Raikiri, html).unwrap());
+    assert_eq!(links.len(), 3);
+    let plain = &links[0].rect;
+    for (link, extra) in links[1..].iter().zip([36., 9.]) {
+        assert!((link.rect.llx - plain.llx).abs() < 0.01, "{link:?}");
+        assert!((link.rect.urx - plain.urx - extra).abs() < 0.01, "{link:?}");
+    }
+}

@@ -273,8 +273,10 @@ their positions in the annotation array until their targets are known.
 
 For horizontal inline links containing only text and line breaks, the writer
 uses the positioned text width when it can match each line to a page
-fragment. Transformed text, nested elements, images and running elements
-keep their layout regions. PDF 1.4 and 1.5 use one rectangular annotation per
+fragment. Single-line links include resolved horizontal padding and borders.
+Links with unresolved padding or horizontal decorations split across lines
+keep their layout regions, as do transformed text, nested elements, images
+and running elements. PDF 1.4 and 1.5 use one rectangular annotation per
 region. PDF 1.6 and later can group multiple regions in one annotation using
 `QuadPoints`. All regions of a tagged link share one logical `Link` element.
 
