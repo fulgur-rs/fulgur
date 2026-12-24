@@ -144,6 +144,10 @@ impl<'a, 'u, W: Write> Sink<'a, 'u, W> {
         mut doc: Doc<W>,
         failure: Rc<RefCell<Option<Error>>>,
     ) -> Result<Self> {
+        // Checked documents derive the header version from their profiles.
+        if settings.compress_content_streams && doc.version() >= (1, 5) {
+            doc.use_xref_stream()?;
+        }
         fulgur_pdf::apply_cmyk(&mut doc, resources.cmyk_profile)?;
         doc.set_svg_glyph_renderer(glyph_renderer);
         let tags = config

@@ -1083,6 +1083,14 @@ fn check_early_input(tagged: bool, settings: PdfSettings, running: bool) {
         assert!(raw.contains("/DefaultGray [/ICCBased "));
     }
     let pdf = lopdf::Document::load_mem(&data).unwrap();
+    assert_eq!(
+        matches!(
+            pdf.reference_table.cross_reference_type,
+            lopdf::xref::XrefType::CrossReferenceStream
+        ),
+        settings.compress_content_streams && settings.version >= PdfVersion::V1_5,
+        "{settings:?}",
+    );
     assert_eq!(pdf.get_pages().len(), 9);
     assert_eq!(pdf.catalog().unwrap().has(b"StructTreeRoot"), tagged);
     if tagged {
