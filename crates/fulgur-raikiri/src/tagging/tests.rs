@@ -1556,6 +1556,58 @@ fn implicit_names_skip_hidden_descendants_but_explicit_labels_can_be_hidden() {
 }
 
 #[test]
+fn pdf2_preserves_deep_aria_headings_across_pages() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::{PdfSettings, PdfVersion, RenderOptions, Renderer};
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("headings.html");
+    std::fs::write(
+        &path,
+        "<html lang=en><h6>Six</h6>\
+        <div role='heading' aria-level=' 7 ' lang='fr'>Sept</div>\
+        <h2 style='break-before:page' aria-level='65535'>Deep</h2>\
+        <p aria-level='8'>Body</p><h3 aria-level='0'>Three</h3>\
+        <h1 aria-level='65536'>Overflow</h1></html>",
+    )?;
+    for version in [
+        PdfVersion::V1_4,
+        PdfVersion::V1_5,
+        PdfVersion::V1_6,
+        PdfVersion::V1_7,
+        PdfVersion::V2_0,
+    ] {
+        let renderer = Renderer::new(RenderOptions::default())?.with_pdf_settings(PdfSettings {
+            version,
+            ..Default::default()
+        });
+        for bytes in [
+            renderer.render(&path, &tagged())?,
+            renderer.render_streaming(&path, &tagged())?,
+        ] {
+            let pdf = parse_without_repair(bytes);
+            assert_eq!(pdf.get_pages().len(), 2);
+            let tree = outline(&pdf);
+            if version == PdfVersion::V2_0 {
+                assert_eq!(tree, "Document[H6[#] H7[#] H65535[#] P[#] H3[#] H6[#]]");
+                let seventh = elements(&pdf, b"H7")[0];
+                let deep = elements(&pdf, b"H65535")[0];
+                assert_eq!(text(seventh, b"Lang"), "fr");
+                assert_eq!(text(seventh, b"T"), "Sept");
+                assert_eq!(text(deep, b"T"), "Deep");
+                let ns = seventh.get(b"NS")?.as_reference()?;
+                assert_eq!(deep.get(b"NS")?.as_reference()?, ns);
+                assert_eq!(
+                    text(pdf.get_dictionary(ns)?, b"NS"),
+                    "https://www.iso.org/pdf2/ssn"
+                );
+            } else {
+                assert_eq!(tree, "Document[H6[#] H6[#] H6[#] P[#] H3[#] H6[#]]");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn pdf2_emphasis_keeps_nested_content_and_language() {
     use crate::{PdfSettings, PdfVersion, RenderOptions, Renderer};
     let dir = tempfile::tempdir().unwrap();

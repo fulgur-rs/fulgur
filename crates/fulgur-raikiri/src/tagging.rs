@@ -304,7 +304,21 @@ fn classify(
         return None;
     }
     if let Some(heading) = fulgur_core::tagging::heading_tag(name, |key| dom.attr(node, key)) {
-        return Some((heading, None));
+        // The shared classification caps headings at H6 for PDF 1.x.
+        // Keep it for visibility and title handling, and refine only the
+        // emitted role when the PDF 2.0 vocabulary can carry the full level.
+        let role = if version >= (2, 0)
+            && matches!(heading, PdfTag::H { level: 6 })
+            && let Some(level) = dom
+                .attr(node, "aria-level")
+                .and_then(|s| s.trim().parse::<std::num::NonZeroU16>().ok())
+                .filter(|level| level.get() > 6)
+        {
+            Some(StructureRole::Pdf2(yuba::Role2::Heading(level)))
+        } else {
+            None
+        };
+        return Some((heading, role));
     }
     // Keep the shared HTML classification for role overrides such as
     // doc-footnote, even when the PDF has a more specific inline role.
