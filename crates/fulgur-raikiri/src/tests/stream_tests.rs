@@ -5539,6 +5539,38 @@ fn running_count_input(last: usize) -> String {
 }
 
 #[test]
+fn running_count_omits_suppressed_and_unresolved_links() {
+    let html = running_count_input(4).replace(
+        "</style>",
+        "@page:first { @top-center { content:none } }</style>",
+    );
+    let config = Config::builder().tagged(true).build();
+    for missing in [false, true] {
+        let input = if missing {
+            html.replace("href='#end'", "href='#missing'")
+        } else {
+            html.clone()
+        };
+        let (batch, streamed) = both(&input, &config);
+        for data in [batch, streamed] {
+            let pdf = lopdf::Document::load_mem(&data).unwrap();
+            let pages = pdf.get_pages();
+            assert_eq!(pages.len(), 5);
+            for (&number, &id) in &pages {
+                let links = pdf.get_page_annotations(id).unwrap();
+                if number == 1 || missing {
+                    assert!(links.is_empty(), "unexpected link on page {number}");
+                } else {
+                    assert_eq!(links.len(), 1);
+                    assert!(links[0].has(b"StructParent"));
+                    assert_eq!(destinations(&pdf, number), [pages[&5]]);
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn running_count_links_follow_final_placement() {
     // The two-digit total shares the header row with the running box.
     let html = running_count_input(11)
