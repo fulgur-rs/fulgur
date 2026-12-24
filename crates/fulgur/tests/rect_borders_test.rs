@@ -1,5 +1,5 @@
 mod support;
-use support::content_stream::count_ops;
+use support::content_stream::page_ops;
 
 use fulgur::config::PageSize;
 use fulgur::engine::Engine;
@@ -26,10 +26,8 @@ fn render_example(name: &str) -> Vec<u8> {
 #[test]
 fn table_header_uses_rect_for_uniform_borders() {
     let pdf = render_example("table-header");
-    let Some(counts) = count_ops(&pdf) else {
-        eprintln!("qpdf not installed — skipping");
-        return;
-    };
+    let size = pdf.len();
+    let counts = page_ops(pdf);
 
     // Thresholds are measured baseline × ~1.2 safety margin. A regression
     // that disables the rect branch pushes m+l back to ~1500.
@@ -42,7 +40,7 @@ fn table_header_uses_rect_for_uniform_borders() {
     );
     // Size bound catches content-stream verbosity regressions (redundant
     // gs state, duplicated paths) that operator counts alone miss.
-    assert!(pdf.len() < 44_032, "PDF size {} B", pdf.len());
+    assert!(size < 44_032, "PDF size {size} B");
 }
 
 #[test]
@@ -60,10 +58,7 @@ fn dashed_uniform_border_keeps_per_edge_phase() {
     let engine = Engine::builder().page_size(PageSize::A4).build();
     let pdf = engine.render(html).unwrap();
 
-    let Some(counts) = count_ops(&pdf) else {
-        eprintln!("qpdf not installed — skipping");
-        return;
-    };
+    let counts = page_ops(pdf);
 
     assert!(
         counts.m >= 4 && counts.l >= 4,
@@ -84,13 +79,9 @@ fn double_uniform_border_uses_two_rects() {
     let engine = Engine::builder().page_size(PageSize::A4).build();
     let pdf = engine.render(html).unwrap();
 
-    let Some(counts) = count_ops(&pdf) else {
-        eprintln!("qpdf not installed — skipping");
-        return;
-    };
+    let counts = page_ops(pdf);
 
-    // Double = 2 concentric rect subpaths. Bounds accept both krilla's
-    // current m+3l+h decomposition and a future `re`-operator emission.
+    // Each concentric rectangle can use a closed path or a single `re`.
     assert!(
         counts.m <= 2 && counts.l <= 6 && counts.re <= 2,
         "expected at most 2 rect subpaths, got m={} l={} re={}",
@@ -120,14 +111,11 @@ fn double_uniform_border_below_3px_falls_back_to_solid() {
     let engine = Engine::builder().page_size(PageSize::A4).build();
     let pdf = engine.render(html).unwrap();
 
-    let Some(counts) = count_ops(&pdf) else {
-        eprintln!("qpdf not installed — skipping");
-        return;
-    };
+    let counts = page_ops(pdf);
 
     // Solid と同じく 1 本の rect subpath のみ許容。2 本なら未修正。
     assert!(
-        counts.m + counts.re <= 1,
+        counts.m + counts.re == 1,
         "double < 3px should collapse to single solid rect, got m={} re={}",
         counts.m,
         counts.re,
@@ -157,10 +145,7 @@ fn double_per_edge_below_3px_falls_back_to_solid() {
     let engine = Engine::builder().page_size(PageSize::A4).build();
     let pdf = engine.render(html).unwrap();
 
-    let Some(counts) = count_ops(&pdf) else {
-        eprintln!("qpdf not installed — skipping");
-        return;
-    };
+    let counts = page_ops(pdf);
 
     // 修正前: 4 辺とも double で 2 本ずつ = 8 本の線 (m=8)。
     // 修正後: top/bottom (2px) は solid fallback で 1 本ずつ = 2 本、
