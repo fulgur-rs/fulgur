@@ -915,12 +915,20 @@ fn paint_replaced(
     tags: &mut Tags,
     host_group: bool,
 ) -> Result<()> {
-    let mut draw = |surface: &mut Surface<'_>| {
-        svg.paint(surface, page, fragment, host_group)?;
+    // An inline SVG can be hosted by a box fragment. Only open the
+    // figure mark when this page actually has a slice to draw.
+    let picture = page
+        .inline_svg(fragment)
+        .map_err(|error| Error::Layout(format!("inline SVG: {error}")))?;
+    let replaced = picture.is_some() || fragment.kind() == FragmentKind::Replaced;
+    let draw = |surface: &mut Surface<'_>| {
+        if let Some(picture) = picture {
+            svg.paint(surface, page, fragment, picture, host_group)?;
+        }
         raster.paint(surface, page, fragment, host_group)
     };
     // Other fragments draw nothing here, so they need no marked content.
-    if fragment.kind() != FragmentKind::Replaced {
+    if !replaced {
         return draw(surface);
     }
     tags.mark(surface, page, Target::Replaced(fragment.node()), draw)

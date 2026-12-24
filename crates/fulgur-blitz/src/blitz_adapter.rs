@@ -2094,6 +2094,42 @@ pub(crate) fn explicit_name(
         })
 }
 
+pub(crate) fn decorative_svg(elem: &blitz_dom::node::ElementData) -> bool {
+    fulgur_core::tagging::decorative_svg(get_attr(elem, "aria-hidden"), get_attr(elem, "role"))
+}
+
+pub(crate) fn svg_name(doc: &BaseDocument, node: &Node) -> Option<String> {
+    let elem = node.element_data()?;
+    if decorative_svg(elem) {
+        return None;
+    }
+    explicit_name(doc, elem).or_else(|| {
+        fulgur_core::tagging::svg_alternative(
+            node.children.iter().filter_map(|&id| {
+                Some((doc.get_node(id)?.element_data()?.name.local.as_ref(), id))
+            }),
+            |id| element_text(doc, id),
+        )
+    })
+}
+
+pub(crate) fn link_text(doc: &BaseDocument, node: usize) -> Option<String> {
+    fulgur_core::tagging::content_label(
+        node,
+        |id| {
+            doc.get_node(id)
+                .into_iter()
+                .flat_map(|n| n.children.iter().copied())
+        },
+        |id| Some(doc.get_node(id)?.element_data()?.name.local.as_ref()),
+        |id| match &doc.get_node(id)?.data {
+            NodeData::Text(t) => Some(t.content.as_ref()),
+            _ => None,
+        },
+        |id| svg_name(doc, doc.get_node(id)?),
+    )
+}
+
 /// Extract the parsed `usvg::Tree` from an inline `<svg>` element, if present.
 ///
 /// Blitz parses inline `<svg>` elements during DOM construction (default `svg`

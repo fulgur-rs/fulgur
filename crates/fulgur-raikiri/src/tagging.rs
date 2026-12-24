@@ -126,16 +126,28 @@ impl Tags {
     }
 }
 
+fn decorative_svg(dom: DomView<'_>, node: NodeId) -> bool {
+    dom.local_name(node) == Some("svg")
+        && fulgur_core::tagging::decorative_svg(
+            dom.attr(node, "aria-hidden"),
+            dom.attr(node, "role"),
+        )
+}
+
 /// An explicit accessible name overrides an otherwise decorative empty alt.
 fn is_decorative_image(dom: DomView<'_>, node: NodeId, ids: &Ids) -> bool {
-    dom.local_name(node) == Some("img")
-        && dom
-            .attr(node, "alt")
-            .is_some_and(|alt| alt.trim().is_empty())
-        && image_name(dom, node, ids).is_none()
+    decorative_svg(dom, node)
+        || dom.local_name(node) == Some("img")
+            && dom
+                .attr(node, "alt")
+                .is_some_and(|alt| alt.trim().is_empty())
+            && image_name(dom, node, ids).is_none()
 }
 
 fn image_name(dom: DomView<'_>, node: NodeId, ids: &Ids) -> Option<String> {
+    if decorative_svg(dom, node) {
+        return None;
+    }
     dom.attr(node, "aria-labelledby")
         .and_then(|list| labelled_by(dom, ids, list))
         .or_else(|| {
@@ -145,6 +157,13 @@ fn image_name(dom: DomView<'_>, node: NodeId, ids: &Ids) -> Option<String> {
                 .map(str::to_owned)
         })
         .or_else(|| {
+            if dom.local_name(node) == Some("svg") {
+                return fulgur_core::tagging::svg_alternative(
+                    dom.children(node)
+                        .filter_map(|id| Some((dom.local_name(id)?, id))),
+                    |id| dom.text_content(id),
+                );
+            }
             dom.attr(node, "alt")
                 .filter(|s| !s.trim().is_empty())
                 .map(str::to_owned)
@@ -159,7 +178,15 @@ fn accessible_name(dom: DomView<'_>, node: NodeId, ids: &Ids) -> Option<String> 
     dom.attr(node, "aria-labelledby")
         .and_then(|list| labelled_by(dom, ids, list))
         .or_else(|| dom.attr(node, "aria-label").and_then(nonempty))
-        .or_else(|| nonempty(&dom.text_content(node)))
+        .or_else(|| {
+            fulgur_core::tagging::content_label(
+                node,
+                |id| dom.children(id),
+                |id| dom.local_name(id),
+                |id| dom.text(id),
+                |id| image_name(dom, id, ids),
+            )
+        })
         .or_else(|| dom.attr(node, "title").and_then(nonempty))
         .or_else(|| image_alt(dom, node, ids, 0))
 }

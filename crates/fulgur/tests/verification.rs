@@ -1105,3 +1105,103 @@ fn native_inline_roles_keep_their_content() -> Result<(), Box<dyn std::error::Er
     }
     Ok(())
 }
+
+const INLINE_SVG: &str = r#"<!doctype html><html lang="en"><title>Charts</title><body>
+<p id="label">Revenue</p>
+<p><a href="https://example.com/a"><svg width="24" height="16" aria-labelledby="label" aria-label="Other">
+<title>Ignored</title><desc>Series</desc><rect width="24" height="16"/></svg></a></p>
+<p><a href="https://example.com/b"><svg width="24" height="16" aria-label="Sales">
+<rect width="24" height="16"/></svg></a></p>
+<p><a href="https://example.com/c"><svg width="24" height="16"><title> 山と川 </title>
+<desc>Details</desc><rect width="24" height="16"><title>Bar</title></rect></svg></a></p>
+<p><a href="https://example.com/d"><svg width="24" height="16"><title> </title>
+<desc>Fallback</desc><rect width="24" height="16"/></svg></a></p>
+<svg style="display:block" width="24" height="16" aria-hidden="true"><title>Hidden decoration</title><rect width="24" height="16"/></svg>
+<svg style="display:block" width="24" height="16" role="presentation"><rect width="24" height="16"/></svg>
+</body></html>"#;
+
+#[test]
+fn linked_inline_svg_names() {
+    let engine = Engine::builder()
+        .tagged(true)
+        .template("charts", INLINE_SVG)
+        .build();
+    let check = |bytes: Vec<u8>, backend| {
+        let mut pdf = support::open_pdf(bytes.clone());
+        let figures = pdf
+            .get_all_objects()
+            .unwrap()
+            .into_iter()
+            .filter(|object| {
+                object.try_is_dictionary().unwrap()
+                    && object
+                        .try_get_key(b"/S")
+                        .unwrap()
+                        .try_is_name_and_equals(b"Figure")
+                        .unwrap()
+            })
+            .count();
+        assert_eq!(figures, 4, "{backend:?}");
+        assert!(!pdf.any_warnings());
+        let links = support::links::read(bytes);
+        assert_eq!(links.len(), 4, "{backend:?} {links:?}");
+        for (link, expected) in links.iter().zip(["Revenue", "Sales", "山と川", "Fallback"]) {
+            assert_eq!(link.figures, [expected], "{backend:?} {links:?}");
+            assert_eq!(
+                link.contents.as_deref(),
+                Some(expected),
+                "{backend:?} {link:?}"
+            );
+        }
+    };
+    for &backend in BACKENDS {
+        check(
+            engine.render_html_with(backend, INLINE_SVG).unwrap(),
+            backend,
+        );
+    }
+    #[cfg(feature = "raikiri")]
+    {
+        let mut bytes = Vec::new();
+        engine
+            .render_template_streaming_to_with(Backend::Raikiri, &mut bytes)
+            .unwrap();
+        check(bytes, Backend::Raikiri);
+    }
+}
+
+#[cfg(feature = "blitz-verapdf")]
+#[test]
+#[ignore = "requires veraPDF"]
+fn checked_inline_svg_names() {
+    let engine = Engine::builder()
+        .pdf_ua(true)
+        .template("charts", INLINE_SVG)
+        .verapdf(
+            std::env::var_os("VERAPDF").unwrap_or_else(|| "verapdf".into()),
+            None,
+        )
+        .build();
+    for &backend in BACKENDS {
+        let mut bytes = Vec::new();
+        engine
+            .render_html_to_with(backend, INLINE_SVG, &mut bytes)
+            .unwrap();
+        assert_eq!(support::links::read(bytes).len(), 4);
+        // A missing description is not an instruction to hide the graphic.
+        let unnamed = INLINE_SVG.replace(r#"role="presentation""#, "");
+        let error = engine.render_html_with(backend, &unnamed).unwrap_err();
+        assert!(
+            format!("{error:?}").contains("yuba.figure-alt"),
+            "{backend:?} {error:?}"
+        );
+    }
+    #[cfg(feature = "raikiri")]
+    {
+        let mut bytes = Vec::new();
+        engine
+            .render_template_streaming_to_with(Backend::Raikiri, &mut bytes)
+            .unwrap();
+        assert_eq!(support::links::read(bytes).len(), 4);
+    }
+}

@@ -322,10 +322,7 @@ pub(super) fn resolve_enclosing_anchor(
                     LinkTarget::External(Arc::new(href.to_string()))
                 };
                 let alt_text = crate::blitz_adapter::explicit_name(doc, el)
-                    .or_else(|| {
-                        let text = crate::blitz_adapter::element_text(doc, id);
-                        (!text.trim().is_empty()).then_some(text)
-                    })
+                    .or_else(|| crate::blitz_adapter::link_text(doc, id))
                     .or_else(|| {
                         get_attr(el, "title")
                             .map(str::trim)
