@@ -1181,3 +1181,34 @@ fn render_limits_reject_the_first_excess_byte_before_producer_eof() {
         assert!(!contains(&out, b"startxref"));
     }
 }
+
+#[test]
+fn rejected_archive_preserves_resolved_page_counts_in_report_mode() {
+    let html = super::stream_tests::long_input(
+        "<title>Report</title><style>@page{size:300px 200px;margin:40px;@bottom-center{content:counter(page) '/' counter(pages)}}p{margin:0;break-after:page}</style>",
+        8,
+        |i| format!("<p>Page {i}</p>"),
+    );
+    let (_dir, path) = input(&html);
+    let renderer = Renderer::new(RenderOptions::default()).unwrap();
+    let archive = Some(PdfA::A2b);
+    let mut bytes = Vec::new();
+    let diagnostics = renderer
+        .render_checked_streaming_to(
+            &path,
+            &Config::default(),
+            &mut bytes,
+            Validation {
+                archive,
+                mode: Mode::Report,
+                verifier: Reject(Vec::new(), archive),
+                attachments: vec![],
+            },
+        )
+        .unwrap();
+    assert!(diagnostics.iter().any(|d| d.rule == "example"));
+    assert!(!contains(&bytes, b"pdfaid:part"));
+    let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+    assert_eq!(pdf.get_pages().len(), 9);
+    assert_eq!(super::stream_tests::margin_text(&pdf, 1).trim(), "1/9");
+}

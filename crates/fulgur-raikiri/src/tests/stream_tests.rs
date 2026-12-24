@@ -3,7 +3,7 @@ use super::*;
 /// Enough input for the streaming layout to deliver pages before the end:
 /// `pages` paragraphs, one per page, then a comment that pushes the input
 /// past the first layout checkpoint, then one more paragraph.
-fn long_input(css: &str, pages: usize, body: impl Fn(usize) -> String) -> String {
+pub(super) fn long_input(css: &str, pages: usize, body: impl Fn(usize) -> String) -> String {
     let mut html = format!("<html><head>{css}</head><body>");
     for index in 0..pages {
         html.push_str(&body(index));
@@ -103,7 +103,7 @@ fn compare_pages(batch: &[u8], streamed: &[u8]) {
     }
 }
 /// The text of the form XObject that a merged page draws below its body.
-fn margin_text(pdf: &lopdf::Document, page_number: u32) -> String {
+pub(super) fn margin_text(pdf: &lopdf::Document, page_number: u32) -> String {
     let page_id = pdf.get_pages()[&page_number];
     let page = pdf.get_dictionary(page_id).unwrap();
     let resources = match page.get(b"Resources").unwrap() {
