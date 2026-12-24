@@ -2,10 +2,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use fulgur::asset::AssetBundle;
 use fulgur::config::{Margin, PageSize};
 use fulgur::engine::Engine;
-use fulgur::{
-    Backend, EngineExt,
-    output::{buffered_output, layout_file_output, stream_file_output},
-};
+use fulgur::output::{buffered_output, layout_file_output, stream_file_output};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -21,6 +18,42 @@ use fulgur::validation::{PdfA, Targets};
 enum EngineChoice {
     Blitz,
     Raikiri,
+}
+
+#[derive(clap::Args, Clone, Copy, Default, PartialEq, Eq)]
+struct LayoutLimits {
+    /// Maximum DOM nodes for Raikiri layout, including expanded template content.
+    #[arg(long, value_name = "N")]
+    max_dom_nodes: Option<u64>,
+
+    /// Maximum bytes of CSS cascade output per Raikiri cascade run.
+    #[arg(long, value_name = "N")]
+    max_cascade_output_bytes: Option<u64>,
+}
+
+#[cfg(feature = "raikiri")]
+impl LayoutLimits {
+    fn renderer<'a>(
+        self,
+        engine: &'a Engine,
+        source: &RenderInput<'_>,
+    ) -> fulgur::Result<fulgur::raikiri::Renderer<'a>> {
+        let renderer = match source {
+            RenderInput::Template => fulgur::raikiri_template_renderer(engine)?,
+            _ => fulgur::raikiri_renderer(engine)?,
+        };
+        if self == Self::default() {
+            return Ok(renderer);
+        }
+        let mut limits = fulgur::raikiri::RenderLimits::builder();
+        if let Some(n) = self.max_dom_nodes {
+            limits = limits.max_dom_nodes(Some(n));
+        }
+        if let Some(n) = self.max_cascade_output_bytes {
+            limits = limits.max_cascade_output_bytes(Some(n));
+        }
+        Ok(renderer.with_render_limits(limits.build()))
+    }
 }
 
 fn regular_pdf_resource(
@@ -74,7 +107,7 @@ fn read_cmyk_profile(path: &Path) -> fulgur::Result<Vec<u8>> {
 fn checked_render(
     engine: &Engine,
     source: &RenderInput<'_>,
-    (backend, stream): (EngineChoice, bool),
+    (backend, stream, limits): (EngineChoice, bool, LayoutLimits),
     program: &Path,
     archive: Option<PdfA>,
     paths: &[PathBuf],
@@ -115,16 +148,15 @@ fn checked_render(
                     expanded = engine.expand_template()?;
                     &expanded
                 }
-                RenderInput::File(_) => unreachable!("Blitz uses full layout"),
+                RenderInput::File(path) => {
+                    unreachable!("Blitz received a direct input path {path:?}")
+                }
             };
             engine.render_html_checked_to(html, out, check)?;
         }
         #[cfg(feature = "raikiri")]
         EngineChoice::Raikiri => {
-            let renderer = match source {
-                RenderInput::Template => fulgur::raikiri_template_renderer(engine)?,
-                _ => fulgur::raikiri_renderer(engine)?,
-            };
+            let renderer = limits.renderer(engine, source)?;
             match source {
                 RenderInput::File(path) if stream => {
                     renderer.render_checked_streaming_to(path, engine.config(), out, check)?
@@ -159,7 +191,7 @@ fn checked_render(
         EngineChoice::Raikiri => unreachable!("feature checked before rendering"),
     }
     #[cfg(not(feature = "raikiri"))]
-    let _ = stream;
+    let _ = (stream, limits);
     Ok(())
 }
 
@@ -342,6 +374,9 @@ enum Commands {
         /// Use -o - to receive page content as layout finalizes each page.
         #[arg(long, requires = "input", conflicts_with = "stdin")]
         stream: bool,
+
+        #[command(flatten)]
+        limits: LayoutLimits,
 
         /// PDF header version (1.4, 1.5, 1.6, 1.7 or 2.0). Defaults to 1.7
         /// for ordinary output. Must match the selected validation profiles.
@@ -619,6 +654,7 @@ fn main() {
             template_fuel,
             engine: engine_choice,
             stream,
+            limits,
             pdf_version,
             pdf_compress_fonts,
             pdf_image_cache_limit,
@@ -643,13 +679,10 @@ fn main() {
                 );
                 std::process::exit(1);
             }
-            let backend = match engine_choice {
-                EngineChoice::Blitz => Backend::Blitz,
-                #[cfg(feature = "raikiri")]
-                EngineChoice::Raikiri => Backend::Raikiri,
-                #[cfg(not(feature = "raikiri"))]
-                EngineChoice::Raikiri => unreachable!("rejected above"),
-            };
+            if limits != LayoutLimits::default() && engine_choice != EngineChoice::Raikiri {
+                eprintln!("Error: layout limits require --engine raikiri");
+                std::process::exit(1);
+            }
 
             if stream && engine_choice != EngineChoice::Raikiri {
                 eprintln!("Error: --stream requires --engine raikiri");
@@ -907,29 +940,45 @@ fn main() {
                     return checked_render(
                         &engine,
                         &source,
-                        (engine_choice, stream),
+                        (engine_choice, stream, limits),
                         program,
                         pdf_a,
                         &attach,
                         out,
                     );
                 }
-                if !stream {
+                #[cfg(feature = "raikiri")]
+                if engine_choice == EngineChoice::Raikiri {
+                    let renderer = limits.renderer(&engine, &source)?;
+                    let config = engine.config();
                     return match &source {
-                        RenderInput::Html(html) => engine.render_html_to_with(backend, html, out),
-                        RenderInput::Template => engine.render_template_to_with(backend, out),
-                        #[cfg(feature = "raikiri")]
-                        RenderInput::File(path) => {
-                            fulgur::raikiri_renderer(&engine)?.render_to(path, engine.config(), out)
+                        RenderInput::File(path) if stream => {
+                            renderer.render_streaming_to(path, config, out)
                         }
-                        #[cfg(not(feature = "raikiri"))]
-                        RenderInput::File(_) => unreachable!("Raikiri disabled"),
+                        RenderInput::File(path) => renderer.render_to(path, config, out),
+                        RenderInput::Template if stream => renderer.render_generated_streaming_to(
+                            engine.base_path(),
+                            config,
+                            out,
+                            |input| engine.expand_template_to(input),
+                        ),
+                        RenderInput::Template => renderer.render_html_to(
+                            &engine.expand_template()?,
+                            engine.base_path(),
+                            config,
+                            out,
+                        ),
+                        RenderInput::Html(html) => {
+                            renderer.render_html_to(html, engine.base_path(), config, out)
+                        }
                     };
                 }
-                match source {
-                    RenderInput::File(path) => engine.render_streaming_to_with(backend, path, out),
-                    RenderInput::Template => engine.render_template_streaming_to_with(backend, out),
-                    RenderInput::Html(_) => unreachable!("stream input is a file or template"),
+                match &source {
+                    RenderInput::Html(html) => engine.render_to(html, out),
+                    RenderInput::Template => engine.render_to(&engine.expand_template()?, out),
+                    RenderInput::File(path) => {
+                        unreachable!("Blitz received a direct input path {path:?}")
+                    }
                 }
             };
             let result = if to_stdout {

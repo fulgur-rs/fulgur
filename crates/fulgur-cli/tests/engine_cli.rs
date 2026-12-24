@@ -747,3 +747,87 @@ fn raikiri_creation_date_keeps_the_offset_in_info_and_xmp() -> Result<(), Box<dy
     }
     Ok(())
 }
+
+#[test]
+fn layout_limits_require_raikiri_before_io() {
+    for flag in ["--max-dom-nodes", "--max-cascade-output-bytes"] {
+        let result = run_cli(&["render", "missing.html", flag, "100", "-o", "-"]);
+        assert_eq!(result.status.code(), Some(1));
+        assert!(result.stdout.is_empty());
+        let err = String::from_utf8_lossy(&result.stderr);
+        assert!(err.contains("require --engine raikiri"), "{err}");
+    }
+}
+
+#[cfg(feature = "raikiri")]
+#[test]
+fn layout_limits_reach_files_and_templates() {
+    let dir = TempDir::new().unwrap();
+    let input = dir.path().join("index.html");
+    let data = dir.path().join("data.json");
+    let output = dir.path().join("index.pdf");
+    std::fs::write(&data, "{}").unwrap();
+    for stream in [false, true] {
+        for template in [false, true] {
+            let html = if template {
+                "{% for i in range(30) %}<p>{{ i }}</p>{% endfor %}"
+            } else {
+                HTML
+            };
+            std::fs::write(&input, html).unwrap();
+            let mut args = vec![
+                "render",
+                input.to_str().unwrap(),
+                "--engine",
+                "raikiri",
+                "-o",
+                output.to_str().unwrap(),
+                "--creation-date",
+                "2020",
+            ];
+            if stream {
+                args.push("--stream");
+            }
+            if template {
+                args.extend(["--data", data.to_str().unwrap()]);
+            }
+            let result = run_cli(&args);
+            assert!(result.status.success(), "{:?}", result.stderr);
+            let baseline = std::fs::read(&output).unwrap();
+            for (flag, error) in [
+                ("--max-dom-nodes", "DomNodes"),
+                ("--max-cascade-output-bytes", "CascadeOutputBytes"),
+            ] {
+                for checked in [false, true] {
+                    let mut reject = args.clone();
+                    // Only the expanded loop exceeds twelve nodes.
+                    let limit = if template && flag == "--max-dom-nodes" {
+                        "12"
+                    } else {
+                        "1"
+                    };
+                    reject.extend([flag, limit]);
+                    if checked {
+                        reject.extend(["--pdf-ua", "--verapdf", "missing-verifier"]);
+                    }
+                    let result = run_cli(&reject);
+                    let err = String::from_utf8_lossy(&result.stderr);
+                    assert!(
+                        !result.status.success() && err.contains(error),
+                        "{reject:?} {err}"
+                    );
+                    assert_eq!(std::fs::read(&output).unwrap(), baseline);
+                }
+            }
+            args.extend([
+                "--max-dom-nodes",
+                "200000",
+                "--max-cascade-output-bytes",
+                "536870912",
+            ]);
+            let result = run_cli(&args);
+            assert!(result.status.success(), "{:?}", result.stderr);
+            assert_eq!(std::fs::read(&output).unwrap(), baseline);
+        }
+    }
+}
