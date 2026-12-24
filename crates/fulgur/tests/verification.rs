@@ -1106,3 +1106,73 @@ fn native_inline_roles_keep_their_content() -> Result<(), Box<dyn std::error::Er
     }
     Ok(())
 }
+
+const FIGURE_HTML: &str = "<!doctype html><html lang=en><title>Figures</title><style>
+figure, figcaption, img.block { display:block } img { width:40px;height:40px }
+</style><body><figure><img class=block src='figure.png' alt='黒い正方形'><figcaption lang=fr>Figure un</figcaption></figure>
+<figure><figcaption>Listing</figcaption><p style='break-before:page'>Source text</p></figure>
+<figure><img src='figure.png' alt='Inline'><figcaption>Diagram</figcaption></figure></body></html>";
+
+#[test]
+fn figure_caption_preserves_reading_order_and_image_alt() -> Result<(), Box<dyn std::error::Error>>
+{
+    let engine = Engine::builder()
+        .assets(support::structure::figure_assets())
+        .tagged(true)
+        .build();
+    for &backend in BACKENDS {
+        let bytes = engine.render_html_with(backend, FIGURE_HTML)?;
+        support::structure::check_document(bytes, |doc| {
+            let group = child(doc, 0, b"/Div")?;
+            let image = child(&group, 0, b"/Figure")?;
+            assert_eq!(
+                image.try_get_key(b"/Alt")?.try_get_utf8_value()?,
+                "黒い正方形".as_bytes()
+            );
+            let caption = child(&group, 1, b"/Caption")?;
+            assert_eq!(caption.try_get_key(b"/Lang")?.try_get_utf8_value()?, b"fr");
+            assert!(!caption.try_get_key(b"/K")?.is_null());
+            let listing = child(doc, 1, b"/Div")?;
+            child(&listing, 0, b"/Caption")?;
+            child(&listing, 1, b"/P")?;
+            let inline = child(doc, 2, b"/Div")?;
+            let image = if backend == Backend::Blitz {
+                // Blitz wraps inline runs in a paragraph and language span.
+                let paragraph = child(&inline, 0, b"/P")?;
+                let span = child(&paragraph, 0, b"/Span")?;
+                assert_eq!(span.try_get_key(b"/Lang")?.try_get_utf8_value()?, b"en");
+                child(&span, 0, b"/Figure")?
+            } else {
+                child(&inline, 0, b"/Figure")?
+            };
+            assert_eq!(image.try_get_key(b"/Alt")?.try_get_utf8_value()?, b"Inline");
+            child(&inline, 1, b"/Caption")?;
+            Ok(())
+        });
+    }
+    Ok(())
+}
+
+#[cfg(feature = "blitz-verapdf")]
+#[test]
+#[ignore = "requires veraPDF"]
+fn checked_ua_figure_caption() {
+    let engine = Engine::builder()
+        .assets(support::structure::figure_assets())
+        .template("figures", FIGURE_HTML)
+        .pdf_ua(true)
+        .verapdf(
+            std::env::var_os("VERAPDF").unwrap_or_else(|| "verapdf".into()),
+            None,
+        )
+        .build();
+    for &backend in BACKENDS {
+        engine
+            .render_html_to_with(backend, FIGURE_HTML, &mut io::sink())
+            .unwrap();
+    }
+    #[cfg(feature = "raikiri")]
+    engine
+        .render_template_streaming_to_with(Backend::Raikiri, &mut io::sink())
+        .unwrap();
+}

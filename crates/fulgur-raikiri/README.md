@@ -236,9 +236,12 @@ and missing targets are skipped. The PDF uses generated identifiers.
 Earlier versions retain cell scope and spans without explicit header links.
 A visible HTML `<caption>` becomes a `Caption` child of its `Table` in source
 order, including when CSS places the caption below the table.
-Tagged streaming requires native drawing support. Settings that require
-the compatibility renderer and unsupported drawing operations produce an
-error. Discard partial output on failure. PDF/UA streaming requires a verifier.
+An HTML `<figure>` groups its contents in a `Div` across page breaks.
+A `<figcaption>` becomes a `Caption` in source order. Each nondecorative
+image retains its own `Figure` tag and accessible name.
+
+Unsupported drawing operations or settings produce an error. Discard partial
+output on failure. PDF/UA streaming requires a verifier.
 
 Raikiri comes from its crates.io releases (`raikiri-html`, `raikiri-net`,
 `raikiri-traits`). The `raikiri` feature of `fulgur` and
