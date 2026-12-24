@@ -263,8 +263,10 @@ The shared HTML mapping in `fulgur_core::tagging` covers headings with
 their text as title, paragraphs, generic containers as `Div`, lists with
 `Lbl`/`LBody` items, tables with header scope, images as `Figure` with their
 `alt`, and `<a href>` as `Link` holding its content and its tagged link
-annotation. Raikiri also maps `<q>` to `Quote` and `<code>` to `Code`. A nonempty
-`lang` on an otherwise unclassified wrapper creates a `Span` for inline text
+annotation. Raikiri also maps `<q>` to `Quote` and `<code>` to `Code`.
+In PDF 2.0, `<strong>` and `<em>` use the standard `Strong` and `Em` roles.
+In PDF 1.x their text stays in the enclosing element unless a language
+override needs a separate tag. A nonempty `lang` on an otherwise unclassified wrapper creates a `Span` for inline text
 or a `Div` for block content. Each language override applies to its own subtree.
 Text, images and list markers belong to their element in document order.
 Text outside any classified element gets its own `P`.
