@@ -10560,4 +10560,141 @@ h2 { string-set: chapter-title content(text); }
             "store-only node (not in geom) must not produce a state entry"
         );
     }
+
+    // ── header_band_is_repeatable / has_forced_break_below ──────────────────────
+
+    /// Builds a 5-row table (header + body rows) and returns the header's
+    /// geometry `is_repeat` flag plus the number of pages the table spans.
+    fn header_repeat_probe(header_cell: &str, extra_css: &str) -> (bool, usize) {
+        let html = format!(
+            r#"<html><head><style>
+              html, body {{ margin: 0; padding: 0; }}
+              table {{ border-spacing: 0; width: 100px; }}
+              th, td {{ box-sizing: border-box; height: 30px; padding: 0; }}
+              {extra_css}
+            </style></head><body>
+              <table id="table">
+                <thead><tr>{header_cell}</tr></thead>
+                <tbody>
+                  <tr><td>1</td></tr><tr><td>2</td></tr><tr><td>3</td></tr>
+                  <tr><td>4</td></tr><tr><td>5</td></tr>
+                </tbody>
+              </table>
+            </body></html>"#
+        );
+        let mut doc = parse(&html, 200.0);
+        let table_id = find_by_id(&doc, "table").unwrap();
+        let header_id = find_by_id(&doc, "header").unwrap();
+        let styles = blitz_adapter::extract_column_style_table(&doc, &[]);
+        let geom = run_pass_with_break_styles(doc.deref_mut(), 90.0_f32.as_px(), &styles);
+        let pages = geom[&table_id]
+            .fragments
+            .iter()
+            .map(|f| f.page_index)
+            .collect::<std::collections::BTreeSet<_>>()
+            .len();
+        (geom[&header_id].is_repeat, pages)
+    }
+
+    #[test]
+    fn plain_header_band_is_repeated_on_every_page() {
+        let (is_repeat, pages) = header_repeat_probe(r#"<th id="header"><div>H</div></th>"#, "");
+        assert!(is_repeat, "baseline: a plain header must repeat");
+        assert!(pages > 1, "table must span several pages, got {pages}");
+    }
+
+    #[test]
+    fn header_with_forced_break_below_cell_declines_repeat() {
+        // fulgur-naj7.7: a forced break inside a header cell cannot be
+        // honoured by the cloned band, so the header must not repeat.
+        let (is_repeat, _) = header_repeat_probe(
+            r#"<th id="header"><div style="break-after: page">H</div></th>"#,
+            "",
+        );
+        assert!(
+            !is_repeat,
+            "forced break below the cell must disable repeat"
+        );
+    }
+
+    #[test]
+    fn header_with_forced_break_on_cell_itself_declines_repeat() {
+        for decl in ["break-before: page", "break-after: page"] {
+            let (is_repeat, _) =
+                header_repeat_probe(&format!(r#"<th id="header" style="{decl}">H</th>"#), "");
+            assert!(!is_repeat, "`{decl}` on the <th> must disable repeat");
+        }
+    }
+
+    #[test]
+    fn header_forced_break_in_nested_descendant_declines_repeat() {
+        // Exercises the recursive `has_forced_break_below(.., depth + 1)` arm.
+        let (is_repeat, _) = header_repeat_probe(
+            r#"<th id="header"><div><div><span style="break-before: page">H</span></div></div></th>"#,
+            "",
+        );
+        assert!(!is_repeat);
+    }
+
+    #[test]
+    fn header_forced_break_in_out_of_flow_child_is_ignored() {
+        // A declaration on an absolutely positioned child has no effect, so
+        // it must not stop an otherwise repeatable header from repeating.
+        let (is_repeat, _) = header_repeat_probe(
+            r#"<th id="header"><div style="position: absolute; break-after: page">H</div></th>"#,
+            "",
+        );
+        assert!(is_repeat, "out-of-flow break must not disable repeat");
+    }
+
+    #[test]
+    fn has_forced_break_below_returns_false_at_depth_limit_and_for_missing_node() {
+        let doc = parse(
+            r#"<html><body><div id="d" style="break-after: page"><p id="p">x</p></div></body></html>"#,
+            600.0,
+        );
+        let styles = blitz_adapter::extract_column_style_table(&doc, &[]);
+        let d = find_by_id(&doc, "d").unwrap();
+        assert!(!has_forced_break_below(
+            &doc,
+            d,
+            Some(&styles),
+            crate::MAX_DOM_DEPTH
+        ));
+        assert!(!has_forced_break_below(&doc, usize::MAX, Some(&styles), 0));
+        // No style table at all: nothing can be a forced break.
+        assert!(!has_forced_break_below(&doc, d, None, 0));
+    }
+
+    #[test]
+    fn would_split_block_subtree_detects_overflow_and_oversized_grandchild() {
+        let doc = parse(
+            r#"<html><body style="margin:0">
+                 <div id="fits"><div style="height:20px"></div><div style="height:20px"></div></div>
+                 <div id="gap"><div style="height:20px"></div><div style="height:0"></div>
+                    <div style="position:absolute; height:999px"></div>
+                    <div style="height:20px"></div></div>
+                 <div id="big"><div style="height:500px"></div></div>
+               </body></html>"#,
+            600.0,
+        );
+        let fits = find_by_id(&doc, "fits").unwrap();
+        let gap = find_by_id(&doc, "gap").unwrap();
+        let big = find_by_id(&doc, "big").unwrap();
+        assert!(!would_split_block_subtree(&doc, fits, 100.0, 800.0, 0));
+        assert!(would_split_block_subtree(&doc, fits, 30.0, 800.0, 0));
+        // Zero-height and out-of-flow children are skipped by the simulator.
+        assert!(!would_split_block_subtree(&doc, gap, 100.0, 800.0, 0));
+        // Grandchild taller than a page splits regardless of available_h.
+        assert!(would_split_block_subtree(&doc, big, 10_000.0, 100.0, 0));
+        // Depth limit and unknown node bail out with `false`.
+        assert!(!would_split_block_subtree(
+            &doc,
+            big,
+            1.0,
+            1.0,
+            crate::MAX_DOM_DEPTH
+        ));
+        assert!(!would_split_block_subtree(&doc, usize::MAX, 1.0, 1.0, 0));
+    }
 }
