@@ -132,6 +132,14 @@ Text output is split every 1,024 glyphs without closing the text object.
 The renderer retains the current page's commands until it emits the page.
 Page references, navigation, tagging and shared font state can grow
 with the document. Discard partial output on error.
+
+Use `Renderer::with_render_limits` to pass a `RenderLimits` value to both
+the HTML parser and the layout engine. Each document gets fresh counters.
+For example, set `max_dom_nodes` to bound the node count and
+`max_cascade_output_bytes` to bound computed style data. Streaming can retain
+the input tree even after the writer has emitted a page. Size these budgets
+for the entire document. Unspecified limits follow Raikiri's defaults.
+
 For checked output, use
 `Renderer::render_checked_streaming_to` for files or
 `Renderer::render_generated_checked_streaming_to` for generated HTML.

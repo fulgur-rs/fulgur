@@ -1038,3 +1038,134 @@ fn native_profiles_require_verification_and_stream_before_eof() {
         check_early_delivery(renderer, archive);
     }
 }
+
+#[test]
+fn render_limits_apply_before_validation_and_across_input_modes() {
+    let (_dir, path) = input(HTML);
+    let config = Config::default();
+    let checked = Config::builder().pdf_ua(true).build();
+    let validation = || Validation {
+        attachments: vec![],
+        archive: None,
+        mode: Mode::Strict,
+        verifier: Reject::default(),
+    };
+    for (limits, kind) in [
+        (
+            RenderLimits::builder()
+                .max_cascade_output_bytes(Some(1))
+                .build(),
+            "CascadeOutputBytes",
+        ),
+        (
+            RenderLimits::builder().max_dom_nodes(Some(4)).build(),
+            "DomNodes",
+        ),
+        (
+            RenderLimits::builder().max_document_pages(Some(1)).build(),
+            "Pages",
+        ),
+        (
+            RenderLimits::builder()
+                .max_input_bytes(Some(HTML.len() as u64 - 1))
+                .build(),
+            "InputBytes",
+        ),
+    ] {
+        let renderer = Renderer::new(Default::default())
+            .unwrap()
+            .with_render_limits(limits);
+        let mut out = Vec::new();
+        let errors = [
+            renderer.render_html(HTML, None, &config).unwrap_err(),
+            renderer.render(&path, &config).unwrap_err(),
+            renderer.render_streaming(&path, &config).unwrap_err(),
+            renderer
+                .render_generated_streaming(None, &config, |dest| {
+                    dest.write_all(HTML.as_bytes())?;
+                    Ok(())
+                })
+                .unwrap_err(),
+            renderer
+                .render_html_checked(HTML, None, &checked, validation())
+                .unwrap_err(),
+            renderer
+                .render_checked_streaming_to(&path, &checked, &mut out, validation())
+                .unwrap_err(),
+        ];
+        for err in errors {
+            assert!(
+                matches!(&err, Error::Layout(msg) if msg.contains(kind)),
+                "{kind}: {err}"
+            );
+        }
+        assert!(!contains(&out, b"startxref"));
+    }
+}
+
+#[test]
+fn render_limits_reset_for_each_document_at_exact_input_boundary() {
+    let (_dir, path) = input(HTML);
+    let limits = RenderLimits::builder()
+        .max_input_bytes(Some(HTML.len() as u64))
+        .max_document_pages(Some(2))
+        .build();
+    let renderer = Renderer::new(Default::default())
+        .unwrap()
+        .with_render_limits(limits);
+    for pdf in [
+        renderer.render(&path, &Config::default()).unwrap(),
+        renderer
+            .render_streaming(&path, &Config::default())
+            .unwrap(),
+        renderer
+            .render_html(HTML, None, &Config::default())
+            .unwrap(),
+    ] {
+        let mut pdf = flpdf::Pdf::open_with_options(
+            io::Cursor::new(pdf),
+            flpdf::PdfOpenOptions {
+                repair: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(flpdf::pages::page_refs(&mut pdf).unwrap().len(), 2);
+        assert!(!pdf.any_warnings());
+    }
+}
+
+#[test]
+fn render_limits_preserve_batch_file_read_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let renderer = Renderer::new(Default::default())
+        .unwrap()
+        .with_render_limits(RenderLimits::default());
+    assert!(matches!(
+        renderer.render(dir.path(), &Config::default()),
+        Err(Error::Io(_))
+    ));
+}
+
+#[test]
+fn render_limits_reject_the_first_excess_byte_before_producer_eof() {
+    for limit in [0, 4096, 65536, 65539] {
+        let limits = RenderLimits::builder().max_input_bytes(Some(limit)).build();
+        let renderer = Renderer::new(Default::default())
+            .unwrap()
+            .with_render_limits(limits);
+        let mut out = Vec::new();
+        let result =
+            renderer.render_generated_streaming_to(None, &Config::default(), &mut out, |dest| {
+                let prefix = vec![b' '; limit as usize];
+                let (first, second) = prefix.split_at(prefix.len() / 2);
+                dest.write_all(first)?;
+                dest.flush()?;
+                dest.write_all(second)?;
+                assert!(dest.write_all(b"X").is_err(), "limit {limit}");
+                Ok(())
+            });
+        assert!(matches!(result, Err(Error::Layout(msg)) if msg.contains("InputBytes")));
+        assert!(!contains(&out, b"startxref"));
+    }
+}
