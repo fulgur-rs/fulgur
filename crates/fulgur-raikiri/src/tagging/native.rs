@@ -241,7 +241,7 @@ impl Native {
                     }
                 }
                 if matches!(kind, PdfTag::H { .. } | PdfTag::Link)
-                    && let Some(name) = accessible_name(dom, node, &self.ids)
+                    && let Some(name) = accessible_name(page, node, &self.ids)
                 {
                     if kind == PdfTag::Link {
                         element.properties().link_name = Some(name);
