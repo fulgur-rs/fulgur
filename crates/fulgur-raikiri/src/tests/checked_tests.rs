@@ -156,9 +156,10 @@ fn checked_stream_verapdf() {
             .unwrap();
         assert!(contains(&out, b"/Subtype /Image"));
         assert_eq!(contains(&out, b"/Interpolate true"), archive.is_none());
-        let stencil = matches!(archive, Some(A1a | A1b));
-        assert_eq!(contains(&out, b"/ImageMask true"), stencil);
-        assert_eq!(contains(&out, b"/SMask "), !stencil);
+        let pdf_14 = matches!(archive, Some(A1a | A1b));
+        assert_eq!(contains(&out, b"/Type /XRef"), !pdf_14);
+        assert_eq!(contains(&out, b"/ImageMask true"), pdf_14);
+        assert_eq!(contains(&out, b"/SMask "), !pdf_14);
         if archive == Some(A4f) && !attach {
             assert!(errors.iter().any(|e| e.rule == "6.9-5"));
             assert_eq!(errors.last().unwrap().rule, "yuba.embedded-files");

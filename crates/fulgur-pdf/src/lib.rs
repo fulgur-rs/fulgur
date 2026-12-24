@@ -45,7 +45,8 @@ pub struct PdfSettings {
     pub version: PdfVersion,
     /// Encode all output as seven-bit ASCII. Checked output requires binary PDF.
     pub ascii_compatible: bool,
-    /// Compress page content streams.
+    /// Compress page content streams and use a compact cross-reference
+    /// stream for PDF 1.5 and later. PDF 1.4 keeps its classic table.
     pub compress_content_streams: bool,
     /// Compress embedded outline font subsets and ToUnicode maps at finalization.
     /// Defaults to false and is independent of page content compression.
@@ -98,15 +99,20 @@ impl PdfSettings {
         if self.no_device_cs {
             doc.use_srgb()?;
         }
-        self.configure(&mut doc);
+        self.configure(&mut doc)?;
         Ok(doc)
     }
 
-    fn configure<W: Write>(self, doc: &mut yuba::Document<W>) {
+    fn configure<W: Write>(self, doc: &mut yuba::Document<W>) -> std::io::Result<()> {
+        // Checked output takes its actual header version from the profiles.
+        if self.compress_content_streams && doc.version() >= (1, 5) {
+            doc.use_xref_stream()?;
+        }
         doc.compress_content(self.compress_content_streams);
         doc.compress_fonts(self.compress_fonts);
         doc.set_image_cache_limit(self.image_cache_limit);
         doc.set_paint_cache_limit(self.paint_cache_limit);
+        Ok(())
     }
 }
 
