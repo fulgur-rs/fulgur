@@ -621,7 +621,24 @@ fn table_caption_precedes_rows_in_the_logical_tree() -> Result<(), Box<dyn std::
                 if visible {
                     let caption = child(&table, 0, b"/Caption")?;
                     let mark = caption.try_get_key(b"/K")?.try_get_array_item(0)?;
-                    assert_eq!(mark.try_get_key(b"/Type")?.try_get_name()?, b"/MCR");
+                    let (page, mcid) = if mark.try_is_integer()? {
+                        (caption.try_get_key(b"/Pg")?, mark.try_get_int_value()?)
+                    } else {
+                        assert_eq!(mark.try_get_key(b"/Type")?.try_get_name()?, b"/MCR");
+                        (
+                            mark.try_get_key(b"/Pg")?,
+                            mark.try_get_key(b"/MCID")?.try_get_int_value()?,
+                        )
+                    };
+                    let key = page.try_get_key(b"/StructParents")?.try_get_int_value()?;
+                    let parents = pdf
+                        .root_handle()?
+                        .try_get_key(b"/StructTreeRoot")?
+                        .try_get_key(b"/ParentTree")?;
+                    let owners = flpdf::NumberTree::new(parents, false)
+                        .find_object(&mut pdf, key)?
+                        .expect("page parent array");
+                    assert!(owners.try_get_array_item(mcid)?.is_same_object_as(&caption));
                 }
                 child(&table, offset, b"/THead")?;
                 child(&table, offset + 1, b"/TBody")?;
