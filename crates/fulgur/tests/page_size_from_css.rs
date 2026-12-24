@@ -56,9 +56,11 @@ fn page_size_landscape_from_link_stylesheet() {
 /// Read the first reachable page, including an inherited MediaBox.
 fn media_box(bytes: Vec<u8>) -> (f32, f32) {
     let mut pdf = support::open_pdf(bytes);
-    let pages = flpdf::pages::page_refs(&mut pdf).expect("walk PDF page tree");
-    let page = *pages.first().expect("at least one page");
-    let bounds = flpdf::PageObjectHelper::new(page, &mut pdf)
+    let pages = flpdf::PageDocumentHelper::new(&mut pdf)
+        .get_all_pages()
+        .expect("walk PDF page tree");
+    let page = pages.into_iter().next().expect("at least one page");
+    let bounds = flpdf::PageObjectHelper::from_object_handle(page, &mut pdf)
         .media_box()
         .expect("read MediaBox")
         .expect("page must have a MediaBox");

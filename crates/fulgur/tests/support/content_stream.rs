@@ -35,8 +35,10 @@ pub fn inspect_pdf(pdf: &mut flpdf::Pdf<std::io::Cursor<Vec<u8>>>) -> PageOps {
     let mut ops = PageOps::default();
     let mut content = Vec::new();
     let mut visited = HashSet::new();
-    for id in flpdf::pages::page_refs(pdf).expect("walk page tree") {
-        let page = pdf.get_object_handle(id);
+    for page in flpdf::PageDocumentHelper::new(pdf)
+        .get_all_pages()
+        .expect("walk page tree")
+    {
         content.clear();
         // Operands may precede their operator in an earlier stream.
         for stream in page.get_page_contents().expect("read page contents") {
@@ -66,7 +68,7 @@ pub fn inspect_pdf(pdf: &mut flpdf::Pdf<std::io::Cursor<Vec<u8>>>) -> PageOps {
                 let id = object
                     .object_ref()
                     .expect("Do must name an indirect XObject");
-                if object.is_image(false).unwrap() {
+                if object.is_image_with_options(false).unwrap() {
                     *ops.images.entry(id).or_default() += count;
                     if direct {
                         *ops.page_images.last_mut().unwrap() += count;

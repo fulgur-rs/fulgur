@@ -1018,13 +1018,12 @@ checksum = "98de4bbd547a563b716d8dfa9aad1cb19bfab00f4fa09a6a4ed21dbcf44ce9c4"
 
 [[package]]
 name = "flpdf"
-version = "0.10.0"
+version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "38cd9b8e462c9dbd8eb3aa845cb07e46d40f45644fb19ff50921f9567c09c6b2"
+checksum = "14e6d008c86ec3d6340ab1392e470d76915d9eb0a2d3f7f0a0afe3f375b84ff4"
 dependencies = [
  "aes",
  "ar_archive_writer",
- "cbc",
  "flate2",
  "getrandom 0.4.3",
  "hex",

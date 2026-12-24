@@ -30,10 +30,10 @@ pub fn read(bytes: Vec<u8>) -> Vec<Link> {
 fn collect(
     pdf: &mut flpdf::Pdf<std::io::Cursor<Vec<u8>>>,
 ) -> Result<Vec<Link>, Box<dyn std::error::Error>> {
-    let pages = flpdf::pages::page_refs(pdf)?;
+    let pages = flpdf::PageDocumentHelper::new(pdf).get_all_pages()?;
     let mut links = Vec::new();
-    for (index, &page) in pages.iter().enumerate() {
-        let annots = pdf.get_object_handle(page).try_get_key(b"/Annots")?;
+    for (index, page) in pages.iter().enumerate() {
+        let annots = page.try_get_key(b"/Annots")?;
         if annots.is_null() {
             continue;
         }
@@ -68,7 +68,7 @@ fn collect(
                         .root_handle()?
                         .try_get_key(b"/Names")?
                         .try_get_key(b"/Dests")?;
-                    NameTree::new(names, false)
+                    NameTree::new_with_options(names, false)
                         .find_object(pdf, dest.try_get_utf8_value()?)?
                         .expect("named destination")
                 };
@@ -94,7 +94,7 @@ fn collect(
                     .root_handle()?
                     .try_get_key(b"/StructTreeRoot")?
                     .try_get_key(b"/ParentTree")?;
-                let owner = flpdf::NumberTree::new(tree, false)
+                let owner = flpdf::NumberTree::new_with_options(tree, false)
                     .find_object(pdf, key)?
                     .expect("annotation parent");
                 assert_eq!(owner.try_get_key(b"/S")?.try_get_name()?, b"/Link");
@@ -150,7 +150,10 @@ fn collect(
     Ok(links)
 }
 
-fn resolve(pages: &[ObjectRef], dest: ObjectHandle) -> Result<Target, Box<dyn std::error::Error>> {
+fn resolve(
+    pages: &[ObjectHandle],
+    dest: ObjectHandle,
+) -> Result<Target, Box<dyn std::error::Error>> {
     let dest = if dest.try_is_dictionary()? {
         dest.try_get_key(b"/D")?
     } else {
@@ -163,7 +166,7 @@ fn resolve(pages: &[ObjectRef], dest: ObjectHandle) -> Result<Target, Box<dyn st
     assert_eq!(dest.try_get_array_item(1)?.try_get_name()?, b"/XYZ");
     let page = pages
         .iter()
-        .position(|p| *p == id)
+        .position(|p| p.object_ref() == Some(id))
         .expect("reachable destination");
     Ok(Target::Page(page + 1))
 }

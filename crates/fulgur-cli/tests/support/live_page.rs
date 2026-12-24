@@ -143,7 +143,9 @@ pub fn live_page_with_profile(
         },
     )
     .unwrap();
-    let pages = flpdf::pages::page_refs(&mut document).unwrap();
+    let pages = flpdf::PageDocumentHelper::new(&mut document)
+        .get_all_pages()
+        .unwrap();
     assert_eq!(pages.len(), 9);
     assert_eq!(
         document
@@ -155,9 +157,7 @@ pub fn live_page_with_profile(
     );
     document.get_all_objects().unwrap();
     let xref = document.get_xref_table();
-    let streams = flpdf::PageObjectHelper::new(pages[0], &mut document)
-        .get_page_contents()
-        .unwrap();
+    let streams = pages[0].get_page_contents().unwrap();
     assert!(!streams.is_empty());
     let mut marked = false;
     for stream in streams {

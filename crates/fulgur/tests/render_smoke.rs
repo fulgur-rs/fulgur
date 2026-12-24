@@ -3000,7 +3000,12 @@ fn tagged_pdf_multipage_preserves_reading_order() -> Result<(), Box<dyn std::err
         .expect("render multi-page tagged");
 
     let mut pdf = support::open_pdf(pdf);
-    assert!(flpdf::pages::page_refs(&mut pdf)?.len() >= 2);
+    assert!(
+        flpdf::PageDocumentHelper::new(&mut pdf)
+            .get_all_pages()?
+            .len()
+            >= 2
+    );
     let root = pdf.root_handle()?.try_get_key(b"/StructTreeRoot")?;
     let doc = support::structure::document(&root)?;
     assert_eq!(doc.try_get_key(b"/K")?.try_get_array_n_items()?, 80);

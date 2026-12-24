@@ -466,7 +466,13 @@ fn checked_layout_pdfa_with_ua_and_attachments() {
             },
         )
         .unwrap();
-        assert_eq!(flpdf::pages::page_refs(&mut strict).unwrap().len(), 2);
+        assert_eq!(
+            flpdf::PageDocumentHelper::new(&mut strict)
+                .get_all_pages()
+                .unwrap()
+                .len(),
+            2
+        );
         assert!(!strict.any_warnings());
     }
 }
@@ -940,7 +946,9 @@ fn checked_opaque_sweep_verapdf() {
             },
         )
         .unwrap();
-        let first = flpdf::pages::page_refs(&mut pdf).unwrap()[0];
+        let pages = flpdf::PageDocumentHelper::new(&mut pdf)
+            .get_all_pages()
+            .unwrap();
         let mesh = color != "red";
         assert_eq!(
             contains(&out, b"/ShadingType 6"),
@@ -949,7 +957,7 @@ fn checked_opaque_sweep_verapdf() {
         );
         if !mesh {
             let mut fills = 0;
-            for stream in pdf.get_object_handle(first).get_page_contents().unwrap() {
+            for stream in pages[0].get_page_contents().unwrap() {
                 let content = stream
                     .get_stream_data(flpdf::DecodeLevel::Generalized)
                     .unwrap();
@@ -1130,7 +1138,13 @@ fn render_limits_reset_for_each_document_at_exact_input_boundary() {
             },
         )
         .unwrap();
-        assert_eq!(flpdf::pages::page_refs(&mut pdf).unwrap().len(), 2);
+        assert_eq!(
+            flpdf::PageDocumentHelper::new(&mut pdf)
+                .get_all_pages()
+                .unwrap()
+                .len(),
+            2
+        );
         assert!(!pdf.any_warnings());
     }
 }

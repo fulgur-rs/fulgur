@@ -1185,10 +1185,9 @@ fn pending_link_storage_preserves_mixed_regions()
                 ..Default::default()
             },
         )?;
-        let pages = flpdf::pages::page_refs(&mut doc)?;
+        let pages = flpdf::PageDocumentHelper::new(&mut doc).get_all_pages()?;
         assert_eq!(pages.len(), 2);
-        let refs = doc
-            .get_object_handle(pages[0])
+        let refs = pages[0]
             .try_get_key(b"/Annots")?
             .try_get_array_as_vector()?;
         assert_eq!(refs.len(), if quads { 4 } else { 5 });
@@ -1196,7 +1195,7 @@ fn pending_link_storage_preserves_mixed_regions()
             .root_handle()?
             .try_get_key(b"/StructTreeRoot")?
             .try_get_key(b"/ParentTree")?;
-        let mut parents = flpdf::NumberTree::new(tree, false);
+        let mut parents = flpdf::NumberTree::new_with_options(tree, false);
         for (i, link) in refs.iter().enumerate() {
             let key = link.try_get_key(b"/StructParent")?.try_get_int_value()?;
             let owner = parents.find_object(&mut doc, key)?.expect("link parent");
@@ -1206,7 +1205,7 @@ fn pending_link_storage_preserves_mixed_regions()
                 assert_eq!(action.try_get_key(b"/S")?.try_get_name()?, b"/URI");
             } else {
                 let dest = action.try_get_key(b"/D")?.try_get_array_as_vector()?;
-                assert_eq!(dest[0].object_ref(), Some(pages[1]));
+                assert_eq!(dest[0].object_ref(), Some(pages[1].object_ref().unwrap()));
             }
             let coords = link.try_get_key(b"/QuadPoints")?;
             let points = if coords.is_null() {
@@ -1795,7 +1794,13 @@ fn checked_rasters(
         },
     )
     .unwrap();
-    assert_eq!(flpdf::pages::page_refs(&mut strict).unwrap().len(), 1);
+    assert_eq!(
+        flpdf::PageDocumentHelper::new(&mut strict)
+            .get_all_pages()
+            .unwrap()
+            .len(),
+        1
+    );
     assert!(!strict.any_warnings());
     let render = |bytes: &[u8]| raster_pdf(dir, bytes, width, height);
     (render(old), render(&new), new)
@@ -2569,7 +2574,10 @@ fn writer_stream_split_line_pixels() {
         },
     )
     .unwrap();
-    let count = flpdf::pages::page_refs(&mut parsed).unwrap().len();
+    let count = flpdf::PageDocumentHelper::new(&mut parsed)
+        .get_all_pages()
+        .unwrap()
+        .len();
     assert!(!parsed.any_warnings() && count >= 2);
     for (name, pdf) in [("old", &old), ("new", &new)] {
         let path = dir.path().join("split.pdf");
@@ -5347,7 +5355,13 @@ fn check_early_annotations(tagged: bool) {
         },
     )
     .unwrap();
-    assert_eq!(flpdf::pages::page_refs(&mut strict).unwrap().len(), 9);
+    assert_eq!(
+        flpdf::PageDocumentHelper::new(&mut strict)
+            .get_all_pages()
+            .unwrap()
+            .len(),
+        9
+    );
     assert!(!strict.any_warnings());
     let pages = pdf.get_pages();
     let page = pdf.get_dictionary(pages[&1]).unwrap();
