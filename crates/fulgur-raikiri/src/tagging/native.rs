@@ -166,13 +166,13 @@ impl Native {
         }
         for node in path.into_iter().rev() {
             if let Some(name) = dom.local_name(node)
-                && let Some(kind) = classify(page, dom, node, name, &self.ids)
+                && let Some((kind, role)) = classify(page, dom, node, name, &self.ids)
                 && (!matches!(kind, PdfTag::Figure | PdfTag::H { .. }) || visible(page, node))
             {
                 let note = fulgur_pdf::is_document_note(&kind, dom.attr(node, "role"));
                 let mut element = if note && kind != PdfTag::Li {
                     Element::new(Role::Note)
-                } else if let Some(role) = fulgur_pdf::grouping_role(name) {
+                } else if let Some(role) = role {
                     Element::new(role)
                 } else {
                     convert(&kind)

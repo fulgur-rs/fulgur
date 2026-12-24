@@ -1417,3 +1417,89 @@ fn streamed_grouping_spans_pages() {
     assert_eq!(outline(&pdf), "Document[Art[Sect[BlockQuote[P[#] P[#]]]]]");
     assert_eq!(outline(&pdf), outline(&tagged_pdf(html, &tagged())));
 }
+
+const INLINE_ROLES: &str = "<!doctype html><html lang=en><title>Terms</title>\
+<style>q::before,q::after{content:none}</style>\
+<p>Start <q lang=fr>voir <code lang=en>main</code></q> end</p>\
+<p style='break-before:page'><em lang=es>Hola</em> <a href='#next'><code>go</code></a></p>\
+<p id=next><i lang=''>Finish</i></p></html>";
+
+#[test]
+fn inline_roles_preserve_local_language_and_reading_order() {
+    for pdf in [
+        tagged_pdf(INLINE_ROLES, &tagged()),
+        stream_pdf(INLINE_ROLES),
+    ] {
+        assert_eq!(pdf.get_pages().len(), 2);
+        assert_eq!(elements(&pdf, b"Code").len(), 2, "{}", outline(&pdf));
+        assert_eq!(text(elements(&pdf, b"Quote")[0], b"Lang"), "fr");
+        assert_eq!(elements(&pdf, b"Span").len(), 1);
+        assert_eq!(text(elements(&pdf, b"Span")[0], b"Lang"), "es");
+        assert!(
+            elements(&pdf, b"Code")
+                .iter()
+                .any(|e| e.has(b"Lang") && text(e, b"Lang") == "en")
+        );
+        let tree = outline(&pdf);
+        assert!(tree.contains("P[# Quote[# Code[#]] #]"), "{tree}");
+        assert!(
+            tree.contains("Span[#]") && tree.contains("Link[Code[#] @]"),
+            "{tree}"
+        );
+    }
+}
+
+#[cfg(feature = "verapdf")]
+#[test]
+#[ignore = "requires veraPDF"]
+fn inline_roles_pass_pdf_ua() {
+    let config = Config::builder().pdf_ua(true).title("Terms").build();
+    let pdf = tagged_pdf(INLINE_ROLES, &config);
+    assert_eq!(elements(&pdf, b"Code").len(), 2);
+}
+
+#[test]
+fn inline_roles_ignore_blank_languages_and_keep_non_link_anchors() {
+    let html = "<html lang=en><body lang=de><p><a lang=fr>Bonjour</a> <b lang=' '>End</b></p></body></html>";
+    for pdf in [tagged_pdf(html, &tagged()), stream_pdf(html)] {
+        assert!(elements(&pdf, b"Link").is_empty());
+        assert_eq!(elements(&pdf, b"Span").len(), 1);
+        assert_eq!(text(elements(&pdf, b"Span")[0], b"Lang"), "fr");
+        assert_eq!(text(elements(&pdf, b"Div")[0], b"Lang"), "de");
+    }
+}
+
+#[cfg(feature = "verapdf")]
+#[test]
+#[ignore = "requires veraPDF"]
+fn inline_roles_validate_language_in_streaming_mode() {
+    let config = Config::builder().pdf_ua(true).title("Terms").build();
+    let renderer = crate::Renderer::new(Default::default())
+        .unwrap()
+        .with_verapdf(
+            std::env::var_os("VERAPDF").unwrap_or_else(|| "verapdf".into()),
+            None,
+        );
+    let render = |html: &str, output: &mut Vec<u8>| {
+        renderer.render_generated_streaming_to(None, &config, output, |w| {
+            w.write_all(html.as_bytes())?;
+            Ok(())
+        })
+    };
+    let mut good = Vec::new();
+    render(INLINE_ROLES, &mut good).unwrap();
+    let pdf = Document::load_mem(&good).unwrap();
+    assert_eq!(text(elements(&pdf, b"Span")[0], b"Lang"), "es");
+    let mut invalid = Vec::new();
+    let err = render(&INLINE_ROLES.replace("lang=es", "lang=es_ES"), &mut invalid).unwrap_err();
+    let fulgur_core::Error::Io(err) = err else {
+        panic!("{err}")
+    };
+    let rejection = err
+        .get_ref()
+        .unwrap()
+        .downcast_ref::<crate::validation::Rejected>()
+        .unwrap();
+    assert!(rejection.0.iter().any(|d| d.rule == "yuba.tag-language"));
+    assert!(!String::from_utf8_lossy(&invalid).contains("pdfuaid:part"));
+}

@@ -1,7 +1,7 @@
 //! Tagged PDF for the Raikiri backend.
 //!
-//! The logical structure comes from the DOM, classified with the same HTML
-//! mapping as the Blitz backend ([`fulgur_core::tagging`]). The painter wraps
+//! The logical structure comes from the DOM, using [`fulgur_core::tagging`]
+//! with additional inline roles and language overrides. The painter wraps
 //! each draw in marked content: text, images and list markers become content
 //! of the structure element their node belongs to, while box decorations,
 //! margin boxes and repeated copies (table headers and `position: fixed`
@@ -219,37 +219,58 @@ fn image_alt(dom: DomView<'_>, node: NodeId, ids: &Ids, depth: usize) -> Option<
 }
 
 /// The HTML mapping of [`classify_element`], refined by the element's
-/// attributes and computed style the same way as the Blitz backend, plus
-/// `<a href>` as `Link`.
+/// attributes and computed style. Preserve inline code, quotations and
+/// language changes even on otherwise transparent text wrappers.
 fn classify(
     page: &Page<'_>,
     dom: DomView<'_>,
     node: NodeId,
     name: &str,
     ids: &Ids,
-) -> Option<PdfTag> {
-    // An unnamed image with an empty `alt` is decorative (HTML §4.8.4.4.4): it is
-    // painted as an artifact rather than tagged as a figure.
+) -> Option<(PdfTag, Option<yuba::Role>)> {
     if is_decorative_image(dom, node, ids) {
         return None;
     }
-    if name == "a" {
-        return dom
+    // Keep the shared HTML classification for role overrides such as
+    // doc-footnote, even when the PDF has a more specific inline role.
+    match name {
+        "code" => return Some((PdfTag::Span, Some(yuba::Role::Code))),
+        "q" => return Some((PdfTag::Span, Some(yuba::Role::Quote))),
+        "a" if dom
             .attr(node, "href")
-            .is_some_and(|href| !href.trim().is_empty())
-            .then_some(PdfTag::Link);
+            .is_some_and(|href| !href.trim().is_empty()) =>
+        {
+            return Some((PdfTag::Link, None));
+        }
+        "html" => return None, // Its language belongs on the catalog.
+        _ => {}
     }
-    match classify_element(name)? {
-        PdfTag::L { numbering } => Some(PdfTag::L {
+    let kind = match classify_element(name) {
+        Some(PdfTag::L { numbering }) => PdfTag::L {
             numbering: page
                 .computed(node)
                 .map_or(numbering, |style| list_numbering(&style.list_style_type)),
-        }),
-        PdfTag::Th { .. } => Some(PdfTag::Th {
+        },
+        Some(PdfTag::Th { .. }) => PdfTag::Th {
             scope: TableHeaderScope::from_html(dom.attr(node, "scope")),
-        }),
-        tag => Some(tag),
-    }
+        },
+        Some(kind) => kind,
+        None if dom
+            .attr(node, "lang")
+            .is_some_and(|lang| !lang.trim().is_empty()) =>
+        {
+            if page
+                .computed(node)
+                .is_some_and(|style| style.display.is_inline_level())
+            {
+                PdfTag::Span
+            } else {
+                PdfTag::Div
+            }
+        }
+        None => return None,
+    };
+    Some((kind, fulgur_pdf::grouping_role(name)))
 }
 
 fn list_numbering(style: &ComputedListStyleType) -> ListNumbering {
