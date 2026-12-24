@@ -1,4 +1,5 @@
 //! The fixture contains sixteen 16px ink patches in an Adobe CMYK JPEG.
+mod support;
 use fulgur::{Backend, Engine, EngineExt, asset::AssetBundle};
 
 const JPEG: &[u8] = include_bytes!("data/inks.jpg");
@@ -10,32 +11,53 @@ fn engine() -> Engine {
     Engine::builder().assets(assets).build()
 }
 
-fn check(bytes: &[u8]) {
-    let doc = lopdf::Document::load_mem(bytes).unwrap();
-    let images: Vec<_> = doc
-        .objects
-        .values()
-        .filter_map(|object| object.as_stream().ok())
-        .filter(|s| s.dict.get(b"Subtype").and_then(lopdf::Object::as_name).ok() == Some(b"Image"))
-        .collect();
-    assert_eq!(images.len(), 1);
-    assert_eq!(
-        images[0].dict.get(b"Filter").unwrap().as_name().unwrap(),
-        b"DCTDecode"
+fn with_image(
+    bytes: Vec<u8>,
+    expected_draws: usize,
+    check: impl FnOnce(&flpdf::ObjectHandle, &support::content_stream::PageOps),
+) {
+    let mut pdf = support::open_pdf(bytes);
+    let ops = support::content_stream::inspect_pdf(&mut pdf);
+    assert_eq!(ops.images.len(), 1, "one image resource across all draws");
+    let (&id, &count) = ops.images.iter().next().unwrap();
+    assert_eq!(count, expected_draws);
+    assert_eq!(ops.page_images, vec![1; expected_draws]);
+    check(&pdf.get_object_handle(id), &ops);
+    assert!(
+        !pdf.any_warnings(),
+        "unexpected warnings while decoding image"
     );
-    assert!(images[0].content == JPEG);
+}
+
+fn check_jpeg(image: &flpdf::ObjectHandle, expected: &[u8]) {
+    let dict = image.try_get_stream_dict().unwrap();
+    assert_eq!(
+        dict.try_get_key(b"/Filter")
+            .unwrap()
+            .try_get_name()
+            .unwrap(),
+        b"/DCTDecode"
+    );
+    assert!(
+        image.get_raw_stream_data().unwrap().as_slice() == expected,
+        "JPEG payload changed"
+    );
+}
+
+fn check(bytes: Vec<u8>, draws: usize) {
+    with_image(bytes, draws, |image, _| check_jpeg(image, JPEG));
 }
 
 #[test]
 fn blitz_keeps_ink_samples() {
-    check(&engine().render_html_with(Backend::Blitz, HTML).unwrap());
+    check(engine().render_html_with(Backend::Blitz, HTML).unwrap(), 2);
 }
 
 #[cfg(feature = "raikiri")]
 #[test]
 fn raikiri_keeps_ink_samples_in_layout_and_streaming() {
     let engine = engine();
-    check(&engine.render_html_with(Backend::Raikiri, HTML).unwrap());
+    check(engine.render_html_with(Backend::Raikiri, HTML).unwrap(), 2);
     let mut output = Vec::new();
     fulgur::raikiri_renderer(&engine)
         .unwrap()
@@ -44,7 +66,7 @@ fn raikiri_keeps_ink_samples_in_layout_and_streaming() {
             Ok(())
         })
         .unwrap();
-    check(&output);
+    check(output, 2);
 }
 
 #[cfg(feature = "raikiri")]
@@ -61,7 +83,7 @@ fn jpeg_passthrough_obeys_source_and_metadata() {
     let engine = Engine::builder().base_path(dir.path()).build();
     for url in [&inline[..], "inks.jpg"] {
         let html = format!("<img src='{url}'>");
-        check(&engine.render_html_with(Backend::Raikiri, &html).unwrap());
+        check(engine.render_html_with(Backend::Raikiri, &html).unwrap(), 1);
     }
     for marker in [0xe1, 0xe2] {
         let mut metadata = JPEG.to_vec();
@@ -70,31 +92,51 @@ fn jpeg_passthrough_obeys_source_and_metadata() {
         let bytes = engine
             .render_html_with(Backend::Raikiri, "<img src='inks.jpg'>")
             .unwrap();
-        let text = String::from_utf8_lossy(&bytes);
-        assert!(text.contains("/Subtype /Image"));
-        assert!(!text.contains("/DCTDecode"));
+        with_image(bytes, 1, |image, _| {
+            let filter = image
+                .try_get_stream_dict()
+                .unwrap()
+                .try_get_key(b"/Filter")
+                .unwrap();
+            assert_eq!(filter.try_get_name().unwrap(), b"/FlateDecode");
+        });
     }
 }
 
-fn check_profile(bytes: &[u8], icc: &[u8]) {
-    check(bytes);
-    let pdf = lopdf::Document::load_mem(bytes).unwrap();
-    let image = pdf
-        .objects
-        .values()
-        .filter_map(|o| o.as_stream().ok())
-        .find(|s| s.dict.get(b"Subtype").and_then(lopdf::Object::as_name).ok() == Some(b"Image"))
-        .unwrap();
-    let cs = image.dict.get(b"ColorSpace").unwrap().as_array().unwrap();
-    assert_eq!(cs[0].as_name().unwrap(), b"ICCBased");
-    let stream = pdf
-        .get_object(cs[1].as_reference().unwrap())
+fn check_icc(image: &flpdf::ObjectHandle, icc: &[u8], channels: i64) {
+    let space = image
+        .try_get_stream_dict()
         .unwrap()
-        .as_stream()
+        .try_get_key(b"/ColorSpace")
         .unwrap();
-    assert_eq!(stream.dict.get(b"N").unwrap().as_i64().unwrap(), 4);
-    assert!(stream.get_plain_content().unwrap() == icc);
+    assert_eq!(
+        space.try_get_array_item(0).unwrap().try_get_name().unwrap(),
+        b"/ICCBased"
+    );
+    let profile = space.try_get_array_item(1).unwrap();
+    let n = profile
+        .try_get_stream_dict()
+        .unwrap()
+        .try_get_key(b"/N")
+        .unwrap();
+    assert_eq!(n.try_get_int_value().unwrap(), channels);
+    assert!(
+        profile
+            .get_stream_data(flpdf::DecodeLevel::Generalized)
+            .unwrap()
+            .as_slice()
+            == icc,
+        "embedded ICC differs from source"
+    );
 }
+
+fn check_profile(bytes: Vec<u8>, icc: &[u8]) {
+    with_image(bytes, 2, |image, _| {
+        check_jpeg(image, JPEG);
+        check_icc(image, icc, 4);
+    });
+}
+
 #[test]
 #[ignore = "requires Ghostscript CMYK profiles"]
 fn managed_ink_samples_use_the_selected_profile() {
@@ -114,14 +156,14 @@ fn managed_ink_samples_use_the_selected_profile() {
             .build();
         let mut output = Vec::new();
         engine.render_to(HTML, &mut output).unwrap();
-        check_profile(&output, &data);
+        check_profile(output, &data);
         #[cfg(feature = "raikiri")]
         {
             check_profile(
-                &engine.render_html_with(Backend::Raikiri, HTML).unwrap(),
+                engine.render_html_with(Backend::Raikiri, HTML).unwrap(),
                 &data,
             );
-            output.clear();
+            let mut output = Vec::new();
             fulgur::raikiri_renderer(&engine)
                 .unwrap()
                 .render_generated_streaming_to(None, engine.config(), &mut output, |out| {
@@ -129,7 +171,7 @@ fn managed_ink_samples_use_the_selected_profile() {
                     Ok(())
                 })
                 .unwrap();
-            check_profile(&output, &data);
+            check_profile(output, &data);
         }
     }
 }
@@ -194,45 +236,15 @@ fn check_embedded_cmyk(icc: &[u8], rotate: bool) {
         })
         .build();
     let check = |out: Vec<u8>| {
-        let pdf = lopdf::Document::load_mem(&out).unwrap();
-        let images: Vec<_> = pdf
-            .objects
-            .values()
-            .filter_map(|o| o.as_stream().ok())
-            .filter(|s| {
-                s.dict.get(b"Subtype").and_then(lopdf::Object::as_name).ok() == Some(b"Image")
-            })
-            .collect();
-        assert_eq!(images.len(), 1);
-        if rotate {
-            let stream = pdf.get_page_content(pdf.get_pages()[&1]);
-            let ops = lopdf::content::Content::decode(&stream).unwrap().operations;
-            let paint = ops.iter().position(|op| op.operator == "Do").unwrap();
-            let matrix = &ops[paint - 1];
-            assert_eq!(matrix.operator, "cm");
-            let values: Vec<_> = matrix
-                .operands
-                .iter()
-                .map(|v| v.as_float().unwrap())
-                .collect();
-            assert_eq!((values[0], values[3]), (0., 0.));
-            assert!(values[1] < 0. && values[2] > 0. && values[1].abs() > values[2]);
-        }
-        assert!(images[0].content == jpeg);
-        let space = images[0]
-            .dict
-            .get(b"ColorSpace")
-            .unwrap()
-            .as_array()
-            .unwrap();
-        assert_eq!(space[0].as_name().unwrap(), b"ICCBased");
-        let profile = pdf
-            .get_object(space[1].as_reference().unwrap())
-            .unwrap()
-            .as_stream()
-            .unwrap();
-        assert_eq!(profile.dict.get(b"N").unwrap().as_i64().unwrap(), 4);
-        assert!(profile.get_plain_content().unwrap() == icc);
+        with_image(out, 2, |image, ops| {
+            if rotate {
+                let values = ops.first_placement.expect("cm before the first image");
+                assert_eq!((values[0], values[3]), (0., 0.));
+                assert!(values[1] < 0. && values[2] > 0. && values[1].abs() > values[2]);
+            }
+            check_jpeg(image, &jpeg);
+            check_icc(image, icc, 4);
+        });
     };
     if !rotate {
         check(engine.render_html_with(Backend::Blitz, HTML).unwrap());
@@ -261,7 +273,9 @@ fn rgb_profiles_survive_raikiri_layout_and_streaming() {
         codecs::{png::PngEncoder, webp::WebPEncoder},
     };
     let icc = std::fs::read("/usr/share/ghostscript/iccprofiles/a98.icc").unwrap();
-    let samples = [128, 64, 192].repeat(8 * 4);
+    let samples: Vec<u8> = (0..32u8)
+        .flat_map(|i| [i * 8, 255 - i * 8, (i % 4) * 64])
+        .collect();
     for (format, exif) in [
         ("png", false),
         ("webp", false),
@@ -345,49 +359,20 @@ fn rgb_profiles_survive_raikiri_layout_and_streaming() {
                 .unwrap(),
             out,
         ] {
-            let pdf = lopdf::Document::load_mem(&bytes).unwrap();
-            let images: Vec<_> = pdf
-                .objects
-                .values()
-                .filter_map(|o| o.as_stream().ok())
-                .filter(|s| {
-                    s.dict.get(b"Subtype").and_then(lopdf::Object::as_name).ok() == Some(b"Image")
-                })
-                .collect();
-            assert_eq!(images.len(), 1);
-            let stream = pdf.get_page_content(pdf.get_pages()[&1]);
-            let ops = lopdf::content::Content::decode(&stream).unwrap().operations;
-            let paint = ops.iter().position(|op| op.operator == "Do").unwrap();
-            let matrix = &ops[paint - 1];
-            assert_eq!(matrix.operator, "cm");
-            let values: Vec<_> = matrix
-                .operands
-                .iter()
-                .map(|v| v.as_float().unwrap())
-                .collect();
-            // image 0.25.6 uses WebP Exif but ignores PNG eXIf during layout.
-            if webp && exif {
-                assert_eq!(&values[..4], &[0., -8., 4., 0.]);
-            } else {
-                assert_eq!(&values[..4], &[8., 0., 0., 4.]);
-            }
-            let space = images[0]
-                .dict
-                .get(b"ColorSpace")
-                .unwrap()
-                .as_array()
-                .unwrap();
-            assert_eq!(space[0].as_name().unwrap(), b"ICCBased");
-            let profile = pdf
-                .get_object(space[1].as_reference().unwrap())
-                .unwrap()
-                .as_stream()
-                .unwrap();
-            assert!(profile.get_plain_content().unwrap() == icc);
-            assert!(
-                images[0].get_plain_content().unwrap() == samples,
-                "source pixels, format={format}"
-            );
+            with_image(bytes, 2, |image, ops| {
+                let values = ops.first_placement.expect("cm before the first image");
+                // image 0.25.6 uses WebP Exif but ignores PNG eXIf during layout.
+                if webp && exif {
+                    assert_eq!(&values[..4], &[0., -8., 4., 0.]);
+                } else {
+                    assert_eq!(&values[..4], &[8., 0., 0., 4.]);
+                }
+                check_icc(image, &icc, 3);
+                let pixels = image
+                    .get_stream_data(flpdf::DecodeLevel::Generalized)
+                    .unwrap();
+                assert_eq!(pixels.as_slice(), samples, "source pixels, format={format}");
+            });
         }
     }
 }

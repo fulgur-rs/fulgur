@@ -15,6 +15,10 @@ pub struct PageOps {
     pub bt: usize,
     /// Number of Do operators, grouped by the resolved object.
     pub images: HashMap<flpdf::ObjectRef, usize>,
+    /// Direct image invocations per page in page tree order.
+    pub page_images: Vec<usize>,
+    /// The cm immediately preceding the first Do on the first page.
+    pub first_placement: Option<[f64; 6]>,
     /// Form invocations directly on a page, excluding nested artwork.
     pub page_forms: HashMap<flpdf::ObjectRef, usize>,
     /// DeviceRGB colors used to fill paths in the vector fixtures.
@@ -24,11 +28,14 @@ pub struct PageOps {
 }
 
 pub fn page_ops(bytes: Vec<u8>) -> PageOps {
-    let mut pdf = super::open_pdf(bytes);
+    inspect_pdf(&mut super::open_pdf(bytes))
+}
+
+pub fn inspect_pdf(pdf: &mut flpdf::Pdf<std::io::Cursor<Vec<u8>>>) -> PageOps {
     let mut ops = PageOps::default();
     let mut content = Vec::new();
     let mut visited = HashSet::new();
-    for id in flpdf::pages::page_refs(&mut pdf).expect("walk page tree") {
+    for id in flpdf::pages::page_refs(pdf).expect("walk page tree") {
         let page = pdf.get_object_handle(id);
         content.clear();
         // Operands may precede their operator in an earlier stream.
@@ -40,6 +47,7 @@ pub fn page_ops(bytes: Vec<u8>) -> PageOps {
             content.extend_from_slice(&data);
             content.push(b'\n');
         }
+        ops.page_images.push(0);
         let mut pending = vec![(page, None::<std::rc::Rc<Vec<u8>>>)];
         while let Some((owner, form)) = pending.pop() {
             let direct = form.is_none();
@@ -60,6 +68,9 @@ pub fn page_ops(bytes: Vec<u8>) -> PageOps {
                     .expect("Do must name an indirect XObject");
                 if object.is_image(false).unwrap() {
                     *ops.images.entry(id).or_default() += count;
+                    if direct {
+                        *ops.page_images.last_mut().unwrap() += count;
+                    }
                 } else {
                     assert!(
                         object.is_form_xobject().unwrap(),
@@ -87,9 +98,22 @@ impl PageOps {
         let mut draws = HashMap::<Vec<u8>, usize>::new();
         let mut rgb = None;
         let mut saved = Vec::new();
+        let mut placement = None;
         parse_content_operations(data, |args, op| {
+            let previous = placement.take();
             match op {
+                b"cm" if direct && self.page_images.len() == 1 && draws.is_empty() => {
+                    let mut matrix = [0.; 6];
+                    assert_eq!(args.len(), matrix.len());
+                    for (value, operand) in matrix.iter_mut().zip(args) {
+                        *value = operand.try_get_value_as_number()?.expect("numeric matrix");
+                    }
+                    placement = Some(matrix);
+                }
                 b"Do" => {
+                    if direct && self.page_images.len() == 1 && draws.is_empty() {
+                        self.first_placement = previous;
+                    }
                     assert_eq!(args.len(), 1, "invalid XObject invocation");
                     *draws.entry(args[0].try_get_name()?).or_default() += 1;
                 }
