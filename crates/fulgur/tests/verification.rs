@@ -1,3 +1,4 @@
+mod support;
 use fulgur::{
     Backend, Engine, EngineExt, PdfSettings, PdfVersion,
     validation::{Diagnostic, PdfA, Profile, Targets, Verifier},
@@ -9,6 +10,7 @@ use std::{
         atomic::{AtomicUsize, Ordering},
     },
 };
+use support::structure::child;
 
 const HTML: &str = "<!doctype html><html lang=en><title>Report</title><body><h1>Report</h1><p>Body</p></body></html>";
 const BACKENDS: &[Backend] = &[
@@ -285,9 +287,10 @@ fn checked_links_and_figures_use_accessible_names() {
     <p id="a">Chart</p><p id="b">one</p>
     <p><a href="https://example.org/" aria-label="Other" aria-labelledby="a missing b a">Read</a></p>
     <p><a href="https://example.org/two" aria-label="Second chapter">Next</a></p>
-    <p><a href="https://example.org/plot"><img alt="Fallback" aria-labelledby="a b" width="20" height="20" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABAQAAAAA3bvkkAAAAB0lEQVR42mNgAAAAAgABc3UBGAAAAABJRU5ErkJggg=="></a></p>
+    <p><a href="https://example.org/plot"><img alt="Fallback" aria-labelledby="a b" width="20" height="20" src="figure.png"></a></p>
     </body></html>"#;
     let engine = Engine::builder()
+        .assets(support::structure::figure_assets())
         .pdf_ua(true)
         .template("links", html)
         .verapdf(
@@ -295,18 +298,13 @@ fn checked_links_and_figures_use_accessible_names() {
             None,
         )
         .build();
-    let check = |pdf: &[u8], backend: Backend| {
-        let doc = lopdf::Document::load_mem(pdf).unwrap();
+    let check = |pdf, backend: Backend| {
         let mut names = Vec::new();
         let mut images = Vec::new();
-        for dict in doc.objects.values().filter_map(|o| o.as_dict().ok()) {
-            if dict.get(b"Subtype").and_then(|o| o.as_name()).ok() == Some(b"Link") {
-                names.push(lopdf::decode_text_string(dict.get(b"Contents").unwrap()).unwrap());
-                assert!(dict.has(b"StructParent"));
-            }
-            if dict.get(b"S").and_then(|o| o.as_name()).ok() == Some(b"Figure") {
-                images.push(lopdf::decode_text_string(dict.get(b"Alt").unwrap()).unwrap());
-            }
+        for link in support::links::read(pdf) {
+            assert!(link.parent.is_some());
+            names.push(link.contents.expect("accessible link name"));
+            images.extend(link.figures);
         }
         names.sort();
         assert_eq!(
@@ -318,7 +316,7 @@ fn checked_links_and_figures_use_accessible_names() {
     };
     for &backend in BACKENDS {
         let pdf = engine.render_html_with(backend, html).unwrap();
-        check(&pdf, backend);
+        check(pdf, backend);
     }
     #[cfg(feature = "raikiri")]
     {
@@ -326,7 +324,7 @@ fn checked_links_and_figures_use_accessible_names() {
         engine
             .render_template_streaming_to_with(Backend::Raikiri, &mut out)
             .unwrap();
-        check(&out, Backend::Raikiri);
+        check(out, Backend::Raikiri);
     }
 }
 
@@ -662,63 +660,73 @@ const TABLE_HTML: &str = "<!doctype html><html lang=en><title>Report</title><bod
       <tr><th scope='col' id='later'>Foot</th></tr></table></body></html>";
 
 #[test]
-fn table_semantics_preserve_spans_scope_and_header_order() {
-    let html = TABLE_HTML;
+fn table_semantics_preserve_spans_scope_and_header_order() -> Result<(), Box<dyn std::error::Error>>
+{
+    use PdfVersion::*;
+    use support::structure::{document, table_attribute};
     for &backend in BACKENDS {
-        for version in [PdfVersion::V1_5, PdfVersion::V1_7] {
+        for version in [V1_5, V1_6, V1_7, V2_0] {
             let engine = Engine::builder()
                 .tagged(true)
+                .template("headers", TABLE_HTML)
                 .pdf_settings(PdfSettings {
                     version,
                     ..Default::default()
                 })
                 .build();
-            let bytes = engine.render_html_with(backend, html).unwrap();
-            let text = String::from_utf8_lossy(&bytes);
-            assert!(text.contains("/ColSpan 2"), "{backend:?} {version:?}");
-            assert!(text.contains("/RowSpan 2"), "{backend:?} {version:?}");
-            assert_eq!(text.matches("/Scope /Column").count(), 2, "{backend:?}");
-            assert_eq!(text.matches("/Scope /Row").count(), 1, "{backend:?}");
-            if version == PdfVersion::V1_5 {
-                assert!(!text.contains("/Headers ["));
-                continue;
-            }
-            let pdf = lopdf::Document::load_mem(&bytes).unwrap();
-            let mut ids = Vec::new();
-            let mut refs = Vec::new();
-            for obj in pdf.objects.values() {
-                let Ok(dict) = obj.as_dict() else { continue };
-                let Ok(role) = dict.get(b"S").and_then(lopdf::Object::as_name) else {
-                    continue;
-                };
-                if role == b"TH"
-                    && let Ok(id) = dict.get(b"ID")
-                {
-                    ids.push(id.as_str().unwrap());
+            let check = |bytes| -> Result<(), Box<dyn std::error::Error>> {
+                let mut pdf = support::open_pdf(bytes);
+                let root = pdf.root_handle()?.try_get_key(b"/StructTreeRoot")?;
+                let table = child(&document(&root)?, 0, b"/Table")?;
+                let body = child(&table, 0, b"/TBody")?;
+                let group = child(&child(&body, 0, b"/TR")?, 0, b"/TH")?;
+                let middle = child(&body, 1, b"/TR")?;
+                let row = child(&middle, 0, b"/TH")?;
+                let data = child(&middle, 1, b"/TD")?;
+                let later = child(&child(&body, 2, b"/TR")?, 0, b"/TH")?;
+                for (cell, scope) in [(&group, "Column"), (&row, "Row"), (&later, "Column")] {
+                    let actual = table_attribute(cell, b"/Scope")?.expect("header scope");
+                    assert_eq!(actual.try_get_name()?, format!("/{scope}").as_bytes());
                 }
-                if role == b"TD" {
-                    let attrs = dict.get(b"A").unwrap();
-                    let attr = if let Ok(arr) = attrs.as_array() {
-                        &arr[0]
-                    } else {
-                        attrs
-                    };
-                    refs = attr
-                        .as_dict()
-                        .unwrap()
-                        .get(b"Headers")
-                        .unwrap()
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .map(|id| id.as_str().unwrap())
-                        .collect();
+                for (cell, key) in [(&group, b"/ColSpan"), (&row, b"/RowSpan")] {
+                    assert_eq!(
+                        table_attribute(cell, key)?
+                            .expect("cell span")
+                            .try_get_int_value()?,
+                        2
+                    );
                 }
+                assert!(row.try_get_key(b"/ID")?.is_null());
+                let headers = table_attribute(&data, b"/Headers")?;
+                if version == V1_5 {
+                    assert!(headers.is_none());
+                } else {
+                    let refs = headers
+                        .expect("data cell headers")
+                        .try_get_array_as_vector()?;
+                    assert_eq!(refs.len(), 2);
+                    let mut ids = flpdf::NameTree::new(root.try_get_key(b"/IDTree")?, false);
+                    for (name, target) in refs.iter().zip([later, group]) {
+                        let id = name.try_get_string_value()?;
+                        assert_eq!(id, target.try_get_key(b"/ID")?.try_get_string_value()?);
+                        let resolved = ids.find_object(&mut pdf, id)?.expect("indexed header");
+                        assert!(resolved.is_same_object_as(&target));
+                    }
+                }
+                assert!(!pdf.any_warnings(), "{backend:?} {version:?}");
+                Ok(())
+            };
+            check(engine.render_html_with(backend, TABLE_HTML)?)?;
+            let mut out = Vec::new();
+            engine.render_html_to_with(backend, TABLE_HTML, &mut out)?;
+            check(out)?;
+            #[cfg(feature = "raikiri")]
+            if matches!(backend, Backend::Raikiri) {
+                check(engine.render_template_streaming_with(backend)?)?;
             }
-            assert_eq!(ids.len(), 2, "{backend:?}");
-            assert_eq!(refs, [ids[1], ids[0]], "{backend:?}");
         }
     }
+    Ok(())
 }
 
 #[cfg(feature = "blitz-verapdf")]
@@ -1044,17 +1052,6 @@ fn native_grouping_preserves_html_hierarchy() -> Result<(), Box<dyn std::error::
         assert!(!pdf.any_warnings(), "{backend:?}");
     }
     Ok(())
-}
-
-fn child(
-    parent: &flpdf::ObjectHandle,
-    index: i64,
-    role: &[u8],
-) -> Result<flpdf::ObjectHandle, Box<dyn std::error::Error>> {
-    let node = parent.try_get_key(b"/K")?.try_get_array_item(index)?;
-    assert_eq!(node.try_get_key(b"/S")?.try_get_name()?, role);
-    assert!(node.try_get_key(b"/P")?.is_same_object_as(parent));
-    Ok(node)
 }
 
 const INLINE_HTML: &str = "<!doctype html><html lang=en><title>Text</title><style>code{font-family:inherit}q::before,q::after{content:none}</style><body>

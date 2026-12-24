@@ -15,7 +15,10 @@ use fulgur::{AssetBundle, Engine};
 use tempfile::tempdir;
 
 mod support;
-use support::{outline_titles, page_count};
+use support::{
+    outline_titles, page_count,
+    structure::{check_document, child, table_attribute},
+};
 
 /// Concatenate every `ShapedGlyphRun` string across a paragraph's shaped
 /// lines — enough to identify a paragraph by its text content in the flat
@@ -2947,12 +2950,10 @@ fn tagged_render_produces_pdf() {
         .build()
         .render("<html><body><p>hello tagged</p></body></html>")
         .expect("render tagged");
-    assert!(!pdf.is_empty());
-    let s = String::from_utf8_lossy(&pdf);
-    assert!(
-        s.contains("/StructTreeRoot"),
-        "tagged PDF must have StructTreeRoot"
-    );
+    check_document(pdf, |doc| {
+        child(doc, 0, b"/P")?;
+        Ok(())
+    });
 }
 
 #[test]
@@ -2971,16 +2972,21 @@ fn tagged_pdf_headings_and_paragraphs_produce_struct_tree() {
         .render(html)
         .expect("render tagged headings");
 
-    assert!(!pdf.is_empty());
-    let s = String::from_utf8_lossy(&pdf);
-    assert!(
-        s.contains("/StructTreeRoot"),
-        "tagged PDF must contain /StructTreeRoot"
-    );
+    check_document(pdf, |doc| {
+        for (index, role, title) in [(0, b"/H1", "Heading One"), (2, b"/H2", "Heading Two")] {
+            let heading = child(doc, index, role)?;
+            assert_eq!(
+                heading.try_get_key(b"/T")?.try_get_utf8_value()?,
+                title.as_bytes()
+            );
+            child(doc, index + 1, b"/P")?;
+        }
+        Ok(())
+    });
 }
 
 #[test]
-fn tagged_pdf_multipage_does_not_panic() {
+fn tagged_pdf_multipage_preserves_reading_order() -> Result<(), Box<dyn std::error::Error>> {
     let mut html = String::from("<!DOCTYPE html><html><body>");
     for i in 0..40 {
         html.push_str(&format!("<h2>Section {i}</h2><p>Content line for section {i}. This is a longer paragraph to ensure we get multi-page output from the renderer.</p>"));
@@ -2993,19 +2999,21 @@ fn tagged_pdf_multipage_does_not_panic() {
         .render(&html)
         .expect("render multi-page tagged");
 
-    assert!(!pdf.is_empty());
-    let s = String::from_utf8_lossy(&pdf);
-    assert!(s.contains("/StructTreeRoot"));
-
-    let dir = tempdir().expect("tempdir");
-    let path = dir.path().join("tagged-multipage.pdf");
-    std::fs::write(&path, &pdf).expect("write pdf");
-    let doc = lopdf::Document::load(&path).expect("PDF must parse");
-    assert!(
-        doc.get_pages().len() >= 2,
-        "fixture must produce a multi-page document; got {} page(s)",
-        doc.get_pages().len()
-    );
+    let mut pdf = support::open_pdf(pdf);
+    assert!(flpdf::pages::page_refs(&mut pdf)?.len() >= 2);
+    let root = pdf.root_handle()?.try_get_key(b"/StructTreeRoot")?;
+    let doc = support::structure::document(&root)?;
+    assert_eq!(doc.try_get_key(b"/K")?.try_get_array_n_items()?, 80);
+    for i in 0..40 {
+        let heading = child(&doc, i * 2, b"/H2")?;
+        assert_eq!(
+            heading.try_get_key(b"/T")?.try_get_utf8_value()?,
+            format!("Section {i}").as_bytes()
+        );
+        child(&doc, i * 2 + 1, b"/P")?;
+    }
+    assert!(!pdf.any_warnings());
+    Ok(())
 }
 
 #[test]
@@ -3015,11 +3023,15 @@ fn untagged_pdf_has_no_struct_tree_root() {
         .render("<html><body><h1>Hello</h1><p>World</p></body></html>")
         .expect("render untagged");
 
-    let s = String::from_utf8_lossy(&pdf);
+    let mut pdf = support::open_pdf(pdf);
     assert!(
-        !s.contains("/StructTreeRoot"),
-        "untagged PDF must not contain /StructTreeRoot"
+        pdf.root_handle()
+            .unwrap()
+            .try_get_key(b"/StructTreeRoot")
+            .unwrap()
+            .is_null()
     );
+    assert!(!pdf.any_warnings());
 }
 
 #[cfg(feature = "blitz-verapdf")]
@@ -3175,9 +3187,6 @@ fn html_title_appears_in_untagged_pdf_metadata() {
 
 #[test]
 fn tagged_struct_tree_reflects_dom_nesting() {
-    // Smoke test: /Sect appears in the PDF StructTree bytes (font-agnostic).
-    // Deep structural verification (that /Sect nests /Hn and /P as children
-    // rather than siblings) is tracked in fulgur-izp.5 follow-up.
     let html = r#"<!DOCTYPE html><html lang="en">
 <head><style>body{margin:0}</style></head>
 <body><section><h1>Title</h1><p>Body.</p></section></body></html>"#;
@@ -3189,11 +3198,13 @@ fn tagged_struct_tree_reflects_dom_nesting() {
         .render(html)
         .expect("render");
 
-    let s = String::from_utf8_lossy(&pdf);
-    assert!(
-        s.contains("/Sect"),
-        "StructTree must contain /Sect for <section>"
-    );
+    check_document(pdf, |doc| {
+        let section = child(doc, 0, b"/Sect")?;
+        let title = child(&section, 0, b"/H1")?;
+        assert_eq!(title.try_get_key(b"/T")?.try_get_utf8_value()?, b"Title");
+        child(&section, 1, b"/P")?;
+        Ok(())
+    });
 }
 
 #[test]
@@ -3220,28 +3231,29 @@ fn tagged_pdf_is_deterministic() {
 
 #[test]
 fn tagged_figure_alt_text_appears_in_pdf() {
-    // 1x1 GIF の data URI（外部ファイル不要）
     let html = r#"<!DOCTYPE html><html lang="en">
 <head><style>body{margin:0}</style></head>
-<body><img src="data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==" alt="fulgur logo"></body>
+<body><img src="figure.png" alt="ふるぐるのロゴ"></body>
 </html>"#;
 
     let pdf = Engine::builder()
+        .assets(support::structure::figure_assets())
         .tagged(true)
         .lang("en")
         .build()
         .render(html)
         .expect("render");
 
-    let s = String::from_utf8_lossy(&pdf);
-    assert!(
-        s.contains("/Alt"),
-        "PDF StructTree must contain /Alt for <img alt=...>"
-    );
-    assert!(
-        s.contains("fulgur logo"),
-        "PDF must embed the alt text value in the /Alt entry"
-    );
+    check_document(pdf, |doc| {
+        let paragraph = child(doc, 0, b"/P")?;
+        let figure = child(&paragraph, 0, b"/Figure")?;
+        assert!(!figure.try_get_key(b"/K")?.is_null());
+        assert_eq!(
+            figure.try_get_key(b"/Alt")?.try_get_utf8_value()?,
+            "ふるぐるのロゴ".as_bytes()
+        );
+        Ok(())
+    });
 }
 
 #[test]
@@ -3256,14 +3268,19 @@ fn tagged_table_basic_structure() {
         </table>
     </body></html>"#;
     let pdf = tagged_render_with_noto(html);
-    let s = String::from_utf8_lossy(&pdf);
-    assert!(s.contains("/StructTreeRoot"), "must have StructTreeRoot");
-    assert!(s.contains("/Table"), "must have /Table tag");
-    assert!(s.contains("/THead"), "must have /THead tag");
-    assert!(s.contains("/TBody"), "must have /TBody tag");
-    assert!(s.contains("/TH"), "must have /TH tag");
-    assert!(s.contains("/TD"), "must have /TD tag");
-    assert!(s.contains("/TR"), "must have /TR tag");
+    check_document(pdf, |doc| {
+        let table = child(doc, 0, b"/Table")?;
+        let head = child(&table, 0, b"/THead")?;
+        let row = child(&head, 0, b"/TR")?;
+        let body = child(&table, 1, b"/TBody")?;
+        for i in 0..2 {
+            child(&row, i, b"/TH")?;
+            let data = child(&body, i, b"/TR")?;
+            child(&data, 0, b"/TD")?;
+            child(&data, 1, b"/TD")?;
+        }
+        Ok(())
+    });
 }
 
 #[test]
@@ -3276,10 +3293,15 @@ fn tagged_table_thead_tbody_tfoot_distinction() {
         </table>
     </body></html>"#;
     let pdf = tagged_render_with_noto(html);
-    let s = String::from_utf8_lossy(&pdf);
-    assert!(s.contains("/THead"), "must have /THead");
-    assert!(s.contains("/TBody"), "must have /TBody");
-    assert!(s.contains("/TFoot"), "must have /TFoot");
+    check_document(pdf, |doc| {
+        let table = child(doc, 0, b"/Table")?;
+        for (index, role) in [(0, b"/THead"), (1, b"/TBody"), (2, b"/TFoot")] {
+            let group = child(&table, index, role)?;
+            let row = child(&group, 0, b"/TR")?;
+            child(&row, 0, if index == 0 { b"/TH" } else { b"/TD" })?;
+        }
+        Ok(())
+    });
 }
 
 #[test]
@@ -3293,13 +3315,17 @@ fn tagged_th_scope_attribute_preserved() {
         </table>
     </body></html>"#;
     let pdf = tagged_render_with_noto(html);
-    let s = String::from_utf8_lossy(&pdf);
-    // Krilla writes /Scope /Column and /Scope /Row in the PDF stream
-    assert!(
-        s.contains("/Column"),
-        "must have Column scope for col-scoped TH"
-    );
-    assert!(s.contains("/Row"), "must have Row scope for row-scoped TH");
+    check_document(pdf, |doc| {
+        let table = child(doc, 0, b"/Table")?;
+        let body = child(&table, 0, b"/TBody")?;
+        let row = child(&body, 0, b"/TR")?;
+        for (index, scope) in [(0, "/Column"), (1, "/Row")] {
+            let header = child(&row, index, b"/TH")?;
+            let actual = table_attribute(&header, b"/Scope")?.expect("TH scope");
+            assert_eq!(actual.try_get_name()?, scope.as_bytes());
+        }
+        Ok(())
+    });
 }
 
 #[test]
