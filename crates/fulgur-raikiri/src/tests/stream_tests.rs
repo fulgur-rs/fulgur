@@ -5718,3 +5718,23 @@ fn resolved_margin_form_precedes_the_tail() {
         assert_eq!(margin_text(&pdf, 1).trim(), "1/9");
     }
 }
+
+#[test]
+#[ignore = "requires qpdf, Poppler and Ghostscript"]
+fn translucent_sweep_applies_opacity_once_at_mesh_boundaries() {
+    let html = "<style>@page{size:120px 120px;margin:0}body{margin:0;background:blue}
+        div{height:120px;background:conic-gradient(from 90deg,rgba(255,0,0,0),red)}</style><div></div>";
+    let (plain, tagged, pdf) = tagged_rasters(html, 120, 120);
+    let gs = gs_raster(&pdf, 120, 120);
+    for (name, pixels) in [("batch", plain), ("stream", tagged), ("gs", gs)] {
+        // The sweep starts at three o'clock and turns clockwise.
+        for (x, y, red) in [(60, 90, 64u8), (30, 60, 128), (60, 50, 191)] {
+            let i = (120 * y + x) * 3;
+            let c = &pixels[i..i + 3];
+            assert!(
+                c[0].abs_diff(red) <= 9 && c[1] == 0 && c[2].abs_diff(255 - red) <= 9,
+                "{name} at ({x},{y}): {c:?}"
+            );
+        }
+    }
+}

@@ -1230,31 +1230,45 @@ fn conic_gradients_sweep_from_the_start_angle_around_the_center() {
         let gradient = gradient
             .replace("red", "rgba(255,0,0,.5)")
             .replace("blue", "rgba(0,0,255,.5)");
-        let (pdf, ops) = operations(&format!(
+        let (pdf, mut ops) = operations(&format!(
             r#"{CSS}<p style="background-image:{gradient}"></p>"#
         ));
-        let mesh = pdf
-            .objects
-            .values()
-            .filter_map(|o| o.as_stream().ok())
-            .find(|s| {
-                s.dict
-                    .get(b"ShadingType")
-                    .and_then(lopdf::Object::as_i64)
-                    .ok()
-                    == Some(6)
-                    && s.dict
-                        .get(b"ColorSpace")
-                        .and_then(lopdf::Object::as_name)
-                        .is_ok_and(|name| name == b"DeviceRGB")
-            })
-            .unwrap();
-        let [a, b, c, d, e, f] = ops
+        // Follow the painted color form at its invocation so the page CTM
+        // applies to the mesh. The separate mask also contains a shading.
+        let page = pdf.get_dictionary(pdf.get_pages()[&1]).unwrap();
+        let resource = |dict: &lopdf::Dictionary, kind: &[u8], op: &lopdf::content::Operation| {
+            let name = op.operands[0].as_name().unwrap();
+            let resources = dict
+                .get_deref(b"Resources", &pdf)
+                .unwrap()
+                .as_dict()
+                .unwrap();
+            let group = resources.get_deref(kind, &pdf).unwrap().as_dict().unwrap();
+            pdf.get_object(group.get(name).unwrap().as_reference().unwrap())
+                .unwrap()
+                .as_stream()
+                .unwrap()
+        };
+        let call = ops.iter().position(|op| op.operator == "Do").unwrap();
+        let form = resource(page, b"XObject", &ops[call]);
+        assert!(!form.dict.has(b"Matrix"));
+        ops.truncate(call);
+        ops.extend(
+            lopdf::content::Content::decode(&form.get_plain_content().unwrap())
+                .unwrap()
+                .operations,
+        );
+        let (paint, [a, b, c, d, e, f]) = ops
             .iter()
             .zip(transforms(&ops))
             .find(|(op, _)| op.operator == "sh")
-            .unwrap()
-            .1;
+            .unwrap();
+        let mesh = resource(&form.dict, b"Shading", paint);
+        assert_eq!(mesh.dict.get(b"ShadingType").unwrap().as_i64().unwrap(), 6);
+        assert_eq!(
+            mesh.dict.get(b"ColorSpace").unwrap().as_name().unwrap(),
+            b"DeviceRGB"
+        );
         assert_close(&[e / 0.75, (150. - f) / 0.75], &center);
         let data = mesh.get_plain_content().unwrap();
         let (patches, remainder) = data.as_chunks::<61>();
