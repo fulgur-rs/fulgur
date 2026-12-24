@@ -305,14 +305,27 @@ fn tagged_figure_owns_its_painted_image() {
     check_page_roles(pdf, &[b"/Figure"], false).unwrap();
 }
 
-#[test]
-fn inline_image_owns_its_mark_between_text_runs() -> Result<(), Box<dyn std::error::Error>> {
-    let engine = Engine::builder()
+fn inline_figure_engine() -> Engine {
+    // Keep line breaks and MCIDs independent of system font fallback,
+    // particularly the default monospace face for code on macOS.
+    let mut assets = figure_assets();
+    assets
+        .add_font_file(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../examples/.fonts/NotoSans-Regular.ttf"
+        ))
+        .unwrap();
+    assets.add_css("body, code { font-family: 'Noto Sans'; }");
+    Engine::builder()
         .tagged(true)
-        .assets(figure_assets())
-        .build();
-    let bytes = engine.render(r#"<!doctype html><p>Before<img style="width:40px;height:40px" src="figure.png" alt="図">After</p>"#)?;
-    check_page_roles(bytes.clone(), &[b"/P", b"/Figure", b"/P"], false)?;
+        .assets(assets)
+        .system_fonts(false)
+        .build()
+}
+
+fn open_structure(
+    bytes: Vec<u8>,
+) -> flpdf::Result<(flpdf::Pdf<io::Cursor<Vec<u8>>>, flpdf::ObjectHandle)> {
     let mut pdf = flpdf::Pdf::open_with_options(
         io::Cursor::new(bytes),
         flpdf::PdfOpenOptions {
@@ -320,10 +333,19 @@ fn inline_image_owns_its_mark_between_text_runs() -> Result<(), Box<dyn std::err
             ..Default::default()
         },
     )?;
-    let doc = pdf
+    let document = pdf
         .root_handle()?
         .try_get_key(b"/StructTreeRoot")?
         .try_get_key(b"/K")?;
+    Ok((pdf, document))
+}
+
+#[test]
+fn inline_image_owns_its_mark_between_text_runs() -> Result<(), Box<dyn std::error::Error>> {
+    let engine = inline_figure_engine();
+    let bytes = engine.render(r#"<!doctype html><p>Before<img style="width:40px;height:40px" src="figure.png" alt="図">After</p>"#)?;
+    check_page_roles(bytes.clone(), &[b"/P", b"/Figure", b"/P"], false)?;
+    let (pdf, doc) = open_structure(bytes)?;
     let p = doc.try_get_key(b"/K")?.try_get_array_item(0)?;
     let kids = p.try_get_key(b"/K")?.try_get_array_as_vector()?;
     assert_eq!(kids.len(), 3);
@@ -344,10 +366,7 @@ fn inline_image_owns_its_mark_between_text_runs() -> Result<(), Box<dyn std::err
 #[test]
 fn inline_figure_inherits_its_surrounding_role_and_language()
 -> Result<(), Box<dyn std::error::Error>> {
-    let engine = Engine::builder()
-        .tagged(true)
-        .assets(figure_assets())
-        .build();
+    let engine = inline_figure_engine();
     for (wrapper, role) in [
         ("code", "/Code"),
         ("span", "/Span"),
@@ -358,17 +377,7 @@ fn inline_figure_inherits_its_surrounding_role_and_language()
             r#"<!doctype html><html lang=en><body><p><{wrapper} lang=fr>Avant<img width=20 height=20 src="figure.png" alt="図" lang=ja>Après</{end}></p></body></html>"#
         );
         let bytes = engine.render(&html)?;
-        let mut pdf = flpdf::Pdf::open_with_options(
-            io::Cursor::new(bytes),
-            flpdf::PdfOpenOptions {
-                repair: false,
-                ..Default::default()
-            },
-        )?;
-        let doc = pdf
-            .root_handle()?
-            .try_get_key(b"/StructTreeRoot")?
-            .try_get_key(b"/K")?;
+        let (pdf, doc) = open_structure(bytes)?;
         let p = doc.try_get_key(b"/K")?.try_get_array_item(0)?;
         let children = p.try_get_key(b"/K")?.try_get_array_as_vector()?;
         assert_eq!(children.len(), 1, "{wrapper} was split around the image");
@@ -391,22 +400,9 @@ fn inline_figure_inherits_its_surrounding_role_and_language()
 
 #[test]
 fn linked_images_preserve_nested_language_scopes() -> Result<(), Box<dyn std::error::Error>> {
-    let engine = Engine::builder()
-        .tagged(true)
-        .assets(figure_assets())
-        .build();
+    let engine = inline_figure_engine();
     let bytes = engine.render(r#"<!doctype html><p><span lang=fr><span lang=de><a href="https://example.org/" lang=it>Uno<img width=16 height=16 src="figure.png" alt="A">Due<img width=16 height=16 src="figure.png" alt="B">Tre</a></span></span></p>"#)?;
-    let mut pdf = flpdf::Pdf::open_with_options(
-        io::Cursor::new(bytes),
-        flpdf::PdfOpenOptions {
-            repair: false,
-            ..Default::default()
-        },
-    )?;
-    let mut owner = pdf
-        .root_handle()?
-        .try_get_key(b"/StructTreeRoot")?
-        .try_get_key(b"/K")?;
+    let (pdf, mut owner) = open_structure(bytes)?;
     for (role, lang) in [
         ("/P", None),
         ("/Span", Some("fr")),
