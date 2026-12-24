@@ -9,7 +9,7 @@ use yuba::{AnnotationTag, ContentId, Document, Role, Tag, TagId};
 
 enum Item {
     Mark(ContentId),
-    Figure(NodeId),
+    Child(NodeId),
 }
 
 #[derive(Default)]
@@ -23,7 +23,7 @@ pub(crate) struct NativeTags {
     pub inline: std::sync::Arc<super::InlineTags>,
     nodes: BTreeMap<NodeId, Entry>,
     links: BTreeMap<usize, Option<AnnotationTag>>,
-    // Inline images appear in the run list at their reading position.
+    // Inline images and spans appear in the run list at their reading position.
     // Skip their duplicate entry in the semantic child list.
     inline_children: BTreeSet<NodeId>,
     figures: BTreeMap<NodeId, usize>,
@@ -51,7 +51,7 @@ impl NativeTags {
         entry.marks.push((span, scope, Item::Mark(id)));
     }
 
-    pub fn inline_figure(&mut self, parent: NodeId, node: NodeId, span: Option<usize>) {
+    pub fn inline_child(&mut self, parent: NodeId, node: NodeId, span: Option<usize>) {
         if self.inline_children.insert(node) {
             if let Some(ptr) = span {
                 self.links.entry(ptr).or_default();
@@ -61,7 +61,7 @@ impl NativeTags {
                 .entry(parent)
                 .or_default()
                 .marks
-                .push((span, scope, Item::Figure(node)));
+                .push((span, scope, Item::Child(node)));
         }
     }
 
@@ -171,20 +171,20 @@ impl NativeTags {
             let owner = open.last().map_or(parent, |x| &x.1);
             match mark {
                 Item::Mark(content) => doc.attach_tag(owner, &content)?,
-                Item::Figure(node) => {
-                    let mut tag = Tag::new(Role::Figure);
+                Item::Child(node) => {
+                    let mut tag = fulgur_pdf::structure_tag(&drawables.semantics[&node].tag);
                     tag.alt = drawables.semantics[&node].alt_text.clone();
                     tag.language = drawables.tag_languages.get(&node).cloned();
-                    let figure = doc.tag(Some(owner), tag)?;
+                    let child = doc.tag(Some(owner), tag)?;
                     if let Some(entry) = self.nodes.remove(&node) {
                         for (_, _, item) in entry.marks {
                             let Item::Mark(content) = item else {
-                                return Err(io::Error::other("nested inline image"));
+                                return Err(io::Error::other("nested inline child"));
                             };
-                            doc.attach_tag(&figure, &content)?;
+                            doc.attach_tag(&child, &content)?;
                         }
                     }
-                    doc.close_tag(&figure)?;
+                    doc.close_tag(&child)?;
                 }
             }
         }
@@ -196,7 +196,7 @@ impl NativeTags {
         Ok(())
     }
 
-    fn fold_inline_figures(
+    fn fold_inline_children(
         &mut self,
         drawables: &Drawables,
         children: &mut BTreeMap<Option<NodeId>, Vec<NodeId>>,
@@ -205,8 +205,8 @@ impl NativeTags {
         // have moved into runs. A span can also contain independent blocks.
         let mut moved = BTreeMap::<NodeId, usize>::new();
         let mut folded = Vec::new();
-        for &figure in &self.inline_children {
-            let mut parent = drawables.semantics[&figure].parent;
+        for &child in &self.inline_children {
+            let mut parent = drawables.semantics[&child].parent;
             while let Some(id) = parent {
                 let wrapper = &drawables.semantics[&id];
                 if !matches!(wrapper.tag, super::PdfTag::Span) || self.nodes.contains_key(&id) {
@@ -238,7 +238,26 @@ impl NativeTags {
     ) -> io::Result<()> {
         // A heap stack keeps deep HTML from consuming the process stack.
         let mut children = drawables.semantic_children();
-        self.fold_inline_figures(drawables, &mut children);
+        // Only plain leaves can move into a paragraph run. Keep complex
+        // subtrees and spans with their own link or language runs intact.
+        let candidates = self.inline_children.len();
+        self.inline_children.retain(|node| {
+            !children.contains_key(&Some(*node))
+                && self.nodes.get(node).is_none_or(|entry| {
+                    entry.marks.iter().all(|(link, scope, item)| {
+                        link.is_none() && scope.is_none() && matches!(item, Item::Mark(_))
+                    })
+                })
+        });
+        if self.inline_children.len() != candidates {
+            for entry in self.nodes.values_mut() {
+                entry.marks.retain(|(_, _, item)| match item {
+                    Item::Child(node) => self.inline_children.contains(node),
+                    Item::Mark(_) => true,
+                });
+            }
+        }
+        self.fold_inline_children(drawables, &mut children);
         let mut stack = vec![(
             root,
             fulgur_pdf::RowContext::default(),

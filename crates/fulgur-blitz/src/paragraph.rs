@@ -745,6 +745,15 @@ pub fn draw_shaped_lines(
                         let off_x = ox.to_f32() - geo_x_pt;
                         let off_y = oy.to_f32() - geo_y_pt;
 
+                        // An anonymous inline block has no semantic node to open
+                        // a mark of its own. Give its text a paragraph run.
+                        if let Some(tracker) = run_region.as_mut()
+                            && !ctx.drawables.semantics.contains_key(&content_id)
+                            && ctx.drawables.paragraphs.contains_key(&content_id)
+                        {
+                            tracker.transition_to(canvas, link_span_ptr(ib.link.as_ref()), None);
+                        }
+
                         let link_affine = crate::draw_primitives::Affine2D::translation(
                             off_x.as_pt(),
                             off_y.as_pt(),
@@ -775,6 +784,9 @@ pub fn draw_shaped_lines(
                         });
                     }
 
+                    if let Some(tracker) = run_region.as_mut() {
+                        tracker.close(canvas);
+                    }
                     // Flattened inline spans share the paragraph's run list.
                     // Keep figures inside independent blocks in their own tree.
                     if let (Some(ctx), Some(node), Some(tags)) = (
@@ -782,14 +794,19 @@ pub fn draw_shaped_lines(
                         ib.node_id,
                         canvas.tag_collector.as_deref_mut(),
                     ) && let Some(entry) = ctx.drawables.semantics.get(&node)
-                        && matches!(entry.tag, crate::tagging::PdfTag::Figure)
+                        && matches!(
+                            entry.tag,
+                            crate::tagging::PdfTag::Figure | crate::tagging::PdfTag::Span
+                        )
                     {
                         let span = link_span_ptr(ib.link.as_ref());
                         if let Some(parent) = saved_link_run_node_id
                             .filter(|&owner| ctx.drawables.is_inline_child_of(entry.parent, owner))
                         {
-                            tags.native.inline_figure(parent, node, span);
-                        } else if let Some(ptr) = span {
+                            tags.native.inline_child(parent, node, span);
+                        } else if let Some(ptr) = span
+                            && matches!(entry.tag, crate::tagging::PdfTag::Figure)
+                        {
                             tags.native.link_figure(node, ptr);
                         }
                     }

@@ -877,3 +877,28 @@ fn ua_without_verifier_never_falls_back_to_an_unchecked_document() {
         assert!(err.to_string().contains("verifier"), "{err}");
     }
 }
+
+#[test]
+fn inline_block_before_figure_keeps_its_reading_position() -> Result<(), Box<dyn std::error::Error>>
+{
+    let engine = inline_figure_engine();
+    for tag in ["label", "span"] {
+        let bytes = engine.render(&format!(r#"<!doctype html><p>A<{tag} style="display:inline-block">B</{tag}><img width=20 height=20 src="figure.png" alt="図">C</p>"#))?;
+        let (pdf, doc) = open_structure(bytes)?;
+        let p = doc.try_get_key(b"/K")?.try_get_array_item(0)?;
+        let kids = p.try_get_key(b"/K")?.try_get_array_as_vector()?;
+        assert_eq!(kids.len(), 4, "{tag}");
+        assert_eq!(page_mark(&p, &kids[0])?.1, 0);
+        if tag == "span" {
+            assert_eq!(kids[1].try_get_key(b"/S")?.try_get_name()?, b"/Span");
+            assert_eq!(first_page_mark(&kids[1])?.1, 1);
+        } else {
+            assert_eq!(page_mark(&p, &kids[1])?.1, 1);
+        }
+        assert_eq!(kids[2].try_get_key(b"/S")?.try_get_name()?, b"/Figure");
+        assert_eq!(first_page_mark(&kids[2])?.1, 2);
+        assert_eq!(page_mark(&p, &kids[3])?.1, 3);
+        assert!(!pdf.any_warnings());
+    }
+    Ok(())
+}
