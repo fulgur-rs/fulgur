@@ -249,28 +249,35 @@ fn through(space: RootSpace, corners: [(f32, f32); 4]) -> Option<[(f32, f32); 4]
 // text and narrow only the inline axis. Keep layout geometry for boxes,
 // images, transformed text and ambiguous matches.
 #[derive(Default)]
-struct LineWidths {
+struct LineExtents {
     lines: Vec<(f32, f32, f32)>,
+    vertical: bool,
     unsupported: bool,
 }
 
-impl LineWidths {
+impl LineExtents {
     fn add(&mut self, run: &PositionedGlyphRun<'_>) {
-        if run.vertical || run.transform.is_some() {
+        if run.transform.is_some() || (!self.lines.is_empty() && self.vertical != run.vertical) {
             self.unsupported = true;
             return;
         }
+        self.vertical = run.vertical;
         let (x, y) = run.origin;
+        let (inline, block) = if run.vertical {
+            (run.inline_min(), x)
+        } else {
+            (x, y)
+        };
         if run.advance <= 0. {
             return;
         }
-        if let Some((baseline, left, right)) = self.lines.last_mut()
-            && *baseline == y
+        if let Some((baseline, start, end)) = self.lines.last_mut()
+            && *baseline == block
         {
-            *left = left.min(x);
-            *right = right.max(x + run.advance);
+            *start = start.min(inline);
+            *end = end.max(inline + run.advance);
         } else {
-            self.lines.push((y, x, x + run.advance));
+            self.lines.push((block, inline, inline + run.advance));
         }
     }
 
@@ -284,34 +291,52 @@ impl LineWidths {
         // A percentage needs the containing block. Decorated fragments
         // split across lines can also have different start and end edges.
         // Keep layout geometry when these edges cannot be inferred.
-        let (Linear(Px(left_pad)), Linear(Px(right_pad))) =
-            (&style.padding.left, &style.padding.right)
-        else {
+        let border = super::border::widths(style);
+        let (padding, before, after) = if self.vertical {
+            (
+                (&style.padding.top, &style.padding.bottom),
+                border.top,
+                border.bottom,
+            )
+        } else {
+            (
+                (&style.padding.left, &style.padding.right),
+                border.left,
+                border.right,
+            )
+        };
+        let (Linear(Px(start_pad)), Linear(Px(end_pad))) = padding else {
             return;
         };
-        let border = super::border::widths(style);
-        let start = left_pad.max(0.) + border.left;
-        let end = right_pad.max(0.) + border.right;
+        let start = start_pad.max(0.) + before;
+        let end = end_pad.max(0.) + after;
         if quads.len() != 1 && (start > 0. || end > 0.) {
             return;
         }
-        for (quad, &(y, left, right)) in quads.iter_mut().zip(&self.lines) {
+        for (quad, &(baseline, first, last)) in quads.iter_mut().zip(&self.lines) {
             let [a, b, c, d] = *quad;
-            if a.1 == b.1
-                && c.1 == d.1
-                && a.0 == d.0
-                && b.0 == c.0
-                && a.1 <= y
-                && y <= c.1
-                && a.0 <= left
-                && right <= b.0
-            {
-                let left = (left - start).max(a.0);
-                let right = (right + end).min(b.0);
-                quad[0].0 = left;
-                quad[3].0 = left;
-                quad[1].0 = right;
-                quad[2].0 = right;
+            if a.1 != b.1 || c.1 != d.1 || a.0 != d.0 || b.0 != c.0 {
+                continue;
+            }
+            let (min, max, near, far) = if self.vertical {
+                (a.1, c.1, a.0, c.0)
+            } else {
+                (a.0, c.0, a.1, c.1)
+            };
+            if near <= baseline && baseline <= far && min <= first && last <= max {
+                let first = (first - start).max(min);
+                let last = (last + end).min(max);
+                if self.vertical {
+                    quad[0].1 = first;
+                    quad[1].1 = first;
+                    quad[2].1 = last;
+                    quad[3].1 = last;
+                } else {
+                    quad[0].0 = first;
+                    quad[3].0 = first;
+                    quad[1].0 = last;
+                    quad[2].0 = last;
+                }
             }
         }
     }
@@ -329,25 +354,25 @@ pub(crate) fn links(
 ) -> impl Iterator<Item = PageLink> {
     let mut links = page.links().peekable();
     let dom = page.dom();
-    let mut widths = std::collections::HashMap::<NodeId, LineWidths>::new();
+    let mut extents = std::collections::HashMap::<NodeId, LineExtents>::new();
     if links.peek().is_some() {
         for run in runs {
             if let Some(owner) = super::text_clip::run_element(dom, run)
                 && dom.local_name(owner) == Some("a")
             {
-                widths.entry(owner).or_default().add(run);
+                extents.entry(owner).or_default().add(run);
             }
         }
     }
     links.filter_map(move |mut link| {
-        if let Some(width) = widths.get(&link.owner)
+        if let Some(extent) = extents.get(&link.owner)
             && let Some(style) = page.computed(link.owner)
             && style.display == ComputedDisplay::Inline
             && dom
                 .children(link.owner)
                 .all(|n| dom.kind(n) == Some(NodeKind::Text) || dom.local_name(n) == Some("br"))
         {
-            width.narrow(&mut link.paint_quads, style);
+            extent.narrow(&mut link.paint_quads, style);
         }
         if link.target.is_empty() {
             return None;
