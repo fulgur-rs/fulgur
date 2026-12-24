@@ -1821,3 +1821,57 @@ fn abbreviation_expansions_pass_pdf_ua() {
         2
     );
 }
+
+#[test]
+fn writing_modes_follow_css_and_share_layout_attributes() {
+    let pdf = tagged_pdf(
+        r#"<style>div {writing-mode:vertical-rl;height:180px} span {writing-mode:horizontal-tb;display:inline-block}</style>
+        <div><p>日本語<span>ABC</span></p></div><div>東京</div><p style="direction:rtl">ABC</p>"#,
+        &tagged(),
+    );
+    let layout = |element: &Dictionary| {
+        let attrs = element.get(b"A").unwrap().as_array().unwrap();
+        let id = attrs[0].as_reference().unwrap();
+        let dict = pdf.get_dictionary(id).unwrap();
+        assert_eq!(dict.get(b"O").unwrap().as_name().unwrap(), b"Layout");
+        (id, dict.get(b"WritingMode").unwrap().as_name().unwrap())
+    };
+    let columns = elements(&pdf, b"Div");
+    assert_eq!(columns.len(), 2);
+    assert_eq!(layout(columns[0]).1, b"TbRl");
+    assert_eq!(layout(columns[0]), layout(columns[1]));
+    assert_eq!(layout(elements(&pdf, b"Span")[0]).1, b"LrTb");
+    let paragraphs = elements(&pdf, b"P");
+    assert_eq!(paragraphs.len(), 2);
+    let overrides: Vec<_> = paragraphs.iter().filter(|p| p.has(b"A")).collect();
+    assert_eq!(overrides.len(), 1);
+    assert_eq!(layout(overrides[0]).1, b"RlTb");
+}
+
+#[test]
+#[cfg(feature = "verapdf")]
+#[ignore = "requires veraPDF and Japanese fonts"]
+fn pdf_ua_vertical_writing_modes() {
+    let pdf = tagged_pdf(
+        "<meta charset=utf-8><title>縦書き</title><div style='writing-mode:vertical-rl;height:200px'><p>日本語</p></div>",
+        &Config::builder().pdf_ua(true).lang("ja").build(),
+    );
+    assert!(elements(&pdf, b"Div")[0].has(b"A"));
+}
+
+#[test]
+fn writing_modes_preserve_direction_changes_on_transparent_wrappers() {
+    let pdf = tagged_pdf(
+        "<p>left <b style='direction:rtl'>right</b></p><div style='writing-mode:vertical-lr'>ABC</div>",
+        &tagged(),
+    );
+    let spans = elements(&pdf, b"Span");
+    assert_eq!(spans.len(), 1);
+    let attrs = spans[0].get(b"A").unwrap().as_array().unwrap();
+    let layout = resolve(&pdf, &attrs[0]).as_dict().unwrap();
+    assert_eq!(
+        layout.get(b"WritingMode").unwrap().as_name().unwrap(),
+        b"RlTb"
+    );
+    assert!(!elements(&pdf, b"Div")[0].has(b"A"));
+}
