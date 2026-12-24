@@ -1,7 +1,9 @@
 use super::{LinkTargets, RootSpace};
 use fulgur_core::units::PX_TO_PT;
 use percent_encoding::percent_decode_str;
-use raikiri_html::{NodeId, Page, PaintRect};
+use raikiri_html::{
+    NodeId, NodeKind, Page, PaintRect, PositionedGlyphRun, computed::ComputedDisplay,
+};
 use yuba::geom::{Point, Rect};
 
 /// Where a link on a page points.
@@ -242,6 +244,60 @@ fn through(space: RootSpace, corners: [(f32, f32); 4]) -> Option<[(f32, f32); 4]
     ])
 }
 
+// Text fragments can span the whole line box, including unrelated
+// siblings. For simple inline links match each line to the positioned
+// text and narrow only the inline axis. Keep layout geometry for boxes,
+// images, transformed text and ambiguous matches.
+#[derive(Default)]
+struct LineWidths {
+    lines: Vec<(f32, f32, f32)>,
+    unsupported: bool,
+}
+
+impl LineWidths {
+    fn add(&mut self, run: &PositionedGlyphRun<'_>) {
+        if run.vertical || run.transform.is_some() {
+            self.unsupported = true;
+            return;
+        }
+        let (x, y) = run.origin;
+        if run.advance <= 0. {
+            return;
+        }
+        if let Some((baseline, left, right)) = self.lines.last_mut()
+            && *baseline == y
+        {
+            *left = left.min(x);
+            *right = right.max(x + run.advance);
+        } else {
+            self.lines.push((y, x, x + run.advance));
+        }
+    }
+
+    fn narrow(&self, quads: &mut [[(f32, f32); 4]]) {
+        if self.unsupported || self.lines.len() != quads.len() {
+            return;
+        }
+        for (quad, &(y, left, right)) in quads.iter_mut().zip(&self.lines) {
+            let [a, b, c, d] = *quad;
+            if a.1 == b.1
+                && c.1 == d.1
+                && a.0 == d.0
+                && b.0 == c.0
+                && a.1 <= y
+                && y <= c.1
+                && a.0 <= left
+                && right <= b.0
+            {
+                quad[0].0 = left;
+                quad[3].0 = left;
+                quad[1].0 = right;
+                quad[2].0 = right;
+            }
+        }
+    }
+}
+
 /// The links of `page` that have a target and a visible area once placed.
 /// `space` is the root element's transform, which moves the areas of a page
 /// that the painter draws through it.
@@ -250,8 +306,31 @@ pub(crate) fn links(
     placement: Placement,
     space: RootSpace,
     targets: &LinkTargets<'_>,
+    runs: &[PositionedGlyphRun<'_>],
 ) -> impl Iterator<Item = PageLink> {
-    page.links().filter_map(move |link| {
+    let mut links = page.links().peekable();
+    let dom = page.dom();
+    let mut widths = std::collections::HashMap::<NodeId, LineWidths>::new();
+    if links.peek().is_some() {
+        for run in runs {
+            if let Some(owner) = super::text_clip::run_element(dom, run)
+                && dom.local_name(owner) == Some("a")
+            {
+                widths.entry(owner).or_default().add(run);
+            }
+        }
+    }
+    links.filter_map(move |mut link| {
+        if let Some(width) = widths.get(&link.owner)
+            && page
+                .computed(link.owner)
+                .is_some_and(|style| style.display == ComputedDisplay::Inline)
+            && dom
+                .children(link.owner)
+                .all(|n| dom.kind(n) == Some(NodeKind::Text) || dom.local_name(n) == Some("br"))
+        {
+            width.narrow(&mut link.paint_quads);
+        }
         if link.target.is_empty() {
             return None;
         }
