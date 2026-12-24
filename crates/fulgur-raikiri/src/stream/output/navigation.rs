@@ -5,6 +5,7 @@ use crate::paint::navigation::{Area, Href, PageLink};
 use fulgur_core::{Error, Result, units::PX_TO_PT};
 use pdf_writer::Ref;
 use pdf_writer::{Name, Rect, Str, types::ActionType};
+use std::num::NonZeroUsize;
 
 // Only the final anchor index knows which targets exist and which
 // occurrence of a duplicate id wins. Keep each decoded name once.
@@ -59,8 +60,23 @@ impl Targets {
 
 pub(super) struct PendingLink {
     target: usize,
-    areas: Box<[Area]>,
-    tag: Option<usize>,
+    tag: Option<NonZeroUsize>,
+    areas: PendingAreas,
+}
+
+// Only rotated or fragmented links need a separate allocation until EOF.
+enum PendingAreas {
+    Rect(yuba::geom::Rect),
+    Regions(Box<[Area]>),
+}
+
+impl From<Vec<Area>> for PendingAreas {
+    fn from(areas: Vec<Area>) -> Self {
+        match areas.as_slice() {
+            [Area::Rect(rect)] => Self::Rect(*rect),
+            _ => Self::Regions(areas.into_boxed_slice()),
+        }
+    }
 }
 
 enum Action<'a> {
@@ -101,7 +117,7 @@ pub(super) fn emit_ready(
                         let tree = tags.as_deref_mut().ok_or_else(|| {
                             Error::PdfGeneration("missing link structure tree".into())
                         })?;
-                        let (reserved, text) = tree.annotation_parent(doc, index)?;
+                        let (reserved, text) = tree.annotation_parent(doc, index.get())?;
                         doc.deferred_link(&mut annotations, None, bounds, text, reserved, action)?;
                     } else {
                         doc.deferred_link(&mut annotations, None, bounds, None, None, action)?;
@@ -114,8 +130,8 @@ pub(super) fn emit_ready(
                 }
                 pending.push(PendingLink {
                     target: targets.intern(name),
-                    areas: link.areas.into_boxed_slice(),
                     tag: link.tag,
+                    areas: link.areas.into(),
                 });
             }
         }
@@ -146,7 +162,15 @@ pub(super) fn links(
     let quads = doc.version() >= (1, 6);
     let mut slots = slots.iter();
     for link in &links {
-        for areas in regions(&link.areas, quads) {
+        let single;
+        let areas = match &link.areas {
+            PendingAreas::Rect(rect) => {
+                single = Area::Rect(*rect);
+                std::slice::from_ref(&single)
+            }
+            PendingAreas::Regions(areas) => areas.as_ref(),
+        };
+        for areas in regions(areas, quads) {
             // Missing targets still own their slots in the annotation order.
             let slot = slots.next();
             let Some(dest) = dests[link.target] else {
@@ -155,7 +179,7 @@ pub(super) fn links(
             let parent = link
                 .tag
                 .map(|i| {
-                    tags.get(&i).ok_or_else(|| {
+                    tags.get(&i.get()).ok_or_else(|| {
                         Error::PdfGeneration("missing internal link structure element".into())
                     })
                 })
@@ -175,16 +199,15 @@ pub(super) fn links(
     Ok(())
 }
 
-fn annotation<'a>(
-    height: f32,
-    areas: &'a [Area],
-    quads: bool,
-    target: Action<'a>,
-) -> (
-    Rect,
-    impl FnOnce(&mut pdf_writer::writers::Annotation<'_>) + 'a,
-) {
-    let write_quads = quads && !matches!(areas, [Area::Rect(_)]);
+fn annotation_bounds(height: f32, areas: &[Area]) -> Rect {
+    if let [Area::Rect(rect)] = areas {
+        return Rect::new(
+            rect.left(),
+            height - rect.bottom(),
+            rect.right(),
+            height - rect.top(),
+        );
+    }
     let (mut l, mut b, mut r, mut t) = (
         f32::INFINITY,
         f32::INFINITY,
@@ -200,7 +223,20 @@ fn annotation<'a>(
             t = t.max(y);
         }
     }
-    (Rect::new(l, b, r, t), move |link| {
+    Rect::new(l, b, r, t)
+}
+
+fn annotation<'a>(
+    height: f32,
+    areas: &'a [Area],
+    quads: bool,
+    target: Action<'a>,
+) -> (
+    Rect,
+    impl FnOnce(&mut pdf_writer::writers::Annotation<'_>) + 'a,
+) {
+    let write_quads = quads && !matches!(areas, [Area::Rect(_)]);
+    (annotation_bounds(height, areas), move |link| {
         if write_quads {
             link.quad_points(
                 areas
@@ -244,4 +280,15 @@ pub(super) fn outline(
         )?;
     }
     Ok(())
+}
+
+#[test]
+fn pending_link_storage() {
+    let rect = yuba::geom::Rect::from_xywh(1., 2., 3., 4.).unwrap();
+    let areas = PendingAreas::from(vec![Area::Rect(rect)]);
+    assert!(matches!(areas, PendingAreas::Rect(stored) if stored == rect));
+    // Keep the record within the original target, optional tag and slice
+    // footprint on 64-bit platforms.
+    #[cfg(target_pointer_width = "64")]
+    assert!(size_of::<PendingLink>() <= size_of::<(usize, Option<usize>, Box<[Area]>)>());
 }

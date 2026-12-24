@@ -41,7 +41,7 @@ impl Area {
 /// PDF page.
 pub(crate) struct PageLink {
     pub(crate) owner: NodeId,
-    pub(crate) tag: Option<usize>,
+    pub(crate) tag: Option<std::num::NonZeroUsize>,
     pub(crate) href: Href,
     pub(crate) areas: Vec<Area>,
 }

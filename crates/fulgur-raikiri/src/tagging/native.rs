@@ -263,7 +263,12 @@ impl Native {
         }
         parent
     }
-    pub(crate) fn link(&mut self, page: &Page<'_>, owner: NodeId, deferred: bool) -> Option<usize> {
+    pub(crate) fn link(
+        &mut self,
+        page: &Page<'_>,
+        owner: NodeId,
+        deferred: bool,
+    ) -> Option<std::num::NonZeroUsize> {
         let index = self.container(page, owner);
         let element = &mut self.elements[index];
         if element.role != Role::Link {
@@ -272,7 +277,8 @@ impl Native {
         if deferred {
             element.properties().pending_link = true;
         }
-        Some(index)
+        // Index zero is always the Document root.
+        std::num::NonZeroUsize::new(index)
     }
 
     // All fragments of a link share one future structure element.
