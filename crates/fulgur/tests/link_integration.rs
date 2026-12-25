@@ -337,3 +337,111 @@ fn inline_link_includes_padding_and_border_but_not_adjacent_text() {
         assert!((link.rect.urx - plain.urx - extra).abs() < 0.01, "{link:?}");
     }
 }
+
+#[cfg(feature = "raikiri")]
+#[test]
+fn decorated_link_fragments() {
+    use fulgur::{Backend, EngineExt, PdfSettings, PdfVersion};
+    let html = r##"<!doctype html><style>p{width:320px;margin:0}a{background:yellow}</style>
+    <p><a href="#end">Alpha</a> text</p>
+    <p><a href="#end" style="padding:0 10%">Alpha</a> text</p>
+    <p><a href="#end" style="padding:0 32px">Alpha</a> text</p>
+    <p>See <a href="#end">Alpha<br>I</a> text</p>
+    <p>See <a href="#end" style="padding:0 16px">Alpha<br>I</a> text</p>
+    <p>See <a href="#end" style="padding:0 16px">Alpha<br>I<br>Last</a> text</p>
+    <p>See <a href="https://example.org/percent" style="padding:0 5%">Alpha<br>I</a> text</p>
+    <p><a href="https://example.org/mixed">word אבג end</a> here</p>
+    <p><a href="#absent">Not found</a> <a href="#end">Jump</a></p>
+    <p id="end" style="break-before:page">End</p>"##;
+    use PdfVersion::*;
+    for version in [V1_4, V1_5, V1_6, V1_7, V2_0] {
+        let split = matches!(version, V1_4 | V1_5);
+        let e = Engine::builder()
+            .template("links", html)
+            .pdf_settings(PdfSettings {
+                version,
+                ..Default::default()
+            })
+            .build();
+        for bytes in [
+            e.render_html_with(Backend::Raikiri, html).unwrap(),
+            e.render_template_streaming_with(Backend::Raikiri).unwrap(),
+        ] {
+            let links = read(bytes);
+            assert_eq!(links.len(), if split { 14 } else { 9 }, "{links:?}");
+            let width = |i: usize| links[i].rect.urx - links[i].rect.llx;
+            let close = |a: f64, b: f64| assert!((a - b).abs() < 0.02, "{a} vs {b}: {links:?}");
+            close(width(1), width(0) + 48.);
+            close(width(2), width(1));
+            if !split {
+                for (link, count) in links[3..7].iter().zip([2, 2, 3, 2]) {
+                    assert_eq!(link.quads, count);
+                }
+                close(width(4), width(6));
+                assert!(width(4) < 240.);
+                assert_eq!(links[8].target, Target::Page(2));
+                continue;
+            }
+            for first in [5, 7, 10] {
+                close(width(first), width(3) + 12.);
+            }
+            for last in [6, 11] {
+                close(width(last), width(4) + 12.);
+            }
+            close(width(8), width(4));
+            assert!(width(9) < 240.);
+            assert!(width(12) > 0. && width(12) < 240.);
+            assert!(
+                links[..10]
+                    .iter()
+                    .all(|link| link.target == Target::Page(2))
+            );
+            assert_eq!(
+                links[10].target,
+                Target::Uri("https://example.org/percent".into())
+            );
+            assert_eq!(links[11].target, links[10].target);
+            assert_eq!(
+                links[12].target,
+                Target::Uri("https://example.org/mixed".into())
+            );
+            assert_eq!(links[13].target, Target::Page(2));
+        }
+    }
+}
+
+#[cfg(feature = "raikiri")]
+#[test]
+fn inline_links_preserve_layout_when_the_text_axis_changes() {
+    use fulgur::{Backend, EngineExt};
+    let html = r##"<!doctype html><style>p{width:320px;margin:0}</style>
+    <p><a href="#end">Alpha</a> text</p>
+    <p><span><a href="#end" style="padding:0 10%">Alpha</a> text</span></p>
+    <p style="transform:rotate(15deg)"><a href="#end">Alpha</a> text</p>
+    <p style="writing-mode:vertical-rl;height:200px"><a href="#end">Alpha</a> text</p>
+    <p id="end" style="break-before:page">End</p>"##;
+    let e = Engine::builder()
+        .tagged(true)
+        .template("links", html)
+        .build();
+    for bytes in [
+        e.render_html_with(Backend::Raikiri, html).unwrap(),
+        e.render_template_streaming_with(Backend::Raikiri).unwrap(),
+    ] {
+        let links = read(bytes);
+        assert_eq!(links.len(), 4, "{links:?}");
+        assert!(
+            links
+                .iter()
+                .all(|l| l.tag.is_some() && l.target == Target::Page(2)),
+            "{links:?}"
+        );
+        let width = |i: usize| links[i].rect.urx - links[i].rect.llx;
+        assert!((width(1) - width(0) - 48.).abs() < 0.02, "{links:?}");
+        assert_eq!(links[2].quads, 1, "{links:?}");
+        assert!(
+            links[3].rect.ury - links[3].rect.lly > width(3),
+            "{links:?}"
+        );
+    }
+}
