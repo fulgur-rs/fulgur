@@ -125,10 +125,7 @@ impl Tags {
 
 fn decorative_svg(dom: DomView<'_>, node: NodeId) -> bool {
     dom.local_name(node) == Some("svg")
-        && fulgur_core::tagging::decorative_svg(
-            dom.attr(node, "aria-hidden"),
-            dom.attr(node, "role"),
-        )
+        && fulgur_core::tagging::decorative_svg(|key| dom.attr(node, key))
 }
 
 /// An explicit accessible name overrides an otherwise decorative empty alt.
