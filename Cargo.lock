@@ -5246,7 +5246,7 @@ dependencies = [
 [[package]]
 name = "yuba"
 version = "0.1.0"
-source = "git+https://github.com/fulgur-rs/yuba.git?rev=cffafedfd5e939969095fff895a2c5bebd38336a#cffafedfd5e939969095fff895a2c5bebd38336a"
+source = "git+https://github.com/fulgur-rs/yuba.git?rev=6041f382b8e23f41afa07adc2cee0054044d5551#6041f382b8e23f41afa07adc2cee0054044d5551"
 dependencies = [
  "blake3",
  "cssparser 0.37.0",
@@ -5265,7 +5265,6 @@ dependencies = [
  "svgtypes 0.16.1",
  "tempfile",
  "tiny-skia-path 0.12.0",
- "ttf-parser",
  "usvg 0.48.1",
  "xmp-writer",
  "zune-jpeg 0.5.17",
