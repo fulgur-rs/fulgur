@@ -367,6 +367,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn stored_originals_survive_out_of_order_replay_and_report_io_errors() -> io::Result<()> {
+        let mut cache = Cache::default();
+        let insert = |cache: &mut Cache, id, bytes: &[u8]| {
+            let payload = cache.store(bytes);
+            cache.entries.insert(
+                id,
+                Original {
+                    _identity: Weak::new(),
+                    bytes: Some((payload, ImageOrientation::NoTransforms)),
+                },
+            );
+        };
+        insert(&mut cache, 1, b"first");
+        insert(&mut cache, 2, b"second");
+        assert_eq!(cache.load(1)?.unwrap().0.as_ref(), b"first");
+        // Appending after a read must not overwrite another image.
+        insert(&mut cache, 3, b"third");
+        for (id, expected) in [(3, b"third".as_slice()), (2, b"second"), (1, b"first")] {
+            assert_eq!(cache.load(id)?.unwrap().0.as_ref(), expected);
+        }
+        cache.spill.as_mut().unwrap().set_len(5)?;
+        assert_eq!(
+            cache.load(2).unwrap_err().kind(),
+            io::ErrorKind::UnexpectedEof
+        );
+        let file = tempfile::NamedTempFile::new()?;
+        cache.spill = Some(std::fs::File::open(file.path())?);
+        insert(&mut cache, 4, b"read only");
+        assert!(cache.load(4).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn only_actual_animation_chunks_disqualify_a_tagged_png() {
         // Exercise the chunk scanner; the decoder checks payloads and CRCs.
         let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
@@ -416,38 +449,5 @@ mod tests {
         assert_eq!(cache.get(&pixels).unwrap().unwrap().0.as_ref(), b"GIF89a");
         drop(source);
         assert_eq!(Arc::strong_count(&pixels), 1);
-    }
-
-    #[test]
-    fn stored_originals_survive_out_of_order_replay_and_report_io_errors() -> io::Result<()> {
-        let mut cache = Cache::default();
-        let insert = |cache: &mut Cache, id, bytes: &[u8]| {
-            let payload = cache.store(bytes);
-            cache.entries.insert(
-                id,
-                Original {
-                    _identity: Weak::new(),
-                    bytes: Some((payload, ImageOrientation::NoTransforms)),
-                },
-            );
-        };
-        insert(&mut cache, 1, b"first");
-        insert(&mut cache, 2, b"second");
-        assert_eq!(cache.load(1)?.unwrap().0.as_ref(), b"first");
-        // Appending after a read must not overwrite another image.
-        insert(&mut cache, 3, b"third");
-        for (id, expected) in [(3, b"third".as_slice()), (2, b"second"), (1, b"first")] {
-            assert_eq!(cache.load(id)?.unwrap().0.as_ref(), expected);
-        }
-        cache.spill.as_mut().unwrap().set_len(5)?;
-        assert_eq!(
-            cache.load(2).unwrap_err().kind(),
-            io::ErrorKind::UnexpectedEof
-        );
-        let file = tempfile::NamedTempFile::new()?;
-        cache.spill = Some(std::fs::File::open(file.path())?);
-        insert(&mut cache, 4, b"read only");
-        assert!(cache.load(4).is_err());
-        Ok(())
     }
 }
