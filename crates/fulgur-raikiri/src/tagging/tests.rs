@@ -886,9 +886,12 @@ fn fixed_generated_content_and_marker_images_are_tagged_once() {
 }
 
 fn stream_pdf(html: &str) -> Document {
+    stream_pdf_with(&crate::Renderer::new(Default::default()).unwrap(), html)
+}
+
+fn stream_pdf_with(renderer: &crate::Renderer<'_>, html: &str) -> Document {
     let mut bytes = Vec::new();
-    crate::Renderer::new(crate::RenderOptions::default())
-        .unwrap()
+    renderer
         .render_generated_streaming_to(None, &tagged(), &mut bytes, |w| {
             w.write_all(html.as_bytes())?;
             Ok(())
@@ -1706,10 +1709,28 @@ fn ruby_empty_readings_use_the_corresponding_base_in_actual_text() {
 
 #[test]
 fn ruby_generated_readings_are_not_replaced_with_base_text() {
+    let mut assets = fulgur_core::AssetBundle::new();
+    assets
+        .add_font_file(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../examples/.fonts/NotoSansJP-Regular.otf"),
+        )
+        .unwrap();
+    let renderer = crate::Renderer::new(crate::RenderOptions {
+        assets: Some(&assets),
+        system_fonts: false,
+        ..Default::default()
+    })
+    .unwrap();
     for pseudo in ["before", "after"] {
-        let html =
-            format!("<style>rt::{pseudo}{{content:'じ'}}</style><p><ruby>字<rt></rt></ruby></p>");
-        for pdf in [tagged_pdf(&html, &tagged()), stream_pdf(&html)] {
+        let html = format!(
+            "<style>body{{font-family:'Noto Sans JP'}}rt::{pseudo}{{content:'じ'}}</style><p><ruby>字<rt></rt></ruby></p>"
+        );
+        let bytes = renderer.render_html(&html, None, &tagged()).unwrap();
+        for pdf in [
+            Document::load_mem(&bytes).unwrap(),
+            stream_pdf_with(&renderer, &html),
+        ] {
             let readings = elements(&pdf, b"RT");
             assert_eq!(readings.len(), 1, "{}", outline(&pdf));
             assert!(!readings[0].has(b"ActualText"), "{}", outline(&pdf));
