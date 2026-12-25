@@ -128,6 +128,14 @@ If rendering fails, discard the incomplete stream. Regular files are published
 by renaming a temporary file on success.
 Add `--tagged` for a logical structure tree with reading order and link
 annotations. Streaming requires a file and rejects `--stdin`.
+For large or complex documents, adjust Raikiri's per-document DOM node
+limit and per-cascade output budget independently. For example,
+`--max-dom-nodes 200000 --max-cascade-output-bytes 536870912` allows
+200,000 nodes and up to 512 MiB of computed CSS output per cascade run.
+These options apply to HTML and expanded templates, with or without
+streaming or verification. Omit either flag to keep that engine default.
+Neither option caps total process memory.
+
 Blitz and Raikiri both support strict validation. Only Raikiri supports
 `--stream`. Omit `--stream`
 to apply late styles to the whole document, including earlier pages. This
@@ -298,6 +306,8 @@ fulgur render --pdf-ua --verapdf /path/to/verapdf --language en -o report.pdf re
 | `--attach <FILE>` | Embed a data file with PDF/A-3 or PDF/A-4f (repeatable) | unset |
 | `--verapdf` | Development check with a trusted executable. Required for PDF/A and PDF/UA | unset |
 | `--stream` | Incrementally lay out HTML or MiniJinja output (Raikiri only) | false |
+| `--max-dom-nodes N` | Limit DOM nodes per document (Raikiri only) | Engine default |
+| `--max-cascade-output-bytes N` | Limit CSS output bytes per cascade run (Raikiri only) | Engine default |
 
 ## Library Usage
 

@@ -59,6 +59,7 @@ fn exhausted_template_fuel_prevents_pdf_output() {
         assert!(!pdf.exists());
     };
     check(&[]);
+    check(&["--pdf-ua", "--verapdf", "missing-verifier"]);
     #[cfg(feature = "raikiri")]
     check(&["--engine", "raikiri", "--stream"]);
 }
@@ -763,4 +764,183 @@ fn font_compression_is_opt_in_for_both_engines_and_streaming()
         }
     }
     Ok(())
+}
+
+#[test]
+#[cfg(feature = "raikiri")]
+fn raikiri_creation_date_keeps_the_offset_in_info_and_xmp() -> Result<(), Box<dyn std::error::Error>>
+{
+    let dir = TempDir::new()?;
+    let html = dir.path().join("report.html");
+    std::fs::write(&html, HTML)?;
+    for (date, expected) in [
+        ("2026-10-07T01:02:03+09:00", "D:20261007010203+09'00"),
+        ("2026-10-07T01:02:03-03:30", "D:20261007010203-03'30"),
+    ] {
+        for stream in [false, true] {
+            let mut args = vec![
+                "render",
+                html.to_str().unwrap(),
+                "--engine",
+                "raikiri",
+                "--creation-date",
+                date,
+                "-o",
+                "-",
+            ];
+            if stream {
+                args.push("--stream");
+            }
+            let output = run_cli(&args);
+            assert!(
+                output.status.success(),
+                "{args:?} {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let mut pdf = flpdf::Pdf::open_with_options(
+                std::io::Cursor::new(output.stdout),
+                flpdf::PdfOpenOptions {
+                    repair: false,
+                    ..Default::default()
+                },
+            )?;
+            let info = pdf.trailer().try_get_key(b"/Info")?;
+            assert_eq!(
+                info.try_get_key(b"/CreationDate")?.try_get_utf8_value()?,
+                expected.as_bytes()
+            );
+            let xmp = pdf
+                .root_handle()?
+                .try_get_key(b"/Metadata")?
+                .get_stream_data(flpdf::DecodeLevel::Generalized)?;
+            assert!(
+                std::str::from_utf8(&xmp)?
+                    .contains(&format!("<xmp:CreateDate>{date}</xmp:CreateDate>"))
+            );
+            assert!(!pdf.any_warnings());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn layout_limits_require_raikiri_before_io() {
+    for flag in ["--max-dom-nodes", "--max-cascade-output-bytes"] {
+        let result = run_cli(&["render", "missing.html", flag, "100", "-o", "-"]);
+        assert_eq!(result.status.code(), Some(1));
+        assert!(result.stdout.is_empty());
+        let err = String::from_utf8_lossy(&result.stderr);
+        assert!(err.contains("require --engine raikiri"), "{err}");
+    }
+}
+
+#[cfg(feature = "raikiri")]
+#[test]
+fn layout_limits_reach_files_and_templates() {
+    let dir = TempDir::new().unwrap();
+    let input = dir.path().join("index.html");
+    let data = dir.path().join("data.json");
+    let output = dir.path().join("index.pdf");
+    std::fs::write(&data, "{}").unwrap();
+    for stream in [false, true] {
+        for template in [false, true] {
+            let html = if template {
+                "{% for i in range(30) %}<p>{{ i }}</p>{% endfor %}"
+            } else {
+                HTML
+            };
+            std::fs::write(&input, html).unwrap();
+            let mut args = vec![
+                "render",
+                input.to_str().unwrap(),
+                "--engine",
+                "raikiri",
+                "-o",
+                output.to_str().unwrap(),
+                "--creation-date",
+                "2020",
+            ];
+            if stream {
+                args.push("--stream");
+            }
+            if template {
+                args.extend(["--data", data.to_str().unwrap()]);
+            }
+            let result = run_cli(&args);
+            assert!(result.status.success(), "{:?}", result.stderr);
+            let baseline = std::fs::read(&output).unwrap();
+            for (flag, error) in [
+                ("--max-dom-nodes", "DomNodes"),
+                ("--max-cascade-output-bytes", "CascadeOutputBytes"),
+            ] {
+                for checked in [false, true] {
+                    let mut reject = args.clone();
+                    // Only the expanded loop exceeds twelve nodes.
+                    let limit = if template && flag == "--max-dom-nodes" {
+                        "12"
+                    } else {
+                        "1"
+                    };
+                    reject.extend([flag, limit]);
+                    if checked {
+                        reject.extend(["--pdf-ua", "--verapdf", "missing-verifier"]);
+                    }
+                    let result = run_cli(&reject);
+                    let err = String::from_utf8_lossy(&result.stderr);
+                    assert!(
+                        !result.status.success() && err.contains(error),
+                        "{reject:?} {err}"
+                    );
+                    assert_eq!(std::fs::read(&output).unwrap(), baseline);
+                }
+            }
+            args.extend([
+                "--max-dom-nodes",
+                "200000",
+                "--max-cascade-output-bytes",
+                "536870912",
+            ]);
+            let result = run_cli(&args);
+            assert!(result.status.success(), "{:?}", result.stderr);
+            assert_eq!(std::fs::read(&output).unwrap(), baseline);
+        }
+    }
+}
+
+#[cfg(feature = "raikiri")]
+#[test]
+fn layout_limits_reach_stdin_before_validation_or_output() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    for (flag, reason) in [
+        ("--max-dom-nodes", "DomNodes"),
+        ("--max-cascade-output-bytes", "CascadeOutputBytes"),
+    ] {
+        for checked in [false, true] {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_fulgur"));
+            command.args([
+                "render", "--stdin", "--engine", "raikiri", flag, "1", "-o", "-",
+            ]);
+            if checked {
+                command.args(["--pdf-ua", "--verapdf", "missing-verifier"]);
+            }
+            let mut child = command
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(HTML.as_bytes())
+                .unwrap();
+            let result = child.wait_with_output().unwrap();
+            let err = String::from_utf8_lossy(&result.stderr);
+            assert!(!result.status.success() && err.contains(reason), "{err}");
+            assert!(result.stdout.is_empty());
+        }
+    }
 }

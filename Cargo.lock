@@ -2956,7 +2956,7 @@ checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 [[package]]
 name = "raikiri-dom"
 version = "0.0.19"
-source = "git+https://github.com/fulgur-rs/raikiri?rev=c13e7be77db0025e363758bbc9271c709071dcb3#c13e7be77db0025e363758bbc9271c709071dcb3"
+source = "git+https://github.com/fulgur-rs/raikiri?rev=f91e752ca1b5c92791abd48bd48cedaf6d2ef102#f91e752ca1b5c92791abd48bd48cedaf6d2ef102"
 dependencies = [
  "bitflags 2.13.2",
  "cssparser 0.37.0",
@@ -2979,7 +2979,7 @@ dependencies = [
 [[package]]
 name = "raikiri-html"
 version = "0.0.19"
-source = "git+https://github.com/fulgur-rs/raikiri?rev=c13e7be77db0025e363758bbc9271c709071dcb3#c13e7be77db0025e363758bbc9271c709071dcb3"
+source = "git+https://github.com/fulgur-rs/raikiri?rev=f91e752ca1b5c92791abd48bd48cedaf6d2ef102#f91e752ca1b5c92791abd48bd48cedaf6d2ef102"
 dependencies = [
  "cssparser 0.37.0",
  "data-url",
@@ -3002,12 +3002,12 @@ dependencies = [
 [[package]]
 name = "raikiri-layout-geometry"
 version = "0.0.19"
-source = "git+https://github.com/fulgur-rs/raikiri?rev=c13e7be77db0025e363758bbc9271c709071dcb3#c13e7be77db0025e363758bbc9271c709071dcb3"
+source = "git+https://github.com/fulgur-rs/raikiri?rev=f91e752ca1b5c92791abd48bd48cedaf6d2ef102#f91e752ca1b5c92791abd48bd48cedaf6d2ef102"
 
 [[package]]
 name = "raikiri-layout-style"
 version = "0.0.19"
-source = "git+https://github.com/fulgur-rs/raikiri?rev=c13e7be77db0025e363758bbc9271c709071dcb3#c13e7be77db0025e363758bbc9271c709071dcb3"
+source = "git+https://github.com/fulgur-rs/raikiri?rev=f91e752ca1b5c92791abd48bd48cedaf6d2ef102#f91e752ca1b5c92791abd48bd48cedaf6d2ef102"
 dependencies = [
  "raikiri-layout-geometry",
  "raikiri-style",
@@ -3017,7 +3017,7 @@ dependencies = [
 [[package]]
 name = "raikiri-net"
 version = "0.0.19"
-source = "git+https://github.com/fulgur-rs/raikiri?rev=c13e7be77db0025e363758bbc9271c709071dcb3#c13e7be77db0025e363758bbc9271c709071dcb3"
+source = "git+https://github.com/fulgur-rs/raikiri?rev=f91e752ca1b5c92791abd48bd48cedaf6d2ef102#f91e752ca1b5c92791abd48bd48cedaf6d2ef102"
 dependencies = [
  "bytes",
  "data-url",
@@ -3030,7 +3030,7 @@ dependencies = [
 [[package]]
 name = "raikiri-style"
 version = "0.0.19"
-source = "git+https://github.com/fulgur-rs/raikiri?rev=c13e7be77db0025e363758bbc9271c709071dcb3#c13e7be77db0025e363758bbc9271c709071dcb3"
+source = "git+https://github.com/fulgur-rs/raikiri?rev=f91e752ca1b5c92791abd48bd48cedaf6d2ef102#f91e752ca1b5c92791abd48bd48cedaf6d2ef102"
 dependencies = [
  "cssparser 0.37.0",
  "precomputed-hash",
@@ -3044,7 +3044,7 @@ dependencies = [
 [[package]]
 name = "raikiri-svg"
 version = "0.0.19"
-source = "git+https://github.com/fulgur-rs/raikiri?rev=c13e7be77db0025e363758bbc9271c709071dcb3#c13e7be77db0025e363758bbc9271c709071dcb3"
+source = "git+https://github.com/fulgur-rs/raikiri?rev=f91e752ca1b5c92791abd48bd48cedaf6d2ef102#f91e752ca1b5c92791abd48bd48cedaf6d2ef102"
 dependencies = [
  "cssparser 0.37.0",
  "data-url",
@@ -3061,7 +3061,7 @@ dependencies = [
 [[package]]
 name = "raikiri-traits"
 version = "0.0.19"
-source = "git+https://github.com/fulgur-rs/raikiri?rev=c13e7be77db0025e363758bbc9271c709071dcb3#c13e7be77db0025e363758bbc9271c709071dcb3"
+source = "git+https://github.com/fulgur-rs/raikiri?rev=f91e752ca1b5c92791abd48bd48cedaf6d2ef102#f91e752ca1b5c92791abd48bd48cedaf6d2ef102"
 dependencies = [
  "bytes",
  "libc",
@@ -3602,8 +3602,9 @@ checksum = "0fda2ff0d084019ba4d7c6f371c95d8fd75ce3524c3cb8fb653a3023f6323e64"
 
 [[package]]
 name = "shodo"
-version = "0.0.58"
-source = "git+https://github.com/fulgur-rs/shodo?rev=094975106d24ea5c0727b3911d72cf0d2d1bb34e#094975106d24ea5c0727b3911d72cf0d2d1bb34e"
+version = "0.0.59"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6187592d814dd1426475f18fe4c14d8ade2ce913367c7fc5216756750f95a16c"
 dependencies = [
  "foldhash 0.2.0",
  "fontique 0.11.1",
@@ -5246,7 +5247,7 @@ dependencies = [
 [[package]]
 name = "yuba"
 version = "0.1.0"
-source = "git+https://github.com/fulgur-rs/yuba.git?rev=8047f66dd60fe1be507af39bbeaa807206312b50#8047f66dd60fe1be507af39bbeaa807206312b50"
+source = "git+https://github.com/fulgur-rs/yuba.git?rev=ed28bf6479cae6c3988cf9d99e4cc688ae0292a8#ed28bf6479cae6c3988cf9d99e4cc688ae0292a8"
 dependencies = [
  "blake3",
  "flate2",
@@ -5258,6 +5259,7 @@ dependencies = [
  "read-fonts 0.39.2",
  "resvg",
  "roxmltree 0.21.1",
+ "skrifa 0.42.1",
  "subsetter",
  "svgtypes 0.16.1",
  "tempfile",

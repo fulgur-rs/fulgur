@@ -2094,6 +2094,77 @@ pub(crate) fn explicit_name(
         })
 }
 
+pub(crate) fn decorative_svg(elem: &blitz_dom::node::ElementData) -> bool {
+    fulgur_core::tagging::decorative_svg(|key| get_attr(elem, key))
+}
+
+pub(crate) fn svg_name(doc: &BaseDocument, node: &Node) -> Option<String> {
+    let elem = node.element_data()?;
+    if decorative_svg(elem) {
+        return None;
+    }
+    explicit_name(doc, elem).or_else(|| {
+        fulgur_core::tagging::svg_alternative(
+            node.children.iter().filter_map(|&id| {
+                Some((doc.get_node(id)?.element_data()?.name.local.as_ref(), id))
+            }),
+            |id| element_text(doc, id),
+        )
+    })
+}
+
+pub(crate) fn link_text(doc: &BaseDocument, node: usize) -> Option<String> {
+    fulgur_core::tagging::content_label(
+        node,
+        |id| {
+            doc.get_node(id)
+                .into_iter()
+                .flat_map(|n| n.children.iter().copied())
+                // Skip the entire subtree before it can supply text, image
+                // alternatives, SVG titles, or block separators.
+                .filter(|&child| {
+                    let Some(elem) = doc.get_node(child).and_then(|n| n.element_data()) else {
+                        return true;
+                    };
+                    !display_is_none(doc, child)
+                        && !get_attr(elem, "aria-hidden")
+                            .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"))
+                })
+        },
+        |id| Some(doc.get_node(id)?.element_data()?.name.local.as_ref()),
+        |id| {
+            let node = doc.get_node(id)?;
+            let NodeData::Text(text) = &node.data else {
+                return None;
+            };
+            // Visibility can be restored by a descendant. Check the text's
+            // immediate parent instead of pruning the ancestor's subtree.
+            if node
+                .parent
+                .is_some_and(|parent| visibility_is_hidden(doc, parent))
+            {
+                return None;
+            }
+            Some(text.content.as_ref())
+        },
+        |id| {
+            let child = doc.get_node(id)?;
+            let elem = child.element_data()?;
+            if visibility_is_hidden(doc, id) {
+                return None;
+            }
+            if elem.name.local.as_ref() == "svg" {
+                return svg_name(doc, child);
+            }
+            explicit_name(doc, elem).or_else(|| {
+                get_attr(elem, "alt")
+                    .filter(|s| !s.trim().is_empty())
+                    .map(str::to_owned)
+            })
+        },
+    )
+}
+
 /// Extract the parsed `usvg::Tree` from an inline `<svg>` element, if present.
 ///
 /// Blitz parses inline `<svg>` elements during DOM construction (default `svg`
@@ -2480,7 +2551,7 @@ fn caption_side_is_bottom(doc: &HtmlDocument, caption_id: usize) -> bool {
 /// True when the cascade computed `display: none` for `node_id`. A node with
 /// no resolved styles is treated as not-hidden — the caption restructure pass
 /// only *skips* on an explicit hidden cascade, never on missing styles.
-fn display_is_none(doc: &HtmlDocument, node_id: usize) -> bool {
+fn display_is_none(doc: &BaseDocument, node_id: usize) -> bool {
     doc.get_node(node_id)
         .and_then(|n| n.primary_styles())
         .is_some_and(|s| s.clone_display().is_none())
@@ -9872,5 +9943,42 @@ mod extract_html_title_tests {
             &[],
         );
         assert_eq!(super::extract_html_title(&doc), None);
+    }
+}
+
+#[cfg(test)]
+mod link_text_tests {
+    use super::*;
+
+    #[test]
+    fn link_text_allows_descendants_to_restore_visibility() {
+        let mut doc = parse(
+            concat!(
+                r#"<a id="link" href="/">Open<span style="visibility:hidden">Secret"#,
+                r#"<span style="visibility:visible">File</span>Hidden</span></a>"#,
+            ),
+            600.,
+            &[],
+        );
+        resolve(&mut doc);
+        let link = doc.get_element_by_id("link").unwrap();
+        assert_eq!(link_text(&doc, link).as_deref(), Some("OpenFile"));
+    }
+
+    #[test]
+    fn link_text_skips_hidden_subtrees_and_keeps_visible_siblings() {
+        let mut doc = parse(
+            concat!(
+                r#"<a id="link" href="/">Open<span aria-hidden=" TRUE ">"#,
+                r#"<img aria-hidden="false" alt="Secret">Hidden<svg><title>Private</title></svg></span>"#,
+                r#"<span style="display:none">Invisible<img alt="Other"></span>"#,
+                r#"<span aria-hidden="false"><img alt="File"></span></a>"#,
+            ),
+            600.,
+            &[],
+        );
+        resolve(&mut doc);
+        let link = doc.get_element_by_id("link").unwrap();
+        assert_eq!(link_text(&doc, link).as_deref(), Some("OpenFile"));
     }
 }

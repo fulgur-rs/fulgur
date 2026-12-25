@@ -33,6 +33,135 @@ pub fn referenced_label<Id: Eq + std::hash::Hash + Copy>(
     (!label.is_empty()).then_some(label)
 }
 
+/// Explicit ARIA names override a presentational role, but never aria-hidden.
+pub fn decorative_svg<'a>(attr: impl Fn(&str) -> Option<&'a str>) -> bool {
+    attr("aria-hidden").is_some_and(|s| s.trim().eq_ignore_ascii_case("true"))
+        || (attr("role")
+            .and_then(|s| s.split_ascii_whitespace().next())
+            .is_some_and(|r| {
+                r.eq_ignore_ascii_case("presentation") || r.eq_ignore_ascii_case("none")
+            })
+            && !["aria-label", "aria-labelledby"]
+                .iter()
+                .any(|key| attr(key).is_some_and(|value| !value.trim().is_empty())))
+}
+
+/// Use an SVG's own title, falling back to its description. Titles on
+/// shapes and nested graphics only describe those parts of the image.
+pub fn svg_alternative<'a, Id>(
+    children: impl Iterator<Item = (&'a str, Id)>,
+    text: impl Fn(Id) -> String,
+) -> Option<String> {
+    let mut description = None;
+    for (name, child) in children {
+        match name {
+            "title" => {
+                let title = text(child);
+                if !title.trim().is_empty() {
+                    return Some(title.trim().to_owned());
+                }
+            }
+            "desc" if description.is_none() => description = Some(child),
+            _ => {}
+        }
+    }
+    let description = text(description?);
+    let trimmed = description.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+/// Build an accessible name in reading order without splitting inline text.
+#[derive(Default)]
+pub struct ContentLabel {
+    text: String,
+    boundary: bool,
+}
+
+impl ContentLabel {
+    /// Defer the separator until the next visible fragment.
+    pub fn separate(&mut self) {
+        self.boundary = true;
+    }
+
+    /// Append plain text, preserving whitespace supplied by the author.
+    pub fn push(&mut self, value: &str) {
+        if value.is_empty() {
+            return;
+        }
+        if self.boundary
+            && !self.text.is_empty()
+            && !self.text.ends_with(char::is_whitespace)
+            && !value.starts_with(char::is_whitespace)
+        {
+            self.text.push(' ');
+        }
+        self.text.push_str(value);
+        self.boundary = false;
+    }
+
+    /// An SVG label replaces the whole subtree and forms a separate word.
+    pub fn push_svg(&mut self, label: &str) {
+        let label = label.trim();
+        if !label.is_empty() {
+            self.separate();
+            self.push(label);
+            self.separate();
+        }
+    }
+
+    /// Trim outside whitespace once, after all fragments have been appended.
+    pub fn finish(mut self) -> Option<String> {
+        self.text.truncate(self.text.trim_end().len());
+        self.text
+            .drain(..self.text.len() - self.text.trim_start().len());
+        (!self.text.is_empty()).then_some(self.text)
+    }
+}
+
+/// Read a link or heading in DOM order. An inline SVG contributes its
+/// accessible name once. Its internal metadata and drawing labels are
+/// private to the figure. Keep ARIA reference resolution separate.
+pub fn content_label<'a, Id: Copy, Children: Iterator<Item = Id>>(
+    root: Id,
+    children: impl Fn(Id) -> Children,
+    name: impl Fn(Id) -> Option<&'a str>,
+    text: impl Fn(Id) -> Option<&'a str>,
+    image: impl Fn(Id) -> Option<String>,
+) -> Option<String> {
+    let mut out = ContentLabel::default();
+    let mut stack = vec![children(root)];
+    while let Some(siblings) = stack.last_mut() {
+        let Some(node) = siblings.next() else {
+            stack.pop();
+            continue;
+        };
+        if let Some(value) = text(node) {
+            out.push(value);
+            continue;
+        }
+        match name(node) {
+            Some(tag @ ("svg" | "img")) => {
+                if let Some(label) = image(node) {
+                    if tag == "svg" {
+                        out.push_svg(&label);
+                    } else {
+                        out.push(&label);
+                    }
+                }
+                continue;
+            }
+            Some(
+                "br" | "div" | "p" | "li" | "ul" | "ol" | "table" | "tr" | "td" | "th" | "h1"
+                | "h2" | "h3" | "h4" | "h5" | "h6" | "section" | "article" | "header" | "footer"
+                | "blockquote" | "pre" | "hr" | "nav" | "aside" | "figure",
+            ) => out.separate(),
+            _ => {}
+        }
+        stack.push(children(node));
+    }
+    out.finish()
+}
+
 /// PDF roles for HTML elements. Backends read alternate text and
 /// heading titles from the DOM when they build the structure tree.
 /// `ListNumbering` is carried here because `ul`/`ol` distinction is
@@ -170,7 +299,7 @@ pub fn classify_element(local_name: &str) -> Option<PdfTag> {
         "div" | "blockquote" | "section" | "article" | "main" | "aside" | "nav" | "header"
         | "footer" | "caption" | "figure" | "figcaption" => Some(PdfTag::Div),
         "span" => Some(PdfTag::Span),
-        "img" => Some(PdfTag::Figure),
+        "img" | "svg" => Some(PdfTag::Figure),
         "ul" => Some(PdfTag::L {
             numbering: ListNumbering::Disc,
         }),
@@ -280,6 +409,7 @@ mod tests {
     fn classify_element_recognises_span_and_img() {
         assert_eq!(classify_element("span"), Some(PdfTag::Span));
         assert_eq!(classify_element("img"), Some(PdfTag::Figure));
+        assert_eq!(classify_element("svg"), Some(PdfTag::Figure));
     }
 
     #[test]

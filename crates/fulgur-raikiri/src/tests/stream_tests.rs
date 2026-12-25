@@ -1083,6 +1083,14 @@ fn check_early_input(tagged: bool, settings: PdfSettings, running: bool) {
         assert!(raw.contains("/DefaultGray [/ICCBased "));
     }
     let pdf = lopdf::Document::load_mem(&data).unwrap();
+    assert_eq!(
+        matches!(
+            pdf.reference_table.cross_reference_type,
+            lopdf::xref::XrefType::CrossReferenceStream
+        ),
+        settings.compress_content_streams && settings.version >= PdfVersion::V1_5,
+        "{settings:?}",
+    );
     assert_eq!(pdf.get_pages().len(), 9);
     assert_eq!(pdf.catalog().unwrap().has(b"StructTreeRoot"), tagged);
     if tagged {
@@ -1813,6 +1821,39 @@ fn writer_stream_nested_opacity_uses_groups() {
     assert!(pdf.extract_text(&[1]).unwrap().contains("outside"));
 }
 
+// Ten full-contrast ramps exceed the fan budget.
+const LONG_SWEEP: &str = "<style>@page{size:640px 640px;margin:0}body{margin:0}div{width:640px;height:640px;background:conic-gradient(black,white,black,white,black,white,black,white,black,white,black)}</style><div></div>";
+
+#[test]
+fn writer_stream_long_opaque_sweep_uses_masked_mesh() {
+    let bytes = via_writer(LONG_SWEEP, &Config::default(), Default::default());
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(text.contains("/ShadingType 6"));
+    assert!(text.contains("/S /Alpha"));
+    assert!(!text.contains("/Subtype /Image"));
+}
+
+#[test]
+#[ignore = "requires pdftoppm, qpdf and Ghostscript"]
+fn writer_stream_long_opaque_sweep_pixels() {
+    let (full, streamed, pdf) = shading_rasters(LONG_SWEEP, 640, 640);
+    assert!(full == streamed);
+    for pixels in [streamed, gs_raster(&pdf, 640, 640)] {
+        // Check each authored stop, allowing for pixel-center rounding.
+        for i in 0..10 {
+            let angle = std::f32::consts::TAU * i as f32 / 10.;
+            let x = (320. + 260. * angle.sin()) as usize;
+            let y = (320. - 260. * angle.cos()) as usize;
+            let rgb = &pixels[(640 * y + x) * 3..][..3];
+            let expected = if i % 2 == 0 { 0 } else { 255 };
+            assert!(
+                rgb.iter().all(|c| c.abs_diff(expected) < 20),
+                "stop {i}: {rgb:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn writer_stream_native_gradient_shapes() {
     let html = SHADINGS.replace("40deg,red,blue,red", "40deg,red,rgba(0,0,255,.5),red");
@@ -2117,17 +2158,59 @@ fn writer_stream_conic_ranges_tagged_pixels() {
 }
 
 #[test]
-fn writer_stream_dense_conic_keeps_the_period() {
+fn writer_stream_dense_conic_keeps_the_period()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
     let html = CONIC_RANGES.replace("90deg", "0.1deg");
-    let bytes = via_writer(&html, &Config::default(), Default::default());
-    let raw = String::from_utf8_lossy(&bytes);
-    assert!(raw.contains("/ShadingType 1"));
-    assert!(raw.contains("atan"));
-    assert!(bytes.len() < 20000);
-    assert_eq!(
-        lopdf::Document::load_mem(&bytes).unwrap().get_pages().len(),
-        1
-    );
+    for compress_content_streams in [false, true] {
+        let settings = PdfSettings {
+            compress_content_streams,
+            ..Default::default()
+        };
+        let bytes = via_writer(&html, &Config::default(), settings);
+        assert!(bytes.len() < 20000);
+        let mut pdf = flpdf::Pdf::open_with_options(
+            std::io::Cursor::new(bytes),
+            flpdf::PdfOpenOptions {
+                repair: false,
+                ..Default::default()
+            },
+        )?;
+        assert_eq!(
+            flpdf::PageDocumentHelper::new(&mut pdf)
+                .get_all_pages()?
+                .len(),
+            1
+        );
+        let mut found = false;
+        for (id, entry) in pdf.get_xref_table() {
+            if !matches!(entry, flpdf::XrefEntry::Uncompressed { .. }) {
+                continue;
+            }
+            let shading = pdf.get_object_handle(id);
+            if shading.type_name()? != "dictionary"
+                || shading.try_get_key(b"/ShadingType")?.as_integer() != Some(1)
+            {
+                continue;
+            }
+            let function = shading.try_get_key(b"/Function")?;
+            assert_eq!(
+                function
+                    .try_get_stream_dict()?
+                    .try_get_key(b"/FunctionType")?
+                    .as_integer(),
+                Some(4)
+            );
+            let data = function.get_stream_data(flpdf::DecodeLevel::Generalized)?;
+            let code = std::str::from_utf8(&data)?;
+            if code.split_ascii_whitespace().any(|op| op == "atan") {
+                assert!(code.split_ascii_whitespace().any(|op| op == "floor"));
+                found = true;
+            }
+        }
+        assert!(found, "missing repeating conic function");
+        assert!(!pdf.any_warnings());
+    }
+    Ok(())
 }
 
 #[test]
@@ -2470,6 +2553,74 @@ const VERTICAL_TEXT: &str = r#"<meta charset=utf-8><style>
 @page{size:320px 300px;margin:0}body{margin:12px;font:24px/36px 'Noto Sans CJK JP',sans-serif}
 div{writing-mode:vertical-rl;height:270px;color:rgba(16,80,180,.65)}
 </style><div>吾輩は猫 ABC</div>"#;
+
+#[test]
+fn vertical_links_exclude_surrounding_text() -> std::result::Result<(), Box<dyn std::error::Error>>
+{
+    let mut assets = fulgur_core::AssetBundle::new();
+    assets.add_font_file(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/.fonts/NotoSansJP-Regular.otf"),
+    )?;
+    let renderer = Renderer::new(RenderOptions {
+        assets: Some(&assets),
+        system_fonts: false,
+        ..Default::default()
+    })?;
+    let config = Config::builder().tagged(true).build();
+    for (mode, style, nested, expected_bottom) in [
+        ("vertical-rl", "", false, 144.),
+        ("vertical-lr", "", false, 144.),
+        (
+            "vertical-rl",
+            "padding:4px 0 8px;border:2px solid",
+            false,
+            132.,
+        ),
+        ("vertical-lr", "padding:5% 0", false, 123.75),
+        ("vertical-rl", "padding:5% 0", true, 123.75),
+    ] {
+        let mut link = format!("<a href='https://example.org' style='{style}'>日本</a>");
+        if nested {
+            link = format!("<span>{link}</span>");
+        }
+        let html = VERTICAL_TEXT
+            .replace("vertical-rl", mode)
+            .replace("吾輩は猫 ABC", &format!("前前{link}後後"));
+        let (_dir, path) = input(&html);
+        for bytes in [
+            renderer.render(&path, &config)?,
+            renderer.render_streaming(&path, &config)?,
+        ] {
+            let mut doc = flpdf::Pdf::open_with_options(
+                std::io::Cursor::new(bytes),
+                flpdf::PdfOpenOptions {
+                    repair: false,
+                    ..Default::default()
+                },
+            )?;
+            let pages = flpdf::PageDocumentHelper::new(&mut doc).get_all_pages()?;
+            let links = pages[0]
+                .try_get_key(b"/Annots")?
+                .try_get_array_as_vector()?;
+            assert_eq!(links.len(), 1);
+            links[0]
+                .try_get_key(b"/StructParent")?
+                .try_get_int_value()?;
+            let rect = links[0].try_get_key(b"/Rect")?.try_get_array_as_vector()?;
+            let bottom = rect[1].try_get_numeric_value()?;
+            let top = rect[3].try_get_numeric_value()?;
+            // Two 24px characters follow two unlinked ones, below 12px
+            // of body margin. Fixed decoration adds 16px. Each percentage
+            // edge uses 5% of the 270px vertical inline size.
+            assert!(
+                (top - 180.).abs() < 0.1 && (bottom - expected_bottom).abs() < 0.1,
+                "{mode} {style}: {bottom}..{top}"
+            );
+            assert!(!doc.any_warnings());
+        }
+    }
+    Ok(())
+}
 
 #[test]
 fn writer_stream_vertical_and_alpha_text() {
@@ -4515,7 +4666,7 @@ fn native_svg_glyph_callback_reaches_all_page_writers() {
         assert_eq!(glyph.foreground, [0, 0, 255]);
         let rect = yuba::geom::Rect::from_xywh(0., -600., 500., 600.).unwrap();
         surface.set_fill(Some(yuba::paint::Color::Rgb(0, 255, 0).into()));
-        surface.draw_path(&yuba::geom::PathBuilder::from_rect(rect));
+        surface.draw_path(&yuba::geom::PathBuilder::from_rect(rect))?;
         Ok(Some(rect))
     });
     let (dir, path) = input(
@@ -4611,7 +4762,7 @@ fn native_svg_glyph_checked_output() {
         CALLS.fetch_add(1, Ordering::Relaxed);
         let rect = yuba::geom::Rect::from_xywh(0., -700., 600., 700.).unwrap();
         surface.set_fill(Some(yuba::paint::Color::Rgb(0, 0, 255).into()));
-        surface.draw_path(&yuba::geom::PathBuilder::from_rect(rect));
+        surface.draw_path(&yuba::geom::PathBuilder::from_rect(rect))?;
         Ok(Some(rect))
     });
     let (_dir, path) = input(
@@ -5632,6 +5783,75 @@ fn running_count_input(last: usize) -> String {
 }
 
 #[test]
+fn running_count_without_links_needs_no_annotation_arrays() {
+    let html = running_count_input(4).replace(
+        "<a href='#end' aria-label='Last'></a>",
+        "<span><b>Head</b></span>",
+    );
+    for tagged in [false, true] {
+        let config = Config::builder().tagged(tagged).build();
+        for body_link in [false, true] {
+            let input = if body_link {
+                html.replace("<p>First</p>", "<p><a href='#end'>First</a></p>")
+            } else {
+                html.clone()
+            };
+            let bytes = via_writer(&input, &config, Default::default());
+            let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+            let pages = pdf.get_pages();
+            assert_eq!(pages.len(), 5);
+            assert!(margin_text(&pdf, 1).contains("Head"));
+            for (&n, &id) in &pages {
+                if body_link && n == 1 {
+                    assert_eq!(destinations(&pdf, n), [pages[&5]]);
+                } else {
+                    assert!(!pdf.get_dictionary(id).unwrap().has(b"Annots"), "page {n}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn running_count_links_skip_the_first_occurrence_page() {
+    let html = running_count_input(4).replace(
+        "content:element(header)",
+        "width:60px; content:element(header, first-except)",
+    );
+    let bytes = via_writer(
+        &html,
+        &Config::builder().tagged(true).build(),
+        Default::default(),
+    );
+    let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+    let pages = pdf.get_pages();
+    assert_eq!(pages.len(), 5);
+    assert!(destinations(&pdf, 1).is_empty());
+    for n in 2..=5 {
+        assert_eq!(destinations(&pdf, n), [pages[&5]]);
+        assert!(pdf.get_page_annotations(pages[&n]).unwrap()[0].has(b"StructParent"));
+    }
+}
+
+#[test]
+fn running_count_preserves_links_after_complex_header_content() {
+    let prefix = "<span></span>".repeat(80);
+    let html = running_count_input(4).replace("<header>", &format!("<header>{prefix}"));
+    let bytes = via_writer(
+        &html,
+        &Config::builder().tagged(true).build(),
+        Default::default(),
+    );
+    let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+    let pages = pdf.get_pages();
+    assert_eq!(pages.len(), 5);
+    for (&n, &id) in &pages {
+        assert_eq!(destinations(&pdf, n), [pages[&5]]);
+        assert!(pdf.get_page_annotations(id).unwrap()[0].has(b"StructParent"));
+    }
+}
+
+#[test]
 fn running_count_links_follow_final_placement() {
     // The two-digit total shares the header row with the running box.
     let html = running_count_input(11)
@@ -5792,5 +6012,25 @@ fn resolved_margin_form_precedes_the_tail() {
         assert!(offset(pdf.get_page_contents(pages[&1])[0]) < offset(form));
         assert!(offset(form) < offset(pdf.get_page_contents(pages[&9])[0]));
         assert_eq!(margin_text(&pdf, 1).trim(), "1/9");
+    }
+}
+
+#[test]
+#[ignore = "requires qpdf, Poppler and Ghostscript"]
+fn translucent_sweep_applies_opacity_once_at_mesh_boundaries() {
+    let html = "<style>@page{size:120px 120px;margin:0}body{margin:0;background:blue}
+        div{height:120px;background:conic-gradient(from 90deg,rgba(255,0,0,0),red)}</style><div></div>";
+    let (plain, tagged, pdf) = tagged_rasters(html, 120, 120);
+    let gs = gs_raster(&pdf, 120, 120);
+    for (name, pixels) in [("batch", plain), ("stream", tagged), ("gs", gs)] {
+        // The sweep starts at three o'clock and turns clockwise.
+        for (x, y, red) in [(60, 90, 64u8), (30, 60, 128), (60, 50, 191)] {
+            let i = (120 * y + x) * 3;
+            let c = &pixels[i..i + 3];
+            assert!(
+                c[0].abs_diff(red) <= 9 && c[1] == 0 && c[2].abs_diff(255 - red) <= 9,
+                "{name} at ({x},{y}): {c:?}"
+            );
+        }
     }
 }

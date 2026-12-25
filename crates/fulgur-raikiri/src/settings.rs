@@ -11,6 +11,8 @@ pub(crate) struct Settings {
 impl Renderer<'_> {
     /// Set output options for subsequent documents, replacing previous settings.
     /// Use [crate::Validation] with the checked APIs for PDF/A and PDF/UA.
+    /// With content compression enabled, Raikiri writes the final index as
+    /// a cross-reference stream for PDF 1.5 and later. PDF 1.4 keeps its table.
     ///
     /// ```
     /// use fulgur_raikiri::{PdfSettings, PdfVersion, Renderer, RenderOptions};

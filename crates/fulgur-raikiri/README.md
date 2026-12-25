@@ -263,9 +263,19 @@ The shared HTML mapping in `fulgur_core::tagging` covers headings with
 their text as title, paragraphs, generic containers as `Div`, lists with
 `Lbl`/`LBody` items, tables with header scope, images as `Figure` with their
 `alt`, and `<a href>` as `Link` holding its content and its tagged link
-annotation. Raikiri also maps `<q>` to `Quote` and `<code>` to `Code`. A nonempty
-`lang` on an otherwise unclassified wrapper creates a `Span` for inline text
+annotation. Raikiri also maps `<q>` to `Quote` and `<code>` to `Code`.
+From PDF 1.5, a nonblank `title` on `<abbr>` or `<acronym>` supplies the
+expanded form (`/E`) on a `Span`. Text extraction keeps the abbreviation.
+In PDF 2.0, `<strong>` and `<em>` use the standard `Strong` and `Em` roles.
+In PDF 1.x their text stays in the enclosing element unless a language
+override needs a separate tag. A nonempty `lang` on an otherwise unclassified wrapper creates a `Span` for inline text
 or a `Div` for block content. Each language override applies to its own subtree.
+From PDF 1.5, a word written with `<ruby>` groups its base text in one
+`RB` and its direct `<rt>` readings in one `RT` under a single `Ruby`.
+For example, `<ruby>東<rt>とう</rt>京<rt>きょう</rt></ruby>` gives the
+base 東京 and the reading とうきょう. Visible fallback parentheses use
+`RP`. Incomplete pairs use ordinary spans. PDF 1.4 keeps the original
+inline content without ruby roles.
 Text, images and list markers belong to their element in document order.
 Text outside any classified element gets its own `P`.
 Backgrounds, borders, text decorations, column rules and margin boxes
