@@ -132,6 +132,7 @@ impl NativeTags {
         &mut self,
         doc: &mut Document<impl Write>,
         parent: &TagId,
+        enclosing_link: Option<usize>,
         marks: Vec<(Option<usize>, Option<NodeId>, Item)>,
         drawables: &Drawables,
     ) -> io::Result<()> {
@@ -145,7 +146,9 @@ impl NativeTags {
         let mut path = Vec::new();
         for (span, leaf, mark) in marks {
             path.clear();
-            let mut link = span;
+            // A box and its runs can share an anchor. The enclosing Link
+            // already owns the annotation for that anchor.
+            let mut link = span.filter(|ptr| Some(*ptr) != enclosing_link);
             let mut next = leaf;
             while let Some(id) = next {
                 let node = &self.inline.nodes[&id];
@@ -192,12 +195,9 @@ impl NativeTags {
                     let (tag, _) = structure_tag(drawables, node, self.nodes.contains_key(&node));
                     let child = doc.tag(Some(owner), tag)?;
                     if let Some(entry) = self.nodes.remove(&node) {
-                        for (_, _, item) in entry.marks {
-                            let Item::Mark(content) = item else {
-                                return Err(io::Error::other("nested inline child"));
-                            };
-                            doc.attach_tag(&child, &content)?;
-                        }
+                        // Only leaf boxes pass finish's filter, so this call
+                        // cannot descend into a second inline child.
+                        self.attach_marks(doc, &child, span, entry.marks, drawables)?;
                     }
                     doc.close_tag(&child)?;
                 }
@@ -253,15 +253,16 @@ impl NativeTags {
     ) -> io::Result<()> {
         // A heap stack keeps deep HTML from consuming the process stack.
         let mut children = drawables.semantic_children();
-        // Only plain leaves can move into a paragraph run. Keep complex
-        // subtrees and spans with their own link or language runs intact.
+        // Leaf boxes retain local links and formatting scopes. Keep
+        // independent subtrees in their original structure.
         let candidates = self.inline_children.len();
         self.inline_children.retain(|node| {
             !children.contains_key(&Some(*node))
                 && self.nodes.get(node).is_none_or(|entry| {
-                    entry.marks.iter().all(|(link, scope, item)| {
-                        link.is_none() && scope.is_none() && matches!(item, Item::Mark(_))
-                    })
+                    entry
+                        .marks
+                        .iter()
+                        .all(|(_, _, item)| matches!(item, Item::Mark(_)))
                 })
         });
         if self.inline_children.len() != candidates {
@@ -347,7 +348,7 @@ impl NativeTags {
             } else {
                 id
             };
-            self.attach_marks(doc, &id, entry.marks, drawables)?;
+            self.attach_marks(doc, &id, None, entry.marks, drawables)?;
             stack.push((
                 id,
                 child_rows,

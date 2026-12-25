@@ -658,6 +658,30 @@ mod tests {
     use crate::units::F32Units;
 
     #[test]
+    fn inline_ownership_stops_at_blocks_and_missing_ancestors() {
+        use crate::tagging::{PdfTag, SemanticEntry};
+        let mut drawables = Drawables::new();
+        for (id, parent, tag) in [
+            (2, 1, PdfTag::Div),
+            (3, 2, PdfTag::Span),
+            (4, 3, PdfTag::Span),
+        ] {
+            drawables.semantics.insert(
+                id,
+                SemanticEntry {
+                    parent: Some(parent),
+                    tag,
+                    alt_text: None,
+                },
+            );
+        }
+        assert!(drawables.is_inline_child_of(Some(4), 2));
+        assert!(!drawables.is_inline_child_of(Some(4), 1));
+        drawables.semantics.remove(&3);
+        assert!(!drawables.is_inline_child_of(Some(4), 2));
+    }
+
+    #[test]
     fn drawables_default_is_empty() {
         let d = Drawables::default();
         assert!(d.is_empty());

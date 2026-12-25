@@ -1064,3 +1064,97 @@ fn anonymous_inline_block_retains_enclosing_language() -> Result<(), Box<dyn std
     }
     Ok(())
 }
+
+#[test]
+fn inline_note_keeps_scoped_block_and_image_together() -> Result<(), Box<dyn std::error::Error>> {
+    let engine = inline_figure_engine();
+    for (role, markup, scope) in [
+        ("doc-footnote", "<code>ABC</code>", b"/Code"),
+        (
+            "doc-endnote",
+            "<a href='https://example.org/'>ABC</a>",
+            b"/Link",
+        ),
+    ] {
+        let bytes = engine.render(&format!(r#"<!doctype html><p>A<span role="{role}" lang="fr"><img width=16 height=16 src="figure.png" alt="Diagramme"><span style="display:inline-block">{markup}</span></span>B</p>"#))?;
+        let (pdf, doc) = open_structure(bytes)?;
+        let p = doc.try_get_key(b"/K")?.try_get_array_item(0)?;
+        let kids = p.try_get_key(b"/K")?.try_get_array_as_vector()?;
+        assert_eq!(kids.len(), 3);
+        let note = &kids[1];
+        assert_eq!(note.try_get_key(b"/S")?.try_get_name()?, b"/Note");
+        assert_eq!(note.try_get_key(b"/Lang")?.try_get_utf8_value()?, b"fr");
+        let body = note.try_get_key(b"/K")?.try_get_array_as_vector()?;
+        assert_eq!(body.len(), 2);
+        assert_eq!(body[0].try_get_key(b"/S")?.try_get_name()?, b"/Figure");
+        assert_eq!(first_page_mark(&body[0])?.1, 1);
+        assert_eq!(body[1].try_get_key(b"/S")?.try_get_name()?, b"/Span");
+        let inner = body[1].try_get_key(b"/K")?.try_get_array_item(0)?;
+        assert_eq!(inner.try_get_key(b"/S")?.try_get_name()?, scope);
+        assert!(inner.try_get_key(b"/P")?.is_same_object_as(&body[1]));
+        if scope == b"/Link" {
+            let obj = inner.try_get_key(b"/K")?.try_get_array_item(1)?;
+            assert_eq!(obj.try_get_key(b"/Type")?.try_get_name()?, b"/OBJR");
+            let annotation = obj.try_get_key(b"/Obj")?;
+            assert!(annotation.try_get_key(b"/StructParent")?.try_is_integer()?);
+            assert_eq!(
+                annotation
+                    .try_get_key(b"/A")?
+                    .try_get_key(b"/URI")?
+                    .try_get_utf8_value()?,
+                b"https://example.org/"
+            );
+        }
+        assert_eq!(first_page_mark(&inner)?.1, 2);
+        assert_eq!(page_mark(&p, &kids[2])?.1, 3);
+        assert!(!pdf.any_warnings());
+    }
+    Ok(())
+}
+
+#[test]
+fn inline_block_owns_its_nested_figure_and_text() -> Result<(), Box<dyn std::error::Error>> {
+    let bytes = inline_figure_engine().render(r#"<!doctype html><p>A<img width=16 height=16 src="figure.png" alt="First"><span style="display:inline-block" lang="fr">B<img width=16 height=16 src="figure.png" alt="Seconde">C</span></p>"#)?;
+    let (pdf, doc) = open_structure(bytes)?;
+    let p = doc.try_get_key(b"/K")?.try_get_array_item(0)?;
+    let kids = p.try_get_key(b"/K")?.try_get_array_as_vector()?;
+    assert_eq!(kids.len(), 3);
+    assert_eq!(
+        kids[1].try_get_key(b"/Alt")?.try_get_utf8_value()?,
+        b"First"
+    );
+    let block = &kids[2];
+    assert_eq!(block.try_get_key(b"/S")?.try_get_name()?, b"/Span");
+    assert_eq!(block.try_get_key(b"/Lang")?.try_get_utf8_value()?, b"fr");
+    let nested = block.try_get_key(b"/K")?.try_get_array_as_vector()?;
+    assert_eq!(nested.len(), 3);
+    assert_eq!(page_mark(block, &nested[0])?.1, 2);
+    assert!(nested[1].try_get_key(b"/P")?.is_same_object_as(block));
+    assert_eq!(
+        nested[1].try_get_key(b"/Alt")?.try_get_utf8_value()?,
+        b"Seconde"
+    );
+    assert_eq!(first_page_mark(&nested[1])?.1, 3);
+    assert_eq!(page_mark(block, &nested[2])?.1, 4);
+    assert!(!pdf.any_warnings());
+    Ok(())
+}
+
+#[test]
+fn linked_inline_block_keeps_its_code_under_one_link() -> Result<(), Box<dyn std::error::Error>> {
+    let bytes = inline_figure_engine().render(r#"<!doctype html><p><a href="https://example.org/">A<span style="display:inline-block"><code>ABC</code></span>B</a></p>"#)?;
+    let (pdf, doc) = open_structure(bytes)?;
+    let p = doc.try_get_key(b"/K")?.try_get_array_item(0)?;
+    let kids = p.try_get_key(b"/K")?.try_get_array_as_vector()?;
+    assert_eq!(kids.len(), 1);
+    let link = &kids[0];
+    assert_eq!(link.try_get_key(b"/S")?.try_get_name()?, b"/Link");
+    let content = link.try_get_key(b"/K")?.try_get_array_as_vector()?;
+    assert_eq!(content.len(), 4);
+    let code = content[1].try_get_key(b"/K")?.try_get_array_item(0)?;
+    assert_eq!(code.try_get_key(b"/S")?.try_get_name()?, b"/Code");
+    assert_eq!(first_page_mark(&code)?.1, 1);
+    assert_eq!(content[3].try_get_key(b"/Type")?.try_get_name()?, b"/OBJR");
+    assert!(!pdf.any_warnings());
+    Ok(())
+}
