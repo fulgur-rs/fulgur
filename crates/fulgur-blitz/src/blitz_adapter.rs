@@ -2132,9 +2132,20 @@ pub(crate) fn link_text(doc: &BaseDocument, node: usize) -> Option<String> {
                 })
         },
         |id| Some(doc.get_node(id)?.element_data()?.name.local.as_ref()),
-        |id| match &doc.get_node(id)?.data {
-            NodeData::Text(t) => Some(t.content.as_ref()),
-            _ => None,
+        |id| {
+            let node = doc.get_node(id)?;
+            let NodeData::Text(text) = &node.data else {
+                return None;
+            };
+            // Visibility can be restored by a descendant. Check the text's
+            // immediate parent instead of pruning the ancestor's subtree.
+            if node
+                .parent
+                .is_some_and(|parent| visibility_is_hidden(doc, parent))
+            {
+                return None;
+            }
+            Some(text.content.as_ref())
         },
         |id| {
             let child = doc.get_node(id)?;
@@ -9938,6 +9949,21 @@ mod extract_html_title_tests {
 #[cfg(test)]
 mod link_text_tests {
     use super::*;
+
+    #[test]
+    fn link_text_allows_descendants_to_restore_visibility() {
+        let mut doc = parse(
+            concat!(
+                r#"<a id="link" href="/">Open<span style="visibility:hidden">Secret"#,
+                r#"<span style="visibility:visible">File</span>Hidden</span></a>"#,
+            ),
+            600.,
+            &[],
+        );
+        resolve(&mut doc);
+        let link = doc.get_element_by_id("link").unwrap();
+        assert_eq!(link_text(&doc, link).as_deref(), Some("OpenFile"));
+    }
 
     #[test]
     fn link_text_skips_hidden_subtrees_and_keeps_visible_siblings() {
