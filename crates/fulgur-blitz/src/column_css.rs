@@ -2746,4 +2746,94 @@ mod tests {
         let props = parse_declaration_block("column-rule-color: rgb(255, 0 0);");
         assert!(props.rule.is_none());
     }
+
+    // -------- parse_hsl_args: missing-comma error paths --------
+
+    /// `hsl(240 100% 50%)` — no comma between hue and saturation.
+    /// `input.expect_comma()?` on the first comma position fires.
+    #[test]
+    fn parse_hsl_missing_first_comma_drops_declaration() {
+        let props = parse_declaration_block("column-rule-color: hsl(240 100% 50%);");
+        assert!(
+            props.rule.is_none(),
+            "hsl without first comma must drop the declaration"
+        );
+    }
+
+    /// `hsl(240, 100% 50%)` — comma after hue is present but no comma between
+    /// saturation and lightness. `input.expect_comma()?` on the second comma
+    /// position fires.
+    #[test]
+    fn parse_hsl_missing_second_comma_drops_declaration() {
+        let props = parse_declaration_block("column-rule-color: hsl(240, 100% 50%);");
+        assert!(
+            props.rule.is_none(),
+            "hsl without second comma must drop the declaration"
+        );
+    }
+
+    // -------- break-before / break-inside / break-after / column-fill: non-ident token --------
+
+    /// `break-before: 42` — a Number token causes `expect_ident()?` to fail.
+    /// Unlike the `banana` test (which exercises the `_ => Err` match arm),
+    /// this test exercises the error path of `expect_ident()?` itself.
+    #[test]
+    fn parse_break_before_non_ident_drops_declaration() {
+        let props = parse_declaration_block("break-before: 42;");
+        assert_eq!(
+            props.break_before, None,
+            "non-ident token in break-before must drop the declaration"
+        );
+    }
+
+    /// `break-inside: 42` — a Number token causes `expect_ident()?` to fail.
+    #[test]
+    fn parse_break_inside_non_ident_drops_declaration() {
+        let props = parse_declaration_block("break-inside: 42;");
+        assert_eq!(
+            props.break_inside, None,
+            "non-ident token in break-inside must drop the declaration"
+        );
+    }
+
+    /// `break-after: 42` — a Number token causes `expect_ident()?` to fail.
+    #[test]
+    fn parse_break_after_non_ident_drops_declaration() {
+        let props = parse_declaration_block("break-after: 42;");
+        assert_eq!(
+            props.break_after, None,
+            "non-ident token in break-after must drop the declaration"
+        );
+    }
+
+    /// `column-fill: 42` — a Number token causes `expect_ident()?` to fail.
+    #[test]
+    fn parse_column_fill_non_ident_drops_declaration() {
+        let props = parse_declaration_block("column-fill: 42;");
+        assert_eq!(
+            props.fill, None,
+            "non-ident token in column-fill must drop the declaration"
+        );
+    }
+
+    // -------- column-rule shorthand: width + color only, no style --------
+
+    /// `column-rule: 2pt red` has width and color but no style token.
+    /// The `if let Some(s) = style` guard evaluates to false (style is None),
+    /// so `spec.style` keeps its default `ColumnRuleStyle::None`.
+    #[test]
+    fn column_rule_shorthand_width_and_color_uses_default_style() {
+        let props = parse_declaration_block("column-rule: 2pt red;");
+        let rule = props.rule.expect("rule spec must be present for 2pt red");
+        assert_eq!(
+            rule.style,
+            ColumnRuleStyle::None,
+            "shorthand without an explicit style must keep the default ColumnRuleStyle::None"
+        );
+        assert!(
+            (rule.width.to_f32() - 2.0).abs() < 0.1,
+            "width must be 2pt, got {}",
+            rule.width.to_f32()
+        );
+    }
 }
