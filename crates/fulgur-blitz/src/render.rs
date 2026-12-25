@@ -2830,6 +2830,11 @@ fn draw_block_inner_paint(
     frag: &crate::pagination_layout::Fragment,
     is_split: bool,
 ) {
+    // The height fallback below would paint an empty slice of a split
+    // block at its full layout height.
+    if is_split && frag.height <= crate::units::Px::ZERO {
+        return;
+    }
     let total_width = entry
         .layout_size
         .map(|s| s.width.to_f32())

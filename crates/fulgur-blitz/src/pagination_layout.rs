@@ -896,7 +896,9 @@ impl<'a> PaginationLayoutTree<'a> {
                     cursor_y,
                     self.page_height_px,
                     0,
-                    false,
+                    cursor_y > 0.0
+                        && !crate::blitz_adapter::is_flex_or_grid_container_node(child)
+                        && !clips_overflow(child),
                     &mut remaining_repeat_budget,
                 );
                 page_index = new_page;
@@ -1361,6 +1363,11 @@ fn would_split_block_subtree(
     let Some(parent) = doc.get_node(parent_id) else {
         return false;
     };
+    // An inline root paints its children with its own lines, so they
+    // cannot move to the next page without it.
+    if parent.flags.is_inline_root() {
+        return false;
+    }
     let mut cursor: f32 = 0.0;
     let mut prev_bottom: f32 = 0.0;
     // fulgur-yb27: walk `layout_children` so anonymous block wrappers
@@ -2019,7 +2026,9 @@ fn fragmented_descendant_page_extent(
             .get(&child_id)
             .into_iter()
             .flat_map(|entry| &entry.fragments)
-            .filter(|fragment| fragment.page_index == page_index)
+            .filter(|fragment| {
+                fragment.page_index == page_index && fragment.height > crate::units::Px::ZERO
+            })
             .map(|fragment| fragment.y.to_f32() + fragment.height.to_f32() - page_start_y)
             .fold(0.0_f32, f32::max);
         extent
@@ -2402,6 +2411,7 @@ fn fragment_block_subtree_inner(
         .is_some_and(|gp| crate::blitz_adapter::is_orthogonal_to_parent(gp, parent));
     let allow_same_row_rebase =
         co_split_rows || crate::blitz_adapter::is_flex_or_grid_container_node(parent);
+    let parent_is_clipped = has_clipping_ancestor(doc, parent_id);
     let suppress_page_check = allow_same_row_rebase
         || crate::blitz_adapter::is_atomic_inline_container_node(parent)
         || parent_is_orthogonal;
@@ -3073,7 +3083,15 @@ fn fragment_block_subtree_inner(
                 child_page_y,
                 page_height_px,
                 depth + 1,
-                initial_page_occupied,
+                if clips_overflow(child)
+                    || crate::blitz_adapter::is_flex_or_grid_container_node(child)
+                {
+                    false
+                } else if parent_is_clipped {
+                    initial_page_occupied
+                } else {
+                    child_page_y > page_start_y || (initial_page_occupied && page_index == page_in)
+                },
                 remaining_repeat_budget,
             );
             let occupied_page_extent = if occupied_before_recursion || row_started_on_occupied_strip
@@ -3147,8 +3165,12 @@ fn fragment_block_subtree_inner(
                     // instead would stop short of the page's
                     // margin-area paint that adjacent passing tests
                     // (mo-006/008) expect.
-                    let prev_height = if occupied_before_recursion || row_started_on_occupied_strip
-                    {
+                    // Table rows keep the extent of their content. A plain
+                    // block fills the page unless its content moved on whole.
+                    let use_content_extent = (occupied_before_recursion
+                        || row_started_on_occupied_strip)
+                        && (row_state.is_some() || occupied_page_extent <= 0.0);
+                    let prev_height = if use_content_extent {
                         occupied_page_extent
                     } else {
                         let logical_height =
@@ -4597,6 +4619,25 @@ fn has_contain_size(node: &blitz_dom::Node) -> bool {
     })
 }
 
+/// True when `node_id` or one of its ancestors clips overflow.
+fn has_clipping_ancestor(doc: &BaseDocument, node_id: usize) -> bool {
+    let mut current = Some(node_id);
+    let mut depth = 0;
+    while let Some(id) = current
+        && depth < crate::MAX_DOM_DEPTH
+    {
+        let Some(node) = doc.get_node(id) else {
+            return false;
+        };
+        if clips_overflow(node) {
+            return true;
+        }
+        current = node.parent;
+        depth += 1;
+    }
+    false
+}
+
 /// Whether `node` establishes a clip context that hides its overflowing
 /// descendants from painting — used as the page-extension boundary
 /// (fulgur-xa9q): a descendant whose paint overflow is clipped here cannot
@@ -5206,6 +5247,222 @@ mod tests {
             vec![0, 0, 1],
             "body page 0, first child page 0, second child page 1, got {pages:?}"
         );
+    }
+
+    fn fragment_of(
+        doc: &blitz_dom::BaseDocument,
+        table: &PaginationGeometryTable,
+        id: &str,
+    ) -> (u32, f32) {
+        let node_id = find_by_id(doc, id).unwrap_or_else(|| panic!("no #{id}"));
+        let fragments = &table[&node_id].fragments;
+        assert_eq!(
+            fragments.len(),
+            1,
+            "#{id} should have a single fragment, got {fragments:?}"
+        );
+        let fragment = &fragments[0];
+        (
+            fragment.page_index,
+            fragment.y.to_f32() + fragment.height.to_f32(),
+        )
+    }
+
+    #[test]
+    fn nested_blocks_past_the_break_move_to_the_next_page() {
+        let html = r#"
+            <html><body style="margin: 0">
+              <div style="height: 90px"></div>
+              <div><div id="a" style="height: 20px"></div></div>
+              <div><div id="b" style="height: 20px"></div></div>
+            </body></html>
+        "#;
+        let mut doc = parse(html, 400.0);
+        let table = run_pass(&mut doc, 100.0);
+
+        for id in ["a", "b"] {
+            let (page, bottom) = fragment_of(&doc, &table, id);
+            assert_eq!(page, 1, "#{id} should move to page 1");
+            assert!(
+                bottom <= 100.0,
+                "#{id} should end inside the page, bottom={bottom}"
+            );
+        }
+    }
+
+    #[test]
+    fn nested_block_after_a_sibling_moves_to_the_next_page() {
+        let html = r#"
+            <html><body style="margin: 0">
+              <div style="height: 60px"></div>
+              <div>
+                <div style="height: 30px"></div>
+                <div><div id="c" style="height: 20px"></div></div>
+              </div>
+            </body></html>
+        "#;
+        let mut doc = parse(html, 400.0);
+        let table = run_pass(&mut doc, 100.0);
+
+        let (page, bottom) = fragment_of(&doc, &table, "c");
+        assert_eq!(page, 1, "#c should move to page 1");
+        assert!(
+            bottom <= 100.0,
+            "#c should end inside the page, bottom={bottom}"
+        );
+    }
+
+    #[test]
+    fn inline_root_with_an_atomic_inline_moves_whole_to_the_next_page() {
+        let html = r#"
+            <html><body style="margin: 0">
+              <div style="height: 90px"></div>
+              <div id="line"><span style="display: inline-block; width: 20px; height: 20px"></span></div>
+            </body></html>
+        "#;
+        let mut doc = parse(html, 400.0);
+        let table = run_pass(&mut doc, 100.0);
+
+        let (page, bottom) = fragment_of(&doc, &table, "line");
+        assert_eq!(page, 1, "#line should move to page 1");
+        assert!(
+            bottom <= 100.0,
+            "#line should end inside the page, bottom={bottom}"
+        );
+    }
+
+    #[test]
+    fn clipping_container_that_fits_is_not_split_by_its_overflow() {
+        let html = r#"
+            <html><body style="margin: 0">
+              <div style="height: 50px"></div>
+              <div id="wrap" style="height: 50px; overflow: hidden"><div style="height: 120px"></div></div>
+            </body></html>
+        "#;
+        let mut doc = parse(html, 400.0);
+        let table = run_pass(&mut doc, 100.0);
+
+        let wrap = &table[&find_by_id(&doc, "wrap").unwrap()].fragments;
+        assert_eq!(implied_page_count(&table), 1);
+        assert_eq!(
+            wrap.len(),
+            1,
+            "the clipping wrapper must not split, got {wrap:?}"
+        );
+        assert_eq!(wrap[0].page_index, 0);
+    }
+
+    #[test]
+    fn flex_after_a_forced_break_does_not_inherit_page_occupancy() {
+        let html = r#"
+            <html><body style="margin: 0">
+              <div style="height: 50px"></div>
+              <div style="padding-top: 10px">
+                <div style="display: flex; break-before: page"><div id="leaf" style="height: 150px; width: 50px"></div></div>
+              </div>
+            </body></html>
+        "#;
+        let mut doc = parse(html, 400.0);
+        let styles = blitz_adapter::extract_column_style_table(&doc, &[]);
+        let table = super::run_pass_with_break_styles(doc.deref_mut(), 100.0_f32.as_px(), &styles);
+
+        let (page, _) = fragment_of(&doc, &table, "leaf");
+        assert_eq!(implied_page_count(&table), 2);
+        assert_eq!(page, 1, "the leaf must open page 1");
+    }
+
+    #[test]
+    fn block_split_after_other_content_reaches_the_page_bottom() {
+        let lines = r#"<div style="height: 20px"></div>"#.repeat(6);
+        let html = format!(
+            r#"
+            <html><body style="margin: 0">
+              <div style="height: 20px"></div>
+              <div id="box" style="border: 10px solid black"><div>{lines}</div></div>
+            </body></html>
+        "#
+        );
+        let mut doc = parse(&html, 400.0);
+        let table = run_pass(&mut doc, 100.0);
+
+        let fragments = &table[&find_by_id(&doc, "box").unwrap()].fragments;
+        let bottom = fragments[0].y.to_f32() + fragments[0].height.to_f32();
+        assert_eq!(fragments[0].page_index, 0);
+        assert!(
+            bottom >= 100.0,
+            "#box must reach the bottom of page 0, got {fragments:?}"
+        );
+    }
+
+    #[test]
+    fn padded_block_moved_whole_leaves_nothing_behind() {
+        let html = r#"
+            <html><body style="margin: 0">
+              <div style="height: 80px"></div>
+              <div id="box" style="padding-top: 5px"><div><div style="height: 20px"></div></div></div>
+            </body></html>
+        "#;
+        let mut doc = parse(html, 400.0);
+        let table = run_pass(&mut doc, 100.0);
+
+        let fragments = &table[&find_by_id(&doc, "box").unwrap()].fragments;
+        assert!(
+            fragments
+                .iter()
+                .all(|f| f.page_index == 1 || f.height.to_f32() <= 0.0),
+            "#box must not paint on page 0, got {fragments:?}"
+        );
+    }
+
+    #[test]
+    fn nested_row_cells_start_on_the_same_page() {
+        for display in [
+            "display: flex",
+            "display: grid; grid-template-columns: 100px 100px",
+        ] {
+            let html = format!(
+                r#"
+                <html><body style="margin: 0">
+                  <div style="height: 70px"></div>
+                  <div><div style="{display}; width: 200px">
+                    <div id="tall" style="width: 100px"><div style="height: 20px"></div><div style="height: 60px"></div></div>
+                    <div id="short" style="width: 100px"><div style="height: 20px"></div></div>
+                  </div></div>
+                </body></html>
+            "#
+            );
+            let mut doc = parse(&html, 400.0);
+            let table = run_pass(&mut doc, 100.0);
+
+            for id in ["tall", "short"] {
+                let first = &table[&find_by_id(&doc, id).unwrap()].fragments[0];
+                assert_eq!(
+                    (first.page_index, first.y.to_f32()),
+                    (0, 70.0),
+                    "#{id} with `{display}`"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn block_inside_a_clip_keeps_its_place() {
+        let html = r#"
+            <html><body style="margin: 0">
+              <div style="height: 50px"></div>
+              <div style="height: 50px; overflow: hidden">
+                <div style="padding-top: 10px">
+                  <div><div id="leaf" style="height: 120px"></div></div>
+                </div>
+              </div>
+            </body></html>
+        "#;
+        let mut doc = parse(html, 400.0);
+        let table = run_pass(&mut doc, 100.0);
+
+        let (page, _) = fragment_of(&doc, &table, "leaf");
+        assert_eq!(implied_page_count(&table), 1);
+        assert_eq!(page, 0, "the clipped leaf must stay on page 0");
     }
 
     /// Find the first element node carrying `id="<id>"`.
