@@ -64,10 +64,23 @@ let pdf = fulgur_raikiri::render_html(
 
 `render_streaming` takes the same arguments and paints each page as soon as
 Raikiri finalizes it, while the input file is still being read.
-Short writes reach the parser at 1 KiB, then at each multiple of 64 KiB,
-even if the producer pauses without flushing. Explicit flushes deliver
-partial chunks without shifting these boundaries. Page delivery still
-depends on Raikiri's layout schedule and whether a page is final.
+Readers and named pipes request the first page after each short read that
+starts in the first 1 KiB, including reads crossing that boundary.
+A long header can occupy that entire read. To reach the body, up to 16
+more reads starting within the first 64 KiB can prompt layout. Exact
+1 KiB and 64 KiB boundaries already trigger layout. Later input uses
+the regular adaptive layout schedule.
+
+Flushing the writing end of a pipe sends no layout
+request to the reader. A pipe producer that waits for a page between
+checkpoints can stall if the reader needs more input.
+
+The callback passed to `Renderer::render_generated_streaming_to` can
+call `flush()` directly on its supplied HTML writer at any input position
+to request the first page before waiting for output. Avoid flushing
+after every small write because each request can trigger layout. Open
+elements and table selection can still prevent delivery until more
+input arrives.
 Without validation, both Vec and writer output defer final page counts and
 link destinations through forward references. Delivered pages never change, so
 `<style>` elements inside `<body>` are ignored, as is a `position: fixed`
@@ -76,7 +89,8 @@ own fragment gets no bookmark. Running elements in margin boxes on pages
 that show the page count are rendered as text. The full PDF is returned in
 memory once rendering finishes.
 
-For forward-only PDF delivery use `Renderer::render_streaming_to` or
+For forward-only PDF delivery use `Renderer::render_streaming_to` for paths,
+`Renderer::render_reader_streaming_to` for UTF-8 readers or
 `Renderer::render_generated_streaming_to`, or the facade methods
 `EngineExt::render_streaming_to_with` and `render_template_streaming_to_with`.
 These methods and the CLI use Yuba with deferred margin forms and annotations.
@@ -86,6 +100,13 @@ Yuba writes the information dictionary and XMP directly. It can render
 horizontal and vertical text, text decorations, backgrounds, mixed border
 styles, column rules, box and text shadows, placed raster images, tiled
 raster backgrounds and rounded clips on each page.
+
+For placed raster images and raster backgrounds, the inherited CSS
+`image-rendering` property controls the PDF interpolation hint. Both
+`pixelated` and `crisp-edges` disable interpolation. The default `auto`,
+`smooth` and `high-quality` request smoothing. The PDF viewer chooses the
+scaling algorithm, so fractional zoom may differ from a browser. Vector
+paths are unaffected.
 Transformed canvas layers use the page clip. Border images reuse one image
 or gradient group across all nine slices. Uniform tile grids share a PDF
 pattern for each repeated slice.
@@ -141,7 +162,8 @@ the input tree even after the writer has emitted a page. Size these budgets
 for the entire document. Unspecified limits follow Raikiri's defaults.
 
 For checked output, use
-`Renderer::render_checked_streaming_to` for files or
+`Renderer::render_checked_streaming_to` for files,
+`Renderer::render_reader_checked_streaming_to` for readers or
 `Renderer::render_generated_checked_streaming_to` for generated HTML.
 For full layout, use `Renderer::render_checked_to` for a file or
 `Renderer::render_html_checked_to` for an HTML string. These methods hold the
@@ -201,15 +223,22 @@ conformance declarations and returns diagnostics. Verifier failures are
 errors in both modes. Discard all partial output on error. Authors still
 need to check reading order and the accuracy of text alternatives.
 
-The path dependency expects Yuba alongside the fulgur checkout.
-
 Use `fulgur render input.html --engine raikiri --stream -o output.pdf` in a
 Raikiri-enabled CLI or `EngineExt::render_streaming_with` in the Rust facade.
-Add `--data data.json` or use `EngineExt::render_template_streaming_with`
-to send MiniJinja output directly to layout. Other HTML producers can use
+Add `--data data.json` to send MiniJinja output directly to layout.
+In Rust, use `engine.render_template_streaming_to_with(Backend::Raikiri, &mut output)?`
+to write to a sink or `EngineExt::render_template_streaming_with` to collect
+the PDF in a byte vector. Other HTML producers can use
 `Renderer::render_generated_streaming` with a writer callback.
-Add `--tagged` to include the structure tree. The CLI requires a file and
-rejects `--stdin` in this mode. To validate the stream against PDF/UA-1,
+Add `--tagged` to include the structure tree. Use `--stdin` in place of
+the input path to read from a pipe and resolve assets from the working directory.
+With `--data`, the CLI first reads the full template and JSON into memory.
+A template read from stdin has the name `template.html`, so a link such as
+`template.html#end` targets the current document.
+Page content can reach stdout while MiniJinja is still expanding the template.
+A later template error can leave a partial PDF on the pipe. Check the exit
+status before using the result.
+To validate the stream against PDF/UA-1,
 add `--pdf-ua --verapdf /path/to/verapdf`. To validate against PDF/A,
 use `--pdf-a 2u --verapdf /path/to/verapdf` or another supported profile.
 Omit `--stream` to validate after full layout, including late styles.
