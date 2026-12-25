@@ -5247,7 +5247,7 @@ dependencies = [
 [[package]]
 name = "yuba"
 version = "0.1.0"
-source = "git+https://github.com/fulgur-rs/yuba.git?rev=727712187429cd19b51470ed63c9a97cec5dd53a#727712187429cd19b51470ed63c9a97cec5dd53a"
+source = "git+https://github.com/fulgur-rs/yuba.git?rev=cffafedfd5e939969095fff895a2c5bebd38336a#cffafedfd5e939969095fff895a2c5bebd38336a"
 dependencies = [
  "blake3",
  "cssparser 0.37.0",
