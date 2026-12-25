@@ -70,7 +70,9 @@ fn run(
         if profile == "4f" {
             let data = dir.path().join("data.txt");
             fs::write(&data, "Evidence").unwrap();
-            cmd.arg("--attach").arg(data);
+            cmd.arg("--attach")
+                .arg(data)
+                .args(["--max-attachment-bytes", "8"]);
         }
     }
     if checked || archive.is_some() {

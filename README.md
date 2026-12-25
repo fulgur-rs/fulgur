@@ -156,7 +156,9 @@ fulgur render report.html --engine raikiri --stream --pdf-a 3a --pdf-ua \
 
 Use one `--attach` per data file with PDF/A-3 or PDF/A-4f. PDF/A-4f needs
 at least one file. Each regular file must have a unique UTF-8 basename
-and fit in 2,147,483,647 bytes. The CLI opens the files before rendering
+and fit in 2,147,483,647 bytes. Use `--max-attachment-bytes 16777216` to
+allow up to 16 MiB across all input files. The CLI checks the combined
+size before writing PDF bytes. It opens the files before rendering
 and streams their contents after the last page. Keep them unchanged during
 generation. Files are associated as data with MIME type `application/octet-stream`.
 
@@ -313,6 +315,7 @@ fulgur render --pdf-ua --verapdf /path/to/verapdf --language en -o report.pdf re
 | `--engine <ENGINE>` | Layout engine (`blitz` or experimental `raikiri`) | blitz |
 | `--pdf-a <PROFILE>` | Strict PDF/A validation with Raikiri | unset |
 | `--attach <FILE>` | Embed a data file with PDF/A-3 or PDF/A-4f (repeatable) | unset |
+| `--max-attachment-bytes <N>` | Maximum combined size of all attachment files in bytes | unset |
 | `--verapdf` | Development check with a trusted executable. Required for PDF/A and PDF/UA | unset |
 | `--stream` | Incrementally lay out HTML or MiniJinja output (Raikiri only) | false |
 | `--max-dom-nodes N` | Limit DOM nodes per document (Raikiri only) | Engine default |
