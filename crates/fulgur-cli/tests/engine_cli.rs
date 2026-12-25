@@ -541,20 +541,18 @@ fn full_layout_stdout_template_and_existing_file_agree() {
     }
 }
 
-#[test]
-fn cmyk_budget_is_checked_before_reading_html_or_replacing_output() {
+fn check_cmyk_rejection(bytes: &[u8], html: Option<&str>, cases: &[(&str, &str)]) {
     let dir = TempDir::new().unwrap();
     let profile = dir.path().join("print.icc");
-    let input = dir.path().join("missing.html");
+    let input = dir.path().join("input.html");
     let output = dir.path().join("doc.pdf");
     std::fs::write(&output, b"previous").unwrap();
-    std::fs::write(&profile, [0; 132]).unwrap();
+    std::fs::write(&profile, bytes).unwrap();
+    if let Some(html) = html {
+        std::fs::write(&input, html).unwrap();
+    }
     for mode in RENDER_MODES {
-        for (cap, message) in [
-            ("0", "exceeds --max-cmyk-profile-bytes"),
-            ("131", "exceeds --max-cmyk-profile-bytes"),
-            ("132", "invalid CMYK ICC header"),
-        ] {
+        for &(cap, message) in cases {
             let out = Command::new(env!("CARGO_BIN_EXE_fulgur"))
                 .arg("render")
                 .arg(&input)
@@ -572,6 +570,34 @@ fn cmyk_budget_is_checked_before_reading_html_or_replacing_output() {
             assert_eq!(std::fs::read(&output).unwrap(), b"previous");
         }
     }
+}
+
+#[test]
+fn cmyk_budget_is_checked_before_reading_html_or_replacing_output() {
+    check_cmyk_rejection(
+        &[0; 132],
+        None,
+        &[
+            ("0", "exceeds --max-cmyk-profile-bytes"),
+            ("131", "exceeds --max-cmyk-profile-bytes"),
+            ("132", "invalid CMYK ICC header"),
+        ],
+    );
+}
+
+#[test]
+fn exact_cmyk_budget_still_checks_the_icc_tag_bounds() {
+    // A complete directory, but its only tag starts at EOF.
+    let mut bytes = [0u8; 144];
+    bytes[..4].copy_from_slice(&144u32.to_be_bytes());
+    bytes[8] = 2;
+    bytes[12..24].copy_from_slice(b"prtrCMYKLab ");
+    bytes[36..40].copy_from_slice(b"acsp");
+    bytes[128..132].copy_from_slice(&1u32.to_be_bytes());
+    bytes[132..136].copy_from_slice(b"desc");
+    bytes[136..140].copy_from_slice(&144u32.to_be_bytes());
+    bytes[140..144].copy_from_slice(&8u32.to_be_bytes());
+    check_cmyk_rejection(&bytes, Some(HTML), &[("144", "invalid ICC tag bounds")]);
 }
 
 #[test]
