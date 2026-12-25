@@ -405,19 +405,44 @@ fn margin_boxes_draw_the_running_element_of_each_page() {
     assert!(fill_colors(&operations).contains(&[0, 128, 0]));
 }
 
-#[test]
-fn an_element_combined_with_other_content_draws_the_box_text() {
+fn combined_running_header() -> Vec<u8> {
     let (_dir, path) = input(
         "<style>@page { size: 300px 200px; margin: 40px; \
          @top-center { content: \"Chapter: \" element(hdr) } } \
          body { margin: 0 } p { margin: 0 } .hdr { position: running(hdr) }</style>\
          <div class=\"hdr\">Alpha</div><p>one</p>",
     );
-    let bytes = render(&path, &Config::default()).expect("PDF bytes");
+    render(&path, &Config::default()).expect("PDF bytes")
+}
+
+#[test]
+fn an_element_combined_with_other_content_draws_the_box_text() {
+    let bytes = combined_running_header();
     let pdf = lopdf::Document::load_mem(&bytes).expect("a readable PDF");
     let text = pdf.extract_text(&[1]).expect("extractable text");
     // `element()` cannot be combined with other values (CSS GCPM 3 §1.2.1):
     // the box keeps its flattened text rather than losing the literal.
+    // lopdf adds a space after every TJ array, even within a word.
+    assert_eq!(
+        text.split_whitespace().collect::<String>(),
+        "Chapter:Alphaone"
+    );
+}
+
+#[test]
+#[ignore = "requires pdftotext"]
+fn combined_running_header_preserves_word_spacing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("header.pdf");
+    std::fs::write(&path, combined_running_header()).unwrap();
+    let output = std::process::Command::new("pdftotext")
+        .arg("-layout")
+        .arg(path)
+        .arg("-")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
     assert_eq!(
         text.split_whitespace().collect::<Vec<_>>(),
         ["Chapter:", "Alpha", "one"]

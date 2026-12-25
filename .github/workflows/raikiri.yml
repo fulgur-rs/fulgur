@@ -132,12 +132,8 @@ jobs:
         with:
           shared-key: ubuntu-latest-fulgur-raikiri
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Install PDF renderers, inspection tools and test fonts
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y poppler-utils mold qpdf ghostscript fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji
-          echo "YUBA_CJK_FONT=$(dpkg -L fonts-noto-cjk | grep '/NotoSansCJK-Regular.ttc$')" >> "$GITHUB_ENV"
-          echo "YUBA_EMOJI_FONT=$(dpkg -L fonts-noto-color-emoji | grep '/NotoColorEmoji.ttf$')" >> "$GITHUB_ENV"
+      - name: Install poppler-utils (for fulgur-dev raster tests)
+        run: sudo apt-get update && sudo apt-get install -y poppler-utils mold
       - name: Configure mold linker
         run: echo "RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> $GITHUB_ENV
       - name: Install cargo-llvm-cov
@@ -162,15 +158,23 @@ jobs:
         run: |
           cargo llvm-cov clean --workspace
           cargo llvm-cov nextest -p fulgur-raikiri -p fulgur-dev -p fulgur-wpt --features fulgur-wpt/raikiri --profile ci --no-report
-          # Native PDF rendering and extraction tests need the tools above.
-          # veraPDF tests require a separate opt-in feature.
-          cargo llvm-cov nextest -p fulgur-raikiri --lib --profile ci --no-report --run-ignored only
           # fulgur-vrt unit tests only: vrt_test needs the pinned font set,
           # and ci.yml does not collect coverage for fulgur-vrt.
           cargo llvm-cov nextest -p fulgur-vrt --features fulgur-vrt/raikiri --lib --profile ci --no-report
           # Exercise both backends, including forward-only output before input EOF.
           cargo llvm-cov nextest -p fulgur --features fulgur/raikiri,fulgur/parallel --test backend_selection --test raikiri_corpus_page_layout --test verification --profile ci --no-report
           cargo llvm-cov nextest -p fulgur-cli --features fulgur-cli/raikiri --test engine_cli --test streaming --profile ci --no-report
+      # Keep system fallback fonts unchanged for the existing layout tests.
+      # The extra Noto families can change glyph placement and text operators.
+      - name: Install PDF tools and fonts for native rendering tests
+        run: |
+          sudo apt-get install -y qpdf ghostscript fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji
+          echo "YUBA_CJK_FONT=$(dpkg -L fonts-noto-cjk | grep '/NotoSansCJK-Regular.ttc$')" >> "$GITHUB_ENV"
+          echo "YUBA_EMOJI_FONT=$(dpkg -L fonts-noto-color-emoji | grep '/NotoColorEmoji.ttf$')" >> "$GITHUB_ENV"
+      - name: Check native rendering and text extraction
+        run: |
+          # veraPDF tests require a separate opt-in feature.
+          cargo llvm-cov nextest -p fulgur-raikiri --lib --profile ci --no-report --run-ignored only
           cargo llvm-cov report --lcov --output-path lcov.info
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@v7.1.1
@@ -180,8 +184,8 @@ jobs:
           use_oidc: true
           fail_ci_if_error: false
 
-  # WPT reftests rendered through the Raikiri backend (fulgur-raikiri's
-  # Krilla painter), compared against the Raikiri expectations under
+  # WPT reftests rendered through the Raikiri backend with Yuba,
+  # compared against the Raikiri expectations under
   # crates/fulgur-wpt/expectations/raikiri/. The step summary also lists
   # where the results differ from the Blitz expectations. Nightly and manual
   # runs only: this is a measurement channel, so regressions are reported
