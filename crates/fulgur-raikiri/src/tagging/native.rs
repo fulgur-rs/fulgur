@@ -63,6 +63,8 @@ enum Items {
     Empty,
     One(Order, Item),
     Shared(Order, Vec<Item>),
+    // Ordinary source nodes need neither a closing depth nor a line and offset.
+    ByNode(Vec<(u64, Item)>),
     Mixed(Vec<(Order, Item)>),
 }
 
@@ -77,17 +79,45 @@ impl Items {
                 *self = if previous == key {
                     Self::Shared(key, vec![first, item])
                 } else {
-                    Self::Mixed(vec![(previous, first), (key, item)])
+                    Self::distinct(previous, std::iter::once(first), key, item)
                 };
             }
             Self::Shared(previous, items) if *previous == key => items.push(item),
             Self::Shared(previous, items) => {
-                let mut mixed = Vec::with_capacity(items.len() + 1);
-                mixed.extend(items.drain(..).map(|item| (*previous, item)));
-                mixed.push((key, item));
-                *self = Self::Mixed(mixed);
+                *self = Self::distinct(*previous, items.drain(..), key, item);
+            }
+            Self::ByNode(items) => {
+                if let (node, 0, 0, 0) = key {
+                    items.push((node, item));
+                } else {
+                    // A generated run can arrive on a later page. Restore every
+                    // prefix key exactly before comparing all four components.
+                    let mut mixed = Vec::with_capacity(items.len() + 1);
+                    mixed.extend(items.drain(..).map(|(node, item)| ((node, 0, 0, 0), item)));
+                    mixed.push((key, item));
+                    *self = Self::Mixed(mixed);
+                }
             }
             Self::Mixed(items) => items.push((key, item)),
+        }
+    }
+
+    fn distinct(
+        previous: Order,
+        prefix: impl ExactSizeIterator<Item = Item>,
+        key: Order,
+        item: Item,
+    ) -> Self {
+        if let ((first, 0, 0, 0), (node, 0, 0, 0)) = (previous, key) {
+            let mut entries = Vec::with_capacity(prefix.len() + 1);
+            entries.extend(prefix.map(|item| (first, item)));
+            entries.push((node, item));
+            Self::ByNode(entries)
+        } else {
+            let mut entries = Vec::with_capacity(prefix.len() + 1);
+            entries.extend(prefix.map(|item| (previous, item)));
+            entries.push((key, item));
+            Self::Mixed(entries)
         }
     }
 }
@@ -647,6 +677,7 @@ fn group_ruby(elements: &mut Vec<Element>, ruby: usize) {
 enum Ordered {
     One(Option<Item>),
     Shared(std::vec::IntoIter<Item>),
+    ByNode(std::vec::IntoIter<(u64, Item)>),
     Mixed(std::vec::IntoIter<(Order, Item)>),
 }
 
@@ -657,6 +688,11 @@ impl Ordered {
         match self {
             Self::One(items) => usize::from(items.as_ref().is_some_and(row)),
             Self::Shared(items) => items.as_slice().iter().filter(|item| row(item)).count(),
+            Self::ByNode(items) => items
+                .as_slice()
+                .iter()
+                .filter(|(_, item)| row(item))
+                .count(),
             Self::Mixed(items) => items
                 .as_slice()
                 .iter()
@@ -672,9 +708,17 @@ impl Iterator for Ordered {
         match self {
             Self::One(items) => items.take(),
             Self::Shared(items) => items.next(),
+            Self::ByNode(items) => items.next().map(|(_, item)| item),
             Self::Mixed(items) => items.next().map(|(_, item)| item),
         }
     }
+}
+
+fn in_order<K: Ord + Copy>(mut items: Vec<(K, Item)>) -> std::vec::IntoIter<(K, Item)> {
+    if !items.is_sorted_by_key(|(order, _)| *order) {
+        items.sort_by_key(|(order, _)| *order);
+    }
+    items.into_iter()
 }
 
 fn ordered(element: &mut Element) -> Ordered {
@@ -682,12 +726,8 @@ fn ordered(element: &mut Element) -> Ordered {
         Items::Empty => Ordered::One(None),
         Items::One(_, item) => Ordered::One(Some(item)),
         Items::Shared(_, items) => Ordered::Shared(items.into_iter()),
-        Items::Mixed(mut items) => {
-            if !items.is_sorted_by_key(|(order, _)| *order) {
-                items.sort_by_key(|(order, _)| *order);
-            }
-            Ordered::Mixed(items.into_iter())
-        }
+        Items::ByNode(items) => Ordered::ByNode(in_order(items)),
+        Items::Mixed(items) => Ordered::Mixed(in_order(items)),
     }
 }
 
@@ -738,24 +778,107 @@ mod storage_tests {
         }
     }
 
+    fn assert_element_order(element: &mut Element, expected: impl IntoIterator<Item = usize>) {
+        let mut items = ordered(element);
+        for index in expected {
+            assert!(matches!(items.next(), Some(Item::Element(i)) if i == index));
+        }
+        assert!(items.next().is_none());
+    }
+
+    #[test]
+    fn late_generated_caption_preserves_remaining_row_counts() {
+        let children = [Role::TR, Role::Caption, Role::TR].map(Element::new);
+        let mut table = Element::new(Role::Table);
+        for i in [2, 0] {
+            table.items.push(((i as u64, 0, 0, 0), Item::Element(i)));
+        }
+        table.items.push(((0, 0, 1, 0), Item::Element(1)));
+        let mut items = ordered(&mut table);
+        assert_eq!(items.remaining_rows(&children), 2);
+        for (index, count) in [1, 1, 0].into_iter().enumerate() {
+            assert!(matches!(items.next(), Some(Item::Element(i)) if i == index));
+            assert_eq!(items.remaining_rows(&children), count);
+        }
+    }
+
+    #[test]
+    fn ordinary_nodes_keep_only_the_source_id_and_sort_stably() {
+        let mut e = Element::new(Role::P);
+        for i in 0..1024 {
+            let node = u64::MAX - (i % 4) as u64;
+            e.items.push(((node, 0, 0, 0), Item::Element(i)));
+        }
+        assert!(matches!(&e.items, Items::ByNode(entries) if entries.len() == 1024));
+        assert_element_order(&mut e, (0..4).rev().flat_map(|i| (i..1024).step_by(4)));
+    }
+
+    #[test]
+    fn late_generated_positions_preserve_preceding_runs() {
+        let mut e = Element::new(Role::P);
+        let keys = [
+            (9, 0, 0, 0),
+            (9, 0, 0, 0),
+            (8, 0, 0, 0),
+            (9, 0, 0, 0),
+            (8, usize::MAX, 0, 0),
+            (8, 0, 0, usize::MAX),
+            (8, 0, 1, 0),
+            (8, 0, 0, 0),
+        ];
+        for (i, key) in keys.into_iter().enumerate() {
+            e.items.push((key, Item::Element(i)));
+        }
+        assert_element_order(&mut e, [2, 7, 5, 6, 4, 0, 1, 3]);
+    }
+
+    #[test]
+    fn row_spans_count_only_unvisited_rows_in_reading_order() {
+        let children = [
+            Element::new(Role::TR),
+            Element::new(Role::Caption),
+            Element::new(Role::TR),
+            Element::new(Role::TR),
+        ];
+        // Cover inline storage, tied positions, and a late earlier sibling.
+        // A caption must never extend the span of a row-group header.
+        for (positions, expected) in [
+            (&[1][..], &[0][..]),
+            (&[1, 1, 1, 1], &[0, 1, 2, 3]),
+            (&[2, 1, 2, 0], &[3, 1, 0, 2]),
+            (&[2, 2, 2, 1], &[3, 0, 1, 2]),
+        ] {
+            let mut table = Element::new(Role::Table);
+            for (i, &key) in positions.iter().enumerate() {
+                table.items.push(((key, 0, 0, 0), Item::Element(i)));
+            }
+            let mut ordered = ordered(&mut table);
+            for (i, &index) in expected.iter().enumerate() {
+                let remaining = expected[i..].iter().filter(|&&id| id != 1).count();
+                assert_eq!(ordered.remaining_rows(&children), remaining);
+                assert!(matches!(ordered.next(), Some(Item::Element(id)) if id == index));
+            }
+            assert_eq!(ordered.remaining_rows(&children), 0);
+            assert!(ordered.next().is_none());
+        }
+    }
+
     #[test]
     fn equal_keys_share_storage_and_keep_stable_order_after_a_late_insert() {
         let mut e = Element::new(Role::P);
         for i in 0..1024 {
             e.items.push(((7, 0, 0, 0), Item::Element(i)));
         }
-        let Items::Shared(_, items) = &e.items else {
-            panic!("expected one shared key")
-        };
-        let bytes = items.capacity() * size_of::<Item>();
-        assert!(bytes <= 1024 * size_of::<Item>(), "{bytes} bytes");
+        assert!(matches!(
+            &e.items,
+            Items::Shared(_, items) if items.len() == 1024 && items.capacity() == 1024
+        ));
         e.items.push(((7, 1, 2, 5), Item::Element(1024)));
         e.items.push(((6, 0, 0, 0), Item::Element(1025)));
         e.items.push(((7, 0, 0, 0), Item::Element(1026)));
-        let actual = ordered(&mut e).map(|item| match item {
-            Item::Element(i) => i,
-            Item::Content(_) => unreachable!(),
-        });
-        assert!(actual.eq([1025].into_iter().chain(0..1024).chain([1026, 1024])));
+        assert_element_order(
+            &mut e,
+            [1025].into_iter().chain(0..1024).chain([1026, 1024]),
+        );
     }
 }
