@@ -70,6 +70,23 @@ mod stdout;
 #[cfg(any(unix, windows))]
 use stdout::StdoutIsolator;
 
+/// A missing redirect can corrupt a PDF pipe. With file output it only
+/// affects where parser diagnostics appear.
+#[cfg(any(unix, windows))]
+fn check_stdout_isolation(to_stdout: bool, isolated: bool) -> bool {
+    if to_stdout && !isolated {
+        eprintln!(
+            "Error: failed to isolate stdout for `-o -` output. \
+             Refusing to write PDF bytes without protection — \
+             dependency output could corrupt the stream. \
+             Retry with `-o <file>` or investigate the environment \
+             (check standard handles and open file limits)."
+        );
+        return false;
+    }
+    true
+}
+
 #[derive(Parser)]
 #[command(name = "fulgur", version, about = "HTML to PDF converter")]
 struct Cli {
@@ -643,14 +660,7 @@ fn main() {
             #[cfg(any(unix, windows))]
             let stdout_isolator = {
                 let iso = StdoutIsolator::install();
-                if to_stdout && iso.is_none() {
-                    eprintln!(
-                        "Error: failed to isolate stdout for `-o -` output. \
-                         Refusing to write PDF bytes without protection — \
-                         dependency output could corrupt the stream. \
-                         Retry with `-o <file>` or investigate the environment \
-                         (check standard handles and open file limits)."
-                    );
+                if !check_stdout_isolation(to_stdout, iso.is_some()) {
                     std::process::exit(1);
                 }
                 iso
@@ -810,6 +820,15 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn only_pdf_pipes_require_stdout_isolation() {
+        assert!(!check_stdout_isolation(true, false));
+        assert!(check_stdout_isolation(true, true));
+        assert!(check_stdout_isolation(false, false));
+        assert!(check_stdout_isolation(false, true));
+    }
 
     fn approx(a: f32, b: f32) -> bool {
         (a - b).abs() < 0.01
