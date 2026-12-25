@@ -41,6 +41,7 @@ fn prepare_ruby(page: &Page<'_>, ruby: NodeId, element: &mut Element) {
     use raikiri_html::computed::ComputedDisplay;
     let dom = page.dom();
     let mut omitted = false;
+    let mut rt_count = 0;
     for id in dom
         .children(ruby)
         .filter(|id| dom.local_name(*id) == Some("rt"))
@@ -56,12 +57,15 @@ fn prepare_ruby(page: &Page<'_>, ruby: NodeId, element: &mut Element) {
             as_span(element);
             return;
         }
+        rt_count += 1;
         omitted |= dom.children(id).next().is_none();
     }
     if omitted {
         if let Some(reading) = ruby_reading(page, ruby) {
             // Transfer to the final RT once all page windows have closed.
-            element.properties().tag.actual_text = Some(reading);
+            let props = element.properties();
+            props.tag.actual_text = Some(reading);
+            props.inferred_rt_count = rt_count;
         } else {
             as_span(element);
         }
@@ -155,6 +159,7 @@ struct Properties {
     link_name: Option<String>,
     reserved: Option<Box<yuba::AnnotationTag>>,
     pending_link: bool,
+    inferred_rt_count: usize,
 }
 impl Element {
     fn new(role: impl Into<StructureRole>) -> Self {
@@ -171,6 +176,7 @@ impl Element {
                 link_name: None,
                 reserved: None,
                 pending_link: false,
+                inferred_rt_count: 0,
             })
         })
     }
@@ -538,6 +544,7 @@ impl Native {
                         link_name,
                         reserved,
                         pending_link,
+                        inferred_rt_count: _,
                     } = match element.properties.take() {
                         Some(p) => *p,
                         None => Properties {
@@ -545,6 +552,7 @@ impl Native {
                             link_name: None,
                             reserved: None,
                             pending_link: false,
+                            inferred_rt_count: 0,
                         },
                     };
                     let link = pending_link.then_some((child, link_name));
@@ -609,10 +617,15 @@ fn group_ruby(elements: &mut Vec<Element>, ruby: usize) {
         }
     }
     let key = (0, 0, 0, 0);
-    let reading = elements[ruby]
-        .properties
-        .as_mut()
-        .and_then(|p| p.tag.actual_text.take());
+    let reading = elements[ruby].properties.as_mut().and_then(|p| {
+        let reading = p.tag.actual_text.take();
+        // Generated content invalidates the DOM-only reading. Group the
+        // painted RTs only if they still account for every source pair.
+        if reading.is_none() && p.inferred_rt_count != 0 {
+            valid &= readings == p.inferred_rt_count;
+        }
+        reading
+    });
     valid &= punctuation[0].is_some() == punctuation[1].is_some();
     // Only an explicit empty rt with a reconstructed reading can account
     // for a final base that has no visible RT of its own.

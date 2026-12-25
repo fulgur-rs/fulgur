@@ -1707,8 +1707,7 @@ fn ruby_empty_readings_use_the_corresponding_base_in_actual_text() {
     }
 }
 
-#[test]
-fn ruby_generated_readings_are_not_replaced_with_base_text() {
+fn ruby_fonts() -> fulgur_core::AssetBundle {
     let mut assets = fulgur_core::AssetBundle::new();
     assets
         .add_font_file(
@@ -1716,12 +1715,22 @@ fn ruby_generated_readings_are_not_replaced_with_base_text() {
                 .join("../../examples/.fonts/NotoSansJP-Regular.otf"),
         )
         .unwrap();
-    let renderer = crate::Renderer::new(crate::RenderOptions {
-        assets: Some(&assets),
+    assets
+}
+
+fn ruby_renderer(assets: &fulgur_core::AssetBundle) -> crate::Renderer<'_> {
+    crate::Renderer::new(crate::RenderOptions {
+        assets: Some(assets),
         system_fonts: false,
         ..Default::default()
     })
-    .unwrap();
+    .unwrap()
+}
+
+#[test]
+fn ruby_generated_readings_are_not_replaced_with_base_text() {
+    let assets = ruby_fonts();
+    let renderer = ruby_renderer(&assets);
     for pseudo in ["before", "after"] {
         let html = format!(
             "<style>body{{font-family:'Noto Sans JP'}}rt::{pseudo}{{content:'じ'}}</style><p><ruby>字<rt></rt></ruby></p>"
@@ -1735,6 +1744,31 @@ fn ruby_generated_readings_are_not_replaced_with_base_text() {
             assert_eq!(readings.len(), 1, "{}", outline(&pdf));
             assert!(!readings[0].has(b"ActualText"), "{}", outline(&pdf));
             assert!(pdf.extract_text(&[1]).unwrap().contains("じ"));
+        }
+    }
+}
+
+#[test]
+fn ruby_generated_text_preserves_an_unrelated_empty_reading() {
+    let assets = ruby_fonts();
+    let renderer = ruby_renderer(&assets);
+    for pseudo in ["before", "after"] {
+        let html = format!(
+            "<style>body{{font-family:'Noto Sans JP'}}#a::{pseudo}{{content:'お'}}</style>\
+            <p><ruby>振<rt id=a>ふ</rt>り<rt></rt>仮名<rt>がな</rt></ruby></p>"
+        );
+        let bytes = renderer.render_html(&html, None, &tagged()).unwrap();
+        for pdf in [
+            Document::load_mem(&bytes).unwrap(),
+            stream_pdf_with(&renderer, &html),
+        ] {
+            let tree = outline(&pdf);
+            assert!(elements(&pdf, b"Ruby").is_empty(), "{tree}");
+            assert!(elements(&pdf, b"RT").is_empty(), "{tree}");
+            let text = pdf.extract_text(&[1]).unwrap();
+            for ch in "振おふり仮名がな".chars() {
+                assert!(text.contains(ch), "{text}");
+            }
         }
     }
 }
