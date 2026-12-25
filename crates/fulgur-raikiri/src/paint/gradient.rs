@@ -19,9 +19,10 @@ use raikiri_html::computed::{
     RadialShape, RadialSize, VerticalSide,
 };
 use raikiri_html::image_geometry::background_tiles;
+use resolved::Domain;
 pub(crate) use resolved::Layer;
 pub(super) use resolved::Resolved;
-use resolved::{Domain, Stop};
+use yuba::RgbaStop as Stop;
 use yuba::geom::{NormalizedF32, Transform};
 
 /// Draw the gradient `gradient` of the background layer `layer`.
@@ -735,7 +736,7 @@ impl ColorLine {
         for (position, color) in fixed.into_iter().zip(colors.iter().copied()) {
             let t = (position - start) / span;
             if t <= 0. {
-                stops[0].color = color;
+                stops[0].color = [color.r, color.g, color.b, color.a];
             } else if t >= 1. {
                 stops.push(stop(1., color));
                 break;
@@ -880,7 +881,7 @@ fn mix_premultiplied(a: CssColor, b: CssColor, t: f32) -> CssColor {
 fn stop(offset: f32, color: CssColor) -> Stop {
     Stop {
         offset: NormalizedF32::new(offset.clamp(0.0, 1.0)).unwrap_or(NormalizedF32::ZERO),
-        color,
+        color: [color.r, color.g, color.b, color.a],
     }
 }
 
