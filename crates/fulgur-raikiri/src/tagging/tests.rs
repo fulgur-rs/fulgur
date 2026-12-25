@@ -1209,6 +1209,35 @@ fn native_table_headers_resolve_across_pages_in_token_order() {
 }
 
 #[test]
+fn native_table_summary_obeys_document_version() {
+    let html =
+        "<table summary='  Rows by year  '><caption>Sales</caption><tr><td>A</td></tr></table>
+        <table summary='  '><tr><td>B</td></tr></table>";
+    for version in [
+        crate::PdfVersion::V1_6,
+        crate::PdfVersion::V1_7,
+        crate::PdfVersion::V2_0,
+    ] {
+        let renderer = crate::Renderer::new(Default::default())
+            .unwrap()
+            .with_pdf_settings(crate::PdfSettings {
+                version,
+                ..Default::default()
+            });
+        let bytes = renderer
+            .render_generated_streaming(None, &tagged(), |w| {
+                w.write_all(html.as_bytes())?;
+                Ok(())
+            })
+            .unwrap();
+        let raw = String::from_utf8_lossy(&bytes);
+        let enabled = version >= crate::PdfVersion::V1_7;
+        assert_eq!(raw.matches("/Summary ").count(), usize::from(enabled));
+        assert_eq!(raw.contains("/Summary (Rows by year)"), enabled);
+    }
+}
+
+#[test]
 fn native_table_headers_obey_document_version() {
     let html = "<table><tr><th id='group' scope='colgroup' colspan='2'>Total</th></tr><tr><td headers='group'>A</td><td headers='group'>B</td></tr></table>";
     for version in [
