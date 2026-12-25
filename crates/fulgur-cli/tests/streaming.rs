@@ -808,3 +808,63 @@ fn attachment_budget_rejects_combined_length_before_output() {
         assert!(output.stdout.is_empty());
     }
 }
+
+#[test]
+fn contradictory_verifier_success_cannot_publish_a_ua_claim() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let verifier = dir.path().join("verifier");
+    fs::write(
+        &verifier,
+        r#"#!/bin/sh
+cat >/dev/null
+cat <<'XML'
+<report>
+  <validationReport jobEndStatus="normal" profileName="PDF/UA-1 validation profile" isCompliant="true">
+    <details failedRules="0" failedChecks="0"/>
+  </validationReport>
+  <batchSummary totalJobs="1" failedToParse="0" encrypted="0" outOfMemory="0" veraExceptions="1">
+    <validationReports compliant="1" nonCompliant="0" failedJobs="0">1</validationReports>
+  </batchSummary>
+</report>
+XML
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&verifier, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(
+        dir.path().join("input.html"),
+        "<html lang=en><title>Report</title><p>Body</p></html>",
+    )
+    .unwrap();
+    let target = dir.path().join("report.pdf");
+    fs::write(&target, b"previous").unwrap();
+    for dest in ["report.pdf", "-"] {
+        let result = Command::new(env!("CARGO_BIN_EXE_fulgur"))
+            .current_dir(dir.path())
+            .args([
+                "render",
+                "input.html",
+                "--engine",
+                "raikiri",
+                "--stream",
+                "--pdf-ua",
+                "--verapdf",
+            ])
+            .arg(&verifier)
+            .args(["-o", dest])
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(1));
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert!(error.contains("veraPDF result"), "{error}");
+        assert_eq!(fs::read(&target).unwrap(), b"previous");
+        if dest == "-" {
+            assert!(result.stdout.starts_with(b"%PDF-"));
+            let pdf = String::from_utf8_lossy(&result.stdout);
+            assert!(!pdf.contains("pdfuaid:part"));
+            assert!(!pdf.contains("startxref"));
+        }
+    }
+}
