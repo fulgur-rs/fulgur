@@ -3913,4 +3913,162 @@ mod tests {
         );
         assert_eq!(result.pages, 1, "page must still be counted");
     }
+
+    // --- cm operator in the text extraction loop ---
+
+    /// `cm` inside a `q`...`Q` block concatenates into the graphics-state CTM.
+    /// `BT` reads `tx`/`ty` from that CTM, so text placed after a `cm`
+    /// translation is offset by the translation vector.
+    ///
+    /// This covers the `"cm"` arm in `extract_text_items` (the text pass has its
+    /// own CTM stack, separate from the image pass).
+    #[test]
+    fn cm_in_text_pass_updates_ctm_and_shifts_text_origin() {
+        // `q 1 0 0 1 100 200 cm`: pushes a copy of the current state, then
+        // concatenates a translation of (100, 200) into gs_stack.last_mut().
+        // `BT` picks up tx=100, ty=200 from the resulting CTM.
+        let content = b"q 1 0 0 1 100 200 cm BT /F1 12 Tf (hello) Tj ET Q".to_vec();
+        let result = inspect_bytes(&make_pdf_with_raw_content(content));
+        assert_eq!(result.text_items.len(), 1, "should extract one text item");
+        let item = &result.text_items[0];
+        assert!(
+            (item.x - 100.0).abs() < 0.01,
+            "x should reflect cm translation: got {}",
+            item.x
+        );
+        assert!(
+            (item.y - 200.0).abs() < 0.01,
+            "y should reflect cm translation: got {}",
+            item.y
+        );
+    }
+
+    /// `q` saves font state and `Q` restores it after a `Tf` inside the block.
+    ///
+    /// This covers the `"Q" if gs_stack.len() > 1` arm in `extract_text_items`
+    /// (pop + font_name/font_size restoration) and verifies that `Tf` inside `q`
+    /// updates the saved state via `gs_stack.last_mut()`.
+    ///
+    /// Uses distinct font names (F1 vs F2) and a non-default outer font size (18)
+    /// so a regression that skips save or restore is detectable.
+    #[test]
+    fn q_saves_and_q_restores_font_state_in_text_pass() {
+        // Phase 1 (before q): F1/18 Tf → "before" at font "F1", size 18
+        // Phase 2 (inside q): F2/24 Tf → "inside" at font "F2", size 24; Q restores
+        // Phase 3 (after Q): no Tf, so reverts to saved F1/18 → "after" at "F1", size 18
+        let content = b"\
+            BT /F1 18 Tf 1 0 0 1 10 700 Tm (before) Tj ET \
+            q BT /F2 24 Tf 1 0 0 1 10 600 Tm (inside) Tj ET Q \
+            BT 1 0 0 1 10 500 Tm (after) Tj ET"
+            .to_vec();
+        let result = inspect_bytes(&make_pdf_with_raw_content(content));
+        assert_eq!(
+            result.text_items.len(),
+            3,
+            "expected three text items; got {:?}",
+            result
+                .text_items
+                .iter()
+                .map(|i| &i.text)
+                .collect::<Vec<_>>()
+        );
+        // "before": F1/18 set before q
+        assert_eq!(result.text_items[0].font, "F1", "\"before\" font");
+        assert!(
+            (result.text_items[0].font_size - 18.0).abs() < 0.01,
+            "\"before\" font_size should be 18, got {}",
+            result.text_items[0].font_size
+        );
+        // "inside": F2/24 set inside q
+        assert_eq!(result.text_items[1].font, "F2", "\"inside\" font");
+        assert!(
+            (result.text_items[1].font_size - 24.0).abs() < 0.01,
+            "\"inside\" font_size should be 24, got {}",
+            result.text_items[1].font_size
+        );
+        // "after": Q restores F1/18; no new Tf in phase 3
+        assert_eq!(
+            result.text_items[2].font, "F1",
+            "\"after\" font should be restored to F1 by Q"
+        );
+        assert!(
+            (result.text_items[2].font_size - 18.0).abs() < 0.01,
+            "\"after\" font_size should be restored to 18 by Q, got {}",
+            result.text_items[2].font_size
+        );
+    }
+
+    // --- too-deep alias chain in /Contents (line 309) ---
+
+    /// A `/Contents` entry whose reference chain exceeds `MAX_PDF_PARENT_DEPTH`
+    /// is silently skipped (`canonical_object_id` returns `None`); subsequent
+    /// entries on the same page are still processed.
+    ///
+    /// This covers the `let Some(object_id) = canonical_object_id(...) else { continue }`
+    /// branch in `gather_page_content`.
+    #[test]
+    fn contents_entry_with_too_deep_alias_chain_is_skipped() {
+        use lopdf::{Document, Object, Stream, dictionary};
+
+        let mut doc = Document::with_version("1.5");
+        let pages_id = doc.new_object_id();
+        let resources_id = doc.add_object(dictionary! {
+            "Font" => dictionary! {
+                "F1" => dictionary! {
+                    "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Courier",
+                },
+            },
+        });
+
+        // A valid content stream with text — will be the second /Contents entry.
+        let real_stream = doc.add_object(Stream::new(
+            dictionary! {},
+            b"BT /F1 12 Tf 1 0 0 1 10 700 Tm (hello) Tj ET".to_vec(),
+        ));
+
+        // Build a reference chain that is MAX_PDF_PARENT_DEPTH+1 hops deep so
+        // that `canonical_object_id` returns None for the first /Contents entry.
+        // The terminal object can be anything non-stream; it is never reached.
+        let terminal = doc.add_object(Object::Integer(0));
+        let mut chain_tip = terminal;
+        for _ in 0..MAX_PDF_PARENT_DEPTH + 1 {
+            chain_tip = doc.add_object(Object::Reference(chain_tip));
+        }
+
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "Contents" => vec![
+                Object::Reference(chain_tip),   // too-deep chain: continue-d
+                Object::Reference(real_stream), // valid: processed normally
+            ],
+            "Resources" => resources_id,
+            "MediaBox" => vec![
+                Object::Integer(0), Object::Integer(0),
+                Object::Integer(595), Object::Integer(842),
+            ],
+        });
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![Object::Reference(page_id)],
+                "Count" => Object::Integer(1),
+            }),
+        );
+        let catalog_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+        doc.trailer.set("Root", Object::Reference(catalog_id));
+
+        let mut buf = Vec::new();
+        doc.save_to(&mut buf).unwrap();
+
+        let result = inspect_bytes(&buf);
+        assert_eq!(result.pages, 1, "page must be counted");
+        assert_eq!(
+            result.text_items.len(),
+            1,
+            "text from the valid stream must still be extracted"
+        );
+        assert_eq!(result.text_items[0].text, "hello");
+    }
 }
