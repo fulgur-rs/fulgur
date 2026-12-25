@@ -2084,7 +2084,7 @@ mod edge_case_tests {
 
     use std::ops::DerefMut;
 
-    use crate::tagging::PdfTag;
+    use crate::tagging::{ListNumbering, PdfTag};
     use crate::units::F32Units;
 
     fn build_drawables(html: &str) -> crate::drawables::Drawables {
@@ -2288,6 +2288,67 @@ mod edge_case_tests {
             bad_block_ids.is_empty(),
             "whitespace-only id must not be stored in block entries; found {}",
             bad_block_ids.len()
+        );
+    }
+
+    // --- record_semantics_pass: early return when body_id is None ---
+
+    #[test]
+    fn record_semantics_pass_no_body_id_leaves_semantics_empty() {
+        // record_semantics_pass returns immediately when out.body_id is None
+        // (the `let Some(body_id) = out.body_id else { return; }` guard).
+        // Exercise this by passing a fresh Drawables whose body_id is None.
+        let html = "<!DOCTYPE html><html><body><p>hello</p></body></html>";
+        let doc = crate::blitz_adapter::parse_and_layout(
+            html,
+            595.0_f32.as_px(),
+            842.0_f32.as_px(),
+            &[],
+            true,
+        );
+        let mut drawables = crate::drawables::Drawables::new();
+        assert!(
+            drawables.body_id.is_none(),
+            "precondition: Drawables::new() must initialise body_id to None"
+        );
+        super::record_semantics_pass(&doc, &mut drawables);
+        assert!(
+            drawables.semantics.is_empty(),
+            "semantics must remain empty when body_id is None (early return in record_semantics_pass)"
+        );
+    }
+
+    // --- walk_semantics: wildcard arm for non-standard list-style-type ---
+
+    #[test]
+    fn walk_semantics_list_style_type_none_hits_wildcard_arm() {
+        // `list-style-type: none` is not covered by the explicit match arms
+        // (Disc / Circle / Square / Decimal / LowerAlpha / UpperAlpha); the
+        // `_ => ListNumbering::None` wildcard must handle it.
+        // The <ul> is classified as PdfTag::L by classify_element; the
+        // CSS override in walk_semantics replaces the default Disc
+        // numbering with the computed value, hitting the wildcard.
+        let html = "<!DOCTYPE html><html><body>\
+            <ul style=\"list-style-type: none\"><li>item</li></ul>\
+            </body></html>";
+        let d = build_drawables(html);
+        let list_entries: Vec<_> = d
+            .semantics
+            .values()
+            .filter(|e| matches!(e.tag, PdfTag::L { .. }))
+            .collect();
+        assert!(
+            !list_entries.is_empty(),
+            "expected at least one L semantic entry for a <ul>"
+        );
+        assert!(
+            list_entries.iter().all(|e| matches!(
+                e.tag,
+                PdfTag::L {
+                    numbering: ListNumbering::None
+                }
+            )),
+            "list-style-type: none must produce ListNumbering::None via the wildcard arm"
         );
     }
 }
