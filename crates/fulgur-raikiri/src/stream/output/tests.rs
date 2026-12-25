@@ -1,5 +1,7 @@
 use super::*;
 
+mod margins;
+
 #[test]
 fn discarding_staged_pages_allows_repainting_from_page_zero() {
     struct Replay<'a>(PdfSink<'a, 'a>);

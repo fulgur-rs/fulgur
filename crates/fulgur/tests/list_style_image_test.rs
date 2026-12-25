@@ -1,6 +1,8 @@
+mod support;
 use fulgur::asset::AssetBundle;
 use fulgur::config::{Margin, PageSize};
 use fulgur::engine::Engine;
+use support::content_stream::page_ops;
 
 // Minimal 1x1 red PNG (69 bytes) — reused from background_test.rs pattern.
 const MINIMAL_PNG: &[u8] = &[
@@ -21,10 +23,6 @@ fn build_engine() -> Engine {
         .build()
 }
 
-fn pdf_contains(pdf: &[u8], needle: &[u8]) -> bool {
-    pdf.windows(needle.len()).any(|w| w == needle)
-}
-
 #[test]
 fn test_list_style_image_png_embeds_xobject() {
     let engine = build_engine();
@@ -35,12 +33,9 @@ fn test_list_style_image_png_embeds_xobject() {
         </ul>
     </body></html>"#;
     let pdf = engine.render(html).unwrap();
-    assert!(pdf.starts_with(b"%PDF"));
-    // A rendered raster image marker causes krilla to emit an Image XObject.
-    assert!(
-        pdf_contains(&pdf, b"/Subtype /Image") || pdf_contains(&pdf, b"/Subtype/Image"),
-        "PDF should embed an Image XObject when list-style-image is a PNG"
-    );
+    let draws = page_ops(pdf).images;
+    assert_eq!(draws.len(), 1, "the two bullets must share one image");
+    assert_eq!(draws.values().sum::<usize>(), 2);
 
     let text_only = Engine::builder()
         .page_size(PageSize::A4)
@@ -48,11 +43,7 @@ fn test_list_style_image_png_embeds_xobject() {
         .build()
         .render(r#"<html><body><ul><li>Item one</li><li>Item two</li></ul></body></html>"#)
         .unwrap();
-    assert!(
-        !pdf_contains(&text_only, b"/Subtype /Image")
-            && !pdf_contains(&text_only, b"/Subtype/Image"),
-        "text-only control should not embed Image XObject"
-    );
+    assert!(page_ops(text_only).images.is_empty());
 }
 
 #[test]
@@ -65,7 +56,9 @@ fn test_list_style_image_unresolved_url_falls_back_to_text() {
     </body></html>"#;
     // Must not panic — falls through to text marker silently.
     let pdf = engine.render(html).unwrap();
-    assert!(pdf.starts_with(b"%PDF"));
+    let ops = page_ops(pdf);
+    assert!(ops.images.is_empty());
+    assert!(ops.bt > 0);
 }
 
 #[test]
@@ -78,11 +71,7 @@ fn test_list_style_none_with_image_url_embeds_xobject() {
         </ul>
     </body></html>"#;
     let pdf = engine.render(html).unwrap();
-    assert!(pdf.starts_with(b"%PDF"));
-    assert!(
-        pdf_contains(&pdf, b"/Subtype /Image") || pdf_contains(&pdf, b"/Subtype/Image"),
-        "PDF should embed an Image XObject when list-style: none url(bullet.png)"
-    );
+    assert_eq!(page_ops(pdf).images.values().sum::<usize>(), 2);
 }
 
 #[test]
@@ -94,11 +83,7 @@ fn test_list_style_image_only_embeds_xobject() {
         </ul>
     </body></html>"#;
     let pdf = engine.render(html).unwrap();
-    assert!(pdf.starts_with(b"%PDF"));
-    assert!(
-        pdf_contains(&pdf, b"/Subtype /Image") || pdf_contains(&pdf, b"/Subtype/Image"),
-        "PDF should embed an Image XObject when list-style-image is set alone"
-    );
+    assert_eq!(page_ops(pdf).images.values().sum::<usize>(), 1);
 }
 
 const MINIMAL_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10" fill="red"/></svg>"#;
@@ -118,7 +103,9 @@ fn test_list_style_image_svg_renders() {
         </ul>
     </body></html>"#;
     let pdf = engine.render(html).unwrap();
-    assert!(pdf.starts_with(b"%PDF"));
+    let ops = page_ops(pdf);
+    assert!(ops.images.is_empty());
+    assert!(ops.rgb_fills.contains(&[255, 0, 0]), "{ops:?}");
 
     let text_only = Engine::builder()
         .page_size(PageSize::A4)
@@ -126,21 +113,5 @@ fn test_list_style_image_svg_renders() {
         .build()
         .render(r#"<html><body><ul><li>SVG bullet item</li></ul></body></html>"#)
         .unwrap();
-    // When the SVG branch of resolve_list_marker actually fires, the bullet
-    // glyph (U+2022) is replaced by a vector draw and the font subset for the
-    // list-item run no longer needs to carry that glyph. Empirically this
-    // makes the SVG PDF substantially smaller than the text-only baseline
-    // (~2 KB on the observed run). If the SVG path regressed and silently
-    // fell back to text, both PDFs would carry the same font subset and the
-    // sizes would match — so the strict inequality is a real signal that the
-    // SVG path was exercised, not a spurious byte-level diff from CSS parse
-    // side-effects.
-    assert!(
-        pdf.len() + 512 < text_only.len(),
-        "PDF with SVG marker ({} bytes) should be meaningfully smaller than \
-         text-only baseline ({} bytes); a near-equal size would suggest the \
-         SVG branch silently fell back to text",
-        pdf.len(),
-        text_only.len()
-    );
+    assert!(!page_ops(text_only).rgb_fills.contains(&[255, 0, 0]));
 }

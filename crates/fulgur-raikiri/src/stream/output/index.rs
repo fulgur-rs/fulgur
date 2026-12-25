@@ -5,6 +5,7 @@ use fulgur_core::{Error, Result};
 
 #[derive(Default)]
 pub(super) struct PageIndex {
+    margin_cursor: usize,
     records: Vec<Record>,
     geometry: Vec<Geometry>,
     pub(super) pending: Vec<PendingPage>,
@@ -57,6 +58,22 @@ impl PageIndex {
             bounds: geometry.bounds,
             space: geometry.space,
         })
+    }
+
+    // The stream can skip pages that only have pending links, or
+    // supply margins for pages whose root did not generate a box.
+    pub fn take_margin(&mut self, index: usize) -> Option<(usize, yuba::DeferredForm)> {
+        while self
+            .pending
+            .get(self.margin_cursor)
+            .is_some_and(|p| p.index < index)
+        {
+            self.margin_cursor += 1;
+        }
+        let pos = self.margin_cursor;
+        let entry = self.pending.get_mut(pos).filter(|p| p.index == index)?;
+        self.margin_cursor += 1;
+        Some((pos, entry.margin.take()?))
     }
 
     pub fn push(
@@ -116,6 +133,12 @@ mod tests {
                 200. + expected as f32
             );
         }
+        assert!(pages.take_margin(1).is_none());
+        assert_eq!(pages.take_margin(2).unwrap().0, 0);
+        assert!(pages.take_margin(3).is_none());
+        assert_eq!(pages.take_margin(6).unwrap().0, 1);
+        assert!(pages.take_margin(9).is_none());
+        assert!(pages.pending.iter().all(|p| p.margin.is_none()));
     }
 
     #[test]

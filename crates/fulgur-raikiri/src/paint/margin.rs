@@ -17,14 +17,11 @@ use yuba::geom::Transform;
 /// hold running headers and footers, which tagged output marks as pagination
 /// artifacts.
 ///
-/// The running elements the boxes show come from `page`; without a page the
-/// boxes draw their text instead, untagged.
-///
 /// Returns the running elements drawn, with the border box each is clipped
 /// to, so their links can be placed on the page.
 pub(super) fn paint<'a>(
     surface: &mut Surface<'_>,
-    page: Option<&Page<'a>>,
+    page: &Page<'a>,
     margin_boxes: &[MarginBox],
     fonts: &mut FontCache,
     svg: &mut svg::SvgCache,
@@ -34,14 +31,10 @@ pub(super) fn paint<'a>(
     let mut drawn = Vec::new();
     // A margin box is no element, so the root element decides how the SVG
     // images in its background are drawn.
-    let choice = page
-        .and_then(|page| root(page).map(|root| SvgChoice::of(page, root)))
+    let choice = root(page)
+        .map(|root| SvgChoice::of(page, root))
         .unwrap_or_default();
     for margin_box in margin_boxes {
-        let Some(page) = page else {
-            paint_box(surface, margin_box, None, fonts, svg, raster, choice)?;
-            continue;
-        };
         let running = page
             .margin_box_running_element(margin_box)
             .map_err(|error| Error::Layout(error.to_string()))?;

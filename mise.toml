@@ -122,6 +122,8 @@ if grep -E '^krilla(-svg)? v' <<< "$deps"; then
   exit 1
 fi
 tests=(--test backend_selection --test render_smoke --test verification --test svg_glyph
+       --test bookmarks_integration --test gcpm_cascade_order --test page_size_from_css
+       --test link_integration --test inline_box_render_test
        --test tagged_cli --test streaming --test engine_cli --test blitz_checked)
 cargo clippy "${args[@]}" --lib --bins "${tests[@]}" -- -D warnings
 cargo test "${args[@]}" "${tests[@]}" -- "$@"

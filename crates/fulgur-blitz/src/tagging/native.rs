@@ -2,15 +2,20 @@
 //! leaves the writer immediately, only its MCID handles wait for this pass.
 use crate::drawables::{Drawables, NodeId};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io::{self, Write},
 };
 use yuba::{AnnotationTag, ContentId, Document, Role, Tag, TagId};
 
+enum Item {
+    Mark(ContentId),
+    Child(NodeId),
+}
+
 #[derive(Default)]
 struct Entry {
     title: Option<String>,
-    marks: Vec<(Option<usize>, Option<NodeId>, ContentId)>,
+    marks: Vec<(Option<usize>, Option<NodeId>, Item)>,
 }
 
 #[derive(Default)]
@@ -18,10 +23,30 @@ pub(crate) struct NativeTags {
     pub inline: std::sync::Arc<super::InlineTags>,
     nodes: BTreeMap<NodeId, Entry>,
     links: BTreeMap<usize, Option<AnnotationTag>>,
+    // Inline images and spans appear in the run list at their reading position.
+    // Skip their duplicate entry in the semantic child list.
+    inline_children: BTreeSet<NodeId>,
     figures: BTreeMap<NodeId, usize>,
-    // Text marks are attached before the child Figure nodes. Share their
+    // Other figures are attached after their parent’s marks. Share their
     // Link until its final image is attached, including across pages.
     image_links: BTreeMap<usize, (usize, Option<TagId>)>,
+}
+
+// Resolve the same semantics for block children and inline leaves.
+fn structure_tag(drawables: &Drawables, node: NodeId, has_content: bool) -> (Tag, bool) {
+    let mut tag = fulgur_pdf::structure_tag(&drawables.semantics[&node].tag);
+    // Inline wrappers may be flattened into the enclosing paragraph.
+    // Do not give a contentless wrapper an independent note ID.
+    let note = drawables.note_nodes.contains(&node) && has_content;
+    let list_note = note && tag.role == Role::LBody;
+    if note && !list_note {
+        tag = Tag::new(Role::Note);
+    } else if let Some(&role) = drawables.grouping_roles.get(&node) {
+        tag = Tag::new(role);
+    }
+    tag.language = drawables.tag_languages.get(&node).cloned();
+    tag.alt = drawables.semantics[&node].alt_text.clone();
+    (tag, list_note)
 }
 
 impl NativeTags {
@@ -40,7 +65,21 @@ impl NativeTags {
         if let Some(ptr) = span {
             self.links.entry(ptr).or_default();
         }
-        entry.marks.push((span, scope, id));
+        entry.marks.push((span, scope, Item::Mark(id)));
+    }
+
+    pub fn inline_child(&mut self, parent: NodeId, node: NodeId, span: Option<usize>) {
+        if self.inline_children.insert(node) {
+            if let Some(ptr) = span {
+                self.links.entry(ptr).or_default();
+            }
+            let scope = self.inline.box_scopes.get(&node).copied();
+            self.nodes
+                .entry(parent)
+                .or_default()
+                .marks
+                .push((span, scope, Item::Child(node)));
+        }
     }
 
     pub fn link_figure(&mut self, node: NodeId, ptr: usize) {
@@ -93,7 +132,9 @@ impl NativeTags {
         &mut self,
         doc: &mut Document<impl Write>,
         parent: &TagId,
-        marks: Vec<(Option<usize>, Option<NodeId>, ContentId)>,
+        enclosing_link: Option<usize>,
+        marks: Vec<(Option<usize>, Option<NodeId>, Item)>,
+        drawables: &Drawables,
     ) -> io::Result<()> {
         // Keep the shared prefix open across changes of font, page or inline role.
         #[derive(Clone, Copy, PartialEq)]
@@ -105,7 +146,9 @@ impl NativeTags {
         let mut path = Vec::new();
         for (span, leaf, mark) in marks {
             path.clear();
-            let mut link = span;
+            // A box and its runs can share an anchor. The enclosing Link
+            // already owns the annotation for that anchor.
+            let mut link = span.filter(|ptr| Some(*ptr) != enclosing_link);
             let mut next = leaf;
             while let Some(id) = next {
                 let node = &self.inline.nodes[&id];
@@ -145,7 +188,20 @@ impl NativeTags {
                 };
                 open.push((scope, child));
             }
-            doc.attach_tag(open.last().map_or(parent, |x| &x.1), &mark)?;
+            let owner = open.last().map_or(parent, |x| &x.1);
+            match mark {
+                Item::Mark(content) => doc.attach_tag(owner, &content)?,
+                Item::Child(node) => {
+                    let (tag, _) = structure_tag(drawables, node, self.nodes.contains_key(&node));
+                    let child = doc.tag(Some(owner), tag)?;
+                    if let Some(entry) = self.nodes.remove(&node) {
+                        // Only leaf boxes pass finish's filter, so this call
+                        // cannot descend into a second inline child.
+                        self.attach_marks(doc, &child, span, entry.marks, drawables)?;
+                    }
+                    doc.close_tag(&child)?;
+                }
+            }
         }
         for (scope, id) in open.into_iter().rev() {
             if !matches!(scope, Scope::Link(ptr) if self.image_links.contains_key(&ptr)) {
@@ -153,6 +209,51 @@ impl NativeTags {
             }
         }
         Ok(())
+    }
+
+    fn fold_inline_children(
+        &mut self,
+        drawables: &Drawables,
+        children: &mut BTreeMap<Option<NodeId>, Vec<NodeId>>,
+    ) {
+        // Text-only scopes already belong to runs. Count them alongside
+        // images so their common wrapper folds once, in reading order.
+        self.inline_children
+            .extend(self.inline.nodes.keys().copied().filter(|id| {
+                !self.nodes.contains_key(id)
+                    && !children.contains_key(&Some(*id))
+                    && drawables
+                        .semantics
+                        .get(id)
+                        .is_some_and(|entry| self.inline.is_wrapper(*id, &entry.tag))
+            }));
+
+        // Never fold a wrapper that still owns independent blocks.
+        let mut moved = BTreeMap::<NodeId, usize>::new();
+        let mut folded = Vec::new();
+        for &child in &self.inline_children {
+            let mut parent = drawables.semantics[&child].parent;
+            while let Some(id) = parent {
+                let wrapper = &drawables.semantics[&id];
+                if !self.inline.is_wrapper(id, &wrapper.tag) || self.nodes.contains_key(&id) {
+                    break;
+                }
+                let count = moved.entry(id).or_default();
+                *count += 1;
+                if *count != children[&Some(id)].len() {
+                    break;
+                }
+                folded.push(id);
+                parent = wrapper.parent;
+            }
+        }
+        // Process children before their parents regardless of DOM node IDs.
+        for id in folded {
+            for child in children.remove(&Some(id)).unwrap() {
+                self.inline_children.remove(&child);
+            }
+            self.inline_children.insert(id);
+        }
     }
 
     pub fn finish(
@@ -163,6 +264,27 @@ impl NativeTags {
     ) -> io::Result<()> {
         // A heap stack keeps deep HTML from consuming the process stack.
         let mut children = drawables.semantic_children();
+        // Leaf boxes retain local links and formatting scopes. Keep
+        // independent subtrees in their original structure.
+        let candidates = self.inline_children.len();
+        self.inline_children.retain(|node| {
+            !children.contains_key(&Some(*node))
+                && self.nodes.get(node).is_none_or(|entry| {
+                    entry
+                        .marks
+                        .iter()
+                        .all(|(_, _, item)| matches!(item, Item::Mark(_)))
+                })
+        });
+        if self.inline_children.len() != candidates {
+            for entry in self.nodes.values_mut() {
+                entry.marks.retain(|(_, _, item)| match item {
+                    Item::Child(node) => self.inline_children.contains(node),
+                    Item::Mark(_) => true,
+                });
+            }
+        }
+        self.fold_inline_children(drawables, &mut children);
         let mut stack = vec![(
             root,
             fulgur_pdf::RowContext::default(),
@@ -174,26 +296,15 @@ impl NativeTags {
                 doc.close_tag(&id)?;
                 continue;
             };
-            let semantic = &drawables.semantics[&node];
-            // Flattened spans already own their marks within the paragraph.
-            if matches!(semantic.tag, super::PdfTag::Span)
-                && self.inline.nodes.contains_key(&node)
-                && !self.nodes.contains_key(&node)
-                && !children.contains_key(&Some(node))
-            {
+            if self.inline_children.remove(&node) {
                 continue;
             }
-            let mut tag = fulgur_pdf::structure_tag(&semantic.tag);
-            // Inline wrappers may be flattened into the enclosing paragraph.
-            // Do not give a contentless wrapper an independent note ID.
-            let note = drawables.note_nodes.contains(&node)
-                && (self.nodes.contains_key(&node) || children.contains_key(&Some(node)));
-            let list_note = note && tag.role == Role::LBody;
-            if note && !list_note {
-                tag = Tag::new(Role::Note);
-            } else if let Some(&role) = drawables.grouping_roles.get(&node) {
-                tag = Tag::new(role);
-            }
+            let semantic = &drawables.semantics[&node];
+            let (mut tag, list_note) = structure_tag(
+                drawables,
+                node,
+                self.nodes.contains_key(&node) || children.contains_key(&Some(node)),
+            );
             if matches!(tag.role, Role::TD | Role::TH) {
                 if let Some(&(cols, rows)) = drawables.cell_spans.get(&node) {
                     tag.col_span = cols;
@@ -210,8 +321,6 @@ impl NativeTags {
                     .filter(|id| matches!(drawables.semantics[*id].tag, super::PdfTag::Tr))
                     .count()
             });
-            tag.language = drawables.tag_languages.get(&node).cloned();
-            tag.alt = semantic.alt_text.clone();
             let entry = self.nodes.remove(&node).unwrap_or_default();
             tag.title = entry.title;
             if tag.title.is_none() && matches!(semantic.tag, super::PdfTag::H { .. }) {
@@ -242,16 +351,58 @@ impl NativeTags {
             } else {
                 id
             };
-            self.attach_marks(doc, &id, entry.marks)?;
+            self.attach_marks(doc, &id, None, entry.marks, drawables)?;
             stack.push((
                 id,
                 child_rows,
                 children.remove(&Some(node)).unwrap_or_default().into_iter(),
             ));
         }
-        if !self.nodes.is_empty() || !self.figures.is_empty() || !children.is_empty() {
+        if !self.nodes.is_empty()
+            || !self.figures.is_empty()
+            || !self.inline_children.is_empty()
+            || !children.is_empty()
+        {
             return Err(io::Error::other("unreachable tagged layout node"));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tagging::{PdfTag, SemanticEntry};
+
+    #[test]
+    fn folding_an_inline_figure_preserves_its_independent_block_sibling() {
+        let mut d = Drawables::new();
+        let mut tags = NativeTags::default();
+        // A flattened inner span holds the figure. The outer span still
+        // owns a separate block and must remain in the structure tree.
+        let (paragraph, outer, inner, figure, block) = (1, 2, 3, 4, 5);
+        for (id, tag, parent) in [
+            (paragraph, PdfTag::P, None),
+            (outer, PdfTag::Span, Some(paragraph)),
+            (inner, PdfTag::Span, Some(outer)),
+            (figure, PdfTag::Figure, Some(inner)),
+            (block, PdfTag::Div, Some(outer)),
+        ] {
+            d.semantics.insert(
+                id,
+                SemanticEntry {
+                    tag,
+                    parent,
+                    alt_text: None,
+                },
+            );
+        }
+        tags.inline_child(paragraph, figure, None);
+        let mut children = d.semantic_children();
+        tags.fold_inline_children(&d, &mut children);
+        assert_eq!(tags.inline_children, BTreeSet::from([inner]));
+        assert!(!children.contains_key(&Some(inner)));
+        assert_eq!(children[&Some(outer)], [inner, block]);
+        assert_eq!(children[&Some(paragraph)], [outer]);
     }
 }

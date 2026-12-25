@@ -1,8 +1,8 @@
 mod support;
-use support::content_stream::count_ops;
+use support::content_stream::page_ops;
 
 use fulgur::config::PageSize;
-use fulgur::engine::Engine;
+use fulgur::{AssetBundle, Engine};
 use std::path::PathBuf;
 
 fn render_example(name: &str) -> Vec<u8> {
@@ -15,8 +15,19 @@ fn render_example(name: &str) -> Vec<u8> {
         .join(name);
     let html = std::fs::read_to_string(root.join("index.html")).unwrap();
 
+    // The file size includes both font subsets. Keep the budget independent
+    // of which sans-serif faces happen to be installed on the test host.
+    let mut assets = AssetBundle::default();
+    for file in ["NotoSans-Regular.ttf", "NotoSans-Bold.ttf"] {
+        assets
+            .add_font_file(root.join("../.fonts").join(file))
+            .unwrap();
+    }
+    assets.add_css("body { font-family: 'Noto Sans' !important; }");
     let engine = Engine::builder()
         .page_size(PageSize::A4)
+        .system_fonts(false)
+        .assets(assets)
         .base_path(root)
         .build();
 
@@ -26,11 +37,10 @@ fn render_example(name: &str) -> Vec<u8> {
 #[test]
 fn table_header_uses_rect_for_uniform_borders() {
     let pdf = render_example("table-header");
-    let Some(counts) = count_ops(&pdf) else {
-        eprintln!("qpdf not installed — skipping");
-        return;
-    };
+    let size = pdf.len();
+    let counts = page_ops(pdf);
 
+    assert!(counts.bt > 0, "table text was not rendered");
     // Thresholds are measured baseline × ~1.2 safety margin. A regression
     // that disables the rect branch pushes m+l back to ~1500.
     assert!(counts.m < 220, "got m={} l={}", counts.m, counts.l);
@@ -40,9 +50,14 @@ fn table_header_uses_rect_for_uniform_borders() {
         counts.m,
         counts.l,
     );
-    // Size bound catches content-stream verbosity regressions (redundant
-    // gs state, duplicated paths) that operator counts alone miss.
-    assert!(pdf.len() < 44_032, "PDF size {} B", pdf.len());
+    // Repeated graphics state and paths can compress well. Budget the
+    // decoded page content separately (about 53 kB with bundled fonts).
+    assert!(
+        counts.decoded_bytes < 64_000,
+        "decoded page content {} B",
+        counts.decoded_bytes,
+    );
+    assert!(size < 44_032, "PDF size {size} B");
 }
 
 #[test]
@@ -60,10 +75,7 @@ fn dashed_uniform_border_keeps_per_edge_phase() {
     let engine = Engine::builder().page_size(PageSize::A4).build();
     let pdf = engine.render(html).unwrap();
 
-    let Some(counts) = count_ops(&pdf) else {
-        eprintln!("qpdf not installed — skipping");
-        return;
-    };
+    let counts = page_ops(pdf);
 
     assert!(
         counts.m >= 4 && counts.l >= 4,
@@ -84,13 +96,9 @@ fn double_uniform_border_uses_two_rects() {
     let engine = Engine::builder().page_size(PageSize::A4).build();
     let pdf = engine.render(html).unwrap();
 
-    let Some(counts) = count_ops(&pdf) else {
-        eprintln!("qpdf not installed — skipping");
-        return;
-    };
+    let counts = page_ops(pdf);
 
-    // Double = 2 concentric rect subpaths. Bounds accept both krilla's
-    // current m+3l+h decomposition and a future `re`-operator emission.
+    // Each concentric rectangle can use a closed path or a single `re`.
     assert!(
         counts.m <= 2 && counts.l <= 6 && counts.re <= 2,
         "expected at most 2 rect subpaths, got m={} l={} re={}",
@@ -120,14 +128,11 @@ fn double_uniform_border_below_3px_falls_back_to_solid() {
     let engine = Engine::builder().page_size(PageSize::A4).build();
     let pdf = engine.render(html).unwrap();
 
-    let Some(counts) = count_ops(&pdf) else {
-        eprintln!("qpdf not installed — skipping");
-        return;
-    };
+    let counts = page_ops(pdf);
 
     // Solid と同じく 1 本の rect subpath のみ許容。2 本なら未修正。
     assert!(
-        counts.m + counts.re <= 1,
+        counts.m + counts.re == 1,
         "double < 3px should collapse to single solid rect, got m={} re={}",
         counts.m,
         counts.re,
@@ -157,10 +162,7 @@ fn double_per_edge_below_3px_falls_back_to_solid() {
     let engine = Engine::builder().page_size(PageSize::A4).build();
     let pdf = engine.render(html).unwrap();
 
-    let Some(counts) = count_ops(&pdf) else {
-        eprintln!("qpdf not installed — skipping");
-        return;
-    };
+    let counts = page_ops(pdf);
 
     // 修正前: 4 辺とも double で 2 本ずつ = 8 本の線 (m=8)。
     // 修正後: top/bottom (2px) は solid fallback で 1 本ずつ = 2 本、

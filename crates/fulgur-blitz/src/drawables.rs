@@ -525,6 +525,24 @@ impl Default for Drawables {
 }
 
 impl Drawables {
+    /// Only flattened wrappers can intervene between an inline image and
+    /// the paragraph that owns its runs. Inline blocks have their own runs.
+    pub(crate) fn is_inline_child_of(&self, mut parent: Option<NodeId>, owner: NodeId) -> bool {
+        while let Some(id) = parent {
+            if id == owner {
+                return true;
+            }
+            let Some(wrapper) = self.semantics.get(&id) else {
+                break;
+            };
+            if !self.inline_tags.is_wrapper(id, &wrapper.tag) || self.paragraphs.contains_key(&id) {
+                break;
+            }
+            parent = wrapper.parent;
+        }
+        false
+    }
+
     pub(crate) fn semantic_children(&self) -> BTreeMap<Option<NodeId>, Vec<NodeId>> {
         let mut children = BTreeMap::new();
         for (&id, entry) in &self.semantics {
@@ -638,6 +656,30 @@ mod tests {
     use crate::units::F32Units;
 
     #[test]
+    fn inline_ownership_stops_at_blocks_and_missing_ancestors() {
+        use crate::tagging::{PdfTag, SemanticEntry};
+        let mut drawables = Drawables::new();
+        for (id, parent, tag) in [
+            (2, 1, PdfTag::Div),
+            (3, 2, PdfTag::Span),
+            (4, 3, PdfTag::Span),
+        ] {
+            drawables.semantics.insert(
+                id,
+                SemanticEntry {
+                    parent: Some(parent),
+                    tag,
+                    alt_text: None,
+                },
+            );
+        }
+        assert!(drawables.is_inline_child_of(Some(4), 2));
+        assert!(!drawables.is_inline_child_of(Some(4), 1));
+        drawables.semantics.remove(&3);
+        assert!(!drawables.is_inline_child_of(Some(4), 2));
+    }
+
+    #[test]
     fn drawables_default_is_empty() {
         let d = Drawables::default();
         assert!(d.is_empty());
@@ -721,6 +763,33 @@ mod tests {
             visible: true,
             id: None,
         }
+    }
+
+    #[test]
+    fn inline_figure_belongs_to_the_nearest_span_with_its_own_paragraph() {
+        use crate::tagging::{PdfTag, SemanticEntry};
+
+        let mut d = Drawables::new();
+        let owner = 1;
+        let wrapper = 2;
+        let inner = 3;
+        for (id, parent) in [(inner, wrapper), (wrapper, owner)] {
+            d.semantics.insert(
+                id,
+                SemanticEntry {
+                    parent: Some(parent),
+                    tag: PdfTag::Span,
+                    alt_text: None,
+                },
+            );
+        }
+        assert!(d.is_inline_child_of(Some(inner), owner));
+
+        // An inline block shapes its own paragraph. Its image belongs to
+        // that paragraph even when all the enclosing elements are spans.
+        d.paragraphs.insert(wrapper, para());
+        assert!(d.is_inline_child_of(Some(inner), wrapper));
+        assert!(!d.is_inline_child_of(Some(inner), owner));
     }
 
     fn list_item() -> ListItemEntry {

@@ -13,3 +13,8 @@ homepage = "https://github.com/fulgur-rs/fulgur"
 yuba = { version = "0.1.0", git = "https://github.com/fulgur-rs/yuba.git", rev = "8047f66dd60fe1be507af39bbeaa807206312b50", default-features = false }
 # Keep both backends and the development CLI on the same skrifa as Raikiri and Shodo.
 skrifa = "0.50"
+
+# Keep ellipsis shaping with fonts that have GSUB multiple substitutions
+# until Raikiri uses a release containing the fix.
+[patch.crates-io]
+shodo = { git = "https://github.com/fulgur-rs/shodo", rev = "094975106d24ea5c0727b3911d72cf0d2d1bb34e" }

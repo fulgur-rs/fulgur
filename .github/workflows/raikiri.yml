@@ -30,6 +30,9 @@ on:
       - "crates/fulgur/Cargo.toml"
       - "crates/fulgur/src/**"
       - "crates/fulgur/tests/backend_selection.rs"
+      - "crates/fulgur/tests/bookmarks_integration.rs"
+      - "crates/fulgur/tests/link_integration.rs"
+      - "crates/fulgur/tests/support/**"
       - "crates/fulgur/tests/verification.rs"
       - "crates/fulgur/tests/raikiri_corpus_page_layout.rs"
       - "crates/fulgur/tests/ink_images.rs"
@@ -69,6 +72,9 @@ on:
       - "crates/fulgur/Cargo.toml"
       - "crates/fulgur/src/**"
       - "crates/fulgur/tests/backend_selection.rs"
+      - "crates/fulgur/tests/bookmarks_integration.rs"
+      - "crates/fulgur/tests/link_integration.rs"
+      - "crates/fulgur/tests/support/**"
       - "crates/fulgur/tests/verification.rs"
       - "crates/fulgur/tests/raikiri_corpus_page_layout.rs"
       - "crates/fulgur/tests/ink_images.rs"
@@ -174,7 +180,7 @@ jobs:
           # and ci.yml does not collect coverage for fulgur-vrt.
           cargo llvm-cov nextest -p fulgur-vrt --features fulgur-vrt/raikiri --lib --profile ci --no-report
           # Exercise both backends, including forward-only output before input EOF.
-          cargo llvm-cov nextest -p fulgur --features fulgur/raikiri,fulgur/parallel --test backend_selection --test raikiri_corpus_page_layout --test verification --profile ci --no-report
+          cargo llvm-cov nextest -p fulgur --features fulgur/raikiri,fulgur/parallel --test backend_selection --test bookmarks_integration --test link_integration --test raikiri_corpus_page_layout --test verification --profile ci --no-report
           cargo llvm-cov nextest -p fulgur-cli --features fulgur-cli/raikiri --test engine_cli --test streaming --profile ci --no-report
       # Keep system fallback fonts unchanged for the existing layout tests.
       # The extra Noto families can change glyph placement and text operators.

@@ -138,6 +138,7 @@ fn margin_links(
         },
         RootSpace::Plain,
         targets,
+        &[],
     )
 }
 
@@ -196,14 +197,34 @@ impl<'a> Painter<'a> {
         })
     }
 
-    pub(crate) fn margin_form(&mut self, boxes: &[MarginBox]) -> Result<()> {
-        draw_margins(
-            Surface::record(&mut self.ops),
-            boxes,
-            &mut self.state.fonts,
-            &mut self.state.svg,
-            &mut self.state.raster,
-        )
+    pub(crate) fn resolved_margin_form(
+        &mut self,
+        page: &Page<'_>,
+        boxes: &[MarginBox],
+        targets: &LinkTargets<'_>,
+    ) -> Result<Vec<PageLink>> {
+        let running = draw_page(Surface::record(&mut self.ops), |surface| {
+            margin::paint(
+                surface,
+                page,
+                boxes,
+                &mut self.state.fonts,
+                &mut self.state.svg,
+                &mut self.state.raster,
+                &mut Tags::disabled(),
+            )
+        })?;
+        let mut links = Vec::new();
+        for (r, bounds) in running {
+            for mut link in margin_links(&r.layout.page(), r.origin, bounds, targets) {
+                link.owner = r
+                    .layout
+                    .source_node(link.owner)
+                    .ok_or_else(|| Error::Layout("unknown running link owner".into()))?;
+                links.push(link);
+            }
+        }
+        Ok(links)
     }
 
     pub(crate) fn into_ops(self) -> Result<Vec<surface::Op>> {
@@ -312,8 +333,7 @@ impl<'a> PaintState<'a> {
                     canvas::paint_page(surface, tags, raster, page, root.as_ref(), space)?;
             }
             // The margin boxes are drawn before the page body.
-            let running =
-                margin::paint(surface, Some(page), margin_boxes, fonts, svg, raster, tags)?;
+            let running = margin::paint(surface, page, margin_boxes, fonts, svg, raster, tags)?;
             if let Some(alpha) = group {
                 surface.push_opacity(alpha);
                 canvas_owner =
@@ -355,6 +375,7 @@ impl<'a> PaintState<'a> {
             },
             space,
             targets,
+            runs,
         )
         .collect();
         Ok(Painted { links, running })
@@ -366,27 +387,6 @@ impl<'a> PaintState<'a> {
         }
         Ok(())
     }
-}
-
-fn draw_margins(
-    surface: Surface<'_>,
-    margin_boxes: &[MarginBox],
-    fonts: &mut FontCache,
-    svg: &mut svg::SvgCache,
-    raster: &mut raster::RasterCache<'_>,
-) -> Result<()> {
-    draw_page(surface, |surface| {
-        margin::paint(
-            surface,
-            None,
-            margin_boxes,
-            fonts,
-            svg,
-            raster,
-            &mut Tags::disabled(),
-        )
-    })?;
-    Ok(())
 }
 
 fn page_area(page: &Page<'_>) -> RoundedRect {
