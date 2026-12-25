@@ -64,10 +64,10 @@ let pdf = fulgur_raikiri::render_html(
 
 `render_streaming` takes the same arguments and paints each page as soon as
 Raikiri finalizes it, while the input file is still being read.
-Short input writes are combined into 64 KiB chunks. A full chunk reaches
-layout immediately, even if the producer pauses without flushing. A producer
-can flush a shorter remainder to layout. Page delivery still depends on
-Raikiri having enough input to finalize a page.
+Short writes reach the parser at 1 KiB, then at each multiple of 64 KiB,
+even if the producer pauses without flushing. Explicit flushes deliver
+partial chunks without shifting these boundaries. Page delivery still
+depends on Raikiri's layout schedule and whether a page is final.
 Without validation, both Vec and writer output defer final page counts and
 link destinations through forward references. Delivered pages never change, so
 `<style>` elements inside `<body>` are ignored, as is a `position: fixed`
@@ -236,9 +236,12 @@ and missing targets are skipped. The PDF uses generated identifiers.
 Earlier versions retain cell scope and spans without explicit header links.
 A visible HTML `<caption>` becomes a `Caption` child of its `Table` in source
 order, including when CSS places the caption below the table.
-Tagged streaming requires native drawing support. Settings that require
-the compatibility renderer and unsupported drawing operations produce an
-error. Discard partial output on failure. PDF/UA streaming requires a verifier.
+An HTML `<figure>` groups its contents in a `Div` across page breaks.
+A `<figcaption>` becomes a `Caption` in source order. Each nondecorative
+image retains its own `Figure` tag and accessible name.
+
+Unsupported drawing operations or settings produce an error. Discard partial
+output on failure. PDF/UA streaming requires a verifier.
 
 Raikiri comes from its crates.io releases (`raikiri-html`, `raikiri-net`,
 `raikiri-traits`). The `raikiri` feature of `fulgur` and
@@ -260,9 +263,19 @@ The shared HTML mapping in `fulgur_core::tagging` covers headings with
 their text as title, paragraphs, generic containers as `Div`, lists with
 `Lbl`/`LBody` items, tables with header scope, images as `Figure` with their
 `alt`, and `<a href>` as `Link` holding its content and its tagged link
-annotation. Raikiri also maps `<q>` to `Quote` and `<code>` to `Code`. A nonempty
-`lang` on an otherwise unclassified wrapper creates a `Span` for inline text
+annotation. Raikiri also maps `<q>` to `Quote` and `<code>` to `Code`.
+From PDF 1.5, a nonblank `title` on `<abbr>` or `<acronym>` supplies the
+expanded form (`/E`) on a `Span`. Text extraction keeps the abbreviation.
+In PDF 2.0, `<strong>` and `<em>` use the standard `Strong` and `Em` roles.
+In PDF 1.x their text stays in the enclosing element unless a language
+override needs a separate tag. A nonempty `lang` on an otherwise unclassified wrapper creates a `Span` for inline text
 or a `Div` for block content. Each language override applies to its own subtree.
+From PDF 1.5, a word written with `<ruby>` groups its base text in one
+`RB` and its direct `<rt>` readings in one `RT` under a single `Ruby`.
+For example, `<ruby>東<rt>とう</rt>京<rt>きょう</rt></ruby>` gives the
+base 東京 and the reading とうきょう. Visible fallback parentheses use
+`RP`. Incomplete pairs use ordinary spans. PDF 1.4 keeps the original
+inline content without ruby roles.
 Text, images and list markers belong to their element in document order.
 Text outside any classified element gets its own `P`.
 Backgrounds, borders, text decorations, column rules and margin boxes

@@ -1,12 +1,28 @@
 //! Capture semantics while each layout window is live. Keep source IDs,
 //! structure attributes and Yuba handles, never glyph runs or page DOMs.
 use super::{
-    ArtifactType, GeneratedKind, HashMap, HashSet, Ids, NodeId, Page, PdfTag, RunSource, Target,
-    accessible_name, classify, image_name, is_decorative_image,
+    ArtifactType, GeneratedKind, HashMap, HashSet, Ids, NodeId, Page, PdfTag, RunSource,
+    StructureRole, Target, accessible_name, classify, image_name, is_decorative_image,
 };
 use crate::paint::surface::Op;
 use std::io::{self, Write};
+use yuba::layout::{Layout, WritingMode};
 use yuba::{Document, Role, Tag, TagId};
+
+fn writing_mode(page: &Page<'_>, node: NodeId, inherited: WritingMode) -> WritingMode {
+    use raikiri_style::property::{Direction, WritingMode as Css};
+    let Some(style) = page.computed(node) else {
+        return inherited;
+    };
+    // The renderer-facing field can normalize orthogonal flows to horizontal.
+    match (style.cssom_writing_mode, style.direction) {
+        (Css::HorizontalTb, Direction::Ltr) => WritingMode::LtrTtb,
+        (Css::HorizontalTb, Direction::Rtl) => WritingMode::RtlTtb,
+        (Css::VerticalRl | Css::SidewaysRl, Direction::Ltr) => WritingMode::TtbRtl,
+        // PDF has no matching mode for left-to-right columns or bottom-up lines.
+        _ => inherited,
+    }
+}
 
 pub(crate) type Links = HashMap<usize, (TagId, Option<String>)>;
 
@@ -76,20 +92,23 @@ impl Items {
     }
 }
 struct Element {
-    role: Role,
+    mode: WritingMode,
+    role: StructureRole,
     items: Items,
     properties: Option<Box<Properties>>,
 }
 struct Properties {
+    mode_change: Option<WritingMode>,
     tag: Tag,
     link_name: Option<String>,
     reserved: Option<Box<yuba::AnnotationTag>>,
     pending_link: bool,
 }
 impl Element {
-    fn new(role: Role) -> Self {
+    fn new(role: impl Into<StructureRole>) -> Self {
         Self {
-            role,
+            mode: WritingMode::default(),
+            role: role.into(),
             items: Items::default(),
             properties: None,
         }
@@ -97,7 +116,8 @@ impl Element {
     fn properties(&mut self) -> &mut Properties {
         self.properties.get_or_insert_with(|| {
             Box::new(Properties {
-                tag: Tag::new(self.role),
+                mode_change: None,
+                tag: self.role.tag(),
                 link_name: None,
                 reserved: None,
                 pending_link: false,
@@ -110,6 +130,7 @@ use fulgur_pdf::{HeaderRefs, TableLinks};
 
 pub(crate) struct Native {
     root: TagId,
+    version: (u8, u8),
     elements: Vec<Element>,
     containers: HashMap<NodeId, usize>,
     labels: HashMap<NodeId, usize>,
@@ -125,6 +146,7 @@ impl Native {
         let root = doc.tag(None, Tag::new(Role::Document))?;
         Ok(Self {
             root,
+            version: doc.version(),
             elements: vec![Element::new(Role::Document)],
             containers: HashMap::new(),
             labels: HashMap::new(),
@@ -169,7 +191,13 @@ impl Native {
         self.seen.extend(self.repeats.drain());
         self.ids = Ids::new();
     }
-    fn push(&mut self, parent: usize, order: Order, element: Element) -> usize {
+    fn push(&mut self, parent: usize, order: Order, mut element: Element) -> usize {
+        let inherited = self.elements[parent].mode;
+        element.mode = element
+            .properties
+            .as_ref()
+            .and_then(|p| p.mode_change)
+            .unwrap_or(inherited);
         let index = self.elements.len();
         self.elements.push(element);
         self.elements[parent]
@@ -197,8 +225,18 @@ impl Native {
             cursor = dom.parent(node);
         }
         for node in path.into_iter().rev() {
+            let inherited = self.elements[parent].mode;
+            let mode = writing_mode(page, node, inherited);
             if let Some(name) = dom.local_name(node)
-                && let Some((kind, role)) = classify(page, dom, node, name, &self.ids)
+                && let Some((kind, role)) = classify(
+                    page,
+                    dom,
+                    node,
+                    name,
+                    &self.ids,
+                    self.version,
+                    (self.elements[parent].role, mode != inherited),
+                )
                 && (!matches!(kind, PdfTag::Figure | PdfTag::H { .. }) || visible(page, node))
             {
                 let note = fulgur_pdf::is_document_note(&kind, dom.attr(node, "role"));
@@ -209,15 +247,23 @@ impl Native {
                 } else {
                     convert(&kind)
                 };
+                if mode != inherited {
+                    element.properties().mode_change = Some(mode);
+                }
                 if let Some(language) = dom.attr(node, "lang").filter(|s| !s.trim().is_empty()) {
                     element.properties().tag.language = Some(language.to_owned());
+                }
+                if kind == PdfTag::Span
+                    && let Some(expanded) = super::abbreviation(dom, node, name, self.version)
+                {
+                    element.properties().tag.expanded = Some(expanded.to_owned());
                 }
                 if matches!(kind, PdfTag::Figure) {
                     element.properties().tag.alt = image_name(dom, node, &self.ids);
                 }
                 if matches!(kind, PdfTag::Th { .. } | PdfTag::Td) {
                     if let Some(tables) = &mut self.tables {
-                        let id = (element.role == Role::TH)
+                        let id = (element.role == Role::TH.into())
                             .then(|| dom.attr(node, "id"))
                             .flatten()
                             .filter(|s| !s.is_empty());
@@ -241,7 +287,7 @@ impl Native {
                     }
                 }
                 if matches!(kind, PdfTag::H { .. } | PdfTag::Link)
-                    && let Some(name) = accessible_name(dom, node, &self.ids)
+                    && let Some(name) = accessible_name(page, node, &self.ids)
                 {
                     if kind == PdfTag::Link {
                         element.properties().link_name = Some(name);
@@ -270,8 +316,43 @@ impl Native {
         deferred: bool,
     ) -> Option<std::num::NonZeroUsize> {
         let index = self.container(page, owner);
+        self.link_index(index, deferred)
+    }
+
+    // Keep the structure identity while the source DOM is live. No
+    // placeholder geometry is retained for the rebuilt margin box.
+    pub(crate) fn prepare_running_links(
+        &mut self,
+        page: &Page<'_>,
+        boxes: &[raikiri_html::MarginBox],
+    ) -> fulgur_core::Result<()> {
+        for b in boxes {
+            if let Some(running) = page
+                .margin_box_running_element(b)
+                .map_err(|e| fulgur_core::Error::Layout(e.to_string()))?
+            {
+                for link in running.layout.page().links() {
+                    if let Some(owner) = running.layout.source_node(link.owner) {
+                        self.container(page, owner);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn running_link(
+        &mut self,
+        owner: NodeId,
+        deferred: bool,
+    ) -> Option<std::num::NonZeroUsize> {
+        let index = *self.containers.get(&owner)?;
+        self.link_index(index, deferred)
+    }
+
+    fn link_index(&mut self, index: usize, deferred: bool) -> Option<std::num::NonZeroUsize> {
         let element = &mut self.elements[index];
-        if element.role != Role::Link {
+        if element.role != Role::Link.into() {
             return None;
         }
         if deferred {
@@ -385,6 +466,8 @@ impl Native {
     pub(crate) fn finish(self, doc: &mut Document<impl Write>) -> io::Result<Links> {
         let (root, mut elements, headers) = self.into_tree();
         let mut links = Links::new();
+        // At most one indirect dictionary per representable writing mode.
+        let mut layouts = [None, None, None];
         // Emit depth-first so wide sibling lists do not require a second
         // set of live Yuba elements. Only unresolved links stay open.
         let mut stack = vec![(
@@ -392,13 +475,20 @@ impl Native {
             root,
             fulgur_pdf::RowContext::default(),
             ordered(&mut elements[0]),
+            elements.len(),
         )];
-        while let Some((_, parent, rows, items)) = stack.last_mut() {
+        while let Some((_, parent, rows, items, _)) = stack.last_mut() {
             match items.next() {
                 Some(Item::Content(content)) => doc.attach_tag(parent, &content)?,
                 Some(Item::Element(child)) => {
+                    // Synthesized RB and RT nodes live only for this subtree.
+                    let saved_len = elements.len();
+                    if elements[child].role == Role::Ruby.into() {
+                        group_ruby(&mut elements, child);
+                    }
                     let element = &mut elements[child];
                     let Properties {
+                        mode_change,
                         mut tag,
                         link_name,
                         reserved,
@@ -406,7 +496,8 @@ impl Native {
                     } = match element.properties.take() {
                         Some(p) => *p,
                         None => Properties {
-                            tag: Tag::new(element.role),
+                            mode_change: None,
+                            tag: element.role.tag(),
                             link_name: None,
                             reserved: None,
                             pending_link: false,
@@ -420,10 +511,35 @@ impl Native {
                     } else {
                         doc.tag(Some(parent), tag)?
                     };
-                    stack.push((link, id, child_rows, ordered(&mut elements[child])));
+                    if let Some(mode) = mode_change {
+                        let index = match mode {
+                            WritingMode::LtrTtb => 0,
+                            WritingMode::RtlTtb => 1,
+                            WritingMode::TtbRtl => 2,
+                        };
+                        if let Some(layout) = &layouts[index] {
+                            doc.reuse_tag_layout(&id, layout)?;
+                        } else {
+                            layouts[index] = Some(doc.set_tag_layout(
+                                &id,
+                                &Layout {
+                                    writing_mode: Some(mode),
+                                    ..Default::default()
+                                },
+                            )?);
+                        }
+                    }
+                    stack.push((
+                        link,
+                        id,
+                        child_rows,
+                        ordered(&mut elements[child]),
+                        saved_len,
+                    ));
                 }
                 None => {
-                    let (link, id, _, _) = stack.pop().unwrap();
+                    let (link, id, _, _, saved_len) = stack.pop().unwrap();
+                    elements.truncate(saved_len);
                     if let Some((index, name)) = link {
                         links.insert(index, (id, name));
                     } else {
@@ -436,6 +552,81 @@ impl Native {
     }
 }
 
+// A ruby word can have a separate reading for each character. Collect
+// all base text in one RB and all readings in one RT after paint order
+// has been resolved. Keep existing indices for links and nested tags.
+fn group_ruby(elements: &mut Vec<Element>, ruby: usize) {
+    fn span(element: &mut Element) {
+        element.role = Role::Span.into();
+        if let Some(p) = &mut element.properties {
+            p.tag.role = Role::Span;
+        }
+    }
+    let children: Vec<_> = ordered(&mut elements[ruby]).collect();
+    let mut bases = 0;
+    let mut readings = 0;
+    let mut punctuation = [None; 2];
+    let mut valid = true;
+    for child in &children {
+        match child {
+            Item::Element(i) if elements[*i].role == Role::RT.into() => readings += 1,
+            Item::Element(i) if elements[*i].role == Role::RP.into() => {
+                let slot = &mut punctuation[usize::from(readings != 0)];
+                valid &= slot.replace(*i).is_none();
+            }
+            _ => bases += 1,
+        }
+    }
+    let key = (0, 0, 0, 0);
+    if !valid || bases == 0 || readings == 0 {
+        // Incomplete or hidden pairs still have readable content. Avoid
+        // orphan RT and RP roles and preserve the original reading order.
+        span(&mut elements[ruby]);
+        for child in children {
+            if let Item::Element(i) = child
+                && (elements[i].role == Role::RT.into() || elements[i].role == Role::RP.into())
+            {
+                span(&mut elements[i]);
+            }
+            elements[ruby].items.push((key, child));
+        }
+        return;
+    }
+    let mut base = Element::new(Role::RB);
+    let mut text = Element::new(Role::RT);
+    let mut single = None;
+    for child in children {
+        match child {
+            Item::Element(i) if elements[i].role == Role::RT.into() => {
+                if readings == 1 {
+                    single = Some(i);
+                } else if elements[i].properties.is_some() {
+                    span(&mut elements[i]);
+                    text.items.push((key, child));
+                } else {
+                    for item in ordered(&mut elements[i]) {
+                        text.items.push((key, item));
+                    }
+                }
+            }
+            Item::Element(i) if elements[i].role == Role::RP.into() => {}
+            _ => base.items.push((key, child)),
+        }
+    }
+    let rb = elements.len();
+    elements.push(base);
+    let rt = single.unwrap_or_else(|| {
+        elements.push(text);
+        elements.len() - 1
+    });
+    for index in [Some(rb), punctuation[0], Some(rt), punctuation[1]]
+        .into_iter()
+        .flatten()
+    {
+        elements[ruby].items.push((key, Item::Element(index)));
+    }
+}
+
 enum Ordered {
     One(Option<Item>),
     Shared(std::vec::IntoIter<Item>),
@@ -444,7 +635,8 @@ enum Ordered {
 
 impl Ordered {
     fn remaining_rows(&self, elements: &[Element]) -> usize {
-        let row = |item: &Item| matches!(item, Item::Element(i) if elements[*i].role == Role::TR);
+        let row =
+            |item: &Item| matches!(item, Item::Element(i) if elements[*i].role == Role::TR.into());
         match self {
             Self::One(items) => usize::from(items.as_ref().is_some_and(row)),
             Self::Shared(items) => items.as_slice().iter().filter(|item| row(item)).count(),
@@ -517,10 +709,16 @@ mod storage_tests {
 
     #[test]
     fn one_child_and_default_attributes_stay_inline() {
-        let mut e = Element::new(Role::P);
-        e.items.push(((7, 0, 0, 0), Item::Element(3)));
-        assert!(matches!(e.items, Items::One(..)));
-        assert!(e.properties.is_none());
+        for role in [
+            Role::P.into(),
+            StructureRole::Pdf2(yuba::Role2::Strong),
+            StructureRole::Pdf2(yuba::Role2::Em),
+        ] {
+            let mut e = Element::new(role);
+            e.items.push(((7, 0, 0, 0), Item::Element(3)));
+            assert!(matches!(e.items, Items::One(..)));
+            assert!(e.properties.is_none());
+        }
     }
 
     #[test]

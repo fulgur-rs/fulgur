@@ -13,6 +13,41 @@ mod staging;
 #[cfg(test)]
 mod tests;
 
+struct MarginForm {
+    form: yuba::DeferredForm,
+    kind: ArtifactType,
+    running_links: bool,
+}
+
+// The final page count can change the width of a running box. Test the
+// source subtree for anchors instead of relying on preliminary link geometry.
+fn may_have_running_links(page: &raikiri_html::Page<'_>, boxes: &[MarginBox]) -> bool {
+    let dom = page.dom();
+    let mut stack = smallvec::SmallVec::<[_; 16]>::new();
+    // Bound speculative work on repeated, complex headers. Falling back to
+    // reserving annotations never limits the size of a running element.
+    let mut budget = 64;
+    for running in boxes.iter().filter_map(|b| b.running.as_ref()) {
+        let Some(node) = page.running_element(&running.name, running.fetch) else {
+            return true;
+        };
+        stack.push(node);
+        while let Some(node) = stack.pop() {
+            if dom.local_name(node) == Some("a") && dom.attr(node, "href").is_some() {
+                return true;
+            }
+            for child in dom.children(node) {
+                if budget == 0 {
+                    return true;
+                }
+                budget -= 1;
+                stack.push(child);
+            }
+        }
+    }
+    false
+}
+
 struct PendingLinks {
     links: Box<[navigation::PendingLink]>,
     slots: Box<[yuba::AnnotationSlot]>,
@@ -103,7 +138,7 @@ impl<W: Write> LayoutWriter<W> {
             Default::default(),
         )?;
         sink.paint_layout(layout, &mut collector)?;
-        sink.finish_document(layout.anchors(), BTreeMap::new())
+        sink.finish_document(layout.anchors())
     }
 }
 
@@ -138,6 +173,10 @@ impl<'a, 'u, W: Write> Sink<'a, 'u, W> {
         mut doc: Doc<W>,
         failure: Rc<RefCell<Option<Error>>>,
     ) -> Result<Self> {
+        // Checked documents derive the header version from their profiles.
+        if settings.compress_content_streams && doc.version() >= (1, 5) {
+            doc.use_xref_stream()?;
+        }
         fulgur_pdf::apply_cmyk(&mut doc, resources.cmyk_profile)?;
         doc.set_svg_glyph_renderer(glyph_renderer);
         let tags = config
@@ -191,6 +230,13 @@ impl PageSink for Sink<'_, '_, &mut dyn Write> {
     ) -> std::io::Result<()> {
         self.deliver(page, events)
     }
+    fn page_count_margins(
+        &mut self,
+        page: &raikiri_html::Page<'_>,
+        boxes: &[MarginBox],
+    ) -> std::io::Result<bool> {
+        self.deliver_margins(page, boxes)
+    }
     fn finish(self, summary: StreamSummary) -> std::io::Result<Self::Output> {
         Ok(self.complete(summary).map(|_| ()))
     }
@@ -215,11 +261,23 @@ impl<'a, W: Write> Sink<'a, '_, W> {
         page: StreamPage<'_>,
         events: Vec<ConsumerPropertyEvent>,
     ) -> std::io::Result<()> {
-        self.paint(page, events).map_err(|err| {
-            let io = std::io::Error::other(err.to_string());
-            *self.failure.borrow_mut() = Some(err);
-            io
-        })
+        self.paint(page, events).map_err(|e| self.delivery_error(e))
+    }
+
+    fn delivery_error(&self, err: Error) -> std::io::Error {
+        let io = std::io::Error::other(err.to_string());
+        *self.failure.borrow_mut() = Some(err);
+        io
+    }
+
+    fn deliver_margins(
+        &mut self,
+        page: &raikiri_html::Page<'_>,
+        boxes: &[MarginBox],
+    ) -> std::io::Result<bool> {
+        self.consume_margins(page, boxes)
+            .map_err(|e| self.delivery_error(e))?;
+        Ok(true)
     }
 
     fn paint(
@@ -256,7 +314,15 @@ impl<'a, W: Write> Sink<'a, '_, W> {
             outline.add_stream_page(page, events)?;
         }
         let margin = if deferred {
-            Some((self.doc.reserve_form()?, margin_group(&boxes)))
+            let running_links = may_have_running_links(page, &boxes);
+            if running_links && let Some(tags) = &mut self.tags {
+                tags.prepare_running_links(page, &boxes)?;
+            }
+            Some(MarginForm {
+                form: self.doc.reserve_form()?,
+                kind: margin_group(&boxes),
+                running_links,
+            })
         } else {
             None
         };
@@ -270,24 +336,30 @@ impl<'a, W: Write> Sink<'a, '_, W> {
         painter: Painter<'_>,
         links: Vec<PageLink>,
         rotation: Option<i64>,
-        margin: Option<(yuba::DeferredForm, ArtifactType)>,
+        margin: Option<MarginForm>,
     ) -> Result<()> {
         let bounds = page.geometry().page_box;
-        let annotations = !links.is_empty();
+        let running_links = margin.as_ref().is_some_and(|m| m.running_links);
+        let annotations = running_links || !links.is_empty();
         let attrs = Attributes {
             rotation,
             annotations,
-            margin: margin.as_ref().map(|(form, kind)| (form, *kind)),
+            margin: margin.as_ref().map(|m| (&m.form, m.kind)),
         };
         let (id, annotations) = self.write_paint(bounds, painter.into_ops()?, attrs, None)?;
         let pending = match annotations {
             Some(list) => navigation::emit_ready(
                 &mut self.doc,
                 bounds.height * PX_TO_PT,
-                list,
+                PendingLinks {
+                    annotations: list,
+                    slots: Box::default(),
+                    links: Box::default(),
+                },
                 links,
                 &mut self.targets,
                 self.tags.as_deref_mut(),
+                running_links,
             )?,
             None => None,
         };
@@ -299,33 +371,77 @@ impl<'a, W: Write> Sink<'a, '_, W> {
             bounds,
             RootSpace::of_page(page),
             pending,
-            margin.map(|(form, _)| form),
+            margin.map(|m| m.form),
         )
     }
 
     fn complete(self, summary: StreamSummary) -> Result<W> {
         crate::images::check_limits(&summary.warnings)?;
-        self.finish_document(
-            &summary.anchors,
-            summary.page_count_margin_boxes.into_iter().collect(),
-        )
+        self.finish_document(&summary.anchors)
     }
 
-    fn finish_document(
-        self,
-        anchors: &raikiri_html::AnchorIndex,
-        margins: BTreeMap<u32, Vec<MarginBox>>,
-    ) -> Result<W> {
+    fn finish_document(self, anchors: &raikiri_html::AnchorIndex) -> Result<W> {
         let xmp = self.settings.xmp_metadata;
-        self.finalize(anchors, margins, |doc, metadata| {
+        self.finalize(anchors, |doc, metadata| {
             Ok(doc.finish_with_metadata(metadata, xmp, |_| {})?)
         })
+    }
+
+    // The callback and pending list are both in page order. Ignore
+    // unpainted pages and leave body annotations for final resolution.
+    fn consume_margins(
+        &mut self,
+        source: &raikiri_html::Page<'_>,
+        boxes: &[MarginBox],
+    ) -> Result<()> {
+        let index = source.index() as usize;
+        let Some((pos, form)) = self.pages.take_margin(index) else {
+            return Ok(());
+        };
+        let page = self.pages.get(index).expect("registered deferred page");
+        let base_url = self.margin_base.as_ref();
+        let mut painter = self.painter(base_url);
+        let targets = LinkTargets {
+            base_url,
+            document_url: self.document_url,
+        };
+        let mut links = painter.resolved_margin_form(source, boxes, &targets)?;
+        self.write_paint(
+            page.bounds,
+            painter.into_ops()?,
+            Attributes::default(),
+            Some(form),
+        )?;
+        if !links.is_empty() {
+            let p = &mut self.pages.pending[pos];
+            let list = p
+                .links
+                .take()
+                .ok_or_else(|| Error::PdfGeneration("missing running annotations".into()))?;
+            if let Some(tags) = &mut self.tags {
+                for link in &mut links {
+                    link.tag = tags.running_link(
+                        link.owner,
+                        matches!(link.href, crate::paint::navigation::Href::Internal(_)),
+                    );
+                }
+            }
+            p.links = navigation::emit_ready(
+                &mut self.doc,
+                page.height(),
+                *list,
+                links,
+                &mut self.targets,
+                self.tags.as_deref_mut(),
+                false,
+            )?;
+        }
+        Ok(())
     }
 
     fn finalize<T>(
         mut self,
         anchors: &raikiri_html::AnchorIndex,
-        mut margins: BTreeMap<u32, Vec<MarginBox>>,
         finish: impl FnOnce(Doc<W>, &yuba::Metadata<'_>) -> Result<T>,
     ) -> Result<T> {
         let link_tags = self
@@ -336,23 +452,13 @@ impl<'a, W: Write> Sink<'a, '_, W> {
             .unwrap_or_default();
         let destinations =
             std::mem::take(&mut self.targets).resolve(&mut self.doc, &self.pages, anchors)?;
-        for pending in std::mem::take(&mut self.pages.pending) {
-            let index = pending.index;
-            let page = self.pages.get(index).expect("registered deferred page");
-            if let Some(links) = pending.links {
-                navigation::links(&mut self.doc, &page, *links, &link_tags, &destinations)?;
+        for p in std::mem::take(&mut self.pages.pending) {
+            if p.margin.is_some() {
+                return Err(Error::Layout("missing final page margins".into()));
             }
-            if let Some(form) = pending.margin {
-                let bounds = page.bounds;
-                let boxes = margins.remove(&(index as u32)).unwrap_or_default();
-                let mut painter = self.painter(self.margin_base.as_ref());
-                painter.margin_form(&boxes)?;
-                self.write_paint(
-                    bounds,
-                    painter.into_ops()?,
-                    Attributes::default(),
-                    Some(form),
-                )?;
+            if let Some(links) = p.links {
+                let page = self.pages.get(p.index).expect("registered deferred page");
+                navigation::links(&mut self.doc, &page, *links, &link_tags, &destinations)?;
             }
         }
         if self.pages.is_empty() {
@@ -572,14 +678,11 @@ impl<'a, W: Write> Sink<'a, '_, W> {
                         color: yuba::paint::Color::Rgb(c.r, c.g, c.b),
                     };
                     if c.a == 255 {
-                        yuba::paint::fill_path(page.content(), path.as_ref(), fill);
+                        yuba::paint::fill_path(page.content(), path.as_ref(), fill)?;
                     } else {
                         page.with_transparency(
                             yuba::Transparency::opacity(f32::from(c.a) / 255.),
-                            |p| {
-                                yuba::paint::fill_path(p.content(), path.as_ref(), fill);
-                                Ok(())
-                            },
+                            |p| yuba::paint::fill_path(p.content(), path.as_ref(), fill),
                         )?;
                     }
                 }
@@ -587,11 +690,11 @@ impl<'a, W: Write> Sink<'a, '_, W> {
                 Op::Stroke(path, line) => line.emit(&mut page, path.as_ref())?,
                 Op::PathClip(path, rule) => {
                     stack.push(Frame::Clip(None));
-                    yuba::paint::clip_path(page.content().save_state(), path.as_ref(), rule);
+                    yuba::paint::clip_path(page.content().save_state(), path.as_ref(), rule)?;
                 }
                 Op::BoxClip(clip) => {
                     stack.push(Frame::Clip(clip.glyph_bounds()));
-                    clip.emit(page.content())
+                    clip.emit(page.content())?
                 }
                 Op::Raster {
                     pixels,
@@ -608,13 +711,10 @@ impl<'a, W: Write> Sink<'a, '_, W> {
                         form.is_none() && groups == 0,
                     )?;
                 }
-                Op::Solid(shape) if shape.alpha() == 255 => shape.emit(page.content()),
+                Op::Solid(shape) if shape.alpha() == 255 => shape.emit(page.content())?,
                 Op::Solid(shape) => page.with_transparency(
                     yuba::Transparency::opacity(f32::from(shape.alpha()) / 255.),
-                    |p| {
-                        shape.emit(p.content());
-                        Ok(())
-                    },
+                    |p| shape.emit(p.content()),
                 )?,
                 Op::Pop => {
                     match stack
@@ -700,6 +800,11 @@ pub(crate) fn test_page(size: (f32, f32), ops: Vec<Op>) -> Vec<u8> {
 
 #[cfg(test)]
 pub(crate) fn test_pages(pages: impl IntoIterator<Item = ((f32, f32), Vec<Op>)>) -> Vec<u8> {
+    try_test_pages(pages).unwrap()
+}
+
+#[cfg(test)]
+fn try_test_pages(pages: impl IntoIterator<Item = ((f32, f32), Vec<Op>)>) -> Result<Vec<u8>> {
     let resources = crate::images::Resources {
         inner: RenderResources::new(),
         cmyk_profile: None,
@@ -715,12 +820,10 @@ pub(crate) fn test_pages(pages: impl IntoIterator<Item = ((f32, f32), Vec<Op>)>)
         None,
         Vec::new(),
         Default::default(),
-    )
-    .unwrap();
+    )?;
     for ((w, h), ops) in pages {
         let bounds = PaintRect::new(0., 0., w / PX_TO_PT, h / PX_TO_PT);
-        sink.write_paint(bounds, ops, Attributes::default(), None)
-            .unwrap();
+        sink.write_paint(bounds, ops, Attributes::default(), None)?;
     }
-    sink.doc.finish().unwrap()
+    Ok(sink.doc.finish()?)
 }

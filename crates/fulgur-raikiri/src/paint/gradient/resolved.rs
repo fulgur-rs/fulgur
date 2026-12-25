@@ -154,7 +154,7 @@ impl Layer {
                     let c = s.color;
                     (s.offset.get(), [c.r, c.g, c.b, c.a])
                 }),
-            )
+            )?
         {
             return Ok(());
         }
@@ -227,17 +227,36 @@ impl Layer {
         page.content().save_state().transform(matrix);
         if let Some(alpha) = alpha {
             let b = path.bounds();
-            page.begin_group(yuba::PageBox::new(b.left(), b.top(), b.right(), b.bottom()))?;
+            let bounds = yuba::PageBox::new(b.left(), b.top(), b.right(), b.bottom());
+            page.begin_group(bounds)?;
             // Only the color pass clips the antialiased edge of the shape.
             let mask_area = yuba::geom::PathBuilder::from_rect(b);
             page.fill_gradient(alpha, &mask_area, rule)?;
             let mask = page.end_group(yuba::GroupOptions::default())?;
+            // Poppler can cover the same pixel with adjacent mesh patches.
+            // Apply the mask once to the assembled sweep. Repeating sweeps
+            // use a function shading and need no extra group.
+            let mesh = if matches!(self.gradient.shape, Gradient::Sweep(_))
+                && matches!(self.gradient.domain, Domain::Full)
+            {
+                page.begin_group(bounds)?;
+                page.fill_gradient(id, &path, rule)?;
+                Some(page.end_group(yuba::GroupOptions {
+                    isolated: false,
+                    knockout: false,
+                })?)
+            } else {
+                None
+            };
             page.with_transparency(
                 yuba::Transparency {
                     mask: Some((mask, yuba::MaskType::Luminosity)),
                     ..Default::default()
                 },
-                |p| p.fill_gradient(id, &path, rule),
+                |p| match &mesh {
+                    Some(mesh) => p.draw_group(mesh),
+                    None => p.fill_gradient(id, &path, rule),
+                },
             )?;
         } else if page.allows_transparency() && matches!(self.gradient.shape, Gradient::Sweep(_)) {
             // PDF/A-1 relies on the path clip alone for opaque sweeps.
@@ -252,7 +271,7 @@ impl Layer {
                     color: yuba::paint::Color::Gray(255),
                     rule,
                 },
-            );
+            )?;
             let mask = page.end_group(yuba::GroupOptions::default())?;
             page.with_transparency(
                 yuba::Transparency {

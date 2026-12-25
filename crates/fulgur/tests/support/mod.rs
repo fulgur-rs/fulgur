@@ -7,7 +7,9 @@ pub mod links;
 #[allow(dead_code)]
 pub fn page_count(bytes: &[u8]) -> usize {
     let mut pdf = open_pdf(bytes.to_vec());
-    let pages = flpdf::pages::page_refs(&mut pdf).expect("walk page tree");
+    let pages = flpdf::PageDocumentHelper::new(&mut pdf)
+        .get_all_pages()
+        .expect("walk page tree");
     assert!(!pdf.any_warnings(), "unexpected PDF reader warnings");
     pages.len()
 }
@@ -28,11 +30,12 @@ pub fn open_pdf(bytes: Vec<u8>) -> flpdf::Pdf<std::io::Cursor<Vec<u8>>> {
 #[allow(dead_code)]
 pub fn outline_targets(bytes: Vec<u8>) -> Vec<(usize, String, usize)> {
     let mut pdf = open_pdf(bytes);
-    let pages: std::collections::HashMap<_, _> = flpdf::pages::page_refs(&mut pdf)
+    let pages: std::collections::HashMap<_, _> = flpdf::PageDocumentHelper::new(&mut pdf)
+        .get_all_pages()
         .expect("walk PDF pages")
         .into_iter()
         .enumerate()
-        .map(|(index, id)| (id, index + 1))
+        .map(|(index, page)| (page.object_ref().expect("page reference"), index + 1))
         .collect();
     let mut helper = pdf.outline();
     let tree = helper.get_tree().expect("resolve PDF outline");

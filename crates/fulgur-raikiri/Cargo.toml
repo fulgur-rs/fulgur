@@ -29,19 +29,19 @@ fulgur-pdf = { version = "0.45.0", path = "../fulgur-pdf" }
 yuba = { workspace = true, features = ["svg"] }
 pdf-writer = "0.14"
 rayon = "1"
-raikiri-dom = "0.0.18"
-raikiri-style = "0.0.18"
+raikiri-dom = { git = "https://github.com/fulgur-rs/raikiri", rev = "f91e752ca1b5c92791abd48bd48cedaf6d2ef102" }
+raikiri-style = { git = "https://github.com/fulgur-rs/raikiri", rev = "f91e752ca1b5c92791abd48bd48cedaf6d2ef102" }
 tiny-skia = "0.12"
 smallvec = "1"
 skrifa.workspace = true
 fulgur-core = { version = "0.45.0", path = "../fulgur-core" }
-raikiri-html = "0.0.18"
-raikiri-net = "0.0.18"
-raikiri-traits = "0.0.18"
+raikiri-html = { git = "https://github.com/fulgur-rs/raikiri", rev = "f91e752ca1b5c92791abd48bd48cedaf6d2ef102" }
+raikiri-net = { git = "https://github.com/fulgur-rs/raikiri", rev = "f91e752ca1b5c92791abd48bd48cedaf6d2ef102" }
+raikiri-traits = { git = "https://github.com/fulgur-rs/raikiri", rev = "f91e752ca1b5c92791abd48bd48cedaf6d2ef102" }
 url = "2.5"
 percent-encoding = "2"
 tempfile = "3"
 
 [dev-dependencies]
-flpdf = "0.10"
+flpdf = "0.11"
 lopdf = { version = "0.45", default-features = false }

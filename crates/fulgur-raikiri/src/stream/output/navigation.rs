@@ -90,21 +90,24 @@ fn regions(areas: &[Area], quads: bool) -> std::slice::Chunks<'_, Area> {
     areas.chunks(if quads { areas.len().max(1) } else { 1 })
 }
 
-// External actions are final at page delivery, even before the structure tree.
-// Only mixed arrays need slots to keep their original annotation order.
+// Emit external actions as soon as their geometry is final. When a
+// running margin may append more actions, reserve every internal link's
+// slot now so those actions cannot jump ahead of the body links.
 pub(super) fn emit_ready(
     doc: &mut Doc<impl std::io::Write>,
     height: f32,
-    mut annotations: yuba::DeferredAnnotations,
+    list: super::PendingLinks,
     links: Vec<PageLink>,
     targets: &mut Targets,
     mut tags: Option<&mut super::Native>,
+    keep_open: bool,
 ) -> Result<Option<Box<super::PendingLinks>>> {
     let quads = doc.version() >= (1, 6);
     let ready = |link: &PageLink| matches!(link.href, Href::External(_));
-    let mut slots = Vec::new();
+    let mut annotations = list.annotations;
+    let mut slots = list.slots.into_vec();
     let last = links.iter().rposition(ready);
-    let mut pending = Vec::new();
+    let mut pending = list.links.into_vec();
     for (i, link) in links.into_iter().enumerate() {
         if link.areas.is_empty() {
             continue;
@@ -125,7 +128,7 @@ pub(super) fn emit_ready(
                 }
             }
             Href::Internal(name) => {
-                if last.is_some_and(|last| i < last) {
+                if keep_open || last.is_some_and(|last| i < last) {
                     slots.extend(regions(&link.areas, quads).map(|_| annotations.reserve_slot()));
                 }
                 pending.push(PendingLink {
@@ -136,7 +139,7 @@ pub(super) fn emit_ready(
             }
         }
     }
-    if pending.is_empty() {
+    if pending.is_empty() && !keep_open {
         doc.finish_annotations(annotations)?;
         Ok(None)
     } else {

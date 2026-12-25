@@ -156,9 +156,10 @@ fn checked_stream_verapdf() {
             .unwrap();
         assert!(contains(&out, b"/Subtype /Image"));
         assert_eq!(contains(&out, b"/Interpolate true"), archive.is_none());
-        let stencil = matches!(archive, Some(A1a | A1b));
-        assert_eq!(contains(&out, b"/ImageMask true"), stencil);
-        assert_eq!(contains(&out, b"/SMask "), !stencil);
+        let pdf_14 = matches!(archive, Some(A1a | A1b));
+        assert_eq!(contains(&out, b"/Type /XRef"), !pdf_14);
+        assert_eq!(contains(&out, b"/ImageMask true"), pdf_14);
+        assert_eq!(contains(&out, b"/SMask "), !pdf_14);
         if archive == Some(A4f) && !attach {
             assert!(errors.iter().any(|e| e.rule == "6.9-5"));
             assert_eq!(errors.last().unwrap().rule, "yuba.embedded-files");
@@ -241,17 +242,15 @@ fn check_early_delivery_mode(renderer: &Renderer<'_>, archive: Option<PdfA>, mod
         .tagged(true)
         .build();
     let produce = |input: &mut dyn Write| -> Result<()> {
-        input.write_all(b"<html lang=en><head><title>Report</title><style>p{break-after:page}</style></head><body>")?;
-        write!(
-            input,
-            "{}<!--{}-->",
+        let head = format!(
+            "<html lang=en><head><title>Report</title><style>p{{break-after:page}}</style></head><body>{}<!--{}",
             "<p>Body</p>".repeat(4),
-            "x".repeat(70 * 1024)
-        )?;
-        input.flush()?;
+            "x".repeat(1024)
+        );
+        input.write_all(&head.as_bytes()[..1024])?;
         rx.recv_timeout(std::time::Duration::from_secs(10))
             .expect("text before EOF");
-        input.write_all(b"<p>End</p></body></html>")?;
+        input.write_all(b"--><p>End</p></body></html>")?;
         Ok(())
     };
     let check_diagnostics = |errors: &[Diagnostic]| {
@@ -466,7 +465,13 @@ fn checked_layout_pdfa_with_ua_and_attachments() {
             },
         )
         .unwrap();
-        assert_eq!(flpdf::pages::page_refs(&mut strict).unwrap().len(), 2);
+        assert_eq!(
+            flpdf::PageDocumentHelper::new(&mut strict)
+                .get_all_pages()
+                .unwrap()
+                .len(),
+            2
+        );
         assert!(!strict.any_warnings());
     }
 }
@@ -940,7 +945,9 @@ fn checked_opaque_sweep_verapdf() {
             },
         )
         .unwrap();
-        let first = flpdf::pages::page_refs(&mut pdf).unwrap()[0];
+        let pages = flpdf::PageDocumentHelper::new(&mut pdf)
+            .get_all_pages()
+            .unwrap();
         let mesh = color != "red";
         assert_eq!(
             contains(&out, b"/ShadingType 6"),
@@ -949,7 +956,7 @@ fn checked_opaque_sweep_verapdf() {
         );
         if !mesh {
             let mut fills = 0;
-            for stream in pdf.get_object_handle(first).get_page_contents().unwrap() {
+            for stream in pages[0].get_page_contents().unwrap() {
                 let content = stream
                     .get_stream_data(flpdf::DecodeLevel::Generalized)
                     .unwrap();
@@ -1130,7 +1137,13 @@ fn render_limits_reset_for_each_document_at_exact_input_boundary() {
             },
         )
         .unwrap();
-        assert_eq!(flpdf::pages::page_refs(&mut pdf).unwrap().len(), 2);
+        assert_eq!(
+            flpdf::PageDocumentHelper::new(&mut pdf)
+                .get_all_pages()
+                .unwrap()
+                .len(),
+            2
+        );
         assert!(!pdf.any_warnings());
     }
 }

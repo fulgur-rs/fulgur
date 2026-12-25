@@ -1,7 +1,8 @@
 #![allow(dead_code)]
 
+use flpdf::ObjectRef;
 use flpdf::content_stream::{ParseControl, parse_content_operations};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 /// Paths and text count direct page operators in page-tree order.
 /// Resource and color checks also inspect each invoked form once.
@@ -25,6 +26,17 @@ pub struct PageOps {
     pub rgb_fills: Vec<[u8; 3]>,
     /// Vertical translation of each explicit text matrix before applying the CTM.
     pub matrix_ys: Vec<f64>,
+    /// Direct Tm ranges in matrix_ys for each page, including empty pages.
+    pub page_matrices: Vec<std::ops::Range<usize>>,
+    forms: HashMap<ObjectRef, Form>,
+    page_fills: Vec<std::ops::Range<usize>>,
+}
+
+#[derive(Debug, Default)]
+struct Form {
+    fills: std::ops::Range<usize>,
+    calls: Vec<(ObjectRef, usize)>,
+    parents: usize,
 }
 
 pub fn page_ops(bytes: Vec<u8>) -> PageOps {
@@ -34,9 +46,10 @@ pub fn page_ops(bytes: Vec<u8>) -> PageOps {
 pub fn inspect_pdf(pdf: &mut flpdf::Pdf<std::io::Cursor<Vec<u8>>>) -> PageOps {
     let mut ops = PageOps::default();
     let mut content = Vec::new();
-    let mut visited = HashSet::new();
-    for id in flpdf::pages::page_refs(pdf).expect("walk page tree") {
-        let page = pdf.get_object_handle(id);
+    for page in flpdf::PageDocumentHelper::new(pdf)
+        .get_all_pages()
+        .expect("walk page tree")
+    {
         content.clear();
         // Operands may precede their operator in an earlier stream.
         for stream in page.get_page_contents().expect("read page contents") {
@@ -48,11 +61,20 @@ pub fn inspect_pdf(pdf: &mut flpdf::Pdf<std::io::Cursor<Vec<u8>>>) -> PageOps {
             content.push(b'\n');
         }
         ops.page_images.push(0);
-        let mut pending = vec![(page, None::<std::rc::Rc<Vec<u8>>>)];
+        let mut pending = vec![(page, None::<(ObjectRef, std::rc::Rc<Vec<u8>>)>)];
         while let Some((owner, form)) = pending.pop() {
             let direct = form.is_none();
-            let data: &[u8] = form.as_deref().unwrap_or(&content);
+            let data: &[u8] = form.as_ref().map_or(&content, |(_, data)| data);
+            let first_fill = ops.rgb_fills.len();
+            let first_matrix = ops.matrix_ys.len();
             let draws = ops.inspect(data, direct);
+            let fills = first_fill..ops.rgb_fills.len();
+            if let Some((id, _)) = &form {
+                ops.forms.get_mut(id).unwrap().fills = fills;
+            } else {
+                ops.page_fills.push(fills);
+                ops.page_matrices.push(first_matrix..ops.matrix_ys.len());
+            }
             if draws.is_empty() {
                 continue;
             }
@@ -66,7 +88,7 @@ pub fn inspect_pdf(pdf: &mut flpdf::Pdf<std::io::Cursor<Vec<u8>>>) -> PageOps {
                 let id = object
                     .object_ref()
                     .expect("Do must name an indirect XObject");
-                if object.is_image(false).unwrap() {
+                if object.is_image_with_options(false).unwrap() {
                     *ops.images.entry(id).or_default() += count;
                     if direct {
                         *ops.page_images.last_mut().unwrap() += count;
@@ -76,14 +98,20 @@ pub fn inspect_pdf(pdf: &mut flpdf::Pdf<std::io::Cursor<Vec<u8>>>) -> PageOps {
                         object.is_form_xobject().unwrap(),
                         "unexpected XObject {name:?}"
                     );
-                    if direct {
+                    if let Some((parent, _)) = &form {
+                        ops.forms.get_mut(parent).unwrap().calls.push((id, count));
+                    } else {
                         *ops.page_forms.entry(id).or_default() += count;
                     }
-                    if visited.insert(id) {
+                    if let std::collections::hash_map::Entry::Vacant(entry) = ops.forms.entry(id) {
+                        entry.insert(Form::default());
                         let body = object
                             .get_stream_data(flpdf::DecodeLevel::Generalized)
                             .expect("decode form");
-                        pending.push((object.try_get_stream_dict().unwrap(), Some(body)));
+                        pending.push((object.try_get_stream_dict().unwrap(), Some((id, body))));
+                    }
+                    if !direct {
+                        ops.forms.get_mut(&id).unwrap().parents += 1;
                     }
                 }
             }
@@ -94,6 +122,42 @@ pub fn inspect_pdf(pdf: &mut flpdf::Pdf<std::io::Cursor<Vec<u8>>>) -> PageOps {
 }
 
 impl PageOps {
+    /// Count executed path fills with an explicit local DeviceRGB color.
+    /// Propagate call counts in parent-first order so shared forms need no replay.
+    pub fn count_fills(mut self, color: [u8; 3]) -> usize {
+        let count = |range: std::ops::Range<usize>| {
+            self.rgb_fills[range]
+                .iter()
+                .filter(|&&c| c == color)
+                .count()
+        };
+        let mut total: usize = self.page_fills.into_iter().map(count).sum();
+        let mut ready: Vec<_> = self
+            .forms
+            .iter()
+            .filter_map(|(&id, form)| (form.parents == 0).then_some(id))
+            .collect();
+        let mut calls = self.page_forms;
+        while let Some(id) = ready.pop() {
+            let form = self.forms.remove(&id).unwrap();
+            let times = calls[&id];
+            total = total
+                .checked_add(times.checked_mul(count(form.fills)).unwrap())
+                .unwrap();
+            for (child, repeats) in form.calls {
+                let n = calls.entry(child).or_default();
+                *n = n.checked_add(times.checked_mul(repeats).unwrap()).unwrap();
+                let child_form = self.forms.get_mut(&child).unwrap();
+                child_form.parents -= 1;
+                if child_form.parents == 0 {
+                    ready.push(child);
+                }
+            }
+        }
+        assert!(self.forms.is_empty(), "cyclic form calls");
+        total
+    }
+
     fn inspect(&mut self, data: &[u8], direct: bool) -> HashMap<Vec<u8>, usize> {
         let mut draws = HashMap::<Vec<u8>, usize>::new();
         let mut rgb = None;

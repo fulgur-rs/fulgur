@@ -432,8 +432,8 @@ fn nested_abs_text_renders_cleanly_on_extended_page() {
 #[test]
 fn operator_checks_ignore_non_page_streams_and_parse_split_operands() -> flpdf::Result<()> {
     let mut pdf = support::open_pdf(Engine::builder().build().render("<p>Fixture</p>").unwrap());
-    let id = flpdf::pages::page_refs(&mut pdf)?[0];
-    let page = pdf.get_object_handle(id);
+    let pages = flpdf::PageDocumentHelper::new(&mut pdf).get_all_pages()?;
+    let page = &pages[0];
     let first = pdf.new_stream_with_data(b"BT 1 0 0 1".to_vec().into())?;
     let second = pdf.new_stream_with_data(b"10 32 Tm ET".to_vec().into())?;
     page.replace_key(

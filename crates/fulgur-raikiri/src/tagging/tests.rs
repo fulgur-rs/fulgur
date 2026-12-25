@@ -894,17 +894,27 @@ fn stream_pdf(html: &str) -> Document {
             Ok(())
         })
         .unwrap();
+    parse_without_repair(bytes)
+}
+
+fn parse_without_repair(bytes: Vec<u8>) -> Document {
+    let pdf = Document::load_mem(&bytes).unwrap();
     let mut strict = flpdf::Pdf::open_with_options(
-        std::io::Cursor::new(bytes.clone()),
+        std::io::Cursor::new(bytes),
         flpdf::PdfOpenOptions {
             repair: false,
             ..Default::default()
         },
     )
     .unwrap();
-    assert!(!flpdf::pages::page_refs(&mut strict).unwrap().is_empty());
+    assert!(
+        !flpdf::PageDocumentHelper::new(&mut strict)
+            .get_all_pages()
+            .unwrap()
+            .is_empty()
+    );
     assert!(!strict.any_warnings());
-    Document::load_mem(&bytes).unwrap()
+    pdf
 }
 
 #[test]
@@ -1418,6 +1428,16 @@ fn streamed_grouping_spans_pages() {
     assert_eq!(outline(&pdf), outline(&tagged_pdf(html, &tagged())));
 }
 
+#[test]
+fn streamed_figure_caption_spans_pages_without_repeating_the_image() {
+    let html = r#"<figure><img alt="Chart" src="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'><rect width='8' height='8'/></svg>"><figcaption style="break-before:page">Summary</figcaption></figure>"#;
+    let pdf = stream_pdf(html);
+    assert_eq!(pdf.get_pages().len(), 2);
+    assert_eq!(outline(&pdf), "Document[Div[Figure[#] Caption[#]]]");
+    assert_eq!(text(elements(&pdf, b"Figure")[0], b"Alt"), "Chart");
+    assert_eq!(outline(&pdf), outline(&tagged_pdf(html, &tagged())));
+}
+
 const INLINE_ROLES: &str = "<!doctype html><html lang=en><title>Terms</title>\
 <style>code{font-family:inherit}q::before,q::after{content:none}</style>\
 <p>Start <q lang=fr>voir <code lang=en>main</code></q> end</p>\
@@ -1502,4 +1522,376 @@ fn inline_roles_validate_language_in_streaming_mode() {
         .unwrap();
     assert!(rejection.0.iter().any(|d| d.rule == "yuba.tag-language"));
     assert!(!String::from_utf8_lossy(&invalid).contains("pdfuaid:part"));
+}
+
+#[test]
+fn inline_svg_names_respect_visibility_and_replace_descendant_text() {
+    let html = "<h1>Map <span hidden>Secret</span>\
+        <svg width='15' height='15' aria-label='East'><title>Old</title><desc>Legend</desc>\
+        <rect width='15' height='15'><title>Bar</title></rect></svg> today</h1>\
+        <h2>Only<svg width='15' height='15' role='presentation'><title>Decoration</title></svg>\
+        <svg width='15' height='15' style='visibility:hidden'><title>Hidden</title></svg></h2>\
+        <h3>See <svg width='15' height='15' aria-labelledby='name'><title>Old</title></svg></h3>\
+        <span id='name' hidden>West</span>";
+    for pdf in [tagged_pdf(html, &tagged()), stream_pdf(html)] {
+        for (level, name) in [
+            (b"H1", "Map East today"),
+            (b"H2", "Only"),
+            (b"H3", "See West"),
+        ] {
+            assert_eq!(text(elements(&pdf, level)[0], b"T"), name);
+        }
+    }
+}
+
+#[test]
+fn implicit_names_skip_hidden_descendants_but_explicit_labels_can_be_hidden() {
+    let html = "<h1>Part<span hidden>Secret</span> One</h1>
+        <h2><span style='display:none'>Hidden</span>Title<span hidden style='display:inline'>!</span></h2>
+        <h3><span style='visibility:hidden'>Hide<b style='visibility:visible'>Show</b></span></h3>
+        <h4 aria-labelledby='label'>Body</h4><div hidden id=label>Label</div>
+        <h5>Start<span aria-hidden='TRUE'>Decoration</span><br>End</h5>
+        <h6 title='Fallback'><img hidden alt='Secret' src='missing.png'></h6>
+        <p><a href='https://example.com/'>Open<span hidden>Secret</span></a></p>";
+    for pdf in [tagged_pdf(html, &tagged()), stream_pdf(html)] {
+        for (level, name) in [
+            (b"H1", "Part One"),
+            (b"H2", "Title!"),
+            (b"H3", "Show"),
+            (b"H4", "Label"),
+            (b"H5", "Start End"),
+            (b"H6", "Fallback"),
+        ] {
+            assert_eq!(text(elements(&pdf, level)[0], b"T"), name);
+        }
+        let page = pdf.get_dictionary(pdf.get_pages()[&1]).unwrap();
+        let annotation = resolve(
+            &pdf,
+            &page.get_deref(b"Annots", &pdf).unwrap().as_array().unwrap()[0],
+        )
+        .as_dict()
+        .unwrap();
+        assert_eq!(text(annotation, b"Contents"), "Open");
+    }
+}
+
+#[test]
+fn pdf2_preserves_deep_aria_headings_across_pages() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::{PdfSettings, PdfVersion, RenderOptions, Renderer};
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("headings.html");
+    std::fs::write(
+        &path,
+        "<html lang=en><h6>Six</h6>\
+        <div role='heading' aria-level=' 7 ' lang='fr'>Sept</div>\
+        <h2 style='break-before:page' aria-level='65535'>Deep</h2>\
+        <p aria-level='8'>Body</p><h3 aria-level='0'>Three</h3>\
+        <h1 aria-level='65536'>Overflow</h1></html>",
+    )?;
+    for version in [
+        PdfVersion::V1_4,
+        PdfVersion::V1_5,
+        PdfVersion::V1_6,
+        PdfVersion::V1_7,
+        PdfVersion::V2_0,
+    ] {
+        let renderer = Renderer::new(RenderOptions::default())?.with_pdf_settings(PdfSettings {
+            version,
+            ..Default::default()
+        });
+        for bytes in [
+            renderer.render(&path, &tagged())?,
+            renderer.render_streaming(&path, &tagged())?,
+        ] {
+            let pdf = parse_without_repair(bytes);
+            assert_eq!(pdf.get_pages().len(), 2);
+            let tree = outline(&pdf);
+            if version == PdfVersion::V2_0 {
+                assert_eq!(tree, "Document[H6[#] H7[#] H65535[#] P[#] H3[#] H6[#]]");
+                let seventh = elements(&pdf, b"H7")[0];
+                let deep = elements(&pdf, b"H65535")[0];
+                assert_eq!(text(seventh, b"Lang"), "fr");
+                assert_eq!(text(seventh, b"T"), "Sept");
+                assert_eq!(text(deep, b"T"), "Deep");
+                let ns = seventh.get(b"NS")?.as_reference()?;
+                assert_eq!(deep.get(b"NS")?.as_reference()?, ns);
+                assert_eq!(
+                    text(pdf.get_dictionary(ns)?, b"NS"),
+                    "https://www.iso.org/pdf2/ssn"
+                );
+            } else {
+                assert_eq!(tree, "Document[H6[#] H6[#] H6[#] P[#] H3[#] H6[#]]");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn pdf2_emphasis_keeps_nested_content_and_language() {
+    use crate::{PdfSettings, PdfVersion, RenderOptions, Renderer};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("inline.html");
+    std::fs::write(&path, "<html lang=en><p>Start <strong>important <em lang=fr>mot</em></strong> end</p><p style='break-before:page'><em>again</em></p></html>").unwrap();
+    for version in [
+        PdfVersion::V1_4,
+        PdfVersion::V1_5,
+        PdfVersion::V1_6,
+        PdfVersion::V1_7,
+        PdfVersion::V2_0,
+    ] {
+        let renderer = Renderer::new(RenderOptions::default())
+            .unwrap()
+            .with_pdf_settings(PdfSettings {
+                version,
+                ..Default::default()
+            });
+        for bytes in [
+            renderer.render(&path, &tagged()).unwrap(),
+            renderer.render_streaming(&path, &tagged()).unwrap(),
+        ] {
+            let pdf = Document::load_mem(&bytes).unwrap();
+            assert_eq!(pdf.get_pages().len(), 2);
+            if version != PdfVersion::V2_0 {
+                assert_eq!(text(elements(&pdf, b"Span")[0], b"Lang"), "fr");
+                assert!(elements(&pdf, b"Strong").is_empty());
+                assert!(elements(&pdf, b"Em").is_empty());
+                continue;
+            }
+            let tree = outline(&pdf);
+            assert!(tree.contains("P[# Strong[# Em[#]] #]"), "{tree}");
+            let emphasis = elements(&pdf, b"Em");
+            assert_eq!(emphasis.len(), 2);
+            let strong = elements(&pdf, b"Strong")[0];
+            let ns = strong.get(b"NS").unwrap().as_reference().unwrap();
+            assert_eq!(
+                text(pdf.get_dictionary(ns).unwrap(), b"NS"),
+                "https://www.iso.org/pdf2/ssn"
+            );
+            assert!(
+                emphasis
+                    .iter()
+                    .all(|e| e.get(b"NS").unwrap().as_reference().unwrap() == ns)
+            );
+            assert!(
+                emphasis
+                    .iter()
+                    .any(|e| e.has(b"Lang") && text(e, b"Lang") == "fr")
+            );
+        }
+    }
+}
+
+const RUBY_HTML: &str = "<html lang=ja><title>読み</title>\
+<p>前<ruby>東<rt>とう</rt>京<rt>きょう</rt></ruby>後</p>\
+<p style='break-before:page'><ruby lang=ja><span>漢字</span><rp>（</rp><rt lang=en>kanji</rt><rp>）</rp></ruby></p></html>";
+
+#[test]
+fn ruby_pairs_group_base_text_and_readings_across_versions() {
+    use crate::{PdfSettings, PdfVersion, RenderOptions, Renderer};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ruby.html");
+    std::fs::write(&path, RUBY_HTML).unwrap();
+    for version in [
+        PdfVersion::V1_4,
+        PdfVersion::V1_5,
+        PdfVersion::V1_6,
+        PdfVersion::V1_7,
+        PdfVersion::V2_0,
+    ] {
+        let renderer = Renderer::new(RenderOptions::default())
+            .unwrap()
+            .with_pdf_settings(PdfSettings {
+                version,
+                ..Default::default()
+            });
+        for bytes in [
+            renderer.render(&path, &tagged()).unwrap(),
+            renderer.render_streaming(&path, &tagged()).unwrap(),
+        ] {
+            let pdf = Document::load_mem(&bytes).unwrap();
+            let tree = outline(&pdf);
+            assert_eq!(pdf.get_pages().len(), 2);
+            if version == PdfVersion::V1_4 {
+                for role in [b"Ruby".as_slice(), b"RB", b"RT", b"RP"] {
+                    assert!(elements(&pdf, role).is_empty(), "{tree}");
+                }
+                continue;
+            }
+            assert_eq!(elements(&pdf, b"Ruby").len(), 2, "{tree}");
+            assert_eq!(elements(&pdf, b"RB").len(), 2, "{tree}");
+            assert_eq!(elements(&pdf, b"RT").len(), 2, "{tree}");
+            assert!(tree.contains("P[# Ruby[RB[# #] RT[# #]] #]"), "{tree}");
+            assert!(tree.contains("P[Ruby[RB[Span[#]] RT[#]]]"), "{tree}");
+            assert!(
+                elements(&pdf, b"RT")
+                    .iter()
+                    .any(|e| e.has(b"Lang") && text(e, b"Lang") == "en")
+            );
+            assert!(
+                elements(&pdf, b"Ruby")
+                    .iter()
+                    .any(|e| e.has(b"Lang") && text(e, b"Lang") == "ja")
+            );
+        }
+    }
+}
+
+#[cfg(feature = "verapdf")]
+#[test]
+#[ignore = "requires veraPDF"]
+fn ruby_pairs_pass_pdf_ua() {
+    let pdf = tagged_pdf(RUBY_HTML, &pdf_ua());
+    assert_eq!(elements(&pdf, b"Ruby").len(), 2);
+}
+
+#[test]
+fn ruby_keeps_inline_links_languages_and_visible_punctuation() {
+    let html = "<html lang=ja><p><ruby>東<rt lang=en>to</rt>京<rt lang=fr>kyo</rt></ruby></p>\
+    <p><ruby>字<rp style='display:inline'>(</rp><rt>じ</rt><rp style='display:inline'>)</rp></ruby></p>\
+    <p><ruby>空<rt style='display:none'>から</rt></ruby></p>\
+    <p><ruby><rt lang=ja>よみ</rt></ruby></p>\
+    <p><ruby><a href='https://example.com'>日</a><rt>にち</rt></ruby></p></html>";
+    for pdf in [tagged_pdf(html, &tagged()), stream_pdf(html)] {
+        let tree = outline(&pdf);
+        assert_eq!(elements(&pdf, b"Ruby").len(), 3, "{tree}");
+        assert!(tree.contains("Ruby[RB[# #] RT[Span[#] Span[#]]]"), "{tree}");
+        for lang in ["en", "fr", "ja"] {
+            assert!(
+                elements(&pdf, b"Span")
+                    .iter()
+                    .any(|e| e.has(b"Lang") && text(e, b"Lang") == lang)
+            );
+        }
+        assert!(tree.contains("Ruby[RB[#] RP[#] RT[#] RP[#]]"), "{tree}");
+        assert!(tree.contains("P[Span[#]] P[Span[Span[#]]]"), "{tree}");
+        assert!(tree.contains("Ruby[RB[Link[# @]] RT[#]]"), "{tree}");
+    }
+}
+
+const ABBR_HTML: &str = "<html lang=en><title>Terms</title>\
+<p><abbr title=' Portable Document Format '>PDF</abbr> <abbr title=' '>x</abbr> <abbr>y</abbr></p>\
+<p style='break-before:page'><a href='https://example.org/'><abbr lang=ja title='人工知能'>AI</abbr></a></p></html>";
+
+#[test]
+fn abbreviation_expansions_follow_pdf_version_and_preserve_language() {
+    use crate::{PdfSettings, PdfVersion, RenderOptions, Renderer};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("abbr.html");
+    std::fs::write(&path, ABBR_HTML).unwrap();
+    for version in [
+        PdfVersion::V1_4,
+        PdfVersion::V1_5,
+        PdfVersion::V1_6,
+        PdfVersion::V1_7,
+        PdfVersion::V2_0,
+    ] {
+        let renderer = Renderer::new(RenderOptions::default())
+            .unwrap()
+            .with_pdf_settings(PdfSettings {
+                version,
+                ..Default::default()
+            });
+        for bytes in [
+            renderer.render(&path, &tagged()).unwrap(),
+            renderer.render_streaming(&path, &tagged()).unwrap(),
+        ] {
+            let pdf = parse_without_repair(bytes);
+            assert_eq!(pdf.get_pages().len(), 2);
+            let spans = elements(&pdf, b"Span");
+            let japanese = spans
+                .iter()
+                .find(|s| s.has(b"Lang") && text(s, b"Lang") == "ja")
+                .unwrap();
+            assert!(
+                outline(&pdf).contains("Link[Span[#] @]"),
+                "{}",
+                outline(&pdf)
+            );
+            if version == PdfVersion::V1_4 {
+                assert_eq!(spans.len(), 1);
+                assert!(!japanese.has(b"E"));
+                continue;
+            }
+            assert_eq!(spans.len(), 2);
+            assert_eq!(text(japanese, b"E"), "人工知能");
+            assert_eq!(
+                text(spans.iter().find(|s| !s.has(b"Lang")).unwrap(), b"E"),
+                "Portable Document Format"
+            );
+            assert!(
+                spans
+                    .iter()
+                    .all(|s| !s.has(b"ActualText") && !s.has(b"Alt"))
+            );
+        }
+    }
+}
+
+#[cfg(feature = "verapdf")]
+#[test]
+#[ignore = "requires veraPDF"]
+fn abbreviation_expansions_pass_pdf_ua() {
+    let pdf = tagged_pdf(&ABBR_HTML.replace("abbr", "acronym"), &pdf_ua());
+    assert_eq!(
+        elements(&pdf, b"Span")
+            .iter()
+            .filter(|s| s.has(b"E"))
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn writing_modes_follow_css_and_share_layout_attributes() {
+    let pdf = tagged_pdf(
+        r#"<style>div {writing-mode:vertical-rl;height:180px} span {writing-mode:horizontal-tb;display:inline-block}</style>
+        <div><p>日本語<span>ABC</span></p></div><div>東京</div><p style="direction:rtl">ABC</p>"#,
+        &tagged(),
+    );
+    let layout = |element: &Dictionary| {
+        let attrs = element.get(b"A").unwrap().as_array().unwrap();
+        let id = attrs[0].as_reference().unwrap();
+        let dict = pdf.get_dictionary(id).unwrap();
+        assert_eq!(dict.get(b"O").unwrap().as_name().unwrap(), b"Layout");
+        (id, dict.get(b"WritingMode").unwrap().as_name().unwrap())
+    };
+    let columns = elements(&pdf, b"Div");
+    assert_eq!(columns.len(), 2);
+    assert_eq!(layout(columns[0]).1, b"TbRl");
+    assert_eq!(layout(columns[0]), layout(columns[1]));
+    assert_eq!(layout(elements(&pdf, b"Span")[0]).1, b"LrTb");
+    let paragraphs = elements(&pdf, b"P");
+    assert_eq!(paragraphs.len(), 2);
+    let overrides: Vec<_> = paragraphs.iter().filter(|p| p.has(b"A")).collect();
+    assert_eq!(overrides.len(), 1);
+    assert_eq!(layout(overrides[0]).1, b"RlTb");
+}
+
+#[test]
+#[cfg(feature = "verapdf")]
+#[ignore = "requires veraPDF and Japanese fonts"]
+fn pdf_ua_vertical_writing_modes() {
+    let pdf = tagged_pdf(
+        "<meta charset=utf-8><title>縦書き</title><div style='writing-mode:vertical-rl;height:200px'><p>日本語</p></div>",
+        &Config::builder().pdf_ua(true).lang("ja").build(),
+    );
+    assert!(elements(&pdf, b"Div")[0].has(b"A"));
+}
+
+#[test]
+fn writing_modes_preserve_direction_changes_on_transparent_wrappers() {
+    let pdf = tagged_pdf(
+        "<p>left <b style='direction:rtl'>right</b></p><div style='writing-mode:vertical-lr'>ABC</div>",
+        &tagged(),
+    );
+    let spans = elements(&pdf, b"Span");
+    assert_eq!(spans.len(), 1);
+    let attrs = spans[0].get(b"A").unwrap().as_array().unwrap();
+    let layout = resolve(&pdf, &attrs[0]).as_dict().unwrap();
+    assert_eq!(
+        layout.get(b"WritingMode").unwrap().as_name().unwrap(),
+        b"RlTb"
+    );
+    assert!(!elements(&pdf, b"Div")[0].has(b"A"));
 }

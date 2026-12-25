@@ -22,9 +22,6 @@ use raikiri_html::{
 };
 use std::collections::{HashMap, HashSet};
 
-/// Deepest DOM nesting the structure walk follows.
-const MAX_DEPTH: usize = 512;
-
 /// Classification of non-content drawing, independent of the PDF writer.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ArtifactType {
@@ -173,22 +170,79 @@ fn image_name(dom: DomView<'_>, node: NodeId, ids: &Ids) -> Option<String> {
 /// The accessible name of the link or heading `node`: the text of the
 /// elements its `aria-labelledby` refers to, then its `aria-label`,
 /// text, title or the accessible name of a descendant image.
-fn accessible_name(dom: DomView<'_>, node: NodeId, ids: &Ids) -> Option<String> {
+fn accessible_name(page: &Page<'_>, node: NodeId, ids: &Ids) -> Option<String> {
+    use raikiri_html::computed::{ComputedDisplay, ComputedVisibility};
+    let dom = page.dom();
     let nonempty = |text: &str| Some(text.trim().to_owned()).filter(|text| !text.is_empty());
-    dom.attr(node, "aria-labelledby")
+    // A label explicitly referenced by ID may itself be hidden.
+    if let Some(label) = dom
+        .attr(node, "aria-labelledby")
         .and_then(|list| labelled_by(dom, ids, list))
         .or_else(|| dom.attr(node, "aria-label").and_then(nonempty))
-        .or_else(|| {
-            fulgur_core::tagging::content_label(
-                node,
-                |id| dom.children(id),
-                |id| dom.local_name(id),
-                |id| dom.text(id),
-                |id| image_name(dom, id, ids),
-            )
-        })
+    {
+        return Some(label);
+    }
+    let mut text = String::new();
+    let mut image = None;
+    let mut stack = smallvec::SmallVec::<[(_, bool); 4]>::new();
+    let root_visible = page
+        .computed(node)
+        .is_none_or(|s| s.visibility == ComputedVisibility::Visible);
+    stack.push((dom.children(node), root_visible));
+    while let Some((children, visible)) = stack.last_mut() {
+        let Some(child) = children.next() else {
+            stack.pop();
+            continue;
+        };
+        if let Some(value) = dom.text(child) {
+            if *visible {
+                text.push_str(value);
+            }
+            continue;
+        }
+        let Some(tag) = dom.local_name(child) else {
+            continue;
+        };
+        let style = page.computed(child);
+        if style.is_some_and(|s| s.display == ComputedDisplay::None)
+            || dom
+                .attr(child, "aria-hidden")
+                .is_some_and(|v| v.eq_ignore_ascii_case("true"))
+        {
+            continue;
+        }
+        // A descendant can restore visibility even if its parent is hidden.
+        let shown = style.map_or(*visible, |s| s.visibility == ComputedVisibility::Visible);
+        // Inline SVG is a single figure. Its internal titles and drawing
+        // labels must not leak into the enclosing heading or link name.
+        if tag == "svg" {
+            if shown && let Some(label) = image_name(dom, child, ids) {
+                text.push_str(&label);
+            }
+            continue;
+        }
+        if shown {
+            if tag == "img" && image.is_none() {
+                image = image_name(dom, child, ids);
+            }
+            if !text.is_empty()
+                && !text.ends_with(char::is_whitespace)
+                && (tag == "br"
+                    || style.is_some_and(|s| {
+                        !s.display.is_inline_level() && s.display != ComputedDisplay::Contents
+                    }))
+            {
+                text.push(' ');
+            }
+        }
+        stack.push((dom.children(child), shown));
+    }
+    if !text.is_empty() && text.trim().len() == text.len() {
+        return Some(text);
+    }
+    nonempty(&text)
         .or_else(|| dom.attr(node, "title").and_then(nonempty))
-        .or_else(|| image_alt(dom, node, ids, 0))
+        .or_else(|| image.as_deref().and_then(nonempty))
 }
 
 /// The text of the elements named by the space-separated ID list `ids`,
@@ -224,25 +278,41 @@ fn index_ids(dom: DomView<'_>) -> HashMap<String, NodeId> {
     ids
 }
 
-fn image_alt(dom: DomView<'_>, node: NodeId, ids: &Ids, depth: usize) -> Option<String> {
-    if depth >= MAX_DEPTH {
+// Store the vocabulary with the role so unadorned emphasis does not
+// require a separate allocation for tag properties.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StructureRole {
+    Standard(yuba::Role),
+    Pdf2(yuba::Role2),
+}
+
+impl From<yuba::Role> for StructureRole {
+    fn from(role: yuba::Role) -> Self {
+        Self::Standard(role)
+    }
+}
+
+impl StructureRole {
+    fn tag(self) -> yuba::Tag {
+        match self {
+            Self::Standard(role) => yuba::Tag::new(role),
+            Self::Pdf2(role) => yuba::Tag::pdf2(role),
+        }
+    }
+}
+
+fn abbreviation<'a>(
+    dom: DomView<'a>,
+    node: NodeId,
+    name: &str,
+    version: (u8, u8),
+) -> Option<&'a str> {
+    if version < (1, 5) || !matches!(name, "abbr" | "acronym") {
         return None;
     }
-    dom.children(node).find_map(|child| {
-        if dom.kind(child) != Some(NodeKind::Element) {
-            return None;
-        }
-        if dom.local_name(child) == Some("img")
-            && let Some(alt) = image_name(dom, child, ids)
-        {
-            return Some(if alt.trim().len() == alt.len() {
-                alt
-            } else {
-                alt.trim().to_owned()
-            });
-        }
-        image_alt(dom, child, ids, depth + 1)
-    })
+    dom.attr(node, "title")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
 }
 
 /// The HTML mapping of [`classify_element`], refined by the element's
@@ -254,15 +324,52 @@ fn classify(
     node: NodeId,
     name: &str,
     ids: &Ids,
-) -> Option<(PdfTag, Option<yuba::Role>)> {
+    version: (u8, u8),
+    (parent, mode_change): (StructureRole, bool),
+) -> Option<(PdfTag, Option<StructureRole>)> {
     if is_decorative_image(dom, node, ids) {
         return None;
+    }
+    if let Some(heading) = fulgur_core::tagging::heading_tag(name, |key| dom.attr(node, key)) {
+        // The shared classification caps headings at H6 for PDF 1.x.
+        // Keep it for visibility and title handling, and refine only the
+        // emitted role when the PDF 2.0 vocabulary can carry the full level.
+        let role = if version >= (2, 0)
+            && matches!(heading, PdfTag::H { level: 6 })
+            && let Some(level) = dom
+                .attr(node, "aria-level")
+                .and_then(|s| s.trim().parse::<std::num::NonZeroU16>().ok())
+                .filter(|level| level.get() > 6)
+        {
+            Some(StructureRole::Pdf2(yuba::Role2::Heading(level)))
+        } else {
+            None
+        };
+        return Some((heading, role));
     }
     // Keep the shared HTML classification for role overrides such as
     // doc-footnote, even when the PDF has a more specific inline role.
     match name {
-        "code" => return Some((PdfTag::Span, Some(yuba::Role::Code))),
-        "q" => return Some((PdfTag::Span, Some(yuba::Role::Quote))),
+        "strong" if version >= (2, 0) => {
+            return Some((PdfTag::Span, Some(StructureRole::Pdf2(yuba::Role2::Strong))));
+        }
+        "em" if version >= (2, 0) => {
+            return Some((PdfTag::Span, Some(StructureRole::Pdf2(yuba::Role2::Em))));
+        }
+        "rt" | "rp"
+            if parent == yuba::Role::Ruby.into()
+                && dom.parent(node).and_then(|n| dom.local_name(n)) == Some("ruby") =>
+        {
+            let role = if name == "rt" {
+                yuba::Role::RT
+            } else {
+                yuba::Role::RP
+            };
+            return Some((PdfTag::Span, Some(role.into())));
+        }
+        "ruby" if version >= (1, 5) => return Some((PdfTag::Span, Some(yuba::Role::Ruby.into()))),
+        "code" => return Some((PdfTag::Span, Some(yuba::Role::Code.into()))),
+        "q" => return Some((PdfTag::Span, Some(yuba::Role::Quote.into()))),
         "a" if dom
             .attr(node, "href")
             .is_some_and(|href| !href.trim().is_empty()) =>
@@ -282,9 +389,11 @@ fn classify(
             scope: TableHeaderScope::from_html(dom.attr(node, "scope")),
         },
         Some(kind) => kind,
-        None if dom
-            .attr(node, "lang")
-            .is_some_and(|lang| !lang.trim().is_empty()) =>
+        None if abbreviation(dom, node, name, version).is_some() => PdfTag::Span,
+        None if mode_change
+            || dom
+                .attr(node, "lang")
+                .is_some_and(|lang| !lang.trim().is_empty()) =>
         {
             if page
                 .computed(node)
@@ -297,7 +406,7 @@ fn classify(
         }
         None => return None,
     };
-    Some((kind, fulgur_pdf::grouping_role(name)))
+    Some((kind, fulgur_pdf::grouping_role(name).map(Into::into)))
 }
 
 fn list_numbering(style: &ComputedListStyleType) -> ListNumbering {
