@@ -18,8 +18,11 @@ pub fn live_page_with_profile(
     run(binary, tagged, checked, archive, version, icc, None);
 }
 
-pub fn live_stdin(binary: &str, checked: bool, padding: usize) {
-    run(binary, true, checked, None, None, None, Some(padding));
+pub fn live_stdin(binary: &str, checked: bool) {
+    run(binary, true, checked, None, None, None, Some(0));
+    if !checked {
+        run(binary, true, false, None, None, None, Some(32 * 1024));
+    }
 }
 
 fn run(
