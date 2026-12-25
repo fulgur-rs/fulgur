@@ -106,6 +106,14 @@ pub(crate) fn render_document(
     implicit_href_by_page: &BTreeMap<usize, String>,
 ) -> Result<()> {
     let Output(settings, out, profile, glyph_renderer) = output;
+    if config.effective_tagging() && !settings.enable_tagging {
+        return Err(crate::Error::Other(
+            "PDF tagging is requested but PDF settings disable tagging".into(),
+        ));
+    }
+    if config.pdf_ua {
+        settings.check_ua_options()?;
+    }
     let (mut doc, finish) = out.start(settings)?;
     doc.set_svg_glyph_renderer(glyph_renderer);
     fulgur_pdf::apply_cmyk(&mut doc, profile)?;

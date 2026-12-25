@@ -964,15 +964,6 @@ impl Engine {
         // value `layout_to_drawables` used for parsing.
         let fonts = self.fonts();
 
-        let pdf = output.0;
-        if config.effective_tagging() && !pdf.enable_tagging {
-            return Err(crate::Error::Other(
-                "PDF tagging is requested but PDF settings disable tagging".into(),
-            ));
-        }
-        if config.pdf_ua {
-            pdf.check_ua_options()?;
-        }
         crate::render::render_document(
             &config,
             &pagination_geometry,
