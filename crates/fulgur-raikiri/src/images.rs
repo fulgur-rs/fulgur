@@ -369,6 +369,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn profiled_animation_chunks_are_eligible_only_in_webp() {
+        // The original-data filter only inspects chunk framing, not pixels or CRCs.
+        let png = b"\x89PNG\r\n\x1a\n\0\0\0\0iCCP\0\0\0\0";
+        assert!(original_orientation(png, false).is_some());
+        for kind in [b"acTL", b"fcTL", b"ANIM", b"ANMF"] {
+            let mut bytes = png.to_vec();
+            bytes.extend_from_slice(&[0; 4]);
+            bytes.extend_from_slice(kind);
+            bytes.extend_from_slice(&[0; 4]);
+            assert!(original_orientation(&bytes, false).is_none());
+        }
+        let webp = b"RIFF\x1c\0\0\0WEBPICCP\0\0\0\0ANIM\0\0\0\0ANMF\0\0\0\0";
+        assert!(original_orientation(webp, false).is_some());
+    }
+
+    #[test]
     fn stored_originals_survive_out_of_order_replay_and_report_io_errors() -> io::Result<()> {
         let mut cache = Cache::default();
         let insert = |cache: &mut Cache, id, bytes: &[u8]| {
