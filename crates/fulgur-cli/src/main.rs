@@ -13,6 +13,13 @@ mod attachment;
 mod plugin;
 use fulgur::validation::{PdfA, Targets};
 
+fn read_stdin_text() -> String {
+    std::io::read_to_string(std::io::stdin().lock()).unwrap_or_else(|error| {
+        eprintln!("Error reading stdin: {error}");
+        std::process::exit(1);
+    })
+}
+
 /// Layout engine selectable with `fulgur render --engine`.
 ///
 /// Both values exist in every build so the flag always parses; selecting
@@ -214,6 +221,23 @@ fn init_logging() {
 mod stdout;
 #[cfg(any(unix, windows))]
 use stdout::StdoutIsolator;
+
+/// A missing redirect can corrupt a PDF pipe. With file output it only
+/// affects where parser diagnostics appear.
+#[cfg(any(unix, windows))]
+fn check_stdout_isolation(to_stdout: bool, isolated: bool) -> bool {
+    if to_stdout && !isolated {
+        eprintln!(
+            "Error: failed to isolate stdout for `-o -` output. \
+             Refusing to write PDF bytes without protection — \
+             dependency output could corrupt the stream. \
+             Retry with `-o <file>` or investigate the environment \
+             (check standard handles and open file limits)."
+        );
+        return false;
+    }
+    true
+}
 
 #[derive(Parser)]
 #[command(name = "fulgur", version, about = "HTML to PDF converter")]
@@ -716,10 +740,8 @@ fn main() {
             let source = match (direct_file, stdin, input.as_deref()) {
                 (true, _, Some(path)) => RenderInput::File(path),
                 (false, true, _) => {
-                    let mut buf = String::new();
-                    std::io::Read::read_to_string(&mut std::io::stdin(), &mut buf)
-                        .expect("Failed to read stdin");
-                    RenderInput::Html(buf)
+                    let html = read_stdin_text();
+                    RenderInput::Html(html)
                 }
                 (false, false, Some(path)) => {
                     RenderInput::Html(std::fs::read_to_string(path).unwrap_or_else(|e| {
@@ -842,10 +864,7 @@ fn main() {
             let source = match (data, source) {
                 (Some(data_path), RenderInput::Html(html)) => {
                     let json_str = if data_path.as_os_str() == "-" {
-                        let mut buf = String::new();
-                        std::io::Read::read_to_string(&mut std::io::stdin(), &mut buf)
-                            .expect("Failed to read JSON from stdin");
-                        buf
+                        read_stdin_text()
                     } else {
                         std::fs::read_to_string(&data_path).unwrap_or_else(|e| {
                             eprintln!("Error reading data file {}: {e}", data_path.display());
@@ -889,14 +908,7 @@ fn main() {
             #[cfg(any(unix, windows))]
             let stdout_isolator = {
                 let iso = StdoutIsolator::install();
-                if to_stdout && iso.is_none() {
-                    eprintln!(
-                        "Error: failed to isolate stdout for `-o -` output. \
-                         Refusing to write PDF bytes without protection — \
-                         dependency output could corrupt the stream. \
-                         Retry with `-o <file>` or investigate the environment \
-                         (check standard handles and open file limits)."
-                    );
+                if !check_stdout_isolation(to_stdout, iso.is_some()) {
                     std::process::exit(1);
                 }
                 iso
@@ -999,10 +1011,7 @@ fn main() {
 
                 let schema = if let Some(ref data_path) = data {
                     let json_str = if data_path.as_os_str() == "-" {
-                        let mut buf = String::new();
-                        std::io::Read::read_to_string(&mut std::io::stdin(), &mut buf)
-                            .expect("Failed to read JSON from stdin");
-                        buf
+                        read_stdin_text()
                     } else {
                         std::fs::read_to_string(data_path).unwrap_or_else(|e| {
                             eprintln!("Error reading {}: {e}", data_path.display());
@@ -1073,6 +1082,15 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn only_pdf_pipes_require_stdout_isolation() {
+        assert!(!check_stdout_isolation(true, false));
+        assert!(check_stdout_isolation(true, true));
+        assert!(check_stdout_isolation(false, false));
+        assert!(check_stdout_isolation(false, true));
+    }
 
     #[test]
     fn ordinary_output_preserves_existing_file_on_late_failure() {
