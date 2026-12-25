@@ -179,6 +179,48 @@ fn one_link_owns_text_and_multiple_inline_images() {
     assert_eq!(links[0].figures, ["A", "B"]);
 }
 
+#[cfg(feature = "raikiri")]
+#[test]
+fn reused_images_keep_each_link_destination_and_figure_name() {
+    use fulgur::{Backend, EngineExt};
+    let html = r##"<!doctype html>
+        <p style="writing-mode:vertical-rl;height:200px"><a href="#end">See<img
+          src="https://example.org/pixel.png" alt="Map" width="24" height="24"></a></p>
+        <p style="transform:rotate(10deg)"><a href="https://example.org/key"><img
+          src="https://example.org/pixel.png" alt="Legend" width="24" height="24">Key</a></p>
+        <p id="end" style="break-before:page">End</p>"##;
+    let mut assets = AssetBundle::new();
+    assets.add_image("https://example.org/pixel.png", MINIMAL_PNG.to_vec());
+    let engine = Engine::builder()
+        .assets(assets)
+        .tagged(true)
+        .template("links", html)
+        .build();
+    for bytes in [
+        engine.render_html_with(Backend::Raikiri, html).unwrap(),
+        engine
+            .render_template_streaming_with(Backend::Raikiri)
+            .unwrap(),
+    ] {
+        let mut pdf = support::open_pdf(bytes);
+        let ops = support::content_stream::inspect_pdf(&mut pdf);
+        assert_eq!(ops.images.len(), 1);
+        assert_eq!(ops.images.values().next(), Some(&2));
+        let links = support::links::collect(&mut pdf).unwrap();
+        assert!(!pdf.any_warnings());
+        assert_eq!(links.len(), 2, "{links:?}");
+        assert_eq!(links[0].target, Target::Page(2));
+        assert_eq!(links[0].figures, ["Map"]);
+        assert_eq!(
+            links[1].target,
+            Target::Uri("https://example.org/key".into())
+        );
+        assert_eq!(links[1].figures, ["Legend"]);
+        assert!(links.iter().all(|l| l.tag.is_some() && l.page == 1));
+        assert_ne!(links[0].tag, links[1].tag);
+    }
+}
+
 #[test]
 fn metadata_cannot_supply_a_second_clickable_page() {
     let bytes = Engine::builder()
