@@ -177,7 +177,10 @@ Use `EngineBuilder::pdf_settings` to configure output and enable `verapdf`
 to use the external verifier on both backends.
 Use `engine.render_streaming_with(Backend::Raikiri, path)` with a `&Path`
 to stream a file. For a reader such as a pipe, use
-`fulgur::raikiri_renderer(&engine)?.render_reader_streaming_to(reader, engine.base_path(), engine.config(), &mut output)?`.
+`engine.render_reader_streaming_to_with(Backend::Raikiri, reader, &mut output)?`.
+Use `engine.render_reader_streaming_with(Backend::Raikiri, reader)?` to collect
+the PDF in a `Vec<u8>`. Reader input is UTF-8 HTML. Relative assets resolve
+under the engine's base path. Discard partial output on error.
 For a template configured with `.template(...).data(...)`,
 use `engine.render_template_streaming_with(Backend::Raikiri)`. Relative
 assets resolve under the engine's base path. For in-memory HTML, use the following API.

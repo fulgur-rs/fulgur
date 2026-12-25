@@ -851,3 +851,153 @@ fn complete_layout_writers_preserve_late_styles_and_flush_before_eof() {
         assert!(!String::from_utf8_lossy(&broken.bytes).contains("%%EOF"));
     }
 }
+
+#[test]
+fn blitz_rejects_reader_without_consuming_it() {
+    let mut input = HTML.as_bytes();
+    let mut out = Vec::new();
+    let engine = Engine::builder().build();
+    assert!(
+        engine
+            .render_reader_streaming_to_with(Backend::Blitz, &mut input, &mut out)
+            .is_err()
+    );
+    assert!(
+        engine
+            .render_reader_streaming_with(Backend::Blitz, &mut input)
+            .is_err()
+    );
+    assert_eq!(input, HTML.as_bytes());
+    assert!(out.is_empty());
+}
+
+#[cfg(feature = "raikiri")]
+#[test]
+fn reader_delivers_first_page_before_requesting_the_tail() -> Result<(), Box<dyn std::error::Error>>
+{
+    use flpdf::content_stream::{ParseControl, parse_content_operations};
+    use fulgur::{PdfSettings, PdfVersion};
+    use std::{
+        cell::Cell,
+        io::{self, Read, Write},
+    };
+    use support::links::{self, Target};
+
+    struct Output<'a> {
+        bytes: Vec<u8>,
+        flushed: &'a Cell<usize>,
+    }
+    impl Write for Output<'_> {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.bytes.write(buf)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            self.flushed.set(self.bytes.len());
+            Ok(())
+        }
+    }
+    struct Tail<'a> {
+        bytes: &'a [u8],
+        flushed: &'a Cell<usize>,
+        arrived: Option<usize>,
+    }
+    impl Read for Tail<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.arrived.get_or_insert(self.flushed.get());
+            self.bytes.read(buf)
+        }
+    }
+
+    let dir = tempfile::tempdir()?;
+    std::fs::write(
+        dir.path().join("dot.png"),
+        include_bytes!("../../../examples/list-style-image/bullet.png"),
+    )?;
+    let mut assets = fulgur::AssetBundle::new();
+    assets.add_font_file("../../examples/.fonts/NotoSansJP-Regular.otf")?;
+    let mut head = String::from(concat!(
+        "<html lang=ja><title>Pages</title><style>@page{@bottom-center{content:counter(pages)}}",
+        "p{break-after:page;font-family:'Noto Sans JP'}</style><body>",
+        "<p><a href='#last'>先頭</a><img src='dot.png' alt='dot'></p>"
+    ));
+    head.push_str(&"<p>Body</p>".repeat(7));
+    head.push_str("<!--");
+    let mut head = head.into_bytes();
+    head.resize(1024, b'x');
+    let tail = "--><p id='last'>最終</p></body></html>".as_bytes();
+    let complete = [head.as_slice(), tail].concat();
+    for (version, ascii) in [
+        (PdfVersion::V1_4, false),
+        (PdfVersion::V1_5, true),
+        (PdfVersion::V1_6, false),
+        (PdfVersion::V1_7, true),
+        (PdfVersion::V2_0, false),
+    ] {
+        let engine = Engine::builder()
+            .creation_date("2020-01-01T00:00:00Z")
+            .assets(assets.clone())
+            .system_fonts(false)
+            .base_path(dir.path())
+            .template("ignore.html", "<p>Ignored</p>")
+            .tagged(true)
+            .pdf_settings(PdfSettings {
+                version,
+                ascii_compatible: ascii,
+                ..Default::default()
+            })
+            .build();
+        let flushed = Cell::new(0);
+        let mut sink = Output {
+            bytes: Vec::new(),
+            flushed: &flushed,
+        };
+        let mut end = Tail {
+            bytes: tail,
+            flushed: &flushed,
+            arrived: None,
+        };
+        engine.render_reader_streaming_to_with(
+            Backend::Raikiri,
+            head.as_slice().chain(&mut end),
+            &mut sink,
+        )?;
+        let early = &sink.bytes[..end.arrived.unwrap()];
+        let (major, minor) = version.numbers();
+        assert!(early.starts_with(format!("%PDF-{major}.{minor}").as_bytes()));
+        assert!(!early.windows(5).any(|w| w == b"%%EOF"));
+        assert!(!ascii || sink.bytes.is_ascii());
+        assert!(
+            sink.bytes
+                == engine.render_reader_streaming_with(Backend::Raikiri, complete.as_slice())?
+        );
+        let mut pdf = support::open_pdf(sink.bytes.clone());
+        let pages = flpdf::PageDocumentHelper::new(&mut pdf).get_all_pages()?;
+        assert_eq!(pages.len(), 9);
+        let xref = pdf.get_xref_table();
+        let mut text = false;
+        for stream in pages[0].get_page_contents()? {
+            let id = stream.object_ref().unwrap();
+            let flpdf::XrefEntry::Uncompressed { offset } = xref[&id] else {
+                panic!("missing stream offset")
+            };
+            let object = &early[usize::try_from(offset)?..];
+            assert!(object.starts_with(format!("{} {} obj", id.number, id.generation).as_bytes()));
+            let start = object.windows(7).position(|w| w == b"stream\n").unwrap() + 7;
+            let raw = stream.get_raw_stream_data()?;
+            assert_eq!(object.get(start..start + raw.len()), Some(raw.as_slice()));
+            let data = stream.get_stream_data(flpdf::DecodeLevel::Generalized)?;
+            parse_content_operations(data.as_slice(), |args, op| {
+                text |= matches!(op, b"Tj" | b"TJ") && !args.is_empty();
+                Ok(ParseControl::Continue)
+            })?;
+        }
+        assert!(text);
+        assert!(pdf.root_handle()?.try_has_key(b"/StructTreeRoot")?);
+        assert!(!pdf.any_warnings());
+        assert!(early.windows(15).any(|w| w == b"/Subtype /Image"));
+        let links = links::read(sink.bytes);
+        assert_eq!(links[0].page, 1);
+        assert_eq!(links[0].target, Target::Page(9));
+    }
+    Ok(())
+}
