@@ -19,7 +19,7 @@ pub struct Engine {
     base_path: Option<PathBuf>,
     template: Option<(String, String)>,
     template_fuel: Option<u64>,
-    data: Option<serde_json::Value>,
+    data: Option<minijinja::Value>,
     output: Output,
     glyph_renderer: Option<crate::SvgGlyphRenderer>,
     verification: Option<crate::Verification<'static>>,
@@ -1089,12 +1089,7 @@ impl Engine {
     /// renders. Returns an error if no template was set via the builder.
     pub fn expand_template(&self) -> Result<String> {
         let (name, content) = self.template_source()?;
-        crate::template::render_with_fuel(
-            name,
-            content,
-            self.data.as_ref().unwrap_or(&serde_json::json!({})),
-            self.template_fuel,
-        )
+        crate::template::render_with_fuel(name, content, self.template_data(), self.template_fuel)
     }
 
     /// Expand the configured template into a writer and flush it on success.
@@ -1105,12 +1100,14 @@ impl Engine {
     pub fn expand_template_to(&self, mut output: impl std::io::Write) -> Result<()> {
         let (name, content) = self.template_source()?;
         let env = crate::template::environment(name, content, self.template_fuel)?;
-        env.get_template(name)?.render_captured_to(
-            minijinja::value::Serde(self.data.as_ref().unwrap_or(&serde_json::json!({}))),
-            &mut output,
-        )?;
+        env.get_template(name)?
+            .render_captured_to(self.template_data(), &mut output)?;
         output.flush()?;
         Ok(())
+    }
+
+    fn template_data(&self) -> minijinja::Value {
+        self.data.clone().unwrap_or_else(|| minijinja::context!())
     }
 
     fn template_source(&self) -> Result<(&str, &str)> {
@@ -1564,7 +1561,7 @@ pub struct EngineBuilder {
     base_path: Option<PathBuf>,
     template: Option<(String, String)>,
     template_fuel: Option<u64>,
-    data: Option<serde_json::Value>,
+    data: Option<minijinja::Value>,
     output: Output,
     glyph_renderer: Option<crate::SvgGlyphRenderer>,
     verification: Option<crate::Verification<'static>>,
@@ -1675,9 +1672,20 @@ impl EngineBuilder {
         self
     }
 
+    /// Prepare JSON data once for all template expansions on this engine.
     pub fn data(mut self, data: serde_json::Value) -> Self {
-        self.data = Some(data);
+        self.data = Some(minijinja::value::Serde(data).into());
         self
+    }
+
+    /// Parse JSON directly into the template context without an intermediate
+    /// `serde_json::Value` tree. The input string can be dropped after this call.
+    ///
+    /// # Errors
+    /// Returns a JSON error for malformed input or trailing non-whitespace.
+    pub fn data_json(mut self, json: &str) -> std::result::Result<Self, serde_json::Error> {
+        self.data = Some(serde_json::from_str(json)?);
+        Ok(self)
     }
 
     /// Select PDF options for all backends, clearing any required profile
@@ -1838,6 +1846,40 @@ mod tests {
     fn test_engine_builder_no_base_path() {
         let engine = Engine::builder().build();
         assert_eq!(engine.base_path(), None);
+    }
+
+    #[test]
+    fn json_template_data_matches_existing_value_api() {
+        let source = r#"{% for row in rows %}{{ row.name }} {{ row.id }} {{ row.price }} {{ row.flag }} {{ row.empty is none }}{% endfor %}{% for k in keys %}{{ k }}{% endfor %}"#;
+        let json = r#"{"rows":[{"name":"old","name":"<日本語>","id":18446744073709551615,"price":-12.5,"flag":true,"empty":null}],"keys":{"z":1,"a":2}}"#;
+        let expected = crate::template::render_template(
+            "test.html",
+            source,
+            &serde_json::from_str(json).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            expected,
+            "&lt;日本語&gt; 18446744073709551615 -12.5 True Trueaz"
+        );
+        let builder = || Engine::builder().template("test.html", source);
+        let engine = builder().data_json(json).unwrap().build();
+        let existing = builder().data(serde_json::from_str(json).unwrap()).build();
+        for _ in 0..2 {
+            for renderer in [&engine, &existing] {
+                assert_eq!(renderer.expand_template().unwrap(), expected);
+                let mut out = Vec::new();
+                renderer.expand_template_to(&mut out).unwrap();
+                assert_eq!(out, expected.as_bytes());
+            }
+        }
+    }
+
+    #[test]
+    fn json_template_data_rejects_invalid_and_trailing_input() {
+        for json in ["{", "{} false", "1e400"] {
+            assert!(Engine::builder().data_json(json).is_err(), "{json}");
+        }
     }
 
     #[test]

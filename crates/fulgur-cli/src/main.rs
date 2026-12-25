@@ -921,17 +921,16 @@ fn main() {
                             std::process::exit(1);
                         })
                     };
-                    let json_data: serde_json::Value = serde_json::from_str(&json_str)
-                        .unwrap_or_else(|e| {
-                            eprintln!("Error parsing JSON: {e}");
-                            std::process::exit(1);
-                        });
+                    builder = builder.data_json(&json_str).unwrap_or_else(|e| {
+                        eprintln!("Error parsing JSON: {e}");
+                        std::process::exit(1);
+                    });
                     let template_name = input
                         .as_ref()
                         .and_then(|p| p.file_name())
                         .and_then(|n| n.to_str())
                         .unwrap_or("template.html");
-                    builder = builder.template(template_name, html).data(json_data);
+                    builder = builder.template(template_name, html);
                     RenderInput::Template
                 }
                 (_, source) => source,
