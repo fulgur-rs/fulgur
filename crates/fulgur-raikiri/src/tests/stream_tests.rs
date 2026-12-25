@@ -1065,6 +1065,11 @@ fn check_early_settings(tagged: bool, settings: PdfSettings) {
     }
     assert!(pdf.extract_text(&[1]).unwrap().contains("page 0"));
     let ids = pdf.get_page_contents(pdf.get_pages()[&1]);
+    assert_streams_arrived(&pdf, ids, &data[..arrived]);
+    assert_eq!(margin_text(&pdf, 1).trim(), "9");
+}
+
+fn assert_streams_arrived(pdf: &lopdf::Document, ids: Vec<lopdf::ObjectId>, prefix: &[u8]) {
     assert!(!ids.is_empty());
     for id in ids {
         let Some(lopdf::xref::XrefEntry::Normal { offset, .. }) = pdf.reference_table.get(id.0)
@@ -1073,7 +1078,7 @@ fn check_early_settings(tagged: bool, settings: PdfSettings) {
         };
         let stream = pdf.get_object(id).unwrap().as_stream().unwrap();
         assert!(!stream.content.is_empty());
-        let prefix = data[..arrived]
+        let prefix = prefix
             .get(*offset as usize..)
             .expect("content starts before EOF");
         assert!(
@@ -1083,7 +1088,6 @@ fn check_early_settings(tagged: bool, settings: PdfSettings) {
             "incomplete first page content"
         );
     }
-    assert_eq!(margin_text(&pdf, 1).trim(), "9");
 }
 
 #[test]
@@ -1257,12 +1261,34 @@ fn writer_stream_settings() {
     assert!(bytes.is_ascii());
 }
 
+struct Capture<'a>(&'a std::cell::RefCell<Vec<u8>>);
+impl std::io::Write for Capture<'_> {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.0.borrow_mut().extend_from_slice(b);
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 #[test]
 fn writer_stream_japanese() {
-    let path = std::path::Path::new("/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc");
-    if !path.is_file() {
-        return;
-    }
+    japanese_stream_with_font(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/.fonts/NotoSansJP-Regular.otf"),
+    );
+}
+
+#[test]
+#[ignore = "requires the Noto Sans CJK collection"]
+fn writer_stream_japanese_collection() {
+    let path = std::env::var_os("YUBA_CJK_FONT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc".into());
+    japanese_stream_with_font(&path);
+}
+
+fn japanese_stream_with_font(path: &Path) {
     let mut bundle = fulgur_core::AssetBundle::new();
     bundle.add_font_file(path).unwrap();
     let renderer = Renderer::new(RenderOptions {
@@ -1271,16 +1297,32 @@ fn writer_stream_japanese() {
         ..Default::default()
     })
     .unwrap();
-    let mut bytes = Vec::new();
-    let html = format!("{PAGE_CSS}<p>日本</p><p>語末</p>");
+    // The last two characters are unknown when page one reaches the writer.
+    let html = long_input(PAGE_CSS, 8, |i| {
+        if i == 8 {
+            "<p>語末</p>".into()
+        } else {
+            "<p>日本</p>".into()
+        }
+    });
+    let out = std::cell::RefCell::new(Vec::new());
+    let mut arrived = 0;
     renderer
-        .render_generated_streaming_to(None, &Default::default(), &mut bytes, |input| {
-            input.write_all(html.as_bytes())?;
+        .render_generated_streaming_to(None, &Default::default(), &mut Capture(&out), |input| {
+            let (prefix, tail) = html.as_bytes().split_at(65536);
+            input.write_all(prefix)?;
+            input.flush()?;
+            arrived = out.borrow().len();
+            input.write_all(tail)?;
             Ok(())
         })
         .unwrap();
+    let bytes = out.into_inner();
     let pdf = lopdf::Document::load_mem(&bytes).unwrap();
-    assert_eq!(pdf.extract_text(&[2]).unwrap().trim(), "語末");
+    let ids = pdf.get_page_contents(pdf.get_pages()[&1]);
+    assert_streams_arrived(&pdf, ids, &bytes[..arrived]);
+    assert_eq!(pdf.extract_text(&[1]).unwrap().trim(), "日本");
+    assert_eq!(pdf.extract_text(&[9]).unwrap().trim(), "語末");
     assert_eq!(bytes.windows(10).filter(|w| *w == b"/FontFile3").count(), 1);
 }
 
@@ -5212,16 +5254,6 @@ fn tagged_external_annotations_arrive_before_eof_in_mixed_reading_order() {
 
 fn check_early_annotations(tagged: bool) {
     use std::cell::RefCell;
-    struct Capture<'a>(&'a RefCell<Vec<u8>>);
-    impl std::io::Write for Capture<'_> {
-        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
-            self.0.borrow_mut().extend_from_slice(b);
-            Ok(b.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
     let html = long_input(PAGE_CSS, 8, |i| match i {
         0 => concat!(
             "<p><a href='#end'>later</a> <a href='https://example.org/early'>web</a> ",
