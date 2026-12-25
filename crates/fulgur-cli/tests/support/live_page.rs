@@ -15,18 +15,39 @@ pub fn live_page_with_profile(
     version: Option<&str>,
     icc: Option<&str>,
 ) {
+    run(binary, tagged, checked, archive, version, icc, false);
+}
+
+pub fn live_stdin(binary: &str, checked: bool) {
+    run(binary, true, checked, None, None, None, true);
+}
+
+fn run(
+    binary: &str,
+    tagged: bool,
+    checked: bool,
+    archive: Option<&str>,
+    version: Option<&str>,
+    icc: Option<&str>,
+    stdin: bool,
+) {
     const INKS: &[u8] = include_bytes!("../../../fulgur/tests/data/inks.jpg");
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("live.html");
-    assert!(
-        Command::new("mkfifo")
-            .arg(&input)
-            .status()
-            .unwrap()
-            .success()
-    );
     let mut cmd = Command::new(binary);
-    cmd.arg("render").arg(&input);
+    cmd.arg("render");
+    if stdin {
+        cmd.arg("--stdin").stdin(Stdio::piped());
+    } else {
+        assert!(
+            Command::new("mkfifo")
+                .arg(&input)
+                .status()
+                .unwrap()
+                .success()
+        );
+        cmd.arg(&input);
+    }
     let image = if let Some(profile) = icc {
         cmd.args(["--cmyk-profile", profile]);
         fs::write(dir.path().join("inks.jpg"), INKS).unwrap();
@@ -61,8 +82,12 @@ pub fn live_page_with_profile(
     let (tx, rx) = mpsc::channel();
     let (release, wait) = mpsc::channel();
     let opaque_only = matches!(archive, Some("1a" | "1b"));
+    let pipe = child.stdin.take();
     let producer = thread::spawn(move || {
-        let mut file = fs::OpenOptions::new().write(true).open(input).unwrap();
+        let mut file: Box<dyn Write> = match pipe {
+            Some(stdin) => Box::new(stdin),
+            None => Box::new(fs::OpenOptions::new().write(true).open(input).unwrap()),
+        };
         let head = format!(
             "<html lang=en><title>Report</title><style>@page{{margin:40px;@bottom-center{{content:counter(pages)}}}}p{{break-after:page;border:2px dotted blue;background:linear-gradient(red,blue);box-shadow:1px 2px 3px gray}}</style><body>{image}{}<!--{}",
             "<p>live</p>".repeat(8),
@@ -184,4 +209,51 @@ pub fn live_page_with_profile(
     }
     assert!(!tagged || marked);
     assert!(!document.any_warnings());
+}
+
+pub fn stdin_template(binary: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("data.json"), br#"{"name":"Report"}"#).unwrap();
+    fs::write(
+        dir.path().join("inks.jpg"),
+        include_bytes!("../../../fulgur/tests/data/inks.jpg"),
+    )
+    .unwrap();
+    let mut child = Command::new(binary)
+        .current_dir(dir.path())
+        .args([
+            "render",
+            "--stdin",
+            "--engine",
+            "raikiri",
+            "--stream",
+            "--data",
+            "data.json",
+            "-o",
+            "-",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"<p>{{ name }}</p><img src='inks.jpg' width='30' height='30'>")
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    let pdf = lopdf::Document::load_mem(&output.stdout).unwrap();
+    assert!(pdf.extract_text(&[1]).unwrap().contains("Report"));
+    assert!(
+        pdf.objects
+            .values()
+            .any(|obj| obj.as_stream().is_ok_and(|s| s
+                .dict
+                .get(b"Subtype")
+                .and_then(lopdf::Object::as_name)
+                .ok()
+                == Some(b"Image")))
+    );
 }
