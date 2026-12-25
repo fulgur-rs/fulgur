@@ -687,3 +687,44 @@ fn invalid_template_stdin_is_an_input_error() {
         );
     }
 }
+
+#[test]
+fn checked_stdin_verifier_failure_preserves_existing_file() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("report.pdf");
+    fs::write(&output, b"previous").unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_fulgur"))
+        .args([
+            "render",
+            "--engine",
+            "raikiri",
+            "--stdin",
+            "--stream",
+            "--pdf-ua",
+            "--verapdf",
+            "false",
+            "-o",
+        ])
+        .arg(&output)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(
+            b"<html lang=en><title>Report</title><body><h1>Report</h1><p>Body</p></body></html>",
+        )
+        .unwrap();
+    let result = child.wait_with_output().unwrap();
+    assert_eq!(result.status.code(), Some(1));
+    let error = String::from_utf8_lossy(&result.stderr);
+    assert!(error.contains("veraPDF result"), "{error}");
+    assert_eq!(fs::read(output).unwrap(), b"previous");
+}
