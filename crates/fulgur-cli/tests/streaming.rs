@@ -182,6 +182,56 @@ fn empty_verifier_report_never_publishes_a_completed_archive() {
 }
 
 #[test]
+fn checked_stdin_reports_each_failed_rule_without_replacing_output() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("input.html");
+    let dest = dir.path().join("result.pdf");
+    let verifier = dir.path().join("verify");
+    fs::write(&input, "<html lang=en><title>Report</title><p>Body</p>").unwrap();
+    fs::write(&dest, b"previous").unwrap();
+    fs::write(&verifier, r#"#!/bin/sh
+cat >/dev/null
+cat <<'XML'
+<validationReport jobEndStatus="normal" profileName="PDF/UA-1 validation profile" isCompliant="false">
+<details failedRules="2">
+<rule status="failed" clause="7.1" testNumber="1"><description>First failure</description></rule>
+<rule status="failed" clause="7.2" testNumber="3"><description>Second failure</description></rule>
+</details></validationReport>
+XML
+exit 1
+"#).unwrap();
+    fs::set_permissions(&verifier, fs::Permissions::from_mode(0o700)).unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_fulgur"))
+        .args([
+            "render",
+            "--stdin",
+            "--engine",
+            "raikiri",
+            "--pdf-ua",
+            "--verapdf",
+        ])
+        .arg(verifier)
+        .arg("-o")
+        .arg(&dest)
+        .stdin(fs::File::open(input).unwrap())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert_eq!(result.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("PDF/UA-1 rule 7.1-1: First failure"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("PDF/UA-1 rule 7.2-3: Second failure"),
+        "{stderr}"
+    );
+    assert!(result.stdout.is_empty());
+    assert_eq!(fs::read(dest).unwrap(), b"previous");
+}
+
+#[test]
 fn verifier_failure_preserves_output() {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("test.html");
