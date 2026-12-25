@@ -3,7 +3,7 @@
 pub(super) mod variable;
 mod wrapped;
 
-use super::{LinkTargets, PdfSink, PendingPage, RootSpace};
+use super::PdfSink;
 use raikiri_dom::{Document, StandaloneStyle};
 use raikiri_html::{Page, PositionedGlyphRun, RunSource, computed::ComputedValues};
 
@@ -113,27 +113,7 @@ pub(super) fn stage(
                 let Ok(Some(runs)) = rx.recv() else {
                     return Ok(false);
                 };
-                if sink.painter.is_none() {
-                    sink.start(Some(page), sink.document_url.clone())
-                        .map_err(std::io::Error::other)?;
-                }
-                let targets = LinkTargets {
-                    base_url: Some(sink.document_url),
-                    document_url: sink.document_url,
-                    anchors: None,
-                };
-                let links = sink
-                    .painter
-                    .as_mut()
-                    .unwrap()
-                    .page_with_runs(page, &[], &targets, &runs)
-                    .map_err(std::io::Error::other)?;
-                sink.pages.push(PendingPage {
-                    page_box: page.geometry().page_box,
-                    margin_boxes: false,
-                    internal_links: links,
-                    space: RootSpace::of_page(page),
-                });
+                sink.table_page(page, &runs, false)?;
                 index += 1;
             }
             Ok(true)

@@ -5,22 +5,15 @@
 //! rectangle of the sized image, clipped to the part's area.
 
 use super::shape::{Edges, RoundedRect, Slice};
-use super::surface::Surface;
+use super::surface::{Area, Surface};
 use super::{border, gradient, raster, tiling};
 use fulgur_core::Result;
-use krilla::geom::{Size, Transform};
-use krilla::image::Image;
-use krilla::num::NormalizedF32;
-use krilla::paint::{Fill, FillRule, Paint};
 use raikiri_html::PaintRect;
 use raikiri_html::computed::{ComputedBackgroundImage, ComputedValues, Sides};
 use raikiri_html::image_geometry::{BorderImageGeometry, BorderImagePart, border_image_geometry};
-
-/// What one tile draws: the sized image, or a gradient over its box.
-enum Source {
-    Image(Image),
-    Gradient(Paint),
-}
+use raikiri_traits::DecodedImage;
+use std::{io::Write, sync::Arc};
+use yuba::{PageBox, geom::Transform as Matrix};
 
 /// Draw the border image of the box fragment `rect`, whose broken edges
 /// are `slice`. Returns whether the image replaces the border styles: true
@@ -55,17 +48,22 @@ pub(super) fn paint(
     };
     match &image.source {
         ComputedBackgroundImage::Url(url) => {
-            let Some((url, natural)) = raster.natural_size(url) else {
+            let Some((url, natural)) = raster.natural_size(surface, url) else {
                 return Ok(false);
             };
             let Some(geometry) = geometry(Some(natural)) else {
                 return Ok(true);
             };
             let (width, height) = geometry.image_size;
-            let Some(image) = raster.sized_image(&url, width as f32, height as f32)? else {
+            let Some(pixels) = raster.sized_pixels(&url, width as f32, height as f32) else {
                 return Ok(false);
             };
-            draw(surface, &geometry, &Source::Image(image));
+
+            surface.capture_border(Border {
+                geometry,
+                source: Native::Pixels(pixels),
+            });
+
             Ok(true)
         }
         ComputedBackgroundImage::Gradient(gradient) => {
@@ -74,8 +72,11 @@ pub(super) fn paint(
             };
             let (width, height) = geometry.image_size;
             let area = RoundedRect::rect(0.0, 0.0, width as f32, height as f32);
-            if let Some(paint) = gradient::paint(gradient, &area, style.color) {
-                draw(surface, &geometry, &Source::Gradient(paint));
+            if let Some(g) = gradient::resolve(gradient, &area, style.color) {
+                surface.capture_border(Border {
+                    geometry,
+                    source: Native::Gradient(g),
+                });
             }
             Ok(true)
         }
@@ -92,68 +93,101 @@ fn sides(edges: Edges) -> Sides<f64> {
     }
 }
 
-/// Draw every tile of every part of `geometry`.
-fn draw(surface: &mut Surface<'_>, geometry: &BorderImageGeometry, source: &Source) {
-    let (image_width, image_height) = geometry.image_size;
-    let Some(image_size) = Size::from_wh(image_width as f32, image_height as f32) else {
-        return;
-    };
-    for part in &geometry.parts {
-        let (area_x, area_y, area_w, area_h) = part.area;
-        // Raikiri only returns non-empty parts of a non-empty image, with a
-        // bounded number of tiles each.
-        let Some(area) =
-            RoundedRect::rect(area_x as f32, area_y as f32, area_w as f32, area_h as f32).path()
-        else {
-            continue;
-        };
-        surface.push_clip_path(&area, &FillRule::NonZero);
-        tiling::draw(
-            surface,
-            (&part.x, &part.y),
-            (part.tile_width, part.tile_height),
-            &mut |tile| draw_tile(tile, part, source, image_size),
-        );
-        surface.pop();
-    }
-}
-
-/// Draw one tile of `part` with its top left corner at the origin.
-fn draw_tile(surface: &mut Surface<'_>, part: &BorderImagePart, source: &Source, image_size: Size) {
-    let (src_x, src_y, src_w, src_h) = part.source;
-    let Some(source_rect) =
-        RoundedRect::rect(src_x as f32, src_y as f32, src_w as f32, src_h as f32).path()
-    else {
-        return;
-    };
-    let scale_x = part.tile_width / src_w;
-    let scale_y = part.tile_height / src_h;
-    // Maps the source rectangle of the image onto the tile.
-    surface.push_transform(&Transform::from_row(
-        scale_x as f32,
-        0.0,
-        0.0,
-        scale_y as f32,
-        (-src_x * scale_x) as f32,
-        (-src_y * scale_y) as f32,
-    ));
-    match source {
-        Source::Image(image) => {
-            surface.push_clip_path(&source_rect, &FillRule::NonZero);
-            surface.draw_image(image.clone(), image_size);
-            surface.pop();
-        }
-        Source::Gradient(paint) => {
-            surface.set_fill(Some(Fill {
-                paint: paint.clone(),
-                opacity: NormalizedF32::ONE,
-                rule: FillRule::NonZero,
-            }));
-            surface.draw_path(&source_rect);
-        }
-    }
-    surface.pop();
-}
-
 #[cfg(test)]
 mod tests;
+
+/// Map a rectangle in the original image onto one tile at the origin.
+fn tile_matrix(part: &BorderImagePart) -> [f32; 6] {
+    let (x, y, w, h) = part.source;
+    let sx = part.tile_width / w;
+    let sy = part.tile_height / h;
+    [
+        sx as f32,
+        0.,
+        0.,
+        sy as f32,
+        (-x * sx) as f32,
+        (-y * sy) as f32,
+    ]
+}
+
+pub(crate) struct Border {
+    geometry: BorderImageGeometry,
+    source: Native,
+}
+enum Native {
+    Pixels(Arc<DecodedImage>),
+    Gradient(gradient::Resolved),
+}
+
+enum Resource {
+    Image(crate::images::NativeImage),
+    Group(yuba::Group),
+}
+
+impl Border {
+    pub(crate) fn emit<W: Write>(
+        self,
+        page: &mut yuba::Page<'_, W>,
+        ctm: Matrix,
+        image: impl FnOnce(
+            &mut yuba::Page<'_, W>,
+            &Arc<DecodedImage>,
+        ) -> std::io::Result<crate::images::NativeImage>,
+    ) -> std::io::Result<()> {
+        let (w, h) = self.geometry.image_size;
+        let bounds = PageBox::new(0., 0., w as f32, h as f32);
+        let resource = match self.source {
+            Native::Pixels(p) => Resource::Image(image(page, &p)?),
+            Native::Gradient(g) => {
+                // Resolve the entire image once. Every slice must use the
+                // same interpolation domain, including its opacity mask.
+                page.begin_group(bounds)?;
+                let area = Area::Box(RoundedRect::rect(0., 0., w as f32, h as f32));
+                gradient::Layer::for_path(g, area, None).emit(page, Matrix::identity())?;
+                Resource::Group(page.end_group(Default::default())?)
+            }
+        };
+        for part in &self.geometry.parts {
+            let (x, y, w, h) = part.area;
+            page.content()
+                .save_state()
+                .rect(x as f32, y as f32, w as f32, h as f32)
+                .clip_nonzero()
+                .end_path();
+            tiling::Grid::new(&part.x, &part.y, part.tile_width, part.tile_height)?.emit(
+                page,
+                ctm,
+                |tile| resource.tile(tile, part, bounds),
+            )?;
+            page.content().restore_state();
+        }
+        Ok(())
+    }
+}
+
+impl Resource {
+    fn tile<W: Write>(
+        &self,
+        page: &mut yuba::Page<'_, W>,
+        part: &BorderImagePart,
+        bounds: PageBox,
+    ) -> std::io::Result<()> {
+        let (x, y, w, h) = part.source;
+        page.content()
+            .save_state()
+            .transform(tile_matrix(part))
+            .rect(x as f32, y as f32, w as f32, h as f32)
+            .clip_nonzero()
+            .end_path();
+        match self {
+            Self::Image(id) => {
+                page.content().transform([1., 0., 0., -1., 0., bounds.y2]);
+                id.draw(page, bounds)?;
+            }
+            Self::Group(group) => page.draw_group(group)?,
+        }
+        page.content().restore_state();
+        Ok(())
+    }
+}

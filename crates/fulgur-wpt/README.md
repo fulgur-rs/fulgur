@@ -83,7 +83,7 @@ SKIP  css/css-page/flaky-test.html  # flaky on low-DPI rendering, tracked in ful
 
 ## Raikiri バックエンドでの計測
 
-既定では `fulgur` ファサード (Blitz) で描画する。環境変数 `FULGUR_WPT_ENGINE=raikiri` を付けると、未公開の Raikiri バックエンド (`crates/fulgur-raikiri` の Krilla ペインタ) を通した PDF で同じ reftest を走らせる。Raikiri は cargo feature `raikiri` を有効にしたときだけリンクされるため、Blitz 側の CI や公開 crate は Raikiri に依存しない。
+既定では `fulgur` ファサード (Blitz) で描画する。環境変数 `FULGUR_WPT_ENGINE=raikiri` を付けると、Raikiri バックエンドで同じ reftest を走らせる。両バックエンドとも PDF の出力には Yuba を使う。Raikiri は cargo feature `raikiri` を有効にしたときだけリンクされるため、Blitz 側の CI や公開 crate は Raikiri に依存しない。
 
 ```bash
 FULGUR_WPT_ENGINE=raikiri cargo test -p fulgur-wpt --features raikiri \

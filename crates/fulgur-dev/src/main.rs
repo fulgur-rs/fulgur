@@ -46,6 +46,9 @@ enum Commands {
         /// still being read (Raikiri only).
         #[arg(long)]
         stream: bool,
+        /// Development option. Run a trusted veraPDF executable for strict PDF/UA-1 verification.
+        #[arg(long, requires = "pdf_ua")]
+        verapdf: Option<PathBuf>,
         /// How SVG pictures whose element declares no
         /// `--raikiri-svg-rendering` are drawn (Raikiri only).
         #[arg(long, value_enum)]
@@ -120,6 +123,7 @@ fn run(cli: Cli) -> Result<()> {
             output,
             engine,
             stream,
+            verapdf,
             svg_rendering,
             svg_raster_scale,
             args,
@@ -129,6 +133,14 @@ fn run(cli: Cli) -> Result<()> {
             }
             let config = args.config();
             config.validate()?;
+            if stream && engine != EngineChoice::Raikiri {
+                return Err(Error::Other("--stream requires --engine raikiri".into()));
+            }
+            if config.pdf_ua && verapdf.is_none() {
+                return Err(Error::Other(
+                    "--pdf-ua requires --verapdf <EXECUTABLE>".into(),
+                ));
+            }
             let assets = args.assets()?;
             let system_fonts = args.system_fonts();
             if engine == EngineChoice::Blitz
@@ -145,62 +157,60 @@ fn run(cli: Cli) -> Result<()> {
                     "--svg-raster-scale must be a number greater than zero".into(),
                 ));
             }
-            let defaults = fulgur_raikiri::RenderOptions::default();
-            let options = fulgur_raikiri::RenderOptions {
-                assets: Some(&assets),
-                system_fonts,
-                svg_rendering: svg_rendering.map_or(defaults.svg_rendering, Into::into),
-                svg_raster_scale: svg_raster_scale.unwrap_or(defaults.svg_raster_scale),
-            };
-            let to_stdout = output == Path::new("-");
-            #[cfg(unix)]
-            let guard = if to_stdout {
-                Some(
-                    stdout::StdoutIsolator::install()
-                        .ok_or_else(|| Error::Other("cannot isolate PDF output".into()))?,
-                )
-            } else {
-                None
-            };
-            let bytes = match (engine, input.as_deref(), data.as_deref()) {
-                (EngineChoice::Blitz, _, _) if stream => {
-                    return Err(Error::Other("--stream requires --engine raikiri".into()));
-                }
-                (EngineChoice::Raikiri, Some(path), None) if stream => {
-                    fulgur_raikiri::render_streaming(path, &config, &options)
-                }
-                (EngineChoice::Blitz, Some(path), None) => {
-                    blitz::render(path, &config, Some(&assets), system_fonts)
-                }
-                (EngineChoice::Raikiri, Some(path), None) => {
-                    fulgur_raikiri::render_with_options(path, &config, &options)
-                }
-                (engine, input, data) => {
-                    let (html, base) = expand_input(input, data)?;
-                    match engine {
-                        EngineChoice::Blitz => {
-                            blitz::render_html(&html, &base, &config, Some(&assets), system_fonts)
-                        }
-                        EngineChoice::Raikiri => fulgur_raikiri::render_html_with_options(
+            let render = |out: &mut dyn std::io::Write| {
+                let input = input.as_deref();
+                let data = data.as_deref();
+                if engine == EngineChoice::Blitz {
+                    return if let (Some(path), None) = (input, data) {
+                        blitz::render(path, &config, assets, system_fonts, verapdf.as_deref(), out)
+                    } else {
+                        let (html, base) = expand_input(input, data)?;
+                        blitz::render_html(
                             &html,
-                            Some(&base),
+                            &base,
                             &config,
-                            &options,
-                        ),
-                    }
+                            assets,
+                            system_fonts,
+                            verapdf.as_deref(),
+                            out,
+                        )
+                    };
                 }
-            }?;
-            #[cfg(unix)]
-            if let Some(guard) = guard {
-                return Ok(guard.write_all(&bytes)?);
+                let defaults = fulgur_raikiri::RenderOptions::default();
+                let options = fulgur_raikiri::RenderOptions {
+                    assets: Some(&assets),
+                    system_fonts,
+                    svg_rendering: svg_rendering.map_or(defaults.svg_rendering, Into::into),
+                    svg_raster_scale: svg_raster_scale.unwrap_or(defaults.svg_raster_scale),
+                };
+                let mut renderer = fulgur_raikiri::Renderer::new(options)?;
+                if let Some(program) = &verapdf {
+                    renderer = renderer.with_verapdf(program, None);
+                }
+                if let (Some(path), None) = (input, data) {
+                    if stream {
+                        return renderer.render_streaming_to(path, &config, out);
+                    }
+                    return renderer.render_to(path, &config, out);
+                }
+                let (html, base) = expand_input(input, data)?;
+                renderer.render_html_to(&html, Some(&base), &config, out)
+            };
+            use fulgur_pdf::output::{buffered_output, layout_file_output, stream_file_output};
+            if output == Path::new("-") {
+                #[cfg(unix)]
+                let guard = stdout::StdoutIsolator::install()
+                    .ok_or_else(|| Error::Other("cannot isolate PDF output".into()))?;
+                #[cfg(unix)]
+                return buffered_output(&mut &guard, render);
+                #[cfg(not(unix))]
+                return buffered_output(&mut std::io::stdout(), render);
             }
-            #[cfg(not(unix))]
-            if to_stdout {
-                use std::io::Write;
-                return Ok(std::io::stdout().write_all(&bytes)?);
+            if stream {
+                stream_file_output(&output, render)
+            } else {
+                layout_file_output(&output, render)
             }
-            std::fs::write(output, bytes)?;
-            Ok(())
         }
     }
 }

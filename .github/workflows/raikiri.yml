@@ -22,6 +22,7 @@ on:
       - "Cargo.lock"
       - "codecov.yml"
       - "crates/fulgur-core/**"
+      - "crates/fulgur-pdf/**"
       - "crates/fulgur-raikiri/**"
       - "crates/fulgur-dev/**"
       - "crates/fulgur-wpt/**"
@@ -29,11 +30,18 @@ on:
       - "crates/fulgur/Cargo.toml"
       - "crates/fulgur/src/**"
       - "crates/fulgur/tests/backend_selection.rs"
+      - "crates/fulgur/tests/verification.rs"
       - "crates/fulgur/tests/raikiri_corpus_page_layout.rs"
+      - "crates/fulgur/tests/ink_images.rs"
+      - "crates/fulgur/tests/data/inks.jpg"
+      - "tests/fixtures/ghostscript.rs"
       - "crates/fulgur-cli/**"
       - "crates/fulgur-blitz/src/engine.rs"
       - "crates/fulgur-blitz/src/render.rs"
       - "crates/fulgur-blitz/src/lib.rs"
+      - "crates/fulgur-blitz/src/svg.rs"
+      - "crates/fulgur-blitz/tests/native_writer.rs"
+      - "crates/fulgur-blitz/tests/positioned_text.rs"
       # Only the files that can break the fulgur-vrt `raikiri` feature build;
       # Blitz golden and fixture updates do not need this workflow.
       - "crates/fulgur-vrt/Cargo.toml"
@@ -53,6 +61,7 @@ on:
       - "Cargo.lock"
       - "codecov.yml"
       - "crates/fulgur-core/**"
+      - "crates/fulgur-pdf/**"
       - "crates/fulgur-raikiri/**"
       - "crates/fulgur-dev/**"
       - "crates/fulgur-wpt/**"
@@ -60,11 +69,18 @@ on:
       - "crates/fulgur/Cargo.toml"
       - "crates/fulgur/src/**"
       - "crates/fulgur/tests/backend_selection.rs"
+      - "crates/fulgur/tests/verification.rs"
       - "crates/fulgur/tests/raikiri_corpus_page_layout.rs"
+      - "crates/fulgur/tests/ink_images.rs"
+      - "crates/fulgur/tests/data/inks.jpg"
+      - "tests/fixtures/ghostscript.rs"
       - "crates/fulgur-cli/**"
       - "crates/fulgur-blitz/src/engine.rs"
       - "crates/fulgur-blitz/src/render.rs"
       - "crates/fulgur-blitz/src/lib.rs"
+      - "crates/fulgur-blitz/src/svg.rs"
+      - "crates/fulgur-blitz/tests/native_writer.rs"
+      - "crates/fulgur-blitz/tests/positioned_text.rs"
       # Only the files that can break the fulgur-vrt `raikiri` feature build;
       # Blitz golden and fixture updates do not need this workflow.
       - "crates/fulgur-vrt/Cargo.toml"
@@ -157,10 +173,25 @@ jobs:
           # fulgur-vrt unit tests only: vrt_test needs the pinned font set,
           # and ci.yml does not collect coverage for fulgur-vrt.
           cargo llvm-cov nextest -p fulgur-vrt --features fulgur-vrt/raikiri --lib --profile ci --no-report
-          # Engine selection tests, one invocation per package because each
-          # package owns only one of the two test targets.
-          cargo llvm-cov nextest -p fulgur --features fulgur/raikiri,fulgur/parallel --test backend_selection --test raikiri_corpus_page_layout --profile ci --no-report
-          cargo llvm-cov nextest -p fulgur-cli --features fulgur-cli/raikiri --test engine_cli --profile ci --no-report
+          # Exercise both backends, including forward-only output before input EOF.
+          cargo llvm-cov nextest -p fulgur --features fulgur/raikiri,fulgur/parallel --test backend_selection --test raikiri_corpus_page_layout --test verification --profile ci --no-report
+          cargo llvm-cov nextest -p fulgur-cli --features fulgur-cli/raikiri --test engine_cli --test streaming --profile ci --no-report
+      # Keep system fallback fonts unchanged for the existing layout tests.
+      # The extra Noto families can change glyph placement and text operators.
+      - name: Install PDF tools and fonts for native rendering tests
+        run: |
+          sudo apt-get install -y qpdf ghostscript fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji
+          echo "YUBA_CJK_FONT=$(dpkg -L fonts-noto-cjk | grep '/NotoSansCJK-Regular.ttc$')" >> "$GITHUB_ENV"
+          echo "YUBA_EMOJI_FONT=$(dpkg -L fonts-noto-color-emoji | grep '/NotoColorEmoji.ttf$')" >> "$GITHUB_ENV"
+      - name: Check native rendering and text extraction
+        run: |
+          # veraPDF tests require a separate opt-in feature.
+          cargo llvm-cov nextest -p fulgur-raikiri --lib --profile ci --no-report --run-ignored only
+          # Exercise embedded ICC profiles and delivery before EOF without a validator.
+          cargo llvm-cov nextest -p fulgur --features fulgur/raikiri,fulgur/parallel --test ink_images --profile ci --no-report --run-ignored all
+          cargo llvm-cov nextest -p fulgur-cli --features fulgur-cli/raikiri --test streaming --profile ci --no-report --run-ignored only ordinary_cmyk_page_before_input_eof
+          # Reuse the installed CJK collection and renderers for the other native backend.
+          YUBA_TEST_FONT="$YUBA_CJK_FONT" cargo llvm-cov nextest -p fulgur-blitz --lib --test native_writer --test positioned_text --profile ci --no-report --run-ignored only
           cargo llvm-cov report --lcov --output-path lcov.info
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@v7.1.1
@@ -170,8 +201,8 @@ jobs:
           use_oidc: true
           fail_ci_if_error: false
 
-  # WPT reftests rendered through the Raikiri backend (fulgur-raikiri's
-  # Krilla painter), compared against the Raikiri expectations under
+  # WPT reftests rendered through the Raikiri backend with Yuba,
+  # compared against the Raikiri expectations under
   # crates/fulgur-wpt/expectations/raikiri/. The step summary also lists
   # where the results differ from the Blitz expectations. Nightly and manual
   # runs only: this is a measurement channel, so regressions are reported

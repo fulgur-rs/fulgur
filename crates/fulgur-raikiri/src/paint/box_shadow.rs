@@ -11,14 +11,11 @@
 //! A sharp shadow is a filled path. PDF has no blur, so a blurred shadow is
 //! rasterized the way blurred text shadows are.
 
-use super::fill;
-use super::shadow::{self, Budget, RASTER_SCALE, ShadowParams, SkiaPath};
+use super::shadow::{self, Budget, RASTER_SCALE, ShadowParams};
 use super::shape::{RoundedRect, Slice, ring};
 use super::surface::Surface;
-use super::text_clip::PathSink;
-use krilla::geom::PathBuilder;
-use krilla::paint::{Fill, FillRule};
 use raikiri_html::computed::{ComputedBoxShadowItem, ComputedValues, CssColor, TextShadowColor};
+use yuba::paint::FillRule;
 
 /// Paint the outer shadows of the box whose border box is `border_box`.
 pub(super) fn paint_outer(
@@ -51,16 +48,9 @@ pub(super) fn paint_outer(
             reach.height + 2.0 * margin,
         );
         cut(&mut visible, border_box, slice);
-        // `visible` holds the shadow, so the ring is never empty.
         if let Some(clip) = ring(&visible, border_box) {
-            surface.push_clip_path(&clip, &FillRule::EvenOdd);
-            draw(
-                surface,
-                &shadow,
-                FillRule::NonZero,
-                |sink| shape.append_to(sink),
-                budget,
-            );
+            surface.clip(clip, FillRule::EvenOdd);
+            draw(surface, &shadow, shape, None, budget);
             surface.pop();
         }
     }
@@ -74,16 +64,21 @@ pub(super) fn paint_inset(
     style: &ComputedValues,
     budget: &mut Budget,
 ) {
-    if !style.box_shadow.iter().any(|item| item.inset) {
+    let mut layers = style
+        .box_shadow
+        .iter()
+        .rev()
+        .filter(|item| item.inset)
+        .filter_map(|item| Used::of(item, style.color))
+        .peekable();
+    if layers.peek().is_none() {
         return;
     }
     let Some(clip) = padding_box.path() else {
         return;
     };
-    for item in style.box_shadow.iter().rev().filter(|item| item.inset) {
-        let Some(shadow) = Used::of(item, style.color) else {
-            continue;
-        };
+    surface.clip(clip, FillRule::NonZero);
+    for shadow in layers {
         // The shadow covers the padding box, and the blur extent past it so
         // that the blur fades in from beyond the padding edge, except for
         // the hole. A broken edge has no shadow, as if the hole went on
@@ -102,19 +97,9 @@ pub(super) fn paint_inset(
                 .moved(shadow.offset),
             &area,
         );
-        surface.push_clip_path(&clip, &FillRule::NonZero);
-        draw(
-            surface,
-            &shadow,
-            FillRule::EvenOdd,
-            |sink| {
-                area.append_to(sink);
-                hole.append_to(sink);
-            },
-            budget,
-        );
-        surface.pop();
+        draw(surface, &shadow, area, Some(hole), budget);
     }
+    surface.pop();
 }
 
 /// The used values of one shadow, in CSS px.
@@ -164,40 +149,27 @@ impl Used {
 fn draw(
     surface: &mut Surface<'_>,
     shadow: &Used,
-    rule: FillRule,
-    append: impl Fn(&mut dyn PathSink),
+    outer: RoundedRect,
+    inner: Option<RoundedRect>,
     budget: &mut Budget,
 ) {
-    if shadow.blur > 0.0 {
-        let mut path = SkiaPath(tiny_skia::PathBuilder::new());
-        append(&mut path);
-        let rule = match rule {
-            FillRule::EvenOdd => tiny_skia::FillRule::EvenOdd,
-            FillRule::NonZero => tiny_skia::FillRule::Winding,
-        };
-        let params = ShadowParams {
-            offset: (0.0, 0.0),
-            blur_radius: shadow.blur,
-            color: shadow.color,
-            scale: raster_scale(shadow.blur),
-        };
-        if let Some(image) = path
-            .0
-            .finish()
-            .and_then(|path| shadow::blurred_raster(&path, rule, params, budget))
-        {
-            shadow::draw(surface, image);
-        }
-    } else {
-        let mut path = PathBuilder::new();
-        append(&mut path);
-        if let Some(path) = path.finish() {
-            surface.set_fill(Some(Fill {
-                rule,
-                ..fill(shadow.color)
-            }));
-            surface.draw_path(&path);
-        }
+    if shadow.blur <= 0.0 {
+        surface.solid_box(outer, inner, shadow.color);
+        return;
+    }
+    let (path, rule) = match inner {
+        Some(hole) => (ring(&outer, &hole), tiny_skia::FillRule::EvenOdd),
+        None => (outer.path(), tiny_skia::FillRule::Winding),
+    };
+    let Some(path) = path else { return };
+    let params = ShadowParams {
+        offset: (0.0, 0.0),
+        blur_radius: shadow.blur,
+        color: shadow.color,
+        scale: raster_scale(shadow.blur),
+    };
+    if let Some(image) = shadow::blurred_raster(&path, rule, params, budget) {
+        shadow::draw(surface, image);
     }
 }
 

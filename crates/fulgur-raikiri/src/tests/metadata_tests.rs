@@ -19,7 +19,17 @@ fn metadata_round_trip() {
         .creation_date("2026-10-07T01:02:03Z")
         .build();
     let bytes = render(&path, &config).unwrap();
-    let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+    check_metadata(&bytes);
+    let mut streamed = Vec::new();
+    Renderer::new(RenderOptions::default())
+        .unwrap()
+        .render_streaming_to(&path, &config, &mut streamed)
+        .unwrap();
+    check_metadata(&streamed);
+}
+
+fn check_metadata(bytes: &[u8]) {
+    let pdf = lopdf::Document::load_mem(bytes).unwrap();
     let info = info(&pdf);
     for (key, expected) in [
         ("Title", "Report"),

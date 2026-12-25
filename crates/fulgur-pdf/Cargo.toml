@@ -1,0 +1,16 @@
+[package]
+name = "fulgur-pdf"
+version = "0.45.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "PDF output shared by fulgur layout backends"
+
+[dependencies]
+fulgur-core = { version = "0.45.0", path = "../fulgur-core" }
+yuba = { workspace = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+tempfile = "3"

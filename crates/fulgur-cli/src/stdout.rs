@@ -100,3 +100,13 @@ impl Drop for StdoutIsolator {
         }
     }
 }
+
+impl std::io::Write for &StdoutIsolator {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        StdoutIsolator::write_all(self, data)?;
+        Ok(data.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}

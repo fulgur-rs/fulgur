@@ -187,8 +187,8 @@ jobs:
             echo "::error::Failed to sync version in crates/fulgur-ruby/ext/fulgur/Cargo.toml"
             exit 1
           }
-          sed -i "s/^fulgur = \"[^\"]*\"$/fulgur = \"$VERSION\"/" crates/fulgur-ruby/ext/fulgur/Cargo.toml
-          grep -Eq "^fulgur = \"$VERSION\"$" crates/fulgur-ruby/ext/fulgur/Cargo.toml || {
+          sed -i "s/^fulgur = { version = \"[^\"]*\",/fulgur = { version = \"$VERSION\",/" crates/fulgur-ruby/ext/fulgur/Cargo.toml
+          grep -Fxq "fulgur = { version = \"$VERSION\", default-features = false }" crates/fulgur-ruby/ext/fulgur/Cargo.toml || {
             echo "::error::Failed to sync fulgur dependency version in crates/fulgur-ruby/ext/fulgur/Cargo.toml"
             exit 1
           }

@@ -21,41 +21,7 @@ fn paints(operations: &[lopdf::content::Operation]) -> Vec<String> {
 /// Bounding box `[x0, y0, x1, y1]` in CSS px of every subpath of each
 /// even-odd clip (`W*`), for the 300 x 200 px pages of [`BOX_CSS`].
 fn even_odd_clip_bounds(operations: &[lopdf::content::Operation]) -> Vec<[f32; 4]> {
-    let construction = ["m", "l", "c", "v", "y", "h", "re"];
-    let mut bounds = Vec::new();
-    for (index, operation) in operations.iter().enumerate() {
-        if operation.operator != "W*" {
-            continue;
-        }
-        let start = operations[..index]
-            .iter()
-            .rposition(|op| !construction.contains(&op.operator.as_str()))
-            .map_or(0, |found| found + 1);
-        let mut bbox = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
-        for op in &operations[start..index] {
-            let values: Vec<f32> = op
-                .operands
-                .iter()
-                .filter_map(|value| value.as_float().ok())
-                .collect();
-            for point in values.as_chunks::<2>().0 {
-                bbox = [
-                    bbox[0].min(point[0]),
-                    bbox[1].min(point[1]),
-                    bbox[2].max(point[0]),
-                    bbox[3].max(point[1]),
-                ];
-            }
-        }
-        let px = |pt: f32| pt / 0.75;
-        bounds.push([
-            px(bbox[0]),
-            px(150.0 - bbox[3]),
-            px(bbox[2]),
-            px(150.0 - bbox[1]),
-        ]);
-    }
-    bounds
+    path_bounds(operations, "W*")
 }
 
 fn soft_masked_images(pdf: &lopdf::Document) -> Vec<&lopdf::Stream> {
@@ -154,13 +120,21 @@ fn blurred_shadows_are_soft_masked_images() {
 
 #[test]
 fn page_breaks_cut_the_shadow_at_the_broken_edge() {
-    let (_, ops) = operations(
+    let (pdf, ops) = operations(
         "<style>@page {size:300px 200px;margin:0} body {margin:0} \
          div {width:100px;height:300px;margin-left:30px;box-shadow:0 0 0 10px rgb(255,0,0)}</style>\
          <div></div>",
     );
     assert_eq!(paints(&ops), ["255,0,0", "255,0,0"]);
-    let clips = even_odd_clip_bounds(&ops);
+    // The graphics state starts afresh on each page.
+    let clips: Vec<_> = pdf
+        .get_pages()
+        .values()
+        .flat_map(|id| {
+            let content = lopdf::content::Content::decode(&pdf.get_page_content(*id)).unwrap();
+            even_odd_clip_bounds(&content.operations)
+        })
+        .collect();
     assert_eq!(clips.len(), 2);
     // The first page's fragment is broken at its bottom, the second's at
     // its top: neither draws shadow past the break.

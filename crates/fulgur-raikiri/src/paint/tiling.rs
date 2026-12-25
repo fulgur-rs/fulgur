@@ -1,47 +1,13 @@
 //! Repeated tiles of an image, drawn one by one or through one tiling
 //! pattern.
 
-use super::shape::RoundedRect;
-use super::surface::Surface;
-use krilla::geom::Transform;
-use krilla::num::NormalizedF32;
-use krilla::paint::{Fill, FillRule, Pattern};
-
-/// Grids with more tiles than this are drawn through one tiling pattern
+/// Grids with at least this many tiles are drawn through one tiling pattern
 /// instead of one placement per tile. A few tiles are drawn one by one,
 /// which avoids the seams some viewers show between pattern cells.
 const PATTERN_MIN_TILES: usize = 5;
 
-/// The most tiles of an unevenly spaced grid drawn one by one; a larger
-/// grid draws nothing.
+/// Limit work only when the positions cannot be encoded as a pattern.
 const MAX_SINGLE_TILES: usize = 100_000;
-
-/// Draw a tile of `width` x `height` at every position of the grid
-/// `(xs, ys)`, where each position is the top left corner of a tile.
-/// `draw_tile` draws one tile with its top left corner at the origin.
-pub(super) fn draw(
-    surface: &mut Surface<'_>,
-    (xs, ys): (&[f64], &[f64]),
-    (width, height): (f64, f64),
-    draw_tile: &mut dyn FnMut(&mut Surface<'_>),
-) {
-    let count = xs.len().saturating_mul(ys.len());
-    match uniform_step(xs).zip(uniform_step(ys)) {
-        Some(steps) if count >= PATTERN_MIN_TILES => {
-            draw_pattern(surface, (xs, ys), (width, height), steps, draw_tile);
-        }
-        _ if count <= MAX_SINGLE_TILES => {
-            for y in ys {
-                for x in xs {
-                    surface.push_transform(&Transform::from_translate(*x as f32, *y as f32));
-                    draw_tile(surface);
-                    surface.pop();
-                }
-            }
-        }
-        _ => {}
-    }
-}
 
 /// The distance between consecutive tile edges when they are evenly
 /// spaced, `Some(0.0)` for a single tile, and `None` otherwise.
@@ -50,6 +16,9 @@ fn uniform_step(edges: &[f64]) -> Option<f64> {
         return Some(0.0);
     };
     let step = second - first;
+    if step <= 0. || !step.is_finite() {
+        return None;
+    }
     let tolerance = step.abs() * 1e-6;
     edges
         .windows(2)
@@ -57,52 +26,120 @@ fn uniform_step(edges: &[f64]) -> Option<f64> {
         .then_some(step)
 }
 
-/// Fill the grid with one tiling pattern whose cell holds one tile followed
-/// by the gap to the next, as `space` spacing leaves (CSS Backgrounds 3
-/// §2.4, §6.6).
-fn draw_pattern(
-    surface: &mut Surface<'_>,
-    (xs, ys): (&[f64], &[f64]),
-    (width, height): (f64, f64),
-    (step_x, step_y): (f64, f64),
-    draw_tile: &mut dyn FnMut(&mut Surface<'_>),
-) {
-    let (Some(&first_x), Some(&last_x), Some(&first_y), Some(&last_y)) =
-        (xs.first(), xs.last(), ys.first(), ys.last())
-    else {
-        return;
-    };
-    // A single tile along an axis has no next tile; its cell is the tile.
-    let cell_width = if step_x > 0.0 { step_x } else { width };
-    let cell_height = if step_y > 0.0 { step_y } else { height };
-    let Some(tiles) = RoundedRect::rect(
-        first_x as f32,
-        first_y as f32,
-        (last_x - first_x + width) as f32,
-        (last_y - first_y + height) as f32,
-    )
-    .path() else {
-        return;
-    };
-    let mut builder = surface.stream_builder();
-    {
-        let mut cell = Surface::new(builder.surface());
-        draw_tile(&mut cell);
-        cell.finish();
+/// Backgrounds own their axes only for individual draws. Border slices
+/// borrow the axes already supplied by the layout engine.
+pub(crate) enum Grid<T = Vec<f64>> {
+    Pattern(TilePattern),
+    Individual { columns: T, rows: T },
+}
+
+impl<T: AsRef<[f64]>> Grid<T> {
+    pub(super) fn new(columns: T, rows: T, width: f64, height: f64) -> std::io::Result<Self> {
+        Self::with_threshold(columns, rows, width, height, PATTERN_MIN_TILES)
     }
-    let pattern = Pattern {
-        stream: builder.finish(),
-        transform: Transform::from_translate(first_x as f32, first_y as f32),
-        width: cell_width as f32,
-        height: cell_height as f32,
-    };
-    surface.set_fill(Some(Fill {
-        paint: pattern.into(),
-        opacity: NormalizedF32::ONE,
-        rule: FillRule::NonZero,
-    }));
-    surface.draw_path(&tiles);
-    surface.set_fill(None);
+
+    pub(super) fn with_threshold(
+        columns: T,
+        rows: T,
+        width: f64,
+        height: f64,
+        minimum: usize,
+    ) -> std::io::Result<Self> {
+        let (xs, ys) = (columns.as_ref(), rows.as_ref());
+        let cell = [width as f32, height as f32];
+        if !cell.iter().all(|v| v.is_finite() && *v > 0.) {
+            return Err(std::io::Error::other("invalid tile dimensions"));
+        }
+        let count = xs.len().saturating_mul(ys.len());
+        if count >= minimum.max(PATTERN_MIN_TILES)
+            && let Some((dx, dy)) = uniform_step(xs).zip(uniform_step(ys))
+        {
+            let area = yuba::geom::Rect::from_xywh(
+                xs[0] as f32,
+                ys[0] as f32,
+                (xs[xs.len() - 1] - xs[0] + width) as f32,
+                (ys[ys.len() - 1] - ys[0] + height) as f32,
+            )
+            .ok_or_else(|| std::io::Error::other("invalid tile bounds"))?;
+            let step = [
+                if dx > 0. { dx } else { width } as f32,
+                if dy > 0. { dy } else { height } as f32,
+            ];
+            if !step.iter().all(|v| v.is_finite() && *v > 0.) {
+                return Err(std::io::Error::other("invalid tile interval"));
+            }
+            Ok(Self::Pattern(TilePattern { area, step, cell }))
+        } else if count <= MAX_SINGLE_TILES {
+            if !xs.iter().chain(ys).all(|&v| (v as f32).is_finite()) {
+                return Err(std::io::Error::other("invalid tile position"));
+            }
+            Ok(Self::Individual { columns, rows })
+        } else {
+            Err(std::io::Error::other("irregular grid exceeds tile budget"))
+        }
+    }
+
+    pub(super) fn emit<W: std::io::Write>(
+        &self,
+        page: &mut yuba::Page<'_, W>,
+        ctm: yuba::geom::Transform,
+        mut draw: impl FnMut(&mut yuba::Page<'_, W>) -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        match self {
+            Self::Pattern(pattern) => pattern.emit(page, ctm, draw),
+            Self::Individual { columns, rows } => {
+                for &y in rows.as_ref() {
+                    for &x in columns.as_ref() {
+                        page.content()
+                            .save_state()
+                            .transform([1., 0., 0., 1., x as f32, y as f32]);
+                        draw(page)?;
+                        page.content().restore_state();
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+/// A rectangular region covered by one repeated cell. Spacing may include
+/// a gap; the cell itself is clipped to the supplied bounds.
+pub(crate) struct TilePattern {
+    area: yuba::geom::Rect,
+    step: [f32; 2],
+    cell: [f32; 2],
+}
+
+impl TilePattern {
+    pub(crate) fn bounds(&self) -> yuba::PageBox {
+        yuba::PageBox::new(0., 0., self.cell[0], self.cell[1])
+    }
+
+    pub(crate) fn finish<W: std::io::Write>(
+        self,
+        page: &mut yuba::Page<'_, W>,
+        ctm: yuba::geom::Transform,
+    ) -> std::io::Result<()> {
+        let pattern =
+            page.end_group_as_pattern(self.step, ctm.pre_translate(self.area.x(), self.area.y()))?;
+        page.fill_pattern_rect(&pattern, self.area)
+    }
+
+    pub(super) fn emit<W: std::io::Write>(
+        &self,
+        page: &mut yuba::Page<'_, W>,
+        ctm: yuba::geom::Transform,
+        draw: impl FnOnce(&mut yuba::Page<'_, W>) -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        let pattern = page.create_pattern(
+            self.bounds(),
+            self.step,
+            ctm.pre_translate(self.area.x(), self.area.y()),
+            draw,
+        )?;
+        page.fill_pattern_rect(&pattern, self.area)
+    }
 }
 
 #[cfg(test)]
@@ -110,8 +147,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn regular_grids_release_positions_and_invalid_grids_report_errors() {
+        let mut columns: Vec<_> = (0..100_001).map(f64::from).collect();
+        assert!(matches!(
+            Grid::new(columns.clone(), vec![0.], 1., 2.),
+            Ok(Grid::Pattern(_))
+        ));
+        columns[5] += 0.25;
+        assert!(Grid::new(columns.as_slice(), &[0.][..], 1., 2.).is_err());
+        assert!(Grid::new(columns, vec![0.], 1., 2.).is_err());
+        assert!(Grid::new(vec![0., 1., 2., 3., 4.], vec![0.], f64::MAX, 1.).is_err());
+    }
+
+    #[test]
+    fn unrepresentable_steps_and_positions_fail_before_painting() {
+        for x in [f64::INFINITY, f64::NAN, f64::MAX] {
+            assert!(Grid::new(vec![x], vec![0.], 1., 1.).is_err());
+        }
+        let tiny = f64::from(f32::from_bits(1)) / 4.;
+        assert!(Grid::new(vec![0., tiny], vec![0., 1., 2.], 1., 1.).is_err());
+    }
+
+    #[test]
     fn uniform_steps_need_evenly_spaced_edges() {
         assert_eq!(uniform_step(&[5.0]), Some(0.0));
+        assert_eq!(uniform_step(&[1., 1., 1.]), None);
+        assert_eq!(uniform_step(&[3., 2., 1.]), None);
         assert_eq!(uniform_step(&[0.0, 2.0, 4.0]), Some(2.0));
         assert_eq!(uniform_step(&[0.0, 2.0, 5.0]), None);
     }

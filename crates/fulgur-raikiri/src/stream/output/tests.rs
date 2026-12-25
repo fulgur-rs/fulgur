@@ -14,11 +14,12 @@ fn discarding_staged_pages_allows_repainting_from_page_zero() {
         ) -> std::io::Result<()> {
             assert!(self.0.stage_table_page(page)?);
             assert_eq!(self.0.pages.len(), 1);
-            assert!(self.0.painter.is_some());
+            assert_eq!(self.0.doc.stats().pages, 1);
             assert_eq!(self.0.lang.as_deref(), Some("en"));
             self.0.discard_staged_table_pages();
             assert!(self.0.pages.is_empty());
-            assert!(self.0.painter.is_none());
+            assert_eq!(self.0.doc.stats().pages, 0);
+            assert_eq!(self.0.doc.stats().fonts, 0);
             assert!(self.0.lang.is_none());
             assert_eq!(
                 self.0.outline.is_some(),
@@ -28,24 +29,27 @@ fn discarding_staged_pages_allows_repainting_from_page_zero() {
         }
 
         fn finish(self, summary: StreamSummary) -> std::io::Result<Vec<u8>> {
-            self.0.finish(summary).map_err(std::io::Error::other)
+            self.0.complete(summary).map_err(std::io::Error::other)
         }
     }
 
-    let resources = RenderResources::new();
+    let resources = crate::images::Resources {
+        inner: RenderResources::new(),
+        cmyk_profile: None,
+        originals: &Default::default(),
+    };
     let config = Config::default();
     let url = url::Url::parse("file:///table.html").unwrap();
-    let sink = PdfSink {
-        resources: &resources,
-        config: &config,
-        settings: Default::default(),
-        painter: None,
-        lang: None,
-        document_url: &url,
-        outline: config.effective_bookmarks().then(OutlineBuilder::default),
-        pages: Vec::new(),
-        failure: Rc::new(RefCell::new(None)),
-    };
+    let sink = PdfSink::new(
+        &resources,
+        &url,
+        &config,
+        Default::default(),
+        None,
+        Vec::new(),
+        Rc::new(RefCell::new(None)),
+    )
+    .unwrap();
     let mut stream = StreamingLayout::new(
         &resources,
         page_defaults(&config),

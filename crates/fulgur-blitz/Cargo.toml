@@ -12,21 +12,23 @@ keywords = ["pdf", "html", "css", "converter"]
 categories = ["text-processing"]
 
 [features]
+verapdf = ["yuba/verapdf"]
 ## Enable rayon-based thread parallelism in `Engine::render_batch`.
 parallel = ["dep:rayon"]
 
 [dependencies]
+yuba = { workspace = true, features = ["svg"] }
+fulgur-pdf = { version = "0.45.0", path = "../fulgur-pdf" }
 fulgur-core = { version = "0.45.0", path = "../fulgur-core" }
 rayon = { version = "1", optional = true }
 cssparser = "0.37"
-krilla = "0.7.0"
-krilla-svg = "0.7.0"
 usvg = "0.45"
 # Same version usvg 0.45 decodes image hrefs with; the SVG sanitizer in
 # `svg.rs` must classify `data:` URLs exactly the way usvg does.
 data-url = "0.3"
 # Bounded SVGZ decompression in the SVG sanitizer (usvg's is unbounded).
-flate2 = "1.1.9"
+# Select the same Rust compression backend for reproducible PDF streams across builds.
+flate2 = { version = "1.1.9", default-features = false, features = ["zlib-rs"] }
 blitz-html = "0.2"
 blitz-dom = "0.2"
 blitz-traits = "0.2"
@@ -51,5 +53,6 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 serde = { version = "1", features = ["derive"] }
 
 [dev-dependencies]
+flpdf = "0.10"
 tempfile = "3.27.0"
 image = { version = "0.25", default-features = false, features = ["png"] }

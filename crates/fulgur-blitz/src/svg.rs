@@ -1,5 +1,5 @@
 //! SvgRender — renders inline `<svg>` elements to PDF as vector graphics
-//! via krilla-svg's SurfaceExt::draw_svg.
+//! on the active PDF surface.
 
 use std::sync::Arc;
 
@@ -27,13 +27,120 @@ pub(crate) fn sandboxed_options() -> usvg::Options<'static> {
     }
 }
 
+/// Blitz and the PDF writer use different usvg trees. Keep SVG text selectable
+/// across the conversion without loading another system font database.
+pub(crate) fn pdf_tree(tree: &Tree) -> std::io::Result<yuba::svg::usvg::Tree> {
+    use yuba::svg::usvg as pdf;
+    let mut options = pdf::Options {
+        image_href_resolver: pdf::ImageHrefResolver {
+            resolve_string: Box::new(|_, _| None),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    if let Some(count) = copy_text_fonts(tree, options.fontdb_mut()) {
+        let source = tree.to_string(&usvg::WriteOptions {
+            preserve_text: true,
+            ..Default::default()
+        });
+        if let Ok(converted) = pdf::Tree::from_str(&source, &options)
+            && glyph_count(converted.root()) == count
+        {
+            return Ok(converted);
+        }
+    }
+    // If the resolved fonts became unavailable, retain the original outlines.
+    pdf::Tree::from_str(&tree.to_string(&Default::default()), &options)
+        .map_err(std::io::Error::other)
+}
+
+// A partial re-shape can silently drop a run. In that case draw the
+// original outlines, just as when the resolved font is unavailable.
+fn glyph_count(group: &yuba::svg::usvg::Group) -> usize {
+    use yuba::svg::usvg::Node;
+    group
+        .children()
+        .iter()
+        .map(|node| match node {
+            Node::Group(g) => glyph_count(g),
+            Node::Text(t) => t.layouted().iter().map(|s| s.positioned_glyphs.len()).sum(),
+            _ => 0,
+        })
+        .sum()
+}
+
+fn copy_text_fonts(tree: &Tree, db: &mut yuba::svg::usvg::fontdb::Database) -> Option<usize> {
+    use usvg::fontdb::{Family, Source};
+    let mut count = 0;
+    let mut faces = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut groups = vec![tree.root()];
+    while let Some(group) = groups.pop() {
+        for node in group.children() {
+            match node {
+                usvg::Node::Group(g) => groups.push(g),
+                usvg::Node::Text(text) => {
+                    for glyph in text
+                        .layouted()
+                        .iter()
+                        .flat_map(|span| &span.positioned_glyphs)
+                    {
+                        count += 1;
+                        if seen.insert(glyph.font) {
+                            faces.push(glyph.font);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    if count == 0 {
+        return None;
+    }
+    let fonts = tree.fontdb();
+    db.set_serif_family(fonts.family_name(&Family::Serif));
+    db.set_sans_serif_family(fonts.family_name(&Family::SansSerif));
+    db.set_monospace_family(fonts.family_name(&Family::Monospace));
+    db.set_cursive_family(fonts.family_name(&Family::Cursive));
+    db.set_fantasy_family(fonts.family_name(&Family::Fantasy));
+    // Loading a collection registers every face. Deduplicate before copying
+    // a file or parsing the collection again for another selected face.
+    let multiple = faces.len() > 1;
+    let mut buffers = std::collections::HashSet::new();
+    let mut paths = std::collections::HashSet::new();
+    for id in faces {
+        let bytes = match &fonts.face(id)?.source {
+            Source::Binary(bytes) | Source::SharedFile(_, bytes) => {
+                if multiple && !buffers.insert(Arc::as_ptr(bytes).cast::<()>()) {
+                    continue;
+                }
+                bytes.clone()
+            }
+            Source::File(path) => {
+                if multiple && !paths.insert(path) {
+                    continue;
+                }
+                fonts.with_face_data(id, |data, _| Arc::new(data.to_vec()))?
+            }
+        };
+        if db
+            .load_font_source(yuba::svg::usvg::fontdb::Source::Binary(bytes))
+            .is_empty()
+        {
+            return None;
+        }
+    }
+    Some(count)
+}
+
 /// An inline `<svg>` element rendered as vector graphics.
 #[derive(Clone)]
 pub struct SvgRender {
     /// Parsed SVG tree, shared via Arc for cheap cloning during pagination.
     pub tree: Arc<Tree>,
     /// Display width in PDF points — CSS-resolved by Blitz/Taffy, NOT the
-    /// SVG's intrinsic `viewBox` size. krilla-svg scales the tree to this
+    /// SVG's intrinsic `viewBox` size. The renderer scales the tree to this
     /// box on draw, so callers must pass the layout box, not `tree.size()`.
     pub width: f32,
     /// Display height in PDF points — see `width`.
@@ -71,24 +178,15 @@ impl SvgRender {
         _avail_height: crate::units::Pt,
     ) {
         use crate::draw_primitives::draw_with_opacity;
-        use krilla_svg::{SurfaceExt, SvgSettings};
 
         if !self.visible {
             return;
         }
         draw_with_opacity(canvas, self.opacity, |canvas| {
-            let Some(size) = krilla::geom::Size::from_wh(self.width, self.height) else {
-                return;
-            };
-            let transform = krilla::geom::Transform::from_translate(x.to_f32(), y.to_f32());
-            canvas.surface.push_transform(&transform);
-            // draw_svg returns Option<()>; None means the tree was malformed.
-            // We silently skip rather than panic, matching ImageRender's behavior
-            // when krilla::image::Image::from_* returns Err.
-            let _ = canvas
-                .surface
-                .draw_svg(&self.tree, size, SvgSettings::default());
-            canvas.surface.pop();
+            canvas.surface.svg(
+                &self.tree,
+                [x.to_f32(), y.to_f32(), self.width, self.height],
+            );
         });
     }
 }
@@ -272,34 +370,16 @@ mod tests {
         Arc::new(tree)
     }
 
-    /// Draw `svg` onto a freshly-created krilla Document and discard the output.
-    /// Used to exercise `draw()` without asserting on surface state.
     fn draw_onto_surface(svg: &SvgRender) {
-        let mut doc = krilla::Document::new();
-        {
-            let settings = krilla::page::PageSettings::from_wh(400.0, 400.0)
-                .expect("400×400 is a valid page size");
-            let mut page = doc.start_page_with(settings);
-            let mut surface = page.surface();
-            {
-                let mut canvas = Canvas {
-                    surface: &mut surface,
-                    bookmark_collector: None,
-                    link_collector: None,
-                    tag_collector: None,
-                    link_run_node_id: None,
-                    in_marked_content: false,
-                };
-                svg.draw(
-                    &mut canvas,
-                    10.0.as_pt(),
-                    20.0.as_pt(),
-                    400.0.as_pt(),
-                    400.0.as_pt(),
-                );
-            }
-        }
-        let _ = doc.finish();
+        crate::draw_primitives::test_canvas(400., None, |canvas| {
+            svg.draw(
+                canvas,
+                10.0.as_pt(),
+                20.0.as_pt(),
+                400.0.as_pt(),
+                400.0.as_pt(),
+            );
+        });
     }
 
     #[test]
@@ -408,6 +488,52 @@ mod tests {
             .with_node_id(Some(1))
             .with_node_id(Some(2));
         assert_eq!(svg.node_id, Some(2));
+    }
+
+    #[test]
+    #[ignore = "requires Noto Sans CJK Regular collection"]
+    fn pdf_tree_loads_each_collection_once_across_faces() {
+        let path = std::env::var_os("YUBA_TEST_FONT")
+            .unwrap_or_else(|| "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc".into());
+        for file in [false, true] {
+            let mut options = sandboxed_options();
+            if file {
+                options.fontdb_mut().load_font_file(&path).unwrap();
+            } else {
+                options
+                    .fontdb_mut()
+                    .load_font_data(std::fs::read(&path).unwrap());
+            }
+            let tree = Tree::from_str(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="180" height="80">
+                    <text x="10" y="30" font-family="Noto Sans CJK JP">日本</text>
+                    <text x="10" y="60" font-family="Noto Sans CJK SC">中文</text>
+                </svg>"#,
+                &options,
+            )
+            .unwrap();
+            let converted = pdf_tree(&tree).unwrap();
+            assert_eq!(glyph_count(converted.root()), 4);
+            let indices: Vec<_> = converted
+                .root()
+                .children()
+                .iter()
+                .filter_map(|node| {
+                    let yuba::svg::usvg::Node::Text(text) = node else {
+                        return None;
+                    };
+                    let id = text.layouted().first()?.positioned_glyphs.first()?.font;
+                    let face = converted.fontdb().face(id)?;
+                    Some(face.index)
+                })
+                .collect();
+            assert_eq!(indices, [0, 2], "file={file}");
+            assert_eq!(
+                converted.fontdb().faces().count(),
+                tree.fontdb().faces().count(),
+                "file={file}"
+            );
+        }
     }
 
     #[test]

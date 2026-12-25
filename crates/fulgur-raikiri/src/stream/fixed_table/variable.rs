@@ -1,7 +1,5 @@
 //! Paginate plain rows from shaped line boxes and verify against the layout prefix.
-use super::{
-    Frame, PdfSink, PendingPage, RootSpace, Slot, collect_frame, split_script_runs, wrapped,
-};
+use super::{Frame, PdfSink, Slot, collect_frame, split_script_runs, wrapped};
 use raikiri_html::{
     DocumentLayout, Page, PaintRect, PositionedGlyphRun, TableTextCell, TableTextRows,
     computed::ComputedValues,
@@ -237,21 +235,7 @@ fn paint(
     let Some(runs) = template.runs(rows) else {
         return Ok(false);
     };
-    if sink.painter.is_none() {
-        sink.start(Some(&page), sink.document_url.clone())
-            .map_err(io::Error::other)?;
-    }
-    sink.painter
-        .as_mut()
-        .unwrap()
-        .plain_table_page(&page, &runs)
-        .map_err(io::Error::other)?;
-    sink.pages.push(PendingPage {
-        page_box: page.geometry().page_box,
-        margin_boxes: false,
-        internal_links: Vec::new(),
-        space: RootSpace::of_page(&page),
-    });
+    sink.table_page(&page, &runs, true)?;
     rows.clear();
     Ok(true)
 }
@@ -263,7 +247,7 @@ pub(in crate::stream) fn stage(
     page_limit: u32,
     direct: bool,
 ) -> io::Result<Option<u32>> {
-    if !sink.pages.is_empty() || !rows.starts_table() || !rows.ends_table() || page_limit == 0 {
+    if sink.has_pages() || !rows.starts_table() || !rows.ends_table() || page_limit == 0 {
         return Ok(None);
     }
     let initial = ComputedValues::initial();

@@ -1,4 +1,4 @@
-//! ImageRender — renders images in PDF via Krilla's Image API.
+//! Image metadata, format detection and shared encoded bytes.
 
 use std::sync::Arc;
 
@@ -8,18 +8,6 @@ pub enum ImageFormat {
     Png,
     Jpeg,
     Gif,
-}
-
-impl ImageFormat {
-    /// Create a krilla Image from raw data in this format.
-    #[allow(clippy::result_unit_err)]
-    pub fn to_krilla_image(self, data: krilla::Data) -> Result<krilla::image::Image, ()> {
-        match self {
-            ImageFormat::Png => krilla::image::Image::from_png(data, true).map_err(|_| ()),
-            ImageFormat::Jpeg => krilla::image::Image::from_jpeg(data, true).map_err(|_| ()),
-            ImageFormat::Gif => krilla::image::Image::from_gif(data, true).map_err(|_| ()),
-        }
-    }
 }
 
 /// Classification of an asset's bytes for rendering path selection.
@@ -298,29 +286,6 @@ mod tests {
         assert_eq!(img2.node_id, Some(42));
         let img3 = img2.with_node_id(None);
         assert!(img3.node_id.is_none());
-    }
-
-    // --- to_krilla_image: cover the Jpeg and Gif match arms ---
-
-    #[test]
-    fn to_krilla_image_jpeg_invalid_returns_err() {
-        // Exercises the Jpeg arm and the map_err closure.
-        let data: krilla::Data = b"not a jpeg".to_vec().into();
-        assert!(ImageFormat::Jpeg.to_krilla_image(data).is_err());
-    }
-
-    #[test]
-    fn to_krilla_image_gif_invalid_returns_err() {
-        // Exercises the Gif arm and the map_err closure.
-        let data: krilla::Data = b"not a gif".to_vec().into();
-        assert!(ImageFormat::Gif.to_krilla_image(data).is_err());
-    }
-
-    #[test]
-    fn to_krilla_image_png_invalid_returns_err() {
-        // Exercises the Png arm error path.
-        let data: krilla::Data = b"not a png".to_vec().into();
-        assert!(ImageFormat::Png.to_krilla_image(data).is_err());
     }
 
     // --- JPEG decode_dimensions edge cases ---

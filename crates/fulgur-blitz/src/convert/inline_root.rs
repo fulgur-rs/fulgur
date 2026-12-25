@@ -275,6 +275,28 @@ pub(super) fn recalculate_paragraph_line_boxes(lines: &mut [ShapedLine]) {
     }
 }
 
+fn linked_image_name(doc: &BaseDocument, node: &Node, depth: usize) -> Option<String> {
+    if depth >= MAX_DOM_DEPTH {
+        return None;
+    }
+    node.children.iter().find_map(|&id| {
+        let child = doc.get_node(id)?;
+        let elem = child.element_data()?;
+        if elem.name.local.as_ref() == "img" {
+            if !super::style::extract_opacity_visible(child).1 {
+                return None;
+            }
+            return crate::blitz_adapter::explicit_name(doc, elem).or_else(|| {
+                get_attr(elem, "alt")
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+            });
+        }
+        linked_image_name(doc, child, depth + 1)
+    })
+}
+
 /// Walk up from `start_id` to find the closest `<a href>` ancestor and
 /// build a `LinkSpan`.
 pub(super) fn resolve_enclosing_anchor(
@@ -299,8 +321,18 @@ pub(super) fn resolve_enclosing_anchor(
                 } else {
                     LinkTarget::External(Arc::new(href.to_string()))
                 };
-                let alt = crate::blitz_adapter::element_text(doc, id);
-                let alt_text = if alt.is_empty() { None } else { Some(alt) };
+                let alt_text = crate::blitz_adapter::explicit_name(doc, el)
+                    .or_else(|| {
+                        let text = crate::blitz_adapter::element_text(doc, id);
+                        (!text.trim().is_empty()).then_some(text)
+                    })
+                    .or_else(|| {
+                        get_attr(el, "title")
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned)
+                    })
+                    .or_else(|| linked_image_name(doc, node, 0));
                 return Some((id, LinkSpan { target, alt_text }));
             }
         }
@@ -475,7 +507,7 @@ pub(super) fn extract_paragraph(
                     let run = glyph_run.run();
                     let font_ref = run.font();
                     let font_index = font_ref.index;
-                    let font_arc = ctx.get_or_insert_font(font_ref);
+                    let font_arc = ctx.font_cache.resolve(font_ref);
                     let font_size_parley = run.font_size();
                     let font_size = font_size_parley.as_px().in_pt();
 
@@ -500,7 +532,7 @@ pub(super) fn extract_paragraph(
                     let mut annotated = run
                         .visual_clusters()
                         .flat_map(|cluster| {
-                            let r = cluster.text_range();
+                            let r = cluster_source_range(&cluster);
                             cluster.glyphs().map(move |g| (r.clone(), g))
                         })
                         .skip(glyph_start);
@@ -528,6 +560,14 @@ pub(super) fn extract_paragraph(
                     }
 
                     if !glyphs.is_empty() {
+                        if ctx.capture_inline {
+                            Arc::make_mut(&mut out.inline_tags).capture(
+                                doc,
+                                node.id,
+                                brush.id,
+                                glyphs[0].text_range.start,
+                            );
+                        }
                         let run_text = Arc::clone(&text);
                         let run_x_offset = glyph_run.offset().as_px().in_pt();
                         items.push(LineItem::Text(ShapedGlyphRun {

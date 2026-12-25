@@ -78,7 +78,7 @@ fn html_string_fragment_links_stay_internal_without_a_base_directory() {
     let bytes = render_html(html, None, &Config::default()).unwrap();
     let pdf = lopdf::Document::load_mem(&bytes).unwrap();
     let page = pdf.get_dictionary(pdf.get_pages()[&1]).unwrap();
-    let annots = page.get(b"Annots").unwrap().as_array().unwrap();
+    let annots = page.get_deref(b"Annots", &pdf).unwrap().as_array().unwrap();
     assert_eq!(annots.len(), 1);
     let link = pdf
         .get_dictionary(annots[0].as_reference().unwrap())

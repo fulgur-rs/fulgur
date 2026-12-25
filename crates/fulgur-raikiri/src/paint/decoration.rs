@@ -1,10 +1,8 @@
 //! Paint used text decoration segments supplied by Raikiri.
 
-use super::fill;
-use super::surface::Surface;
-use krilla::geom::{Path, PathBuilder};
-use krilla::paint::{LineCap, Stroke, StrokeDash};
+use super::surface::{Line, Surface};
 use raikiri_html::{DecorationKind, DecorationLine, DecorationStyle};
+use yuba::geom::{Path, PathBuilder};
 
 const MAX_WAVES: usize = 4096;
 
@@ -76,36 +74,22 @@ pub(super) fn paint(surface: &mut Surface<'_>, lines: &[DecorationLine], phase: 
                 path.move_to(path_start, line.y);
                 path.line_to(path_end, line.y);
                 if let Some(path) = path.finish() {
-                    surface.set_fill(None);
-                    let color = fill(line.color);
-                    surface.set_stroke(Some(Stroke {
-                        paint: color.paint,
-                        opacity: color.opacity,
-                        width,
-                        line_cap: if dotted {
-                            LineCap::Round
-                        } else {
-                            LineCap::Butt
-                        },
-                        dash: Some(StrokeDash {
-                            array,
-                            offset: if dotted {
-                                0.0
-                            } else {
-                                (path_start - origin).rem_euclid(period)
-                            },
-                        }),
-                        ..Default::default()
-                    }));
+                    let offset = if dotted {
+                        0.
+                    } else {
+                        (path_start - origin).rem_euclid(period)
+                    };
                     // Round caps must not paint past a segment's used endpoints.
                     if let Some(clip) =
                         rectangle(line.x_start, line.y - width, line.x_end, line.y + width)
                     {
-                        surface.push_clip_path(&clip, &Default::default());
-                        surface.draw_path(&path);
+                        surface.clip(clip, Default::default());
+                        surface.stroke(
+                            path,
+                            Line::css(line.color, width, dotted, Some((array, offset))),
+                        );
                         surface.pop();
                     }
-                    surface.set_stroke(None);
                 }
             }
             DecorationStyle::Wavy => {
@@ -151,19 +135,9 @@ pub(super) fn paint(surface: &mut Surface<'_>, lines: &[DecorationLine], phase: 
                         line.y + amplitude + t,
                     ),
                 ) {
-                    let color = fill(line.color);
-                    surface.set_fill(None);
-                    surface.set_stroke(Some(Stroke {
-                        paint: color.paint,
-                        opacity: color.opacity,
-                        width: t,
-                        line_cap: LineCap::Round,
-                        ..Default::default()
-                    }));
-                    surface.push_clip_path(&clip, &Default::default());
-                    surface.draw_path(&path);
+                    surface.clip(clip, Default::default());
+                    surface.stroke(path, Line::css(line.color, t, true, None));
                     surface.pop();
-                    surface.set_stroke(None);
                 }
             }
             _ => rect(surface, line, line.y, t),
@@ -182,14 +156,14 @@ fn rectangle(x0: f32, y0: f32, x1: f32, y1: f32) -> Option<Path> {
 }
 
 fn rect(surface: &mut Surface<'_>, line: &DecorationLine, y: f32, thickness: f32) {
-    if let Some(path) = rectangle(
-        line.x_start,
-        y - thickness * 0.5,
-        line.x_end,
-        y + thickness * 0.5,
-    ) {
-        surface.set_stroke(None);
-        surface.set_fill(Some(fill(line.color)));
-        surface.draw_path(&path);
-    }
+    surface.solid_box(
+        super::RoundedRect::rect(
+            line.x_start,
+            y - thickness * 0.5,
+            line.x_end - line.x_start,
+            thickness,
+        ),
+        None,
+        line.color,
+    );
 }

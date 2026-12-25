@@ -16,10 +16,11 @@ name = "fulgur"
 path = "src/main.rs"
 
 [features]
-raikiri = ["fulgur/raikiri"]
+raikiri = ["fulgur/verapdf"]
 
 [dependencies]
-fulgur = { version = "0.45.0", path = "../fulgur" }
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+fulgur = { version = "0.45.0", path = "../fulgur", default-features = false, features = ["blitz-verapdf"] }
 clap = { version = "4", features = ["derive"] }
 log = "0.4"
 serde_json = "1"
@@ -32,4 +33,6 @@ libc = "0.2"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console"] }
 
 [dev-dependencies]
+flpdf = "0.10"
 tempfile = "3"
+lopdf = { version = "0.45", default-features = false }

@@ -182,11 +182,16 @@ action triggers).
 
 **Mitigations:**
 
-- **[By design]** Krilla generates a constrained subset of PDF; it does
-  not embed JavaScript actions, form fields, or launch actions
-- **[By design]** Font subsetting reduces attack surface on font parsers
-- **Low risk** given fulgur's output is static content (text, images,
-  vector paths)
+- Fulgur emits internal destinations and external URI annotations through
+  Yuba. Treat link targets from untrusted HTML as untrusted input. Apply
+  the application's URI policy before rendering.
+- CLI attachments come from explicit `--attach` paths for PDF/A-3 and
+  PDF/A-4f. Keep file selection under the operator's control. Check file
+  contents independently before distributing the document.
+- Ordinary and tagged output skip conformance validation. For development,
+  use a trusted `--verapdf` executable with `--pdf-a` or `--pdf-ua`.
+  A successful conformance check does not establish the safety of links
+  or attachments.
 
 ### V7 — Rendering resource exhaustion (non-template)
 
@@ -228,7 +233,7 @@ of the SaaS operator:
 | V3 | Path traversal | High | **Mitigated** (canonicalise + base_path check) | — |
 | V4 | Template DoS | Medium | Optional fuel limit; sandbox planned | fulgur-m5ia |
 | V5 | Cross-tenant leakage | High | **Mitigated by design** (no shared state) | — |
-| V6 | PDF viewer exploits | Low | **Mitigated by design** (constrained PDF output) | — |
+| V6 | PDF viewer exploits | Low | Operator controls for URI targets and attachments | — |
 | V7 | Rendering resource exhaustion | Medium | Operator responsibility (limits) | — |
 
 ## Revision history

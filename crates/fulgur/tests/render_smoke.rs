@@ -14,30 +14,8 @@ use std::path::PathBuf;
 use fulgur::{AssetBundle, Engine};
 use tempfile::tempdir;
 
-/// Count `/Type /Page` objects (excluding the `/Type /Pages` page-tree
-/// root) directly from raw PDF bytes. Robust to whatever delimiter
-/// krilla emits after `/Type /Page` — unlike a fixed `"/Type /Page\n"`
-/// string match, which silently miscounts if the trailing byte ever
-/// changes. Mirrors the `page_count` helper used by the other
-/// pagination integration tests.
-fn page_count(pdf: &[u8]) -> usize {
-    let prefix = b"/Type /Page";
-    let mut count = 0;
-    let mut i = 0;
-    while i + prefix.len() < pdf.len() {
-        if &pdf[i..i + prefix.len()] == prefix {
-            // `/Type /Pages` (the tree root) has an alphanumeric next
-            // byte (`s`); a real page object is followed by a delimiter.
-            if !pdf[i + prefix.len()].is_ascii_alphanumeric() {
-                count += 1;
-            }
-            i += prefix.len();
-        } else {
-            i += 1;
-        }
-    }
-    count
-}
+mod support;
+use support::page_count;
 
 /// Concatenate every `ShapedGlyphRun` string across a paragraph's shaped
 /// lines — enough to identify a paragraph by its text content in the flat
@@ -105,7 +83,10 @@ fn tagged_render_with_noto(html: &str) -> Vec<u8> {
         .add_font_file(&font_path)
         .unwrap_or_else(|e| panic!("failed to load Noto Sans from {}: {e}", font_path.display()));
     assets.add_css("body { font-family: 'Noto Sans', sans-serif; }");
+    // Keep list markers on the bundled, embeddable font too. Platform
+    // fallbacks may prohibit the subset needed by the PDF writer.
     Engine::builder()
+        .system_fonts(false)
         .tagged(true)
         .lang("en")
         .assets(assets)
@@ -126,11 +107,7 @@ fn tagged_render_with_noto(html: &str) -> Vec<u8> {
 /// `Some("[pdftotext ...]")` with the underlying diagnostic embedded,
 /// so the caller's `assert!(text.contains(...))` fires with the error
 /// visible in the panic message instead of silently skipping.
-/// pdftotext walks the font's ToUnicode CMap to recover Unicode from
-/// CID-encoded TJ strings, which lopdf 0.40 cannot do — this is the
-/// replacement for the old ActualText hex grep, which was only viable
-/// while the now-fixed `text_range = 0..text_len` bug triggered
-/// Krilla's whole-paragraph ActualText path.
+/// Poppler resolves CID text through the embedded ToUnicode map.
 fn extract_pdf_text(pdf: &[u8]) -> Option<String> {
     let dir = tempdir().expect("tempdir");
     let path = dir.path().join("extract.pdf");
@@ -1122,11 +1099,7 @@ fn render_v2_smoke_paragraph_multi_fragment_slice() {
     let engine = fulgur::engine::Engine::builder().build();
     let pdf = engine.render(&html).expect("v2 render");
     assert!(!pdf.is_empty());
-    // Multi-page sanity check: multiple `Type /Page` entries (one per
-    // page object) — without slicing, only the first fragment would
-    // emit any glyphs.
-    let pdf_str = String::from_utf8_lossy(&pdf);
-    let page_count = pdf_str.matches("/Type /Page\n").count();
+    let page_count = page_count(&pdf);
     assert!(
         page_count >= 2,
         "expected multi-page output, got {page_count} pages"
@@ -1276,8 +1249,7 @@ fn render_v2_smoke_split_block_uses_per_slice_height() {
     assert!(!pdf.is_empty());
     // Sanity: must produce a multi-page PDF (the box straddles page
     // bottom).
-    let pdf_str = String::from_utf8_lossy(&pdf);
-    let page_count = pdf_str.matches("/Type /Page\n").count();
+    let page_count = page_count(&pdf);
     assert!(
         page_count >= 2,
         "expected multi-page output for split block, got {page_count}",
@@ -1348,8 +1320,7 @@ fn render_v2_smoke_body_opacity_multi_page_content_survives() {
     assert!(!pdf.is_empty());
     // Sanity: must be multi-page (filler 800pt + tail 132pt > A4
     // content height of ~842pt).
-    let pdf_str = String::from_utf8_lossy(&pdf);
-    let page_count = pdf_str.matches("/Type /Page\n").count();
+    let page_count = page_count(&pdf);
     assert!(
         page_count >= 2,
         "expected multi-page output for body-opacity test, got {page_count}",
@@ -1413,8 +1384,7 @@ fn render_v2_smoke_split_opacity_block_uses_per_slice_height() {
     let pdf = engine.render(html).expect("v2 render");
     assert!(!pdf.is_empty());
     // Multi-page sanity.
-    let pdf_str = String::from_utf8_lossy(&pdf);
-    let page_count = pdf_str.matches("/Type /Page\n").count();
+    let page_count = page_count(&pdf);
     assert!(
         page_count >= 2,
         "expected multi-page output for split-opacity test, got {page_count}",
@@ -1450,8 +1420,7 @@ fn render_v2_smoke_split_overflow_clip_block_uses_per_slice_height() {
     assert!(!pdf.is_empty());
     // Multi-page sanity (filler 600pt + clip 300pt + 12pt margin
     // = 912pt > A4 ~842pt content height).
-    let pdf_str = String::from_utf8_lossy(&pdf);
-    let page_count = pdf_str.matches("/Type /Page\n").count();
+    let page_count = page_count(&pdf);
     assert!(
         page_count >= 2,
         "expected multi-page output for split-overflow-clip test, got {page_count}",
@@ -1488,8 +1457,7 @@ fn render_v2_smoke_html_opacity_multi_page_content_survives() {
     let pdf = engine.render(html).expect("v2 render");
     assert!(!pdf.is_empty());
     // Multi-page sanity.
-    let pdf_str = String::from_utf8_lossy(&pdf);
-    let page_count = pdf_str.matches("/Type /Page\n").count();
+    let page_count = page_count(&pdf);
     assert!(
         page_count >= 2,
         "expected multi-page output for html-opacity test, got {page_count}",
@@ -3054,29 +3022,48 @@ fn untagged_pdf_has_no_struct_tree_root() {
     );
 }
 
+#[cfg(feature = "blitz-verapdf")]
+fn ua_builder() -> fulgur::EngineBuilder {
+    let builder = Engine::builder().pdf_ua(true);
+
+    builder.verapdf(
+        std::env::var_os("VERAPDF").unwrap_or_else(|| "verapdf".into()),
+        None,
+    )
+}
+
 #[test]
+#[cfg(feature = "blitz-verapdf")]
+#[ignore = "requires veraPDF"]
 fn pdf_ua_without_title_returns_error() {
-    // pdf_ua=true requires a document title (PDF/UA-1 §7.1).
-    // Neither config.title nor HTML <title> is provided → krilla
-    // emits ValidationError::NoDocumentTitle → Err.
-    let result = Engine::builder()
-        .pdf_ua(true)
+    // A missing verifier or font must not satisfy this test.
+    let error = ua_builder()
         .lang("en")
         .build()
-        .render("<html><body><h1>Hello</h1><p>World</p></body></html>");
+        .render("<html><body><h1>Hello</h1><p>World</p></body></html>")
+        .unwrap_err();
+    let fulgur::Error::Io(error) = error else {
+        panic!("expected a PDF/UA rejection, got {error}");
+    };
+    let rejected = error
+        .get_ref()
+        .and_then(|e| e.downcast_ref::<fulgur::validation::Rejected>())
+        .unwrap_or_else(|| panic!("expected validation diagnostics, got {error}"));
     assert!(
-        result.is_err(),
-        "pdf_ua without title must return Err (NoDocumentTitle)"
+        rejected
+            .0
+            .iter()
+            .any(|d| d.rule == "yuba.title" && d.profile == fulgur::validation::Profile::Ua1),
+        "{rejected:?}"
     );
 }
 
 #[test]
+#[cfg(feature = "blitz-verapdf")]
+#[ignore = "requires veraPDF"]
 fn pdf_ua_without_language_returns_error() {
-    // PDF/UA-1 requires a document language. Neither config.lang nor
-    // <html lang> is provided, and Krilla does not validate this, so the
-    // engine rejects the render itself.
-    let error = Engine::builder()
-        .pdf_ua(true)
+    // Neither the configuration nor the HTML supplies a language.
+    let error = ua_builder()
         .title("T")
         .build()
         .render("<html><body><p>World</p></body></html>")
@@ -3085,8 +3072,10 @@ fn pdf_ua_without_language_returns_error() {
 }
 
 #[test]
+#[cfg(feature = "blitz-verapdf")]
+#[ignore = "requires veraPDF"]
 fn pdf_ua_treats_a_blank_language_as_unset() {
-    let engine = Engine::builder().pdf_ua(true).title("T").lang(" ").build();
+    let engine = ua_builder().title("T").lang(" ").build();
     let error = engine
         .render("<html><body><p>World</p></body></html>")
         .unwrap_err();
@@ -3098,9 +3087,10 @@ fn pdf_ua_treats_a_blank_language_as_unset() {
 }
 
 #[test]
+#[cfg(feature = "blitz-verapdf")]
+#[ignore = "requires veraPDF"]
 fn pdf_ua_takes_the_language_from_html_lang() {
-    let pdf = Engine::builder()
-        .pdf_ua(true)
+    let pdf = ua_builder()
         .title("T")
         .build()
         // ASCII text: CJK glyphs would need a font that not every CI host
@@ -3111,22 +3101,17 @@ fn pdf_ua_takes_the_language_from_html_lang() {
 }
 
 #[test]
+#[cfg(feature = "blitz-verapdf")]
+#[ignore = "requires veraPDF"]
 fn pdf_ua_with_html_title_succeeds() {
-    // PDF/UA-1 smoke: <title> in HTML head provides the document title,
-    // satisfying krilla's UA1 requirement without explicit config.title.
-    // lang + outline (h1 → bookmark) complete the required metadata.
-    //
-    // Manual full validation: veraPDF (https://verapdf.org):
-    //   java -jar verapdf.jar --flavour ua1 output.pdf
-    // CI relies on krilla's own UA1 validator (build-time check).
+    // The HTML title supplies the metadata required by PDF/UA-1.
     let html = r#"<!DOCTYPE html>
 <html lang="en">
 <head><title>Test Document</title></head>
 <body><h1>Hello</h1><p>World</p></body>
 </html>"#;
 
-    let pdf = Engine::builder()
-        .pdf_ua(true)
+    let pdf = ua_builder()
         .lang("en")
         .build()
         .render(html)
@@ -3149,6 +3134,8 @@ fn pdf_ua_with_html_title_succeeds() {
 }
 
 #[test]
+#[cfg(feature = "blitz-verapdf")]
+#[ignore = "requires veraPDF"]
 fn pdf_ua_with_explicit_title_succeeds() {
     // config.title takes priority over HTML <title>.
     let html = r#"<!DOCTYPE html>
@@ -3157,8 +3144,7 @@ fn pdf_ua_with_explicit_title_succeeds() {
 <body><h1>Hello</h1><p>World</p></body>
 </html>"#;
 
-    let pdf = Engine::builder()
-        .pdf_ua(true)
+    let pdf = ua_builder()
         .title("Explicit Title")
         .lang("en")
         .build()
@@ -3189,8 +3175,8 @@ fn html_title_appears_in_untagged_pdf_metadata() {
 
 #[test]
 fn tagged_struct_tree_reflects_dom_nesting() {
-    // Smoke test: /Div appears in the PDF StructTree bytes (font-agnostic).
-    // Deep structural verification (that /Div nests /Hn and /P as children
+    // Smoke test: /Sect appears in the PDF StructTree bytes (font-agnostic).
+    // Deep structural verification (that /Sect nests /Hn and /P as children
     // rather than siblings) is tracked in fulgur-izp.5 follow-up.
     let html = r#"<!DOCTYPE html><html lang="en">
 <head><style>body{margin:0}</style></head>
@@ -3205,8 +3191,8 @@ fn tagged_struct_tree_reflects_dom_nesting() {
 
     let s = String::from_utf8_lossy(&pdf);
     assert!(
-        s.contains("/Div"),
-        "StructTree must contain /Div for <section>"
+        s.contains("/Sect"),
+        "StructTree must contain /Sect for <section>"
     );
 }
 
@@ -3964,15 +3950,8 @@ fn render_table_pagebreak_does_not_scale_quadratically() {
 /// chapter headings (each on a fresh page via `page-break-before`),
 /// pass 2 renders the TOC links with their resolved page numbers.
 ///
-/// Krilla emits CID-encoded TJ strings, so neither raw byte search for
-/// "(p.2)" nor `fulgur::inspect::inspect` (which lacks ToUnicode CMap
-/// parsing on the lopdf 0.40 stack — see MEMORY) recovers Unicode text
-/// from the content stream. What Krilla DOES write in human-readable
-/// form is the `/Span << /ActualText <FEFF…> >>` marker (PDF tagging
-/// for accessibility): the bracketed hex is UTF-16BE of the
-/// post-resolution text. We assert against that — pass 2 must produce
-/// "(p.2)" and "(p.3)" in some ActualText payload, otherwise the
-/// orchestration didn't fire.
+/// Check the extracted link labels so the test covers both counter
+/// resolution and text mapping in the generated document.
 #[test]
 fn target_counter_in_toc_renders_page_number() {
     let html = r##"
@@ -5641,8 +5620,10 @@ fn render_batch_returns_one_pdf_per_input() {
 /// A batch mixing titled and untitled HTML must return Ok for the titled item
 /// even when adjacent items fail.
 #[test]
+#[cfg(feature = "blitz-verapdf")]
+#[ignore = "requires veraPDF"]
 fn render_batch_failure_does_not_abort_siblings() {
-    let engine = Engine::builder().pdf_ua(true).lang("en").build();
+    let engine = ua_builder().lang("en").build();
     // item 0: no <title> → Err (NoDocumentTitle)
     // item 1: has <title>  → Ok
     // item 2: no <title> → Err
@@ -6986,4 +6967,14 @@ fn test_render_non_srgb_color_spaces_smoke() {
         .render(html)
         .expect("render non-sRGB colour spaces");
     assert!(!pdf.is_empty());
+}
+
+#[test]
+fn page_count_ignores_page_tokens_in_metadata() {
+    let pdf = Engine::builder()
+        .title("Example /Type /Page entry")
+        .build()
+        .render("<!doctype html><p>One page</p>")
+        .unwrap();
+    assert_eq!(page_count(&pdf), 1);
 }

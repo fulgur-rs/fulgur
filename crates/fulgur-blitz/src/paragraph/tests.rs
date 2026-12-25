@@ -74,22 +74,9 @@ fn draw_shaped_lines_image_link_rect_matches_drawn_coords() {
     line.items.push(LineItem::Image(img));
 
     let mut lc = crate::draw_primitives::LinkCollector::new();
-    {
-        let mut doc = krilla::Document::new();
-        let settings = krilla::page::PageSettings::from_wh(200.0, 200.0).expect("valid page size");
-        let mut page = doc.start_page_with(settings);
-        let mut surface = page.surface();
-        let mut canvas = Canvas {
-            surface: &mut surface,
-            bookmark_collector: None,
-            link_collector: Some(&mut lc),
-            tag_collector: None,
-            link_run_node_id: None,
-            in_marked_content: false,
-        };
-        // Draw origin (5, 7) pt; rect must land at (5+2, 7+3, 20, 10).
-        draw_shaped_lines(&mut canvas, &[line], 5.0_f32.as_pt(), 7.0_f32.as_pt(), None);
-    }
+    crate::draw_primitives::test_canvas(200., Some(&mut lc), |canvas| {
+        draw_shaped_lines(canvas, &[line], 5.0_f32.as_pt(), 7.0_f32.as_pt(), None);
+    });
 
     let occ = lc.take_page(0);
     assert_eq!(occ.len(), 1, "exactly one link occurrence expected");
@@ -719,50 +706,4 @@ fn recalculate_line_box_skips_inline_box_items() {
         }
         _ => panic!("expected InlineBox at index 1"),
     }
-}
-
-#[test]
-fn run_fonts_share_the_parsed_font_only_for_matching_data_and_face() {
-    // Use a private allocation so other tests cannot change the reference count.
-    let data = Arc::new(crate::test_fonts::noto_sans_regular_ttf().as_ref().clone());
-    let alias = Arc::clone(&data);
-    let invalid = Arc::new(Vec::new());
-    let mut fonts = RunFonts::default();
-    let first = fonts.resolve(&data, 0).unwrap();
-    let owners = Arc::strong_count(&data);
-    let repeated = fonts.resolve(&alias, 0).unwrap();
-    assert_eq!(first, repeated);
-    assert_eq!(Arc::strong_count(&data), owners);
-
-    assert!(fonts.resolve(&invalid, 0).is_none());
-    assert_eq!(fonts.resolve(&data, 0).unwrap(), first);
-    assert_eq!(Arc::strong_count(&data), owners);
-}
-
-#[test]
-fn run_fonts_distinguish_faces_in_a_collection() {
-    // Wrap the fixture in a TTC with two face indices sharing one table directory.
-    let ttf = crate::test_fonts::noto_sans_regular_ttf();
-    let mut bytes = b"ttcf".to_vec();
-    bytes.extend_from_slice(&0x0001_0000_u32.to_be_bytes());
-    bytes.extend_from_slice(&2_u32.to_be_bytes());
-    for _ in 0..2 {
-        bytes.extend_from_slice(&20_u32.to_be_bytes());
-    }
-    let header = bytes.len();
-    bytes.extend_from_slice(&ttf);
-    let tables = u16::from_be_bytes([ttf[4], ttf[5]]) as usize;
-    for i in 0..tables {
-        let offset = header + 12 + i * 16 + 8;
-        let field = &mut bytes[offset..offset + 4];
-        let absolute = u32::from_be_bytes(field.try_into().unwrap()) + header as u32;
-        field.copy_from_slice(&absolute.to_be_bytes());
-    }
-    let data = Arc::new(bytes);
-    let mut fonts = RunFonts::default();
-    let first = fonts.resolve(&data, 0).unwrap();
-    let second = fonts.resolve(&data, 1).unwrap();
-    assert_ne!(first, second);
-    assert!(fonts.resolve(&data, 2).is_none());
-    assert_eq!(fonts.resolve(&data, 0).unwrap(), first);
 }

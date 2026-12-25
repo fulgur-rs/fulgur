@@ -6,26 +6,11 @@ use std::sync::Arc;
 
 // Helpers ────────────────────────────────────────────────────────────────
 
-/// Run `f` with a throwaway Krilla canvas (non-tagged, 200×200 pt page).
+/// Run `f` with a throwaway canvas (non-tagged, 200×200 pt page).
 /// Returns the serialized PDF bytes so callers can assert the document
 /// is non-empty, confirming the canvas pipeline completed successfully.
 fn with_canvas<F: FnOnce(&mut Canvas<'_, '_>)>(f: F) -> Vec<u8> {
-    let mut doc = krilla::Document::new();
-    let settings = krilla::page::PageSettings::from_wh(200.0, 200.0).expect("valid page size");
-    {
-        let mut page = doc.start_page_with(settings);
-        let mut surface = page.surface();
-        let mut canvas = Canvas {
-            surface: &mut surface,
-            bookmark_collector: None,
-            link_collector: None,
-            tag_collector: None,
-            link_run_node_id: None,
-            in_marked_content: false,
-        };
-        f(&mut canvas);
-    }
-    doc.finish().expect("document serialization must succeed")
+    crate::draw_primitives::test_canvas(200., None, f)
 }
 
 /// Construct a minimal 10×10 pt `InlineImage` using the 1×1 red PNG fixture.
@@ -150,7 +135,7 @@ fn draw_line_decorations_adjacent_runs_span_merging_fires() {
 // ── draw_shaped_lines: invisible image → continue (line 840) ─────────────
 
 /// Covers line 840: an `InlineImage` with `visible = false` is skipped by
-/// `draw_shaped_lines` without touching Krilla's draw_image path.
+/// `draw_shaped_lines` without sending an image to the surface.
 #[test]
 fn draw_shaped_lines_invisible_image_skips_rendering() {
     let line = ShapedLine {
@@ -180,4 +165,12 @@ fn draw_shaped_lines_invisible_inline_box_skips_rendering() {
         draw_shaped_lines(canvas, &[line], 0.0_f32.as_pt(), 0.0_f32.as_pt(), None);
     });
     assert!(!pdf.is_empty());
+}
+
+#[test]
+fn wave_stops_when_half_period_is_below_coordinate_precision() {
+    let x = 16_777_216.0;
+    assert!(wave_path(x, 10., 8., 0.25).is_none());
+    let path = wave_path(0., 10., 8., 0.25).unwrap();
+    assert_eq!(path.bounds().right(), 8.);
 }

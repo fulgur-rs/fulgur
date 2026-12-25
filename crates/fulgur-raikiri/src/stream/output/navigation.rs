@@ -1,0 +1,242 @@
+//! Emit external links with each page and resolve local targets after layout.
+use super::{Doc, PageIndex, index::PageInfo};
+use crate::bookmarks::Entry;
+use crate::paint::navigation::{Area, Href, PageLink};
+use fulgur_core::{Error, Result, units::PX_TO_PT};
+use pdf_writer::Ref;
+use pdf_writer::{Name, Rect, Str, types::ActionType};
+
+// Only the final anchor index knows which targets exist and which
+// occurrence of a duplicate id wins. Keep each decoded name once.
+#[derive(Default)]
+pub(super) struct Targets(std::collections::HashMap<String, usize>);
+
+impl Targets {
+    fn intern(&mut self, name: String) -> usize {
+        let next = self.0.len();
+        *self.0.entry(name).or_insert(next)
+    }
+
+    pub(super) fn resolve(
+        self,
+        doc: &mut Doc<impl std::io::Write>,
+        pages: &PageIndex,
+        anchors: &raikiri_html::AnchorIndex,
+    ) -> Result<Vec<Option<Ref>>> {
+        // Preserve first-use order regardless of the hash seed.
+        let mut ordered = vec![None; self.0.len()];
+        for (name, index) in self.0 {
+            ordered[index] = anchors.get(&name);
+        }
+        ordered
+            .into_iter()
+            .map(|anchor| {
+                let Some(anchor) = anchor else {
+                    return Ok(None);
+                };
+                let target = pages
+                    .get(anchor.page_index as usize)
+                    .ok_or_else(|| Error::PdfGeneration("invalid target page".into()))?;
+                let Some((x, y)) = target
+                    .space
+                    .apply(anchor.point)
+                    .filter(|(x, y)| x.is_finite() && y.is_finite())
+                else {
+                    return Ok(None);
+                };
+                Ok(Some(doc.destination(
+                    target.id,
+                    yuba::Destination::Position {
+                        x: x * PX_TO_PT,
+                        y: target.height() - y * PX_TO_PT,
+                        zoom: None,
+                    },
+                )?))
+            })
+            .collect()
+    }
+}
+
+pub(super) struct PendingLink {
+    target: usize,
+    areas: Box<[Area]>,
+    tag: Option<usize>,
+}
+
+enum Action<'a> {
+    GoTo(Ref),
+    Uri(&'a str),
+}
+
+// External actions are final at page delivery, even before the structure tree.
+// Only mixed arrays need slots to keep their original annotation order.
+pub(super) fn emit_ready(
+    doc: &mut Doc<impl std::io::Write>,
+    height: f32,
+    mut annotations: yuba::DeferredAnnotations,
+    links: Vec<PageLink>,
+    targets: &mut Targets,
+    mut tags: Option<&mut super::Native>,
+) -> Result<Option<Box<super::PendingLinks>>> {
+    let ready = |link: &PageLink| matches!(link.href, Href::External(_));
+    let mut slots = Vec::new();
+    let last = links.iter().rposition(ready);
+    let mut pending = Vec::new();
+    for (i, link) in links.into_iter().enumerate() {
+        if link.areas.is_empty() {
+            continue;
+        }
+        match link.href {
+            Href::External(uri) => {
+                let (bounds, action) = annotation(
+                    height,
+                    &link.areas,
+                    doc.version() >= (1, 6),
+                    Action::Uri(&uri),
+                );
+                if let Some(index) = link.tag {
+                    let tree = tags.as_deref_mut().ok_or_else(|| {
+                        Error::PdfGeneration("missing link structure tree".into())
+                    })?;
+                    let (reserved, text) = tree.annotation_parent(doc, index)?;
+                    doc.deferred_link(&mut annotations, None, bounds, text, reserved, action)?;
+                } else {
+                    doc.deferred_link(&mut annotations, None, bounds, None, None, action)?;
+                }
+            }
+            Href::Internal(name) => {
+                if last.is_some_and(|last| i < last) {
+                    slots.push(annotations.reserve_slot());
+                }
+                pending.push(PendingLink {
+                    target: targets.intern(name),
+                    areas: link.areas.into_boxed_slice(),
+                    tag: link.tag,
+                });
+            }
+        }
+    }
+    if pending.is_empty() {
+        doc.finish_annotations(annotations)?;
+        Ok(None)
+    } else {
+        Ok(Some(Box::new(super::PendingLinks {
+            links: pending.into_boxed_slice(),
+            slots: slots.into_boxed_slice(),
+            annotations,
+        })))
+    }
+}
+
+pub(super) fn links(
+    doc: &mut Doc<impl std::io::Write>,
+    page: &PageInfo,
+    super::PendingLinks {
+        links,
+        slots,
+        mut annotations,
+    }: super::PendingLinks,
+    tags: &crate::tagging::native::Links,
+    dests: &[Option<Ref>],
+) -> Result<()> {
+    for (i, link) in links.iter().enumerate() {
+        let Some(dest) = dests[link.target] else {
+            continue;
+        };
+        let parent = link
+            .tag
+            .map(|i| {
+                tags.get(&i).ok_or_else(|| {
+                    Error::PdfGeneration("missing internal link structure element".into())
+                })
+            })
+            .transpose()?;
+        let (bounds, action) = annotation(
+            page.height(),
+            &link.areas,
+            doc.version() >= (1, 6),
+            Action::GoTo(dest),
+        );
+        doc.deferred_link(
+            &mut annotations,
+            slots.get(i),
+            bounds,
+            parent.and_then(|(_, name)| name.as_deref()),
+            parent.map(|(id, _)| id),
+            action,
+        )?;
+    }
+    doc.finish_annotations(annotations)?;
+    Ok(())
+}
+
+fn annotation<'a>(
+    height: f32,
+    areas: &'a [Area],
+    quads: bool,
+    target: Action<'a>,
+) -> (
+    Rect,
+    impl FnOnce(&mut pdf_writer::writers::Annotation<'_>) + 'a,
+) {
+    let write_quads = quads && !matches!(areas, [Area::Rect(_)]);
+    let (mut l, mut b, mut r, mut t) = (
+        f32::INFINITY,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        f32::NEG_INFINITY,
+    );
+    for area in areas {
+        for p in area.corners() {
+            let y = height - p.y;
+            l = l.min(p.x);
+            r = r.max(p.x);
+            b = b.min(y);
+            t = t.max(y);
+        }
+    }
+    (Rect::new(l, b, r, t), move |link| {
+        if write_quads {
+            link.quad_points(
+                areas
+                    .iter()
+                    .flat_map(|area| area.corners())
+                    .flat_map(|p| [p.x, height - p.y]),
+            );
+        }
+        let mut action = link.action();
+        match target {
+            Action::GoTo(dest) => {
+                action.action_type(ActionType::GoTo).pair(Name(b"D"), dest);
+            }
+            Action::Uri(uri) => {
+                action.action_type(ActionType::Uri).uri(Str(uri.as_bytes()));
+            }
+        }
+    })
+}
+
+pub(super) fn outline(
+    doc: &mut Doc<impl std::io::Write>,
+    pages: &PageIndex,
+    entries: Vec<Entry>,
+) -> Result<()> {
+    for entry in entries {
+        let page = pages
+            .get(entry.position.0)
+            .ok_or_else(|| Error::PdfGeneration("invalid outline page".into()))?;
+        let point = entry.position.1;
+        doc.bookmark(
+            entry.level,
+            entry.label,
+            entry.closed,
+            page.id,
+            yuba::Destination::Position {
+                x: point.x,
+                y: page.height() - point.y,
+                zoom: None,
+            },
+        )?;
+    }
+    Ok(())
+}

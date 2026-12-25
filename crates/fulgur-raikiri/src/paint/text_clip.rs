@@ -2,11 +2,11 @@
 //! Backgrounds 4 §2.6): the background is painted only inside the glyphs
 //! of the element's text.
 
-use krilla::geom::{Path, PathBuilder};
 use raikiri_html::{DomView, GeneratedBox, NodeId, PaintTransform, PositionedGlyphRun, RunSource};
 use skrifa::instance::{LocationRef, NormalizedCoord, Size};
 use skrifa::outline::{DrawSettings, OutlinePen};
 use skrifa::{FontRef, GlyphId, MetadataProvider};
+use yuba::geom::Path;
 
 /// The element a run's text belongs to: the parent of its text node, or
 /// the originating element of generated content.
@@ -28,7 +28,7 @@ pub(super) fn outlines<'r, 'p: 'r>(
     runs: impl IntoIterator<Item = &'r PositionedGlyphRun<'p>>,
     space: PaintTransform,
 ) -> Option<Path> {
-    let mut pen = Pen::new(PathBuilder::new());
+    let mut pen = Pen::new();
     for run in runs {
         let mut node = run_element(dom, run);
         let inside = loop {
@@ -51,7 +51,7 @@ pub(super) fn generated_outlines(
     piece: &GeneratedBox<'_>,
     runs: &[PositionedGlyphRun<'_>],
 ) -> Option<Path> {
-    let mut pen = Pen::new(PathBuilder::new());
+    let mut pen = Pen::new();
     for run in runs {
         if run.line == piece.line && run.source == RunSource::Generated(piece.owner, piece.kind) {
             append_run(&mut pen, run, true);
@@ -62,11 +62,7 @@ pub(super) fn generated_outlines(
 
 /// Append the outlines of one run, placed as `paint_text_run` draws it.
 /// Synthetic oblique is applied when `oblique` is set; synthetic bold is not.
-pub(super) fn append_run<B: PathSink>(
-    pen: &mut Pen<B>,
-    run: &PositionedGlyphRun<'_>,
-    oblique: bool,
-) {
+pub(super) fn append_run(pen: &mut Pen, run: &PositionedGlyphRun<'_>, oblique: bool) {
     let Ok(font) = FontRef::from_index(run.font.data.as_bytes(), run.font.index) else {
         return;
     };
@@ -106,42 +102,11 @@ pub(super) fn append_run<B: PathSink>(
     pen.glyph = None;
 }
 
-/// A path builder the outlines are collected into.
-pub(super) trait PathSink {
-    fn move_to(&mut self, x: f32, y: f32);
-    fn line_to(&mut self, x: f32, y: f32);
-    fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32);
-    fn cubic_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32);
-    fn close(&mut self);
-}
-
-impl PathSink for PathBuilder {
-    fn move_to(&mut self, x: f32, y: f32) {
-        PathBuilder::move_to(self, x, y);
-    }
-
-    fn line_to(&mut self, x: f32, y: f32) {
-        PathBuilder::line_to(self, x, y);
-    }
-
-    fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
-        PathBuilder::quad_to(self, x1, y1, x, y);
-    }
-
-    fn cubic_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
-        PathBuilder::cubic_to(self, x1, y1, x2, y2, x, y);
-    }
-
-    fn close(&mut self) {
-        PathBuilder::close(self);
-    }
-}
-
 /// Collects outlines in px: the font's y-up coordinates are flipped and
 /// offset to the glyph origin `(x, y)`, slanted by `skew` and turned by
 /// `glyph` about that origin.
-pub(super) struct Pen<B> {
-    pub(super) builder: B,
+pub(super) struct Pen {
+    pub(super) builder: yuba::geom::PathBuilder,
     x: f32,
     y: f32,
     skew: f32,
@@ -152,10 +117,10 @@ pub(super) struct Pen<B> {
     transform: Option<PaintTransform>,
 }
 
-impl<B> Pen<B> {
-    pub(super) fn new(builder: B) -> Self {
+impl Pen {
+    pub(super) fn new() -> Self {
         Self {
-            builder,
+            builder: yuba::geom::PathBuilder::new(),
             x: 0.0,
             y: 0.0,
             skew: 0.0,
@@ -178,7 +143,7 @@ impl<B> Pen<B> {
     }
 }
 
-impl<B: PathSink> OutlinePen for Pen<B> {
+impl OutlinePen for Pen {
     fn move_to(&mut self, x: f32, y: f32) {
         let (x, y) = self.point(x, y);
         self.builder.move_to(x, y);

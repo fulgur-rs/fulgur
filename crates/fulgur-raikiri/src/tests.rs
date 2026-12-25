@@ -7,6 +7,27 @@ use std::path::{Path, PathBuf};
 const PAGE_AREA: [f32; 4] = [20.0, 20.0, 280.0, 180.0];
 const CSS: &str = "<style>@page { size: 300px 200px; margin: 20px } body { margin:0 } p { margin:0; height:30px }</style>";
 
+// Exercise the same UA fixtures against the external verifier when the
+// standalone build has no implicit validator.
+pub(crate) fn render_tag_fixture(path: &Path, config: &Config) -> Result<Vec<u8>> {
+    #[cfg(feature = "verapdf")]
+    if config.pdf_ua {
+        let program = std::env::var_os("VERAPDF").unwrap_or_else(|| "verapdf".into());
+        return Renderer::new(Default::default())?
+            .with_verapdf(program, None)
+            .render(path, config);
+    }
+    render(path, config)
+}
+
+#[test]
+fn ua_requires_verifier_before_opening_input() {
+    let config = Config::builder().pdf_ua(true).build();
+    let path = tempfile::tempdir().unwrap().path().join("missing.html");
+    let error = render(&path, &config).unwrap_err();
+    assert!(error.to_string().contains("verifier"), "{error}");
+}
+
 fn input(html: &str) -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("input.html");
@@ -179,11 +200,16 @@ fn already_aborted_layout_returns_aborted() {
     assert!(matches!(
         draw(
             status,
-            &RenderResources::new(),
+            &crate::images::Resources {
+                inner: RenderResources::new(),
+                cmyk_profile: None,
+                originals: &Default::default()
+            },
             &Config::default(),
             bookmarks::BookmarkCollector::default(),
             &url::Url::from_file_path(path.canonicalize().unwrap()).unwrap(),
             Default::default(),
+            None,
         ),
         Err(Error::Layout(_))
     ));
@@ -328,9 +354,10 @@ fn inline_element_opacity_composites_its_text_and_box_as_a_group() {
     // The span's background and glyphs are drawn inside one group.
     let forms = group_forms(&pdf);
     assert!(
-        forms
-            .iter()
-            .any(|form| form.contains("0 0 1 rg") && form.contains("TJ")),
+        forms.iter().any(|form| form.contains("0 0 1 rg")
+            && form
+                .split_whitespace()
+                .any(|word| matches!(word, "Tj" | "TJ"))),
         "{forms:?}"
     );
 }
@@ -378,19 +405,44 @@ fn margin_boxes_draw_the_running_element_of_each_page() {
     assert!(fill_colors(&operations).contains(&[0, 128, 0]));
 }
 
-#[test]
-fn an_element_combined_with_other_content_draws_the_box_text() {
+fn combined_running_header() -> Vec<u8> {
     let (_dir, path) = input(
         "<style>@page { size: 300px 200px; margin: 40px; \
          @top-center { content: \"Chapter: \" element(hdr) } } \
          body { margin: 0 } p { margin: 0 } .hdr { position: running(hdr) }</style>\
          <div class=\"hdr\">Alpha</div><p>one</p>",
     );
-    let bytes = render(&path, &Config::default()).expect("PDF bytes");
+    render(&path, &Config::default()).expect("PDF bytes")
+}
+
+#[test]
+fn an_element_combined_with_other_content_draws_the_box_text() {
+    let bytes = combined_running_header();
     let pdf = lopdf::Document::load_mem(&bytes).expect("a readable PDF");
     let text = pdf.extract_text(&[1]).expect("extractable text");
     // `element()` cannot be combined with other values (CSS GCPM 3 §1.2.1):
     // the box keeps its flattened text rather than losing the literal.
+    // lopdf adds a space after every TJ array, even within a word.
+    assert_eq!(
+        text.split_whitespace().collect::<String>(),
+        "Chapter:Alphaone"
+    );
+}
+
+#[test]
+#[ignore = "requires pdftotext"]
+fn combined_running_header_preserves_word_spacing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("header.pdf");
+    std::fs::write(&path, combined_running_header()).unwrap();
+    let output = std::process::Command::new("pdftotext")
+        .arg("-layout")
+        .arg(path)
+        .arg("-")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
     assert_eq!(
         text.split_whitespace().collect::<Vec<_>>(),
         ["Chapter:", "Alpha", "one"]
@@ -398,8 +450,7 @@ fn an_element_combined_with_other_content_draws_the_box_text() {
 }
 
 /// Render `html` and decode the drawing operations of every content stream:
-/// page contents and Form XObjects (Krilla draws some fills, such as
-/// translucent ones, through those).
+/// page contents and Form XObjects, including transparency groups.
 fn operations(html: &str) -> (lopdf::Document, Vec<lopdf::content::Operation>) {
     operations_with(html, &RenderOptions::default())
 }
@@ -413,6 +464,45 @@ fn operations_with(
     let pdf = lopdf::Document::load_mem(&bytes).expect("a readable PDF");
     let operations = operations_of(&pdf);
     (pdf, operations)
+}
+
+// For exact text assertions, decode the string operands with the font's
+// ToUnicode mapping. lopdf extract_text inserts a space after every TJ array,
+// including a kerning adjustment in the middle of a word.
+fn first_page_text_runs(pdf: &lopdf::Document) -> String {
+    let page = pdf.get_pages()[&1];
+    let fonts = pdf.get_page_fonts(page).unwrap();
+    let mut encoding = None;
+    let mut text = String::new();
+    for op in pdf.get_and_decode_page_content(page).unwrap().operations {
+        let items = match op.operator.as_str() {
+            "Tf" => {
+                encoding = Some(
+                    fonts[op.operands[0].as_name().unwrap()]
+                        .get_font_encoding(pdf)
+                        .unwrap(),
+                );
+                continue;
+            }
+            "ET" => {
+                text.push('\n');
+                continue;
+            }
+            "Tj" | "'" | "\"" => &op.operands,
+            "TJ" => op.operands[0].as_array().unwrap(),
+            _ => continue,
+        };
+        for item in items {
+            if let lopdf::Object::String(bytes, _) = item {
+                encoding
+                    .as_ref()
+                    .unwrap()
+                    .write_to_string(bytes, &mut text)
+                    .unwrap();
+            }
+        }
+    }
+    text
 }
 
 /// The drawing operations of every content stream of `pdf`: page contents
@@ -476,44 +566,74 @@ pub(crate) fn has_shading(pdf: &lopdf::Document, shading_type: i64) -> bool {
         .any(|object| in_object(object, shading_type))
 }
 
-/// Bounding box `[x0, y0, x1, y1]` in CSS px of the path each `W` clips
-/// to. Krilla writes clip paths in PDF page space (pt, y up), so they are
-/// mapped back for the 300 x 200 px pages of [`CSS`].
-fn clip_bounds(operations: &[lopdf::content::Operation]) -> Vec<[f32; 4]> {
-    let mut bounds = Vec::new();
-    for (index, operation) in operations.iter().enumerate() {
-        if operation.operator != "W" {
-            continue;
-        }
-        let start = operations[..index]
-            .iter()
-            .rposition(|op| op.operator == "m")
-            .unwrap();
-        let mut bbox = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
-        for op in &operations[start..index] {
-            let values: Vec<f32> = op
-                .operands
-                .iter()
-                .filter_map(|value| value.as_float().ok())
-                .collect();
-            for point in values.as_chunks::<2>().0 {
-                bbox = [
-                    bbox[0].min(point[0]),
-                    bbox[1].min(point[1]),
-                    bbox[2].max(point[0]),
-                    bbox[3].max(point[1]),
+/// Compose PDF graphics state transforms in content stream order.
+pub(crate) fn transforms(ops: &[lopdf::content::Operation]) -> impl Iterator<Item = [f32; 6]> + '_ {
+    let mut matrix = [1., 0., 0., 1., 0., 0.];
+    let mut stack = Vec::new();
+    ops.iter().map(move |op| {
+        match op.operator.as_str() {
+            "q" => stack.push(matrix),
+            "Q" => matrix = stack.pop().unwrap(),
+            "cm" => {
+                let [a, b, c, d, e, f] = matrix;
+                let [x, y, u, v, h, k]: [f32; 6] =
+                    std::array::from_fn(|i| op.operands[i].as_float().unwrap());
+                matrix = [
+                    a * x + c * y,
+                    b * x + d * y,
+                    a * u + c * v,
+                    b * u + d * v,
+                    a * h + c * k + e,
+                    b * h + d * k + f,
                 ];
             }
+            _ => {}
         }
-        let px = |pt: f32| pt / 0.75;
-        bounds.push([
-            px(bbox[0]),
-            px(150.0 - bbox[3]),
-            px(bbox[2]),
-            px(150.0 - bbox[1]),
-        ]);
+        matrix
+    })
+}
+
+/// Bounds of each clipping path in CSS pixels for a 200px tall page.
+fn path_bounds(ops: &[lopdf::content::Operation], clip: &str) -> Vec<[f32; 4]> {
+    let mut bounds = Vec::new();
+    let empty = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+    let mut bbox = empty;
+    for (op, [a, b, c, d, e, f]) in ops.iter().zip(transforms(ops)) {
+        let mut point = |x: f32, y: f32| {
+            let x_pt = a * x + c * y + e;
+            let y_pt = b * x + d * y + f;
+            let (x, y) = (x_pt / 0.75, (150. - y_pt) / 0.75);
+            bbox = [
+                bbox[0].min(x),
+                bbox[1].min(y),
+                bbox[2].max(x),
+                bbox[3].max(y),
+            ];
+        };
+        match op.operator.as_str() {
+            "re" => {
+                let [x, y, w, h]: [f32; 4] =
+                    std::array::from_fn(|i| op.operands[i].as_float().unwrap());
+                point(x, y);
+                point(x + w, y);
+                point(x + w, y + h);
+                point(x, y + h);
+            }
+            "m" | "l" | "c" | "v" | "y" => {
+                for [x, y] in op.operands.as_chunks::<2>().0 {
+                    point(x.as_float().unwrap(), y.as_float().unwrap());
+                }
+            }
+            name if name == clip => bounds.push(std::mem::replace(&mut bbox, empty)),
+            "n" | "f" | "f*" | "S" | "s" | "B" | "B*" | "b" | "b*" => bbox = empty,
+            _ => {}
+        }
     }
     bounds
+}
+
+fn clip_bounds(operations: &[lopdf::content::Operation]) -> Vec<[f32; 4]> {
+    path_bounds(operations, "W")
 }
 
 /// RGB fill colors set with `rg`, in 0-255.
@@ -561,8 +681,7 @@ fn percentage_radius_draws_an_ellipse() {
         .collect();
     let start = operations
         .iter()
-        .filter(|op| op.operator == "m")
-        .nth(1)
+        .find(|op| op.operator == "m")
         .map(|op| op.operands[0].as_float().unwrap())
         .unwrap();
     assert!((start - 60.0).abs() < 0.01, "{start}");
@@ -580,22 +699,31 @@ fn gradients_produce_axial_and_radial_shadings() {
         "{CSS}<p style=\"background-image: radial-gradient(circle, red, blue)\"></p>"
     ));
     assert!(has_shading(&pdf, 3));
-    // A repeating gradient expands to an ordinary shading, without a
-    // PostScript function (type 4).
+    // A single calculator function repeats the authored stops.
     let (pdf, _) = operations(&format!(
         "{CSS}<p style=\"background-image: \
          repeating-linear-gradient(red 0px, red 5px, blue 5px, blue 10px)\"></p>"
     ));
     assert!(has_shading(&pdf, 2));
-    let has_postscript = pdf.objects.values().any(|object| {
-        object.as_stream().is_ok_and(|stream| {
-            stream
-                .dict
-                .get(b"FunctionType")
-                .is_ok_and(|kind| kind.as_i64().is_ok_and(|kind| kind == 4))
-        })
-    });
-    assert!(!has_postscript);
+    assert_one_period(&pdf);
+}
+
+fn assert_one_period(pdf: &lopdf::Document) {
+    let shading = shadings(pdf);
+    assert_eq!(shading.len(), 1);
+    let id = shading[0].get(b"Function").unwrap().as_reference().unwrap();
+    let function = pdf.get_object(id).unwrap().as_stream().unwrap();
+    assert_eq!(
+        function
+            .dict
+            .get(b"FunctionType")
+            .unwrap()
+            .as_i64()
+            .unwrap(),
+        4
+    );
+    let bytes = function.get_plain_content().unwrap();
+    assert_eq!(String::from_utf8_lossy(&bytes).matches("floor").count(), 1);
 }
 
 #[test]
@@ -673,16 +801,15 @@ fn collapsed_cells_paint_the_winning_line_between_the_side_borders() {
         .unwrap();
     // The 240px table starts at x=20. Its 20px and 40px side borders
     // leave x=40..220 for the 8px rule below the first 40px row.
-    let mut points = ops[start..]
-        .iter()
-        .filter(|op| matches!(op.operator.as_str(), "m" | "l"));
-    for expected in [[40.0, 60.0], [220.0, 60.0], [220.0, 68.0]] {
-        let line = points.next().unwrap();
-        assert_eq!(
-            floats(&lopdf::Object::Array(line.operands.clone())),
-            expected
-        );
-    }
+    let end = start
+        + ops[start..]
+            .iter()
+            .position(|op| matches!(op.operator.as_str(), "f" | "f*"))
+            .unwrap();
+    assert_eq!(
+        path_bounds(&ops[..=end], &ops[end].operator).last(),
+        Some(&[40., 60., 220., 68.])
+    );
     assert!(!fill_colors(&table("hidden")).contains(&[255, 0, 0]));
 }
 
@@ -869,8 +996,8 @@ fn gradient_box(
     (pdf, operations, coords)
 }
 
-/// The stop colors of a shading's function, in 0-255: the start color of
-/// each stitched segment and the end color of the last one.
+/// The stop colors of a shading's function, in 0-255: include both sides
+/// of a discontinuity between adjacent stitched segments.
 fn stop_colors(pdf: &lopdf::Document, shading: &lopdf::Dictionary) -> Vec<[u8; 3]> {
     let resolve = |object: &lopdf::Object| -> lopdf::Dictionary {
         match object {
@@ -890,24 +1017,15 @@ fn stop_colors(pdf: &lopdf::Document, shading: &lopdf::Dictionary) -> Vec<[u8; 3
         Ok(functions) => functions.as_array().unwrap().iter().map(resolve).collect(),
         Err(_) => vec![function],
     };
-    let mut colors: Vec<[u8; 3]> = parts.iter().map(|part| color(part, b"C0")).collect();
-    colors.push(color(parts.last().unwrap(), b"C1"));
+    let mut colors = Vec::new();
+    for part in &parts {
+        let start = color(part, b"C0");
+        if colors.last() != Some(&start) {
+            colors.push(start);
+        }
+        colors.push(color(part, b"C1"));
+    }
     colors
-}
-
-/// The source of every PostScript (type 4) function in the document.
-fn postscript(pdf: &lopdf::Document) -> String {
-    pdf.objects
-        .values()
-        .filter_map(|object| object.as_stream().ok())
-        .filter(|stream| {
-            stream
-                .dict
-                .get(b"FunctionType")
-                .is_ok_and(|kind| kind.as_i64().is_ok_and(|kind| kind == 4))
-        })
-        .map(|stream| String::from_utf8_lossy(&stream.get_plain_content().unwrap()).into_owned())
-        .collect()
 }
 
 /// Position of `point` along the gradient line `[x1, y1, x2, y2]`, as a
@@ -971,11 +1089,19 @@ fn linear_gradient_stop_positions_move_the_shading_ends() {
     let (pdf, _, coords) =
         gradient_box("background-image: linear-gradient(to right, red 50%, blue 50%)");
     let coords = coords.unwrap();
-    assert!(coords[0] < 150.0 && coords[2] > 150.0, "{coords:?}");
-    assert!(coords[2] - coords[0] < 0.1, "{coords:?}");
-    let colors = stop_colors(&pdf, shadings(&pdf)[0]);
-    assert_eq!(colors.first(), Some(&[255, 0, 0]));
-    assert_eq!(colors.last(), Some(&[0, 0, 255]));
+    assert_close(&coords, &[20., 35., 280., 35.]);
+    let shading = shadings(&pdf)[0];
+    let function = pdf
+        .dereference(shading.get(b"Function").unwrap())
+        .unwrap()
+        .1
+        .as_dict()
+        .unwrap();
+    assert_eq!(floats(function.get(b"Bounds").unwrap()), [0.5]);
+    assert_eq!(
+        stop_colors(&pdf, shading),
+        [[255, 0, 0], [255, 0, 0], [0, 0, 255], [0, 0, 255]]
+    );
     // A calc() of a percentage and a length: 10% + 20px and 90% - 20px.
     let (_, _, coords) = gradient_box(
         "background-image: linear-gradient(to right, red calc(10% + 20px), blue calc(90% - 20px))",
@@ -1011,13 +1137,10 @@ fn wide_repeating_gradients_keep_shading_geometry_inside_the_tile() {
 
 #[test]
 fn zero_length_repeating_gradient_draws_its_last_color() {
-    let (pdf, _, _) =
+    let (pdf, operations, _) =
         gradient_box("background-image: repeating-linear-gradient(red 10px, blue 10px)");
-    let colors = stop_colors(&pdf, shadings(&pdf)[0]);
-    assert!(
-        colors.iter().all(|color| *color == [0, 0, 255]),
-        "{colors:?}"
-    );
+    assert!(shadings(&pdf).is_empty());
+    assert!(fill_colors(&operations).contains(&[0, 0, 255]));
 }
 
 #[test]
@@ -1037,18 +1160,15 @@ fn gradient_on_an_empty_box_draws_nothing() {
 /// `/Coords` of a radial gradient on the test paragraph and the vertical
 /// scale its ellipse applies (`ry / rx`).
 fn radial(gradient: &str) -> (Vec<f32>, f32) {
-    let (pdf, _, coords) = gradient_box(&format!("background-image: {gradient}"));
+    let (_, ops, coords) = gradient_box(&format!("background-image: {gradient}"));
     let coords = coords.unwrap_or_else(|| panic!("no shading for {gradient}"));
     assert_eq!(coords.len(), 6, "{coords:?}");
-    // The pattern matrix is the page transform (0.75, -0.75) times the
-    // ellipse scale.
-    let matrix = pdf
-        .objects
-        .values()
-        .filter_map(|object| object.as_dict().ok())
-        .find(|dict| dict.has(b"PatternType"))
-        .map(|dict| floats(dict.get(b"Matrix").unwrap()))
-        .unwrap();
+    let matrix = ops
+        .iter()
+        .zip(transforms(&ops))
+        .find(|(op, _)| op.operator == "sh")
+        .unwrap()
+        .1;
     (coords, matrix[3] / -matrix[0])
 }
 
@@ -1105,12 +1225,9 @@ fn radial_gradient_explicit_sizes_and_positions() {
 fn degenerate_radial_gradients_draw_their_last_color() {
     // A zero-size ending shape (CSS Images 3 §3.2.3): flat stops of the
     // last color.
-    let (pdf, _, _) = gradient_box("background-image: radial-gradient(circle 0px, red, blue)");
-    let colors = stop_colors(&pdf, shadings(&pdf)[0]);
-    assert!(
-        colors.iter().all(|color| *color == [0, 0, 255]),
-        "{colors:?}"
-    );
+    let (pdf, ops, _) = gradient_box("background-image: radial-gradient(circle 0px, red, blue)");
+    assert!(shadings(&pdf).is_empty());
+    assert!(fill_colors(&ops).contains(&[0, 0, 255]));
     // Its alpha is kept: half-transparent blue gets an opacity shading;
     // a transparent last color draws nothing.
     let (pdf, _) = operations(&format!(
@@ -1126,8 +1243,7 @@ fn degenerate_radial_gradients_draw_their_last_color() {
         gradient_box("background-image: radial-gradient(circle 0px, red, transparent)");
     assert!(shadings(&pdf).is_empty());
     assert_eq!(count(&operations, "f"), 0);
-    // Every stop before the center, where no radius reaches: one stop,
-    // which Krilla draws as a plain color.
+    // Every stop before the center, where no radius reaches: only the last color remains.
     let (pdf, operations, _) =
         gradient_box("background-image: radial-gradient(red -20px, blue -10px)");
     assert!(shadings(&pdf).is_empty());
@@ -1142,56 +1258,95 @@ fn repeating_radial_gradient_repeats_to_the_farthest_corner() {
     // The farthest corner is hypot(130, 15) px from the center; the stops
     // repeat every 10px up to it.
     assert!(coords[5] >= 130f32.hypot(15.0), "{coords:?}");
-    let colors = stop_colors(&pdf, shadings(&pdf)[0]);
-    assert!(colors.len() >= 2 * 14, "{}", colors.len());
+    assert_one_period(&pdf);
 }
 
 #[test]
 fn conic_gradients_sweep_from_the_start_angle_around_the_center() {
-    // The rotation, in degrees clockwise, that the pattern applies on top of
-    // the page transform (0.75, flipped).
-    let rotation = |pdf: &lopdf::Document| {
-        let matrix = pdf
+    // Inspect the outer corners of the RGB Coons patches in CSS space.
+    // Each flag-zero patch has twelve 16-bit coordinate pairs and four colors.
+    let sweep = |gradient: &str, center: [f32; 2]| {
+        // Transparent sweeps still use a mesh with a separate alpha mask.
+        let gradient = gradient
+            .replace("red", "rgba(255,0,0,.5)")
+            .replace("blue", "rgba(0,0,255,.5)");
+        let (pdf, ops) = operations(&format!(
+            r#"{CSS}<p style="background-image:{gradient}"></p>"#
+        ));
+        let mesh = pdf
             .objects
             .values()
-            .filter_map(|object| object.as_dict().ok())
-            .find(|dict| dict.has(b"PatternType"))
-            .map(|dict| floats(dict.get(b"Matrix").unwrap()))
+            .filter_map(|o| o.as_stream().ok())
+            .find(|s| {
+                s.dict
+                    .get(b"ShadingType")
+                    .and_then(lopdf::Object::as_i64)
+                    .ok()
+                    == Some(6)
+                    && s.dict
+                        .get(b"ColorSpace")
+                        .and_then(lopdf::Object::as_name)
+                        .is_ok_and(|name| name == b"DeviceRGB")
+            })
             .unwrap();
-        (-matrix[1]).atan2(matrix[0]).to_degrees()
+        let [a, b, c, d, e, f] = ops
+            .iter()
+            .zip(transforms(&ops))
+            .find(|(op, _)| op.operator == "sh")
+            .unwrap()
+            .1;
+        assert_close(&[e / 0.75, (150. - f) / 0.75], &center);
+        let data = mesh.get_plain_content().unwrap();
+        let (patches, remainder) = data.as_chunks::<61>();
+        assert!(remainder.is_empty());
+        let mut corners = Vec::new();
+        for patch in patches {
+            assert_eq!(patch[0], 0);
+            for (index, color) in [(13, 52), (25, 55)] {
+                let component = |i: usize| {
+                    f32::from(u16::from_be_bytes([patch[i], patch[i + 1]])) / 32767.5 - 1.
+                };
+                let (x, y) = (component(index), component(index + 2));
+                let angle = (a * x + c * y)
+                    .atan2(b * x + d * y)
+                    .to_degrees()
+                    .rem_euclid(360.);
+                corners.push((angle, patch[color + 2]));
+            }
+        }
+        corners
     };
-    let (pdf, _, _) = gradient_box(
-        "background-image: conic-gradient(from 45deg at 25% 50%, red 10%, blue 90deg)",
+    let check = |(angle, blue): (f32, u8), expected: f32, value: u8| {
+        assert!(
+            ((angle - expected + 180.).rem_euclid(360.) - 180.).abs() < 0.01,
+            "{angle} vs {expected}"
+        );
+        assert!(blue.abs_diff(value) <= 1, "{blue} vs {value}");
+    };
+    let corners = sweep(
+        "conic-gradient(from 45deg at 25% 50%, red 10%, blue 90deg)",
+        [85., 35.],
     );
-    assert!(has_shading(&pdf, 1));
-    let code = postscript(&pdf);
-    // Center (20 + 65, 20 + 15). The sweep is rotated to start at the
-    // `from` angle (0deg points up, a quarter turn before the sweep's
-    // positive x axis), so its domain is the stops' own angles: red at 36
-    // and blue at 90 degrees, inside [0, 360) without crossing the wrap.
-    assert!(code.contains("35.0 sub exch 85.0 sub"), "{code}");
-    assert!(code.contains("dup 36.0 le"), "{code}");
-    assert!(code.contains("dup 90.0 le"), "{code}");
-    assert!(!code.contains("floor"), "{code}");
-    assert!((rotation(&pdf) + 45.0).abs() < 1e-3, "{}", rotation(&pdf));
-    // From 0deg: one full turn from the top.
-    let (pdf, _, _) = gradient_box("background-image: conic-gradient(red, blue)");
-    let code = postscript(&pdf);
-    assert!(code.contains("dup 0.0 le"), "{code}");
-    assert!(code.contains("dup 360.0 le"), "{code}");
-    assert!((rotation(&pdf) + 90.0).abs() < 1e-3, "{}", rotation(&pdf));
-    // Stops beyond the turn are cut to it.
-    let (pdf, _, _) = gradient_box("background-image: conic-gradient(red -90deg, blue 450deg)");
-    let code = postscript(&pdf);
-    assert!(code.contains("dup 0.0 le"), "{code}");
-    assert!(code.contains("dup 360.0 le"), "{code}");
-    assert!(!code.contains("-90.0") && !code.contains("450.0"), "{code}");
-    // A repeating conic repeats its 30 degree period in the function.
+    check(corners[0], 45., 0);
+    check(
+        *corners.iter().take_while(|(_, b)| *b == 0).last().unwrap(),
+        81.,
+        0,
+    );
+    check(*corners.iter().find(|(_, b)| *b == 255).unwrap(), 135., 255);
+    check(*corners.last().unwrap(), 45., 255);
+    for (gradient, start, end) in [
+        ("conic-gradient(red, blue)", 0, 255),
+        ("conic-gradient(red -90deg, blue 450deg)", 43, 213),
+    ] {
+        let corners = sweep(gradient, [150., 35.]);
+        check(corners[0], 0., start);
+        check(*corners.last().unwrap(), 360., end);
+    }
     let (pdf, _, _) =
         gradient_box("background-image: repeating-conic-gradient(red 0deg, blue 30deg)");
-    let code = postscript(&pdf);
-    assert!(code.contains("30.0 0.0"), "{code}");
-    assert!(code.contains("floor"), "{code}");
+    assert!(has_shading(&pdf, 1));
+    assert_one_period(&pdf);
 }
 
 #[test]
@@ -1202,12 +1357,9 @@ fn background_clip_selects_the_painting_area() {
              background-color: rgb(0, 128, 0); background-clip: {clip}\"></p>"
         ));
         // The background is the only fill: its path is the clip box.
-        let fill = operations.iter().position(|op| op.operator == "f").unwrap();
-        let start = operations[..fill]
-            .iter()
-            .rposition(|op| op.operator == "m")
-            .unwrap();
-        floats(&lopdf::Object::Array(operations[start].operands.clone()))
+        let bounds = path_bounds(&operations, "f");
+        assert_eq!(bounds.len(), 1);
+        [bounds[0][0], bounds[0][1]]
     };
     // The border box starts at (20, 20).
     assert_eq!(fills("border-box"), [20.0, 20.0]);
@@ -1219,15 +1371,7 @@ fn background_clip_selects_the_painting_area() {
         "{CSS}<p style=\"border: 5px solid transparent; padding: 5px 10%; \
          background-color: rgb(0, 128, 0); background-clip: content-box\"></p>"
     ));
-    let first_move = operations
-        .iter()
-        .filter(|op| op.operator == "m")
-        .nth(1)
-        .unwrap();
-    assert_eq!(
-        floats(&lopdf::Object::Array(first_move.operands.clone())),
-        [51.0, 30.0]
-    );
+    assert_eq!(path_bounds(&operations, "f"), [[51., 30., 249., 60.]]);
 }
 
 /// Dash arrays of every `d` operator.
@@ -1929,9 +2073,10 @@ fn background_clip_text_paints_inside_the_glyphs() {
     assert!(has_shading(&pdf, 2));
     // The gradient fills glyph outlines (the curves of the `o` in any
     // typeface), not the 260 x 30 box.
-    let fill = text_ops.iter().position(|op| op.operator == "f").unwrap();
+    let fill = text_ops.iter().position(|op| op.operator == "sh").unwrap();
     let clip = text_ops.iter().position(|op| op.operator == "W").unwrap();
     let path = &text_ops[clip + 1..fill];
+    let path = &path[..path.iter().rposition(|op| op.operator == "W").unwrap()];
     let start = path.iter().position(|op| op.operator == "m").unwrap();
     assert!(count(&path[start..], "c") > 4, "{path:?}");
     let xs: Vec<f32> = path[start..]
@@ -2050,25 +2195,16 @@ fn margin_boxes_draw_their_backgrounds_borders_and_text_on_each_page() {
     );
 }
 
-/// The `cm` operands of `operations` that come before a fill in `color`,
-/// within the same graphics state.
+/// Active page transform at each matching fill color.
 fn fill_transforms(operations: &[lopdf::content::Operation], color: [f32; 3]) -> Vec<[f32; 6]> {
-    let mut found = Vec::new();
-    let mut current: Option<[f32; 6]> = None;
-    for operation in operations {
-        let values: Vec<f32> = operation
-            .operands
-            .iter()
-            .filter_map(|value| value.as_float().ok())
-            .collect();
-        match operation.operator.as_str() {
-            "cm" => current = values.try_into().ok(),
-            "Q" => current = None,
-            "rg" if values == color => found.extend(current),
-            _ => {}
-        }
-    }
-    found
+    operations
+        .iter()
+        .zip(transforms(operations))
+        .filter_map(|(op, matrix)| {
+            (op.operator == "rg" && floats(&lopdf::Object::Array(op.operands.clone())) == color)
+                .then_some(matrix)
+        })
+        .collect()
 }
 
 fn close(actual: [f32; 6], expected: [f32; 6]) -> bool {
@@ -2362,3 +2498,4 @@ fn page_layout_rejects_metadata_render_rejects() {
     assert!(render_html_with_options("<p>x</p>", None, &config, &options).is_err());
     assert!(page_layout_html_with_options("<p>x</p>", None, &config, &options).is_err());
 }
+mod checked_tests;

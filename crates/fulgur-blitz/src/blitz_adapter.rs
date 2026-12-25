@@ -2072,6 +2072,28 @@ pub fn element_text(doc: &blitz_dom::BaseDocument, node_id: usize) -> String {
     out
 }
 
+/// Resolve explicit accessible names without following ARIA reference
+/// cycles. Each named element contributes its text once in IDREF order.
+pub(crate) fn explicit_name(
+    doc: &BaseDocument,
+    elem: &blitz_dom::node::ElementData,
+) -> Option<String> {
+    get_attr(elem, "aria-labelledby")
+        .and_then(|ids| {
+            fulgur_core::tagging::referenced_label(
+                ids.split_ascii_whitespace()
+                    .filter_map(|id| doc.get_element_by_id(id)),
+                |id| element_text(doc, id),
+            )
+        })
+        .or_else(|| {
+            get_attr(elem, "aria-label")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        })
+}
+
 /// Extract the parsed `usvg::Tree` from an inline `<svg>` element, if present.
 ///
 /// Blitz parses inline `<svg>` elements during DOM construction (default `svg`
@@ -6659,9 +6681,7 @@ mod tests {
     /// nested `<ol>` with `counters(item, ".") ". "` in `li::before`
     /// must produce one CSS rule per matched `<li>` whose resolved
     /// `content:"…"` contains exactly the expected chain markers.
-    /// Asserts on `CounterPass::generated_css` — fully deterministic
-    /// (no PDF rendering, no font/CMap dependency), unlike PDF text
-    /// extraction which cannot decode krilla's ToUnicode CMap.
+    /// Inspect `CounterPass::generated_css` before layout and font selection.
     #[test]
     fn counter_pass_resolves_counters_function() {
         use crate::gcpm::{
