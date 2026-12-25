@@ -4962,6 +4962,72 @@ mod tests {
         doc
     }
 
+    /// Fragments of every geometry entry whose first fragment is
+    /// `height_px` tall (±0.5), as `(page_index, y)` pairs sorted by page.
+    fn fragments_with_height(table: &PaginationGeometryTable, height_px: f32) -> Vec<(u32, f32)> {
+        let mut out: Vec<(u32, f32)> = table
+            .values()
+            .flat_map(|g| g.fragments.iter())
+            .filter(|f| (f.height.to_f32() - height_px).abs() < 0.5)
+            .map(|f| (f.page_index, f.y.to_f32()))
+            .collect();
+        out.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        out
+    }
+
+    /// A multi-line top-level paragraph carrying `break-after: page` must
+    /// push the next sibling onto a fresh page even though the paragraph
+    /// itself fits on page 0 (inline-root split path's break-after handling).
+    #[test]
+    fn multiline_paragraph_break_after_page_pushes_next_sibling() {
+        let html = r#"
+            <html><body style="margin:0">
+              <p id="p" style="margin:0; line-height:20px; break-after:page">a<br>b<br>c</p>
+              <div style="height:30px">after</div>
+            </body></html>
+        "#;
+        let mut doc = parse(html, 600.0);
+        let p_id = find_by_id(&doc, "p").expect("p#p");
+        let lines = collect_inline_line_metrics(doc.get_node(p_id).expect("p node"));
+        assert!(
+            lines.len() > 1,
+            "fixture must reach the multi-line inline-root branch: {} line(s)",
+            lines.len()
+        );
+        let table_cs = blitz_adapter::extract_column_style_table(&doc, &[]);
+        let table = run_pass_with_break_styles(doc.deref_mut(), 800.0_f32.as_px(), &table_cs);
+        let after = fragments_with_height(&table, 30.0);
+        assert_eq!(after.len(), 1, "expected one 30px div fragment: {table:?}");
+        assert_eq!(after[0].0, 1, "sibling must start on page 1");
+        assert!(after[0].1.abs() < 0.5, "sibling must sit at page top");
+    }
+
+    /// A multi-line paragraph that does not fit the space left on the
+    /// current page, but fits on a fresh one, moves wholesale to the next
+    /// page instead of splitting (CSS Fragmentation §4.2 class A break).
+    #[test]
+    fn multiline_paragraph_not_fitting_remaining_space_moves_to_next_page() {
+        let html = r#"
+            <html><body style="margin:0">
+              <div style="height:150px">spacer</div>
+              <p id="p" style="margin:0; line-height:20px">a<br>b<br>c<br>d</p>
+            </body></html>
+        "#;
+        let mut doc = parse(html, 600.0);
+        let p_id = find_by_id(&doc, "p").expect("p#p");
+        let lines = collect_inline_line_metrics(doc.get_node(p_id).expect("p node"));
+        assert!(
+            lines.len() > 1,
+            "fixture must reach the multi-line inline-root branch: {} line(s)",
+            lines.len()
+        );
+        let table = run_pass(&mut doc, 200.0);
+        let para = fragments_with_height(&table, 80.0);
+        assert_eq!(para.len(), 1, "paragraph must not split: {table:?}");
+        assert_eq!(para[0].0, 1, "paragraph must land on page 1");
+        assert!(para[0].1.abs() < 0.5, "paragraph must sit at page top");
+    }
+
     #[test]
     fn empty_document_emits_only_body_fragment() {
         let mut doc = parse("<html><body></body></html>", 600.0);
