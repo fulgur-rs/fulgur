@@ -37,31 +37,39 @@ fn checked_stream_rejection() {
     let renderer = Renderer::new(RenderOptions::default()).unwrap();
     let config = Config::builder().pdf_ua(true).build();
     for mode in [Mode::Report, Mode::Strict] {
-        let mut out = Vec::new();
-        let result = renderer.render_checked_streaming_to(
-            &path,
-            &config,
-            &mut out,
-            Validation {
+        for reader in [false, true] {
+            let mut out = Vec::new();
+            let check = Validation {
                 attachments: vec![],
                 archive: None,
                 mode,
                 verifier: Reject::default(),
-            },
-        );
-        assert!(!contains(&out, b"pdfuaid:part"));
-        if mode == Mode::Report {
-            assert_eq!(result.unwrap()[0].rule, "example");
-            assert_eq!(
-                lopdf::Document::load_mem(&out).unwrap().get_pages().len(),
-                2
-            );
-        } else {
-            let Error::Io(e) = result.unwrap_err() else {
-                panic!()
             };
-            assert!(e.get_ref().unwrap().is::<validation::Rejected>());
-            assert!(!contains(&out, b"startxref"));
+            let result = if reader {
+                renderer.render_reader_checked_streaming_to(
+                    HTML.as_bytes(),
+                    None,
+                    &config,
+                    &mut out,
+                    check,
+                )
+            } else {
+                renderer.render_checked_streaming_to(&path, &config, &mut out, check)
+            };
+            assert!(!contains(&out, b"pdfuaid:part"));
+            if mode == Mode::Report {
+                assert_eq!(result.unwrap()[0].rule, "example");
+                assert_eq!(
+                    lopdf::Document::load_mem(&out).unwrap().get_pages().len(),
+                    2
+                );
+            } else {
+                let Error::Io(e) = result.unwrap_err() else {
+                    panic!()
+                };
+                assert!(e.get_ref().unwrap().is::<validation::Rejected>());
+                assert!(!contains(&out, b"startxref"));
+            }
         }
     }
 }

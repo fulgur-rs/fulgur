@@ -1002,17 +1002,22 @@ fn native_pdf_settings_deliver_complete_page_content_before_eof() {
 }
 
 fn check_early_settings(tagged: bool, settings: PdfSettings) {
-    check_early_input(tagged, settings, false);
+    check_early_input(tagged, settings, false, false);
 }
 
 #[test]
 fn running_count_body_arrives_before_end_of_input() {
     for tagged in [false, true] {
-        check_early_input(tagged, PdfSettings::default(), true);
+        check_early_input(tagged, PdfSettings::default(), true, false);
     }
 }
 
-fn check_early_input(tagged: bool, settings: PdfSettings, running: bool) {
+#[test]
+fn generated_input_flush_delivers_pages_between_automatic_checkpoints() {
+    check_early_input(true, PdfSettings::default(), false, true);
+}
+
+fn check_early_input(tagged: bool, settings: PdfSettings, running: bool, flush: bool) {
     use std::io::Read;
     let (mut reader, mut pipe) = std::io::pipe().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
@@ -1043,6 +1048,10 @@ fn check_early_input(tagged: bool, settings: PdfSettings, running: bool) {
     );
     let mut arrived = 0;
     let mut html = long_input(&css, 8, |i| format!("<p>page {i}</p>"));
+    if flush {
+        // The automatic 1 KiB checkpoint sees only a comment.
+        html.insert_str(0, &format!("<!--{}-->", "x".repeat(1024)));
+    }
     if running {
         html = html.replace(
             "</head><body>",
@@ -1060,12 +1069,15 @@ fn check_early_input(tagged: bool, settings: PdfSettings, running: bool) {
             &Config::builder().tagged(tagged).build(),
             &mut pipe,
             |input| {
-                // A producer can block after the first KiB, without flushing.
-                input.write_all(&html.as_bytes()[..1024])?;
+                let pause = if flush { 2048 } else { 1024 };
+                input.write_all(&html.as_bytes()[..pause])?;
+                if flush {
+                    input.flush()?;
+                }
                 arrived = rx
                     .recv_timeout(std::time::Duration::from_secs(10))
                     .expect("page body before EOF");
-                input.write_all(&html.as_bytes()[1024..])?;
+                input.write_all(&html.as_bytes()[pause..])?;
                 Ok(())
             },
         )
@@ -6031,6 +6043,201 @@ fn translucent_sweep_applies_opacity_once_at_mesh_boundaries() {
                 c[0].abs_diff(red) <= 9 && c[1] == 0 && c[2].abs_diff(255 - red) <= 9,
                 "{name} at ({x},{y}): {c:?}"
             );
+        }
+    }
+}
+
+#[test]
+fn reader_stream_preserves_late_read_failure_after_delivery() {
+    use std::io::{self, Read};
+    struct Disconnect;
+    impl Read for Disconnect {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(io::Error::new(
+                io::ErrorKind::ConnectionReset,
+                "source disconnected",
+            ))
+        }
+    }
+    let html = long_input(PAGE_CSS, 8, |i| format!("<p>page {i}</p>"));
+    let prefixed = format!("<!--{}-->{}", "x".repeat(1024), &html[..1024]);
+    let delayed = format!("<!--{}-->{}", "x".repeat(256 * 1024), &html[..1024]);
+    for head in [&html[..1024], &prefixed, &delayed] {
+        let mut bytes = Vec::new();
+        let reader = head.as_bytes().chain(Disconnect);
+        let err = Renderer::new(RenderOptions::default())
+            .unwrap()
+            .render_reader_streaming_to(reader, None, &Config::default(), &mut bytes)
+            .unwrap_err();
+        assert!(err.to_string().contains("source disconnected"), "{err}");
+        assert!(bytes.windows(9).any(|w| w == b"endstream"));
+        assert!(bytes.windows(11).any(|w| w == b"/Type /Page"));
+        assert!(!bytes.windows(9).any(|w| w == b"startxref"));
+    }
+}
+
+#[test]
+fn invalid_html_reader_count_is_an_input_error() {
+    struct Invalid;
+    impl std::io::Read for Invalid {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            Ok(buf.len() + 1)
+        }
+    }
+    let err = Renderer::new(RenderOptions::default())
+        .unwrap()
+        .render_reader_streaming_to(Invalid, None, &Config::default(), &mut Vec::new())
+        .unwrap_err();
+    assert!(err.to_string().contains("invalid HTML read count"), "{err}");
+}
+
+#[test]
+fn reader_bounds_extra_layout_requests_for_fragmented_input() {
+    use std::io::{self, Read, Write};
+
+    struct Fragments {
+        left: usize,
+        step: usize,
+        byte: u8,
+    }
+    impl Read for Fragments {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let n = self.left.min(self.step).min(buf.len());
+            self.left -= n;
+            buf[..n].fill(self.byte);
+            Ok(n)
+        }
+    }
+
+    #[derive(Default)]
+    struct Requests {
+        bytes: usize,
+        pauses: Vec<usize>,
+    }
+    impl Write for Requests {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.bytes += buf.len();
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            self.pauses.push(self.bytes);
+            Ok(())
+        }
+    }
+
+    for step in [1, 4096, 65536] {
+        let mut requests = Requests::default();
+        let reader = Fragments {
+            left: 2 * 65536,
+            step,
+            byte: b'x',
+        };
+        crate::stream::feed_reader(reader, &mut requests).unwrap();
+        assert_eq!(requests.bytes, 2 * 65536);
+        let expected: Vec<usize> = match step {
+            1 => (1..1024).chain(1025..=1040).collect(),
+            4096 => (4096..65536).step_by(4096).collect(),
+            _ => vec![],
+        };
+        assert_eq!(requests.pauses, expected);
+    }
+
+    // Preserve the prompt when a short text read crosses the initial boundary.
+    let mut crossing = Requests::default();
+    let reader = io::repeat(b'x').take(65535).chain(&b"xy"[..]);
+    crate::stream::feed_reader(reader, &mut crossing).unwrap();
+    assert_eq!(crossing.pauses, [65535, 65537]);
+
+    let mut requests = Requests::default();
+    let reader = Fragments {
+        left: 4 * 65536 - 1,
+        step: 1,
+        byte: b'>',
+    };
+    crate::stream::feed_reader(reader, &mut requests).unwrap();
+    let late: Vec<_> = requests.pauses.into_iter().filter(|&n| n > 65536).collect();
+    assert_eq!(
+        late,
+        (65537..65553).chain(131072..131088).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn image_rendering_controls_raster_interpolation() {
+    for (html, expected) in [
+        (
+            "<style>p::before{content:url(dot.png);image-rendering:pixelated}</style><p>B</p>",
+            &[false][..],
+        ),
+        (
+            "<style>p{image-rendering:pixelated}p::after{content:url(dot.png)}</style><p>B</p>",
+            &[false],
+        ),
+        (
+            "<style>p{image-rendering:pixelated}p::after{content:url(dot.png);image-rendering:auto}</style><p>B</p>",
+            &[true],
+        ),
+        (
+            "<style>p::before,p::after{content:url(dot.png)}p::after{image-rendering:crisp-edges}</style><p>B</p>",
+            &[false, true],
+        ),
+        (
+            "<div style='image-rendering:pixelated'><img src='dot.png'></div>",
+            &[false],
+        ),
+        (
+            "<div style='width:24px;height:24px;background:url(dot.png);image-rendering:crisp-edges'></div>",
+            &[false],
+        ),
+        (
+            "<style>p::before{content:'A';background:url(dot.png);image-rendering:pixelated}</style><p>B</p>",
+            &[false],
+        ),
+        (
+            "<div style='image-rendering:pixelated'><img src='dot.png'><img style='image-rendering:auto' src='dot.png'></div>",
+            &[false, true],
+        ),
+        (
+            "<img style='image-rendering:smooth' src='dot.png'><img style='image-rendering:high-quality' src='dot.png'>",
+            &[true],
+        ),
+    ] {
+        let (dir, path) = input(&format!("{PAGE_CSS}{html}"));
+        std::fs::write(dir.path().join("dot.png"), super::assets_tests::dot_png()).unwrap();
+        let renderer = Renderer::new(RenderOptions::default()).unwrap();
+        let config = Config::default();
+        let mut streamed = Vec::new();
+        renderer
+            .render_streaming_to(
+                &path,
+                &Config::builder().tagged(true).build(),
+                &mut streamed,
+            )
+            .unwrap();
+        for data in [
+            streamed,
+            renderer.render(&path, &config).unwrap(),
+            renderer.render_streaming(&path, &config).unwrap(),
+        ] {
+            let pdf = lopdf::Document::load_mem(&data).unwrap();
+            let mut images: Vec<_> = pdf
+                .objects
+                .values()
+                .filter_map(|o| o.as_stream().ok())
+                .filter(|s| {
+                    s.dict.get(b"Subtype").and_then(|o| o.as_name()).ok() == Some(b"Image")
+                        && s.dict.get(b"ColorSpace").and_then(|o| o.as_name()).ok()
+                            != Some(b"DeviceGray")
+                })
+                .map(|s| {
+                    s.dict
+                        .get(b"Interpolate")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false)
+                })
+                .collect();
+            images.sort();
+            assert_eq!(images, expected, "{html}");
         }
     }
 }

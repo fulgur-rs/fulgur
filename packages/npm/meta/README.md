@@ -54,10 +54,12 @@ npx @fulgur-rs/cli render rows.html --engine raikiri --stream -o rows.pdf
 ```
 
 Add `--data rows.json` to stream MiniJinja output directly to layout. The
-template and JSON stay in memory. Streaming requires a file and rejects `--stdin`,
-`--tagged` or `--pdf-ua`. Put styles in the document head. Streaming ignores
-body style elements and fixed elements introduced after the first page is
-delivered. The complete PDF is written at the end, including with `-o -`.
+template and JSON stay in memory. Use `--stdin` in place of the input file
+to read HTML from a pipe. Only one of HTML and JSON can use stdin.
+Add `--tagged` to include a structure tree. Put styles in the document head.
+Streaming ignores body style elements and fixed elements introduced after the
+first page is delivered. With `-o -`, pages reach stdout during layout.
+Discard partial output on failure.
 
 ## Commands
 
@@ -100,7 +102,7 @@ fulgur render template.html -o invoice.pdf -d data.json
 |---|---|
 | `-o, --output <PATH>` | Output PDF path (required; use `-` for stdout) |
 | `--stdin` | Read HTML from stdin |
-| `--stream` | Read and lay out an HTML file incrementally (Raikiri only) |
+| `--stream` | Read and lay out HTML incrementally (Raikiri only) |
 | `--engine <ENGINE>` | Layout engine (`blitz` by default or experimental `raikiri`) |
 | `-s, --size <SIZE>` | Page size: `A4`, `Letter`, `A3` (default: `A4`) |
 | `-l, --landscape` | Landscape orientation |
