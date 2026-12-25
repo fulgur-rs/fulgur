@@ -1,7 +1,9 @@
 use super::{LinkTargets, RootSpace};
 use fulgur_core::units::PX_TO_PT;
 use percent_encoding::percent_decode_str;
-use raikiri_html::{NodeId, Page, PaintRect};
+use raikiri_html::{
+    NodeId, NodeKind, Page, PaintRect, PositionedGlyphRun, computed::ComputedDisplay,
+};
 use yuba::geom::{Point, Rect};
 
 /// Where a link on a page points.
@@ -242,6 +244,133 @@ fn through(space: RootSpace, corners: [(f32, f32); 4]) -> Option<[(f32, f32); 4]
     ])
 }
 
+// Scan at most once per page, and only for decorated text links. Keep
+// their fragments and direct containing blocks, not every painted box.
+type LinkBoxes<'a> = std::collections::HashMap<NodeId, Option<raikiri_html::Fragment<'a>>>;
+
+fn link_boxes<'a>(
+    page: &Page<'a>,
+    lines: &std::collections::HashMap<NodeId, LineWidths>,
+) -> LinkBoxes<'a> {
+    let dom = page.dom();
+    let parents: std::collections::HashSet<_> =
+        lines.keys().filter_map(|&id| dom.parent(id)).collect();
+    let mut boxes = LinkBoxes::new();
+    for f in page.fragments() {
+        if lines.contains_key(&f.node()) || parents.contains(&f.node()) {
+            // Multiple placements cannot be matched by node alone.
+            boxes
+                .entry(f.node())
+                .and_modify(|entry| *entry = None)
+                .or_insert(Some(f));
+        }
+    }
+    boxes
+}
+
+// Text fragments can span the whole line box, including unrelated
+// siblings. For simple inline links match each line to the positioned
+// text and narrow only the inline axis. Keep layout geometry for boxes,
+// images, transformed text and ambiguous matches.
+#[derive(Default)]
+struct LineWidths {
+    lines: Vec<(f32, f32, f32)>,
+    unsupported: bool,
+}
+
+impl LineWidths {
+    fn add(&mut self, run: &PositionedGlyphRun<'_>) {
+        if run.vertical || run.transform.is_some() {
+            self.unsupported = true;
+            return;
+        }
+        let (x, y) = run.origin;
+        if run.advance <= 0. {
+            return;
+        }
+        if let Some((baseline, left, right)) = self.lines.last_mut()
+            && *baseline == y
+        {
+            *left = left.min(x);
+            *right = right.max(x + run.advance);
+        } else {
+            self.lines.push((y, x, x + run.advance));
+        }
+    }
+
+    fn narrow<'a>(
+        &self,
+        quads: &mut [[(f32, f32); 4]],
+        style: &super::ComputedValues,
+        geometry: impl FnOnce() -> Option<(raikiri_html::Fragment<'a>, Option<f32>)>,
+    ) {
+        use super::ComputedLengthPercentageOrCalc::Px;
+        use raikiri_style::ComputedPadding::Linear;
+        if self.unsupported || self.lines.len() != quads.len() {
+            return;
+        }
+        let border = super::border::widths(style);
+        let padding = (&style.padding.left, &style.padding.right);
+        let (before, after) = (border.left, border.right);
+        let plain =
+            matches!(padding, (Linear(Px(0.)), Linear(Px(0.)))) && before == 0. && after == 0.;
+        let (start, end, sliced) = if plain {
+            (0., 0., None)
+        } else {
+            let Some((f, basis)) = geometry() else { return };
+            let (a, b) = match padding {
+                (Linear(Px(a)), Linear(Px(b))) => (*a, *b),
+                _ if f.content_rect().is_some() => {
+                    let pad = super::padding(style, f.paint_rect(), f.content_rect());
+                    (pad.left, pad.right)
+                }
+                // Split inline boxes lack a single content rectangle. Resolve
+                // percentages only with a known containing block.
+                (a, b) => {
+                    let Some(basis) = basis else { return };
+                    (a.resolve(basis), b.resolve(basis))
+                }
+            };
+            let sliced = (style.box_decoration_break
+                != raikiri_style::property::BoxDecorationBreak::Clone)
+                .then_some((
+                    f.is_first_fragment().unwrap_or(true),
+                    f.is_last_fragment().unwrap_or(true),
+                ));
+            (a.max(0.) + before, b.max(0.) + after, sliced)
+        };
+        let count = quads.len();
+        for (i, (quad, &(y, left, right))) in quads.iter_mut().zip(&self.lines).enumerate() {
+            let (start, end) = if let Some((first, last)) = sliced {
+                let cut = super::Slice::line_piece(style, first && i == 0, last && i + 1 == count);
+                (
+                    if cut.left { 0. } else { start },
+                    if cut.right { 0. } else { end },
+                )
+            } else {
+                (start, end)
+            };
+            let [a, b, c, d] = *quad;
+            if a.1 == b.1
+                && c.1 == d.1
+                && a.0 == d.0
+                && b.0 == c.0
+                && a.1 <= y
+                && y <= c.1
+                && a.0 <= left
+                && right <= b.0
+            {
+                let left = (left - start).max(a.0);
+                let right = (right + end).min(b.0);
+                quad[0].0 = left;
+                quad[3].0 = left;
+                quad[1].0 = right;
+                quad[2].0 = right;
+            }
+        }
+    }
+}
+
 /// The links of `page` that have a target and a visible area once placed.
 /// `space` is the root element's transform, which moves the areas of a page
 /// that the painter draws through it.
@@ -250,8 +379,41 @@ pub(crate) fn links(
     placement: Placement,
     space: RootSpace,
     targets: &LinkTargets<'_>,
+    runs: &[PositionedGlyphRun<'_>],
 ) -> impl Iterator<Item = PageLink> {
-    page.links().filter_map(move |link| {
+    let mut links = page.links().peekable();
+    let dom = page.dom();
+    let mut widths = std::collections::HashMap::<NodeId, LineWidths>::new();
+    if links.peek().is_some() {
+        for run in runs {
+            if let Some(owner) = super::text_clip::run_element(dom, run)
+                && dom.local_name(owner) == Some("a")
+            {
+                widths.entry(owner).or_default().add(run);
+            }
+        }
+    }
+    let mut boxes = None;
+    links.filter_map(move |mut link| {
+        if let Some(width) = widths.get(&link.owner)
+            && let Some(style) = page.computed(link.owner)
+            && style.display == ComputedDisplay::Inline
+            && dom
+                .children(link.owner)
+                .all(|n| dom.kind(n) == Some(NodeKind::Text) || dom.local_name(n) == Some("br"))
+        {
+            width.narrow(&mut link.paint_quads, style, || {
+                let boxes = boxes.get_or_insert_with(|| link_boxes(page, &widths));
+                let f = boxes.get(&link.owner).copied().flatten()?;
+                let basis = dom.parent(link.owner).and_then(|parent| {
+                    if page.computed(parent)?.display != ComputedDisplay::Block {
+                        return None;
+                    }
+                    Some(boxes.get(&parent).copied().flatten()?.content_rect()?.width)
+                });
+                Some((f, basis))
+            });
+        }
         if link.target.is_empty() {
             return None;
         }

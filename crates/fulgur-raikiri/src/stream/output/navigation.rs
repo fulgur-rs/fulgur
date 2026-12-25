@@ -68,6 +68,15 @@ enum Action<'a> {
     Uri(&'a str),
 }
 
+#[cfg(test)]
+mod tests;
+
+// Before PDF 1.6, each clickable region needs its own rectangle. A
+// single bounding box would cover whitespace between the fragments.
+fn regions(areas: &[Area], quads: bool) -> std::slice::Chunks<'_, Area> {
+    areas.chunks(if quads { areas.len().max(1) } else { 1 })
+}
+
 // External actions are final at page delivery, even before the structure tree.
 // Only mixed arrays need slots to keep their original annotation order.
 pub(super) fn emit_ready(
@@ -78,6 +87,7 @@ pub(super) fn emit_ready(
     targets: &mut Targets,
     mut tags: Option<&mut super::Native>,
 ) -> Result<Option<Box<super::PendingLinks>>> {
+    let quads = doc.version() >= (1, 6);
     let ready = |link: &PageLink| matches!(link.href, Href::External(_));
     let mut slots = Vec::new();
     let last = links.iter().rposition(ready);
@@ -88,25 +98,22 @@ pub(super) fn emit_ready(
         }
         match link.href {
             Href::External(uri) => {
-                let (bounds, action) = annotation(
-                    height,
-                    &link.areas,
-                    doc.version() >= (1, 6),
-                    Action::Uri(&uri),
-                );
-                if let Some(index) = link.tag {
-                    let tree = tags.as_deref_mut().ok_or_else(|| {
-                        Error::PdfGeneration("missing link structure tree".into())
-                    })?;
-                    let (reserved, text) = tree.annotation_parent(doc, index)?;
-                    doc.deferred_link(&mut annotations, None, bounds, text, reserved, action)?;
-                } else {
-                    doc.deferred_link(&mut annotations, None, bounds, None, None, action)?;
+                for areas in regions(&link.areas, quads) {
+                    let (bounds, action) = annotation(height, areas, quads, Action::Uri(&uri));
+                    if let Some(index) = link.tag {
+                        let tree = tags.as_deref_mut().ok_or_else(|| {
+                            Error::PdfGeneration("missing link structure tree".into())
+                        })?;
+                        let (reserved, text) = tree.annotation_parent(doc, index)?;
+                        doc.deferred_link(&mut annotations, None, bounds, text, reserved, action)?;
+                    } else {
+                        doc.deferred_link(&mut annotations, None, bounds, None, None, action)?;
+                    }
                 }
             }
             Href::Internal(name) => {
                 if last.is_some_and(|last| i < last) {
-                    slots.push(annotations.reserve_slot());
+                    slots.extend(regions(&link.areas, quads).map(|_| annotations.reserve_slot()));
                 }
                 pending.push(PendingLink {
                     target: targets.intern(name),
@@ -139,32 +146,33 @@ pub(super) fn links(
     tags: &crate::tagging::native::Links,
     dests: &[Option<Ref>],
 ) -> Result<()> {
-    for (i, link) in links.iter().enumerate() {
-        let Some(dest) = dests[link.target] else {
-            continue;
-        };
-        let parent = link
-            .tag
-            .map(|i| {
-                tags.get(&i).ok_or_else(|| {
-                    Error::PdfGeneration("missing internal link structure element".into())
+    let quads = doc.version() >= (1, 6);
+    let mut slots = slots.iter();
+    for link in &links {
+        for areas in regions(&link.areas, quads) {
+            // Missing targets still own their slots in the annotation order.
+            let slot = slots.next();
+            let Some(dest) = dests[link.target] else {
+                continue;
+            };
+            let parent = link
+                .tag
+                .map(|i| {
+                    tags.get(&i).ok_or_else(|| {
+                        Error::PdfGeneration("missing internal link structure element".into())
+                    })
                 })
-            })
-            .transpose()?;
-        let (bounds, action) = annotation(
-            page.height(),
-            &link.areas,
-            doc.version() >= (1, 6),
-            Action::GoTo(dest),
-        );
-        doc.deferred_link(
-            &mut annotations,
-            slots.get(i),
-            bounds,
-            parent.and_then(|(_, name)| name.as_deref()),
-            parent.map(|(id, _)| id),
-            action,
-        )?;
+                .transpose()?;
+            let (bounds, action) = annotation(page.height(), areas, quads, Action::GoTo(dest));
+            doc.deferred_link(
+                &mut annotations,
+                slot,
+                bounds,
+                parent.and_then(|(_, name)| name.as_deref()),
+                parent.map(|(id, _)| id),
+                action,
+            )?;
+        }
     }
     doc.finish_annotations(annotations)?;
     Ok(())

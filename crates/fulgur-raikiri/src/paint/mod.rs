@@ -138,6 +138,7 @@ fn margin_links(
         },
         RootSpace::Plain,
         targets,
+        &[],
     )
 }
 
@@ -355,6 +356,7 @@ impl<'a> PaintState<'a> {
             },
             space,
             targets,
+            runs,
         )
         .collect();
         Ok(Painted { links, running })

@@ -1,4 +1,6 @@
 pub mod content_stream;
+#[allow(dead_code)]
+pub mod links;
 
 /// Count reachable pages in completed output. Metadata, attachments and
 /// streams can contain arbitrary text, including page dictionary tokens.

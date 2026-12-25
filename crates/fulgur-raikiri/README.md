@@ -271,7 +271,16 @@ fragments share the reservation across pages. The structure tree places
 the annotation references after the link content. Internal links keep
 their positions in the annotation array until their targets are known.
 
-Raikiri PDF links use all quads supplied by the page API. Fragment links use
+For horizontal inline links containing only text and line breaks, the writer
+uses the positioned text width when it can match each line to a page
+fragment. Single-line links include resolved horizontal padding and borders.
+Links with unresolved padding or horizontal decorations split across lines
+keep their layout regions, as do transformed text, nested elements, images
+and running elements. PDF 1.4 and 1.5 use one rectangular annotation per
+region. PDF 1.6 and later can group multiple regions in one annotation using
+`QuadPoints`. All regions of a tagged link share one logical `Link` element.
+
+Fragment links use
 rendered anchors (including percent-encoded names and the first duplicate
 anchor); missing targets are omitted. Other links are resolved against the
 document base URL. The writer converts destinations and link rectangles from CSS pixels to

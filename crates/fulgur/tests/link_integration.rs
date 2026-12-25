@@ -1,7 +1,14 @@
 //! Integration tests: `<a href>` is emitted as PDF `/Link` annotation.
 
-use fulgur::Engine;
-use fulgur::asset::AssetBundle;
+mod support;
+use fulgur::{Engine, asset::AssetBundle};
+use support::links::{Target, read};
+
+fn check_uri(bytes: Vec<u8>, uri: &str) {
+    let links = read(bytes);
+    assert_eq!(links.len(), 1, "{links:?}");
+    assert_eq!(links[0].target, Target::Uri(uri.into()));
+}
 
 // Minimal 1x1 red PNG (69 bytes) — shared with background_test.rs.
 const MINIMAL_PNG: &[u8] = &[
@@ -26,14 +33,7 @@ fn engine_with_png(name: &str) -> Engine {
 fn external_link_produces_uri_action_in_pdf() {
     let html = r#"<html><body><p><a href="https://example.com">click</a></p></body></html>"#;
     let bytes = engine().render(html).expect("render");
-    assert!(bytes.starts_with(b"%PDF"));
-    let text = String::from_utf8_lossy(&bytes);
-    assert!(text.contains("/Link"), "missing /Link annotation subtype");
-    assert!(text.contains("/URI"), "missing /URI action type");
-    assert!(
-        text.contains("https://example.com"),
-        "missing URI string in PDF body"
-    );
+    check_uri(bytes, "https://example.com");
 }
 
 #[test]
@@ -44,23 +44,17 @@ fn internal_anchor_produces_destination() {
         <h2 id="section">Target</h2>
     </body></html>"##;
     let bytes = engine().render(html).expect("render");
-    assert!(bytes.starts_with(b"%PDF"));
-    let text = String::from_utf8_lossy(&bytes);
-    assert!(text.contains("/Link"), "missing /Link annotation");
-    // krilla serializes XYZ destinations; the annotation dict references
-    // it via /Dest (indirect object reference) and the destination itself
-    // carries /XYZ.
-    assert!(
-        text.contains("/XYZ") || text.contains("/Dest"),
-        "missing internal destination marker (/XYZ or /Dest)"
-    );
+    let links = read(bytes);
+    assert_eq!(links.len(), 1);
+    assert_eq!(links[0].page, 1);
+    assert!(matches!(links[0].target, Target::Page(n) if n > 1));
 }
 
 #[test]
 fn unresolved_internal_anchor_is_ignored_not_error() {
     let html = r##"<html><body><p><a href="#nope">dangling</a></p></body></html>"##;
     let bytes = engine().render(html).expect("render should not fail");
-    assert!(bytes.starts_with(b"%PDF"));
+    assert!(read(bytes).is_empty());
 }
 
 #[test]
@@ -73,17 +67,14 @@ fn multiline_link_merges_into_single_annotation_with_multiple_quads() {
         long
     );
     let bytes = engine().render(&html).unwrap();
-    let text = String::from_utf8_lossy(&bytes);
-    // Single <a> with text broken across multiple lines → one LinkAnnotation
-    // that carries multiple QuadPoints. PDF writer emits /QuadPoints array
-    // only when the annotation has more than one rectangle.
-    assert!(
-        text.contains("/QuadPoints"),
-        "expected /QuadPoints in multi-line link"
-    );
-    // URI should appear once (one occurrence, not one per line)
-    let uri_count = text.matches("https://multiline.test").count();
-    assert!(uri_count >= 1, "URI missing");
+    let links = read(bytes);
+    assert!(!links.is_empty());
+    let mut pages = std::collections::HashSet::new();
+    for link in links {
+        assert_eq!(link.target, Target::Uri("https://multiline.test".into()));
+        assert!(pages.insert(link.page));
+        assert!(link.quads > 1);
+    }
 }
 
 #[test]
@@ -101,14 +92,15 @@ fn link_spanning_page_break_emits_annotation_on_each_page() {
     </body></html>"##
     );
     let bytes = engine().render(&html).unwrap();
-    let text = String::from_utf8_lossy(&bytes);
-    // Page-crossing links must produce ONE annotation per page (can't share across pages).
-    // Expect the URI to appear at least twice in the PDF byte stream (once per /URI entry).
-    let uri_count = text.matches("https://cross.test").count();
-    assert!(
-        uri_count >= 2,
-        "expected URI on both pages, got {uri_count}"
-    );
+    let links = read(bytes);
+    assert!(links.len() >= 2);
+    for link in &links {
+        assert_eq!(link.target, Target::Uri("https://cross.test".into()));
+    }
+    for pair in links.windows(2) {
+        assert_eq!(pair[0].page + 1, pair[1].page);
+        assert_ne!(pair[0].id, pair[1].id);
+    }
 }
 
 #[test]
@@ -119,9 +111,7 @@ fn link_works_through_gcpm_render_path() {
         <body><p><a href="https://gcpm.test">click</a></p></body>
     </html>"##;
     let bytes = engine().render(html).unwrap();
-    let text = String::from_utf8_lossy(&bytes);
-    assert!(text.contains("/Link"), "GCPM path missing /Link");
-    assert!(text.contains("https://gcpm.test"), "GCPM path missing URI");
+    check_uri(bytes, "https://gcpm.test");
 }
 
 #[test]
@@ -137,32 +127,21 @@ fn margin_box_running_element_link_keeps_pdf_annotation() {
         </body>
     </html>"##;
     let bytes = engine().render(html).unwrap();
-    let text = String::from_utf8_lossy(&bytes);
-    assert!(
-        text.contains("/Link"),
-        "margin-box anchor should emit a PDF link annotation"
-    );
-    assert!(text.contains("/URI"), "missing /URI action type");
-    let uri_count = text.matches("https://margin-box-link.test").count();
-    assert!(
-        uri_count >= 2,
-        "expected both source running element and margin-box render to keep link annotations, got {uri_count} URI entries"
-    );
+    let links = read(bytes);
+    assert!(links.len() >= 2);
+    for link in links {
+        assert_eq!(
+            link.target,
+            Target::Uri("https://margin-box-link.test".into())
+        );
+    }
 }
 
 #[test]
 fn anchor_wrapping_inline_image_is_clickable() {
     let html = r##"<html><body><p><a href="https://img.test"><img src="pixel.png" width="100" height="50"/></a></p></body></html>"##;
     let bytes = engine_with_png("pixel.png").render(html).unwrap();
-    let text = String::from_utf8_lossy(&bytes);
-    assert!(
-        text.contains("/Link"),
-        "anchor-wrapping image missing /Link"
-    );
-    assert!(
-        text.contains("https://img.test"),
-        "URI missing — anchor-wrapping image not clickable"
-    );
+    check_uri(bytes, "https://img.test");
 }
 
 #[test]
@@ -177,38 +156,10 @@ fn named_image_link_has_a_figure_and_a_tagged_annotation() {
        aria-labelledby="name missing name" aria-label="Other" alt="Image"/></a></p></body></html>"#,
         )
         .unwrap();
-    let doc = lopdf::Document::load_mem(&bytes).unwrap();
-    let dicts = || doc.objects.values().filter_map(|o| o.as_dict().ok());
-    let figure = dicts()
-        .find(|d| d.get(b"S").and_then(|o| o.as_name()).ok() == Some(b"Figure"))
-        .unwrap();
-    assert_eq!(
-        lopdf::decode_text_string(figure.get(b"Alt").unwrap()).unwrap(),
-        "Shop"
-    );
-    let parent = figure.get_deref(b"P", &doc).unwrap().as_dict().unwrap();
-    assert_eq!(parent.get(b"S").unwrap().as_name().unwrap(), b"Link");
-    let children = parent.get_deref(b"K", &doc).unwrap().as_array().unwrap();
-    let reference = children
-        .iter()
-        .filter_map(|o| o.as_dict().ok())
-        .find(|d| d.has(b"Obj"))
-        .unwrap();
-    let annotation = reference
-        .get_deref(b"Obj", &doc)
-        .unwrap()
-        .as_dict()
-        .unwrap();
-    assert_eq!(
-        annotation.get(b"Subtype").unwrap().as_name().unwrap(),
-        b"Link"
-    );
-    assert_eq!(
-        lopdf::decode_text_string(annotation.get(b"Contents").unwrap()).unwrap(),
-        "Shop"
-    );
-    assert!(annotation.has(b"StructParent"));
-    assert!(figure.has(b"K"));
+    let links = read(bytes);
+    assert_eq!(links.len(), 1);
+    assert_eq!(links[0].figures, ["Shop"]);
+    assert_eq!(links[0].contents.as_deref(), Some("Shop"));
 }
 
 #[test]
@@ -223,24 +174,232 @@ fn one_link_owns_text_and_multiple_inline_images() {
        <img src="pixel.png" width="20" height="20" alt="B"/></a></p></body></html>"#,
         )
         .unwrap();
-    let doc = lopdf::Document::load_mem(&bytes).unwrap();
-    let by_role = |role: &[u8]| {
-        doc.objects
-            .iter()
-            .filter_map(|(id, o)| {
-                let dict = o.as_dict().ok()?;
-                (dict.get(b"S").and_then(|o| o.as_name()).ok() == Some(role)).then_some((*id, dict))
-            })
-            .collect::<Vec<_>>()
-    };
-    let links = by_role(b"Link");
+    let links = read(bytes);
     assert_eq!(links.len(), 1);
-    let figures = by_role(b"Figure");
-    assert_eq!(figures.len(), 2);
-    for (_, figure) in figures {
-        assert_eq!(
-            figure.get(b"P").unwrap().as_reference().unwrap(),
-            links[0].0
+    assert_eq!(links[0].figures, ["A", "B"]);
+}
+
+#[test]
+fn metadata_cannot_supply_a_second_clickable_page() {
+    let bytes = Engine::builder()
+        .title("https://cross.test")
+        .build()
+        .render(r#"<p><a href="https://cross.test">One</a></p>"#)
+        .unwrap();
+    check_uri(bytes, "https://cross.test");
+}
+
+#[test]
+fn escaped_uri_has_one_action() {
+    let bytes = engine()
+        .render(r#"<p><a href="https://example.com/a(b)c">go</a></p>"#)
+        .unwrap();
+    check_uri(bytes, "https://example.com/a(b)c");
+}
+
+#[cfg(feature = "raikiri")]
+#[test]
+fn wrapped_links_preserve_areas_order_and_destinations_across_pdf_versions() {
+    use Target::{Page, Uri};
+    use fulgur::{Backend, EngineExt, PdfSettings, PdfVersion::*};
+    use std::collections::HashSet;
+    let html = r##"<!doctype html><html><body>
+        <p><a href="#absent">Missing<br>X</a></p>
+        <p>See <a href="#last">Long internal link<br>I</a> now</p>
+        <p>See <a href="https://example.org/path">Long external link<br>E</a> now</p>
+        <p style="break-before:page">Middle</p>
+        <p style="break-before:page" id="last">Target</p>
+    </body></html>"##;
+    for version in [V1_4, V1_5, V1_6, V1_7, V2_0] {
+        let engine = Engine::builder()
+            .tagged(true)
+            .template("links.html", html)
+            .pdf_settings(PdfSettings {
+                version,
+                ..Default::default()
+            })
+            .build();
+        let check = |bytes| {
+            let links = read(bytes);
+            let split = matches!(version, V1_4 | V1_5);
+            assert_eq!(
+                links.len(),
+                if split { 4 } else { 2 },
+                "{version:?}: {links:?}"
+            );
+            let mut parents = HashSet::new();
+            for (i, link) in links.iter().enumerate() {
+                assert_eq!(link.page, 1);
+                assert!(parents.insert(link.parent.expect("tagged link")));
+                assert_eq!(
+                    link.target,
+                    if i < links.len() / 2 {
+                        Page(3)
+                    } else {
+                        Uri("https://example.org/path".into())
+                    }
+                );
+                assert_eq!(link.quads, if split { 0 } else { 2 });
+            }
+            if split {
+                for pair in links.as_chunks::<2>().0 {
+                    assert_eq!(pair[0].tag, pair[1].tag);
+                    assert!(pair[0].rect.lly > pair[1].rect.lly);
+                    assert!(pair[0].rect.urx > pair[1].rect.urx + 10., "{pair:?}");
+                }
+            }
+        };
+        check(engine.render_html_with(Backend::Raikiri, html).unwrap());
+        check(
+            engine
+                .render_template_streaming_with(Backend::Raikiri)
+                .unwrap(),
+        );
+        let mut out = Vec::new();
+        engine
+            .render_template_streaming_to_with(Backend::Raikiri, &mut out)
+            .unwrap();
+        check(out);
+    }
+}
+
+#[cfg(feature = "raikiri")]
+#[test]
+fn adjacent_links_do_not_cover_each_other_or_the_intervening_text() {
+    use fulgur::{Backend, EngineExt};
+    let html = r##"<!doctype html><p><a href="#last">Here</a> plain text <a href="https://example.org/next">There</a></p>
+        <p id="last" style="break-before:page">Last</p>"##;
+    let links = read(engine().render_html_with(Backend::Raikiri, html).unwrap());
+    assert_eq!(links.len(), 2);
+    assert_eq!(links[0].target, Target::Page(2));
+    assert_eq!(
+        links[1].target,
+        Target::Uri("https://example.org/next".into())
+    );
+    assert!(links[0].rect.urx + 10. < links[1].rect.llx, "{links:?}");
+}
+
+#[cfg(feature = "raikiri")]
+#[test]
+fn inline_link_includes_padding_and_border_but_not_adjacent_text() {
+    use fulgur::{Backend, EngineExt};
+    let html = r#"<!doctype html>
+        <p><a href="https://example.org/plain">Click</a></p>
+        <p><a href="https://example.org/padded" style="padding:0 24px;background:yellow">Click</a>Next</p>
+        <p><a href="https://example.org/border" style="padding-left:8px;border-right:4px solid">Click</a>Next</p>"#;
+    let links = read(engine().render_html_with(Backend::Raikiri, html).unwrap());
+    assert_eq!(links.len(), 3);
+    let plain = &links[0].rect;
+    for (link, extra) in links[1..].iter().zip([36., 9.]) {
+        assert!((link.rect.llx - plain.llx).abs() < 0.01, "{link:?}");
+        assert!((link.rect.urx - plain.urx - extra).abs() < 0.01, "{link:?}");
+    }
+}
+
+#[cfg(feature = "raikiri")]
+#[test]
+fn decorated_link_fragments() {
+    use fulgur::{Backend, EngineExt, PdfSettings, PdfVersion};
+    let html = r##"<!doctype html><style>p{width:320px;margin:0}a{background:yellow}</style>
+    <p><a href="#end">Alpha</a> text</p>
+    <p><a href="#end" style="padding:0 10%">Alpha</a> text</p>
+    <p><a href="#end" style="padding:0 32px">Alpha</a> text</p>
+    <p>See <a href="#end">Alpha<br>I</a> text</p>
+    <p>See <a href="#end" style="padding:0 16px">Alpha<br>I</a> text</p>
+    <p>See <a href="#end" style="padding:0 16px">Alpha<br>I<br>Last</a> text</p>
+    <p>See <a href="https://example.org/percent" style="padding:0 5%">Alpha<br>I</a> text</p>
+    <p><a href="https://example.org/mixed">word אבג end</a> here</p>
+    <p><a href="#absent">Not found</a> <a href="#end">Jump</a></p>
+    <p id="end" style="break-before:page">End</p>"##;
+    use PdfVersion::*;
+    for version in [V1_4, V1_5, V1_6, V1_7, V2_0] {
+        let split = matches!(version, V1_4 | V1_5);
+        let e = Engine::builder()
+            .template("links", html)
+            .pdf_settings(PdfSettings {
+                version,
+                ..Default::default()
+            })
+            .build();
+        for bytes in [
+            e.render_html_with(Backend::Raikiri, html).unwrap(),
+            e.render_template_streaming_with(Backend::Raikiri).unwrap(),
+        ] {
+            let links = read(bytes);
+            assert_eq!(links.len(), if split { 14 } else { 9 }, "{links:?}");
+            let width = |i: usize| links[i].rect.urx - links[i].rect.llx;
+            let close = |a: f64, b: f64| assert!((a - b).abs() < 0.02, "{a} vs {b}: {links:?}");
+            close(width(1), width(0) + 48.);
+            close(width(2), width(1));
+            if !split {
+                for (link, count) in links[3..7].iter().zip([2, 2, 3, 2]) {
+                    assert_eq!(link.quads, count);
+                }
+                close(width(4), width(6));
+                assert!(width(4) < 240.);
+                assert_eq!(links[8].target, Target::Page(2));
+                continue;
+            }
+            for first in [5, 7, 10] {
+                close(width(first), width(3) + 12.);
+            }
+            for last in [6, 11] {
+                close(width(last), width(4) + 12.);
+            }
+            close(width(8), width(4));
+            assert!(width(9) < 240.);
+            assert!(width(12) > 0. && width(12) < 240.);
+            assert!(
+                links[..10]
+                    .iter()
+                    .all(|link| link.target == Target::Page(2))
+            );
+            assert_eq!(
+                links[10].target,
+                Target::Uri("https://example.org/percent".into())
+            );
+            assert_eq!(links[11].target, links[10].target);
+            assert_eq!(
+                links[12].target,
+                Target::Uri("https://example.org/mixed".into())
+            );
+            assert_eq!(links[13].target, Target::Page(2));
+        }
+    }
+}
+
+#[cfg(feature = "raikiri")]
+#[test]
+fn inline_links_preserve_layout_when_the_text_axis_changes() {
+    use fulgur::{Backend, EngineExt};
+    let html = r##"<!doctype html><style>p{width:320px;margin:0}</style>
+    <p><a href="#end">Alpha</a> text</p>
+    <p><span><a href="#end" style="padding:0 10%">Alpha</a> text</span></p>
+    <p style="transform:rotate(15deg)"><a href="#end">Alpha</a> text</p>
+    <p style="writing-mode:vertical-rl;height:200px"><a href="#end">Alpha</a> text</p>
+    <p id="end" style="break-before:page">End</p>"##;
+    let e = Engine::builder()
+        .tagged(true)
+        .template("links", html)
+        .build();
+    for bytes in [
+        e.render_html_with(Backend::Raikiri, html).unwrap(),
+        e.render_template_streaming_with(Backend::Raikiri).unwrap(),
+    ] {
+        let links = read(bytes);
+        assert_eq!(links.len(), 4, "{links:?}");
+        assert!(
+            links
+                .iter()
+                .all(|l| l.tag.is_some() && l.target == Target::Page(2)),
+            "{links:?}"
+        );
+        let width = |i: usize| links[i].rect.urx - links[i].rect.llx;
+        assert!((width(1) - width(0) - 48.).abs() < 0.02, "{links:?}");
+        assert_eq!(links[2].quads, 1, "{links:?}");
+        assert!(
+            links[3].rect.ury - links[3].rect.lly > width(3),
+            "{links:?}"
         );
     }
 }
