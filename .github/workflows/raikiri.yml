@@ -39,6 +39,9 @@ on:
       - "crates/fulgur-blitz/src/engine.rs"
       - "crates/fulgur-blitz/src/render.rs"
       - "crates/fulgur-blitz/src/lib.rs"
+      - "crates/fulgur-blitz/src/svg.rs"
+      - "crates/fulgur-blitz/tests/native_writer.rs"
+      - "crates/fulgur-blitz/tests/positioned_text.rs"
       # Only the files that can break the fulgur-vrt `raikiri` feature build;
       # Blitz golden and fixture updates do not need this workflow.
       - "crates/fulgur-vrt/Cargo.toml"
@@ -75,6 +78,9 @@ on:
       - "crates/fulgur-blitz/src/engine.rs"
       - "crates/fulgur-blitz/src/render.rs"
       - "crates/fulgur-blitz/src/lib.rs"
+      - "crates/fulgur-blitz/src/svg.rs"
+      - "crates/fulgur-blitz/tests/native_writer.rs"
+      - "crates/fulgur-blitz/tests/positioned_text.rs"
       # Only the files that can break the fulgur-vrt `raikiri` feature build;
       # Blitz golden and fixture updates do not need this workflow.
       - "crates/fulgur-vrt/Cargo.toml"
@@ -184,6 +190,8 @@ jobs:
           # Exercise embedded ICC profiles and delivery before EOF without a validator.
           cargo llvm-cov nextest -p fulgur --features fulgur/raikiri,fulgur/parallel --test ink_images --profile ci --no-report --run-ignored all
           cargo llvm-cov nextest -p fulgur-cli --features fulgur-cli/raikiri --test streaming --profile ci --no-report --run-ignored only ordinary_cmyk_page_before_input_eof
+          # Reuse the installed CJK collection and renderers for the other native backend.
+          YUBA_TEST_FONT="$YUBA_CJK_FONT" cargo llvm-cov nextest -p fulgur-blitz --lib --test native_writer --test positioned_text --profile ci --no-report --run-ignored only
           cargo llvm-cov report --lcov --output-path lcov.info
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@v7.1.1
