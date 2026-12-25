@@ -55,6 +55,7 @@ jobs:
             fi
             target/release/fulgur render "$html" "${args[@]}" -o "$pdf"
           done
+          target/release/fulgur render examples/template/template.html --data examples/template/data.json -o examples/template/output.pdf
       - name: Commit updated examples
         if: github.event.pull_request.head.repo.full_name == github.repository
         run: |

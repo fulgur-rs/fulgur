@@ -281,3 +281,33 @@ fn inline_svg_chart_labels_are_selectable() {
         assert_eq!(text.matches(label).count(), 1, "{text}");
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn committed_template_matches_rendered() {
+    let root = repo_root();
+    let tmp = tempfile::tempdir().unwrap();
+    let output = tmp.path().join("invoice.pdf");
+    let status = Command::new(env!("CARGO_BIN_EXE_fulgur"))
+        .current_dir(&root)
+        .env(
+            "FONTCONFIG_FILE",
+            root.join("examples/.fontconfig/fonts.conf"),
+        )
+        .args([
+            "render",
+            "examples/template/template.html",
+            "--data",
+            "examples/template/data.json",
+            "-o",
+        ])
+        .arg(&output)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert!(
+        std::fs::read(output).unwrap()
+            == std::fs::read(root.join("examples/template/output.pdf")).unwrap(),
+        "examples/template/output.pdf is stale — run mise run update-examples"
+    );
+}
