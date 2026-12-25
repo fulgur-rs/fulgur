@@ -612,6 +612,9 @@ impl ColorLine {
         if stops.len() < 2 {
             return None;
         }
+        // Only the covered part of an expanded cycle is visible. Clip it
+        // before normalizing offsets or scaling them to physical coordinates.
+        let visible = repeat.unwrap_or(visible);
         let (mut fixed, mut colors) = fixed_stops(stops, repeat, limit);
         if let Some((from, to)) = repeat {
             let (first, last) = (f64::from(fixed[0]), f64::from(*fixed.last()?));
