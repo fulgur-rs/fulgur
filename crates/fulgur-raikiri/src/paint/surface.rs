@@ -136,7 +136,7 @@ impl SolidBox {
     pub(crate) fn alpha(&self) -> u8 {
         self.color.a
     }
-    pub(crate) fn emit(self, content: &mut pdf_writer::Content) {
+    pub(crate) fn emit(self, content: &mut pdf_writer::Content) -> std::io::Result<()> {
         use yuba::paint::{Color, Fill, fill_path, fill_rects};
         let c = self.color;
         let fill = Fill {
@@ -163,8 +163,9 @@ impl SolidBox {
             }
         }
         if let Some(path) = self.path() {
-            fill_path(content, &path, fill);
+            fill_path(content, &path, fill)?;
         }
+        Ok(())
     }
 }
 

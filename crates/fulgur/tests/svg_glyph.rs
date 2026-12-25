@@ -35,7 +35,7 @@ fn custom() -> fulgur::EngineBuilder {
         assert_eq!(glyph.foreground, [0, 0, 255]);
         let rect = geom::Rect::from_xywh(0., -600., 500., 600.).unwrap();
         surface.set_fill(Some(paint::Color::Rgb(0, 255, 0).into()));
-        surface.draw_path(&geom::PathBuilder::from_rect(rect));
+        surface.draw_path(&geom::PathBuilder::from_rect(rect))?;
         Ok(Some(rect))
     })
 }

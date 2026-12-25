@@ -143,7 +143,7 @@ impl<'a> Renderer<'a> {
     ///         let em = f32::from(glyph.units_per_em);
     ///         let bounds = geom::Rect::from_xywh(0., -em, em, em).unwrap();
     ///         surface.set_fill(Some(paint::Color::Rgb(0, 0, 255).into()));
-    ///         surface.draw_path(&geom::PathBuilder::from_rect(bounds));
+    ///         surface.draw_path(&geom::PathBuilder::from_rect(bounds))?;
     ///         Ok(Some(bounds))
     ///     });
     /// # Ok::<(), fulgur_core::Error>(())

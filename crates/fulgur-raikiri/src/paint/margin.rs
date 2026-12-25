@@ -132,16 +132,19 @@ fn paint_box(
         ));
         // The whole box is one artifact, and marked content does not nest,
         // so the running element is drawn without tags of its own.
+        let page = running.layout.page();
+        let runs = page.text_runs();
         let painted = paint_body(
             surface,
-            &running.layout.page(),
+            &page,
             RootSpace::Plain,
             fonts,
             svg,
             raster,
             &mut Tags::disabled(),
             None,
-            &running.layout.page().text_runs(),
+            &runs,
+            &page.paint_order_for_text_runs(&runs),
         );
         surface.pop();
         surface.pop();
