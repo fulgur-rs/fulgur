@@ -31,6 +31,7 @@ for dir in examples/*/; do
   fi
   target/release/fulgur render "$html" "${args[@]}" -o "$pdf"
 done
+target/release/fulgur render examples/template/template.html --data examples/template/data.json -o examples/template/output.pdf
 """
 
 [tasks.wasm-build]
