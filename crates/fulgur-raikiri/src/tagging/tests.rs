@@ -1705,6 +1705,20 @@ fn ruby_empty_readings_use_the_corresponding_base_in_actual_text() {
 }
 
 #[test]
+fn ruby_generated_readings_are_not_replaced_with_base_text() {
+    for pseudo in ["before", "after"] {
+        let html =
+            format!("<style>rt::{pseudo}{{content:'じ'}}</style><p><ruby>字<rt></rt></ruby></p>");
+        for pdf in [tagged_pdf(&html, &tagged()), stream_pdf(&html)] {
+            let readings = elements(&pdf, b"RT");
+            assert_eq!(readings.len(), 1, "{}", outline(&pdf));
+            assert!(!readings[0].has(b"ActualText"), "{}", outline(&pdf));
+            assert!(pdf.extract_text(&[1]).unwrap().contains("じ"));
+        }
+    }
+}
+
+#[test]
 fn ruby_does_not_extend_readings_across_unmatched_bases() {
     let html = "<p><ruby>食<rt>た</rt>べる</ruby></p>\
                 <p><ruby>東<rt style='display:none'>とう</rt>京<rt>きょう</rt></ruby></p>\

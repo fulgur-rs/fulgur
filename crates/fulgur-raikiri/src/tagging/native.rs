@@ -471,10 +471,21 @@ impl Native {
             if kind == GeneratedKind::After {
                 (order.0, order.1) = closing_position(dom, source);
             }
-            if let Some(alt) = page.generated_alt_text(source, kind) {
-                if alt.is_empty() {
-                    return decoration();
-                }
+            let alt = page.generated_alt_text(source, kind);
+            if alt.as_deref() == Some("") {
+                return decoration();
+            }
+            // A DOM-only reading cannot include CSS-generated text. Keep
+            // the actual RT marks instead of replacing them with the base.
+            if self.elements[id].role == Role::RT.into()
+                && let Some(ruby) = dom
+                    .parent(source)
+                    .and_then(|node| self.containers.get(&node))
+                && let Some(properties) = &mut self.elements[*ruby].properties
+            {
+                properties.tag.actual_text = None;
+            }
+            if let Some(alt) = alt {
                 if label.is_none() {
                     id = if let Some(&span) = self.spans.get(&(source, kind)) {
                         span
