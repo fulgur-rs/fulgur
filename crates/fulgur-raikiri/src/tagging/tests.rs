@@ -1705,13 +1705,31 @@ fn ruby_empty_readings_use_the_corresponding_base_in_actual_text() {
 }
 
 #[test]
+fn ruby_does_not_extend_readings_across_unmatched_bases() {
+    let html = "<p><ruby>食<rt>た</rt>べる</ruby></p>\
+                <p><ruby>東<rt style='display:none'>とう</rt>京<rt>きょう</rt></ruby></p>\
+                <p><ruby><rt>よ</rt>読<rt>よみ</rt></ruby></p>\
+                <p><ruby>字<rt>じ</rt><rt>あざ</rt></ruby></p>";
+    for pdf in [tagged_pdf(html, &tagged()), stream_pdf(html)] {
+        let tree = outline(&pdf);
+        assert!(elements(&pdf, b"Ruby").is_empty(), "{tree}");
+        assert!(elements(&pdf, b"RT").is_empty(), "{tree}");
+        assert!(tree.contains("P[Span[# Span[#] #]]"), "{tree}");
+    }
+}
+
+#[test]
 fn ruby_does_not_infer_hidden_or_nested_readings() {
     let html = "<p><ruby>書<rt>か</rt>く<rt></rt>字<rt style='display:none'>secret</rt></ruby></p>\
                 <p><ruby>東<rt>とう</rt><span>京</span><rt></rt></ruby></p>";
     for pdf in [tagged_pdf(html, &tagged()), stream_pdf(html)] {
-        let readings = elements(&pdf, b"RT");
-        assert_eq!(readings.len(), 2);
-        assert!(readings.iter().all(|rt| !rt.has(b"ActualText")));
+        assert!(elements(&pdf, b"Ruby").is_empty(), "{}", outline(&pdf));
+        assert!(elements(&pdf, b"RT").is_empty());
+        assert!(
+            elements(&pdf, b"Span")
+                .iter()
+                .all(|span| !span.has(b"ActualText"))
+        );
     }
 }
 

@@ -35,18 +35,46 @@ fn visible(page: &Page<'_>, node: NodeId) -> bool {
     })
 }
 
+// Dropped readings leave no mark in the final tree. Inspect the source
+// while it is available, without retaining DOM nodes or ordinary ruby text.
+fn prepare_ruby(page: &Page<'_>, ruby: NodeId, element: &mut Element) {
+    use raikiri_html::computed::ComputedDisplay;
+    let dom = page.dom();
+    let mut omitted = false;
+    for id in dom
+        .children(ruby)
+        .filter(|id| dom.local_name(*id) == Some("rt"))
+    {
+        if !visible(page, id)
+            || page
+                .computed(id)
+                .is_some_and(|s| s.display == ComputedDisplay::None)
+            || dom
+                .attr(id, "aria-hidden")
+                .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"))
+        {
+            as_span(element);
+            return;
+        }
+        omitted |= dom.children(id).next().is_none();
+    }
+    if omitted {
+        if let Some(reading) = ruby_reading(page, ruby) {
+            // Transfer to the final RT once all page windows have closed.
+            element.properties().tag.actual_text = Some(reading);
+        } else {
+            as_span(element);
+        }
+    }
+}
+
 // An explicitly empty rt reads its base verbatim. Only infer the reading
 // for unambiguous text pairs, never from hidden or nested markup.
 fn ruby_reading(page: &Page<'_>, ruby: NodeId) -> Option<String> {
-    use raikiri_html::computed::ComputedDisplay;
-    let dom = page.dom();
-    if !visible(page, ruby)
-        || !dom
-            .children(ruby)
-            .any(|id| dom.local_name(id) == Some("rt") && dom.children(id).next().is_none())
-    {
+    if !visible(page, ruby) {
         return None;
     }
+    let dom = page.dom();
     let mut reading = String::new();
     let mut base = String::new();
     for id in dom.children(ruby) {
@@ -59,15 +87,7 @@ fn ruby_reading(page: &Page<'_>, ruby: NodeId) -> Option<String> {
             Some("rt") => {}
             _ => return None,
         }
-        if base.trim().is_empty()
-            || !visible(page, id)
-            || page
-                .computed(id)
-                .is_some_and(|s| s.display == ComputedDisplay::None)
-            || dom
-                .attr(id, "aria-hidden")
-                .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"))
-        {
+        if base.trim().is_empty() {
             return None;
         }
         let mut children = dom.children(id);
@@ -275,11 +295,8 @@ impl Native {
                 if matches!(kind, PdfTag::Figure) {
                     element.properties().tag.alt = image_name(dom, node, &self.ids);
                 }
-                if element.role == Role::Ruby.into()
-                    && let Some(reading) = ruby_reading(page, node)
-                {
-                    // Transfer to the final RT once all page windows have closed.
-                    element.properties().tag.actual_text = Some(reading);
+                if element.role == Role::Ruby.into() {
+                    prepare_ruby(page, node, &mut element);
                 }
                 if matches!(kind, PdfTag::Th { .. } | PdfTag::Td) {
                     if let Some(tables) = &mut self.tables {
@@ -550,29 +567,34 @@ impl Native {
     }
 }
 
+fn as_span(element: &mut Element) {
+    element.role = Role::Span.into();
+    if let Some(p) = &mut element.properties {
+        p.tag.role = Role::Span;
+    }
+}
+
 // A ruby word can have a separate reading for each character. Collect
 // all base text in one RB and all readings in one RT after paint order
 // has been resolved. Keep existing indices for links and nested tags.
 fn group_ruby(elements: &mut Vec<Element>, ruby: usize) {
-    fn span(element: &mut Element) {
-        element.role = Role::Span.into();
-        if let Some(p) = &mut element.properties {
-            p.tag.role = Role::Span;
-        }
-    }
     let children: Vec<_> = ordered(&mut elements[ruby]).collect();
-    let mut bases = 0;
+    let mut pending_base = false;
     let mut readings = 0;
     let mut punctuation = [None; 2];
     let mut valid = true;
     for child in &children {
         match child {
-            Item::Element(i) if elements[*i].role == Role::RT.into() => readings += 1,
+            Item::Element(i) if elements[*i].role == Role::RT.into() => {
+                valid &= pending_base;
+                pending_base = false;
+                readings += 1;
+            }
             Item::Element(i) if elements[*i].role == Role::RP.into() => {
                 let slot = &mut punctuation[usize::from(readings != 0)];
                 valid &= slot.replace(*i).is_none();
             }
-            _ => bases += 1,
+            _ => pending_base = true,
         }
     }
     let key = (0, 0, 0, 0);
@@ -581,15 +603,17 @@ fn group_ruby(elements: &mut Vec<Element>, ruby: usize) {
         .as_mut()
         .and_then(|p| p.tag.actual_text.take());
     valid &= punctuation[0].is_some() == punctuation[1].is_some();
-    if !valid || bases == 0 || readings == 0 {
+    // Only an explicit empty rt with a reconstructed reading can account
+    // for a final base that has no visible RT of its own.
+    if !valid || readings == 0 || (pending_base && reading.is_none()) {
         // Incomplete or hidden pairs still have readable content. Avoid
         // orphan RT and RP roles and preserve the original reading order.
-        span(&mut elements[ruby]);
+        as_span(&mut elements[ruby]);
         for child in children {
             if let Item::Element(i) = child
                 && (elements[i].role == Role::RT.into() || elements[i].role == Role::RP.into())
             {
-                span(&mut elements[i]);
+                as_span(&mut elements[i]);
             }
             elements[ruby].items.push((key, child));
         }
@@ -604,7 +628,7 @@ fn group_ruby(elements: &mut Vec<Element>, ruby: usize) {
                 if readings == 1 {
                     single = Some(i);
                 } else if elements[i].properties.is_some() {
-                    span(&mut elements[i]);
+                    as_span(&mut elements[i]);
                     text.items.push((key, child));
                 } else {
                     for item in ordered(&mut elements[i]) {
