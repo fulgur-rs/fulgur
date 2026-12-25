@@ -244,17 +244,31 @@ fn through(space: RootSpace, corners: [(f32, f32); 4]) -> Option<[(f32, f32); 4]
     ])
 }
 
+// An inline wrapper does not establish the percentage padding basis.
+fn link_block(page: &Page<'_>, mut id: NodeId) -> Option<NodeId> {
+    let dom = page.dom();
+    loop {
+        id = dom.parent(id)?;
+        match page.computed(id)?.display {
+            ComputedDisplay::Block => return Some(id),
+            ComputedDisplay::Inline => continue,
+            _ => return None,
+        }
+    }
+}
+
 // Scan at most once per page, and only for decorated text links. Keep
-// their fragments and direct containing blocks, not every painted box.
+// their fragments and containing blocks, not every painted box.
 type LinkBoxes<'a> = std::collections::HashMap<NodeId, Option<raikiri_html::Fragment<'a>>>;
 
 fn link_boxes<'a>(
     page: &Page<'a>,
     lines: &std::collections::HashMap<NodeId, LineExtents>,
 ) -> LinkBoxes<'a> {
-    let dom = page.dom();
-    let parents: std::collections::HashSet<_> =
-        lines.keys().filter_map(|&id| dom.parent(id)).collect();
+    let parents: std::collections::HashSet<_> = lines
+        .keys()
+        .filter_map(|&id| link_block(page, id))
+        .collect();
     let mut boxes = LinkBoxes::new();
     for f in page.fragments() {
         if lines.contains_key(&f.node()) || parents.contains(&f.node()) {
@@ -338,16 +352,13 @@ impl LineExtents {
             let Some((f, basis)) = geometry() else { return };
             let (a, b) = match padding {
                 (Linear(Px(a)), Linear(Px(b))) => (*a, *b),
-                _ if f.content_rect().is_some() => {
+                _ if !self.vertical && f.content_rect().is_some() => {
                     let pad = super::padding(style, f.paint_rect(), f.content_rect());
-                    if self.vertical {
-                        (pad.top, pad.bottom)
-                    } else {
-                        (pad.left, pad.right)
-                    }
+                    (pad.left, pad.right)
                 }
-                // Split inline boxes lack a single content rectangle. Resolve
-                // percentages only with a known containing block.
+                // Split inlines have no single content rectangle. Vertical
+                // insets in the projected rectangle can use the column width
+                // even when layout used the containing block's inline size.
                 (a, b) => {
                     let Some(basis) = basis else { return };
                     (a.resolve(basis), b.resolve(basis))
@@ -434,11 +445,13 @@ pub(crate) fn links(
             extent.narrow(&mut link.paint_quads, style, || {
                 let boxes = boxes.get_or_insert_with(|| link_boxes(page, &extents));
                 let f = boxes.get(&link.owner).copied().flatten()?;
-                let basis = dom.parent(link.owner).and_then(|parent| {
-                    if page.computed(parent)?.display != ComputedDisplay::Block {
-                        return None;
-                    }
-                    Some(boxes.get(&parent).copied().flatten()?.content_rect()?.width)
+                let basis = link_block(page, link.owner).and_then(|parent| {
+                    let rect = boxes.get(&parent).copied().flatten()?.content_rect()?;
+                    Some(if extent.vertical {
+                        rect.height
+                    } else {
+                        rect.width
+                    })
                 });
                 Some((f, basis))
             });

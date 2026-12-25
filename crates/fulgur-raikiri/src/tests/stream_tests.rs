@@ -2450,15 +2450,25 @@ fn vertical_links_exclude_surrounding_text() -> std::result::Result<(), Box<dyn 
         ..Default::default()
     })?;
     let config = Config::builder().tagged(true).build();
-    for (mode, style, expected_bottom) in [
-        ("vertical-rl", "", 144.),
-        ("vertical-lr", "", 144.),
-        ("vertical-rl", "padding:4px 0 8px;border:2px solid", 132.),
+    for (mode, style, nested, expected_bottom) in [
+        ("vertical-rl", "", false, 144.),
+        ("vertical-lr", "", false, 144.),
+        (
+            "vertical-rl",
+            "padding:4px 0 8px;border:2px solid",
+            false,
+            132.,
+        ),
+        ("vertical-lr", "padding:5% 0", false, 123.75),
+        ("vertical-rl", "padding:5% 0", true, 123.75),
     ] {
-        let html = VERTICAL_TEXT.replace("vertical-rl", mode).replace(
-            "吾輩は猫 ABC",
-            &format!("前前<a href='https://example.org' style='{style}'>日本</a>後後"),
-        );
+        let mut link = format!("<a href='https://example.org' style='{style}'>日本</a>");
+        if nested {
+            link = format!("<span>{link}</span>");
+        }
+        let html = VERTICAL_TEXT
+            .replace("vertical-rl", mode)
+            .replace("吾輩は猫 ABC", &format!("前前{link}後後"));
         let (_dir, path) = input(&html);
         for bytes in [
             renderer.render(&path, &config)?,
@@ -2483,7 +2493,8 @@ fn vertical_links_exclude_surrounding_text() -> std::result::Result<(), Box<dyn 
             let bottom = rect[1].try_get_numeric_value()?;
             let top = rect[3].try_get_numeric_value()?;
             // Two 24px characters follow two unlinked ones, below 12px
-            // of body margin. The decorated link adds 16px to its extent.
+            // of body margin. Fixed decoration adds 16px. Each percentage
+            // edge uses 5% of the 270px vertical inline size.
             assert!(
                 (top - 180.).abs() < 0.1 && (bottom - expected_bottom).abs() < 0.1,
                 "{mode} {style}: {bottom}..{top}"
