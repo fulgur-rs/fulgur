@@ -532,7 +532,7 @@ impl Engine {
                 HashMap::new()
             };
 
-        crate::blitz_adapter::resolve(&mut doc);
+        crate::blitz_adapter::resolve_with_assets(&mut doc, self.assets.as_ref());
 
         // The `@page` size / margin and resolved content box were computed
         // earlier (right after `extract_gcpm_from_inline_styles`) so the
@@ -1032,7 +1032,7 @@ impl Engine {
         let passes: Vec<Box<dyn crate::blitz_adapter::DomPass>> = Vec::new();
         crate::blitz_adapter::apply_passes(&mut doc, &passes, &ctx);
 
-        crate::blitz_adapter::resolve(&mut doc);
+        crate::blitz_adapter::resolve_with_assets(&mut doc, self.assets.as_ref());
         crate::blitz_adapter::relayout_position_fixed(
             &mut doc,
             self.config.content_width().as_pt().in_px().to_f32(),
@@ -1099,7 +1099,7 @@ impl Engine {
         let passes: Vec<Box<dyn crate::blitz_adapter::DomPass>> = Vec::new();
         crate::blitz_adapter::apply_passes(&mut doc, &passes, &ctx);
 
-        crate::blitz_adapter::resolve(&mut doc);
+        crate::blitz_adapter::resolve_with_assets(&mut doc, self.assets.as_ref());
         crate::blitz_adapter::relayout_position_fixed(
             &mut doc,
             self.config.content_width().as_pt().in_px().to_f32(),
@@ -1562,6 +1562,30 @@ impl EngineBuilder {
 mod tests {
     use super::*;
     use crate::units::F32Units;
+
+    #[test]
+    fn repeated_bundled_image_uses_intrinsic_ratio_for_each_placement() {
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbImage::new(64, 16)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let mut assets = AssetBundle::new();
+        assets.add_image("https://example.org/logo.png", png.into_inner());
+        let engine = Engine::builder().assets(assets).build();
+        let html = r#"<!doctype html><body>
+            <img src="https://example.org/logo.png" width="128">
+            <img src="https://example.org/logo.png" style="height:16px">"#;
+        let layout = engine.layout(html).unwrap();
+        let mut sizes: Vec<_> = layout
+            .drawables
+            .images
+            .values()
+            .map(|image| (image.width.to_f32(), image.height.to_f32()))
+            .collect();
+        sizes.sort_by(|a, b| a.0.total_cmp(&b.0));
+        assert_eq!(sizes, [(48., 12.), (96., 24.)]);
+        engine.render(html).unwrap();
+    }
 
     #[test]
     fn collect_pseudo_text_resolves_string_and_attr() {

@@ -478,6 +478,48 @@ pub fn apply_single_pass<P: DomPass + ?Sized>(
     pass.apply(doc, ctx);
 }
 
+/// Supply intrinsic dimensions before layout for bundled images that
+/// Blitz's file loader did not load (including offline HTTP asset keys).
+pub(crate) fn resolve_with_assets(doc: &mut HtmlDocument, assets: Option<&crate::AssetBundle>) {
+    use crate::image::ImageRender;
+    use blitz_dom::{node::ImageData, util::ImageType};
+
+    if let Some(assets) = assets.filter(|a| !a.images.is_empty()) {
+        let mut dimensions = std::collections::HashMap::new();
+        let images: Vec<_> = doc
+            .tree()
+            .iter()
+            .filter_map(|(id, node)| {
+                let elem = node.element_data()?;
+                if elem.name.local.as_ref() != "img"
+                    || !matches!(elem.image_data(), None | Some(ImageData::None))
+                {
+                    return None;
+                }
+                let bytes = assets.get_image(get_attr(elem, "src")?)?;
+                let (width, height) =
+                    (*dimensions.entry(Arc::as_ptr(bytes)).or_insert_with(|| {
+                        ImageRender::decode_dimensions(bytes, ImageRender::detect_format(bytes)?)
+                    }))?;
+                (width > 0 && height > 0).then_some((id, width, height))
+            })
+            .collect();
+        // Blitz only measures these private layout nodes. PDF painting
+        // reads the original encoded bytes directly from the asset bundle.
+        let empty = Arc::new(Vec::new());
+        for (id, width, height) in images {
+            doc.load_resource(Resource::Image(
+                id,
+                ImageType::Image,
+                width,
+                height,
+                empty.clone(),
+            ));
+        }
+    }
+    resolve(doc);
+}
+
 /// Resolve styles (Stylo) and compute layout (Taffy).
 pub fn resolve(doc: &mut HtmlDocument) {
     sanitize_inline_svgs(doc);
