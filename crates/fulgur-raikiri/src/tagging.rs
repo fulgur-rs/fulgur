@@ -186,24 +186,7 @@ fn accessible_name(page: &Page<'_>, node: NodeId, ids: &Ids) -> Option<String> {
     {
         return Some(label);
     }
-    // Wait for the next visible fragment so existing whitespace is enough.
-    fn append(text: &mut String, boundary: &mut bool, fragment: &str) {
-        if fragment.is_empty() {
-            return;
-        }
-        if *boundary
-            && !text.is_empty()
-            && !text.ends_with(char::is_whitespace)
-            && !fragment.starts_with(char::is_whitespace)
-        {
-            text.push(' ');
-        }
-        text.push_str(fragment);
-        *boundary = false;
-    }
-
-    let mut boundary = false;
-    let mut text = String::new();
+    let mut text = fulgur_core::tagging::ContentLabel::default();
     let mut stack = smallvec::SmallVec::<[(_, bool); 4]>::new();
     let root_visible = page
         .computed(node)
@@ -216,7 +199,7 @@ fn accessible_name(page: &Page<'_>, node: NodeId, ids: &Ids) -> Option<String> {
         };
         if let Some(value) = dom.text(child) {
             if *visible {
-                append(&mut text, &mut boundary, value);
+                text.push(value);
             }
             continue;
         }
@@ -234,22 +217,28 @@ fn accessible_name(page: &Page<'_>, node: NodeId, ids: &Ids) -> Option<String> {
                 || style.is_some_and(|s| {
                     !s.display.is_inline_level() && s.display != ComputedDisplay::Contents
                 }));
-        boundary |= block;
+        if block {
+            text.separate();
+        }
         // A block image separates its neighbours even without a name.
         // Skip SVG descendants so drawing labels cannot duplicate the name.
         if matches!(tag, "svg" | "img") {
             if shown && let Some(label) = image_name(dom, child, ids) {
-                append(&mut text, &mut boundary, &label);
-                boundary |= block;
+                if tag == "svg" {
+                    text.push_svg(&label);
+                } else {
+                    text.push(&label);
+                    if block {
+                        text.separate();
+                    }
+                }
             }
             continue;
         }
         stack.push((dom.children(child), shown));
     }
-    if !text.is_empty() && text.trim().len() == text.len() {
-        return Some(text);
-    }
-    nonempty(&text).or_else(|| dom.attr(node, "title").and_then(nonempty))
+    text.finish()
+        .or_else(|| dom.attr(node, "title").and_then(nonempty))
 }
 
 /// The text of the elements named by the space-separated ID list `ids`,

@@ -1527,6 +1527,18 @@ fn inline_roles_validate_language_in_streaming_mode() {
 }
 
 #[test]
+fn svg_names_separate_words_without_splitting_inline_text() {
+    let html = "<h1>Re<span>ad</span><svg width='16' height='16'><title> report </title></svg>now</h1>\
+        <h2>Read <svg width='16' height='16' aria-label='report'></svg> now</h2>\
+        <h3>A<svg role='none' width='16' height='16'><title>Decorative</title></svg>B</h3>";
+    for pdf in [tagged_pdf(html, &tagged()), stream_pdf(html)] {
+        assert_eq!(text(elements(&pdf, b"H1")[0], b"T"), "Read report now");
+        assert_eq!(text(elements(&pdf, b"H2")[0], b"T"), "Read report now");
+        assert_eq!(text(elements(&pdf, b"H3")[0], b"T"), "AB");
+    }
+}
+
+#[test]
 fn inline_svg_names_respect_visibility_and_replace_descendant_text() {
     let html = "<h1>Map <span hidden>Secret</span>\
         <svg width='15' height='15' aria-label='East'><title>Old</title><desc>Legend</desc>\
