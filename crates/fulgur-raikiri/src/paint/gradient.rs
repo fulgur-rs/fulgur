@@ -662,8 +662,15 @@ impl ColorLine {
             let (first, last) = (f64::from(fixed[0]), f64::from(*fixed.last()?));
             let (from, to) = (f64::from(from), f64::from(to));
             let period = last - first;
-            let first_repeat = ((from - first) / period).floor();
-            let last_repeat = ((to - first) / period).ceil();
+            // Anchor the cycle count at the nearer endpoint. Subtracting
+            // a huge negative first stop can erase both viewport edges.
+            let (anchor, offset) = if first.abs() <= last.abs() {
+                (first, 0.)
+            } else {
+                (last, 1.)
+            };
+            let first_repeat = ((from - anchor) / period).floor() + offset;
+            let last_repeat = ((to - anchor) / period).ceil() + offset;
             let repeats = last_repeat - first_repeat;
             let over_budget = repeats * fixed.len() as f64 > MAX_REPEATED_STOPS as f64;
             if !period.is_finite()
@@ -682,9 +689,17 @@ impl ColorLine {
             let mut expanded_colors = Vec::with_capacity(count);
             // A large f32 index can round index + 1 back to itself.
             for index in 0..repeats as usize {
-                let shift = (first_repeat + index as f64) * period;
+                let turn = first_repeat + index as f64;
                 for (position, color) in fixed.iter().zip(&colors) {
-                    expanded.push((f64::from(*position) + shift) as f32);
+                    let p = f64::from(*position);
+                    // Preserve the exact join even when the period is too
+                    // large to represent the smaller endpoint in its sum.
+                    let shifted = match turn {
+                        -1. => first + (p - last),
+                        1. => last + (p - first),
+                        _ => p + turn * period,
+                    };
+                    expanded.push(shifted as f32);
                     expanded_colors.push(*color);
                 }
             }
@@ -780,7 +795,7 @@ fn trim_below(positions: &[f32], colors: &[CssColor], floor: f32) -> (Vec<f32>, 
     }
     let (p0, p1) = (positions[index - 1], positions[index]);
     let t = if p1 > p0 {
-        (floor - p0) / (p1 - p0)
+        ((f64::from(floor) - f64::from(p0)) / (f64::from(p1) - f64::from(p0))) as f32
     } else {
         1.0
     };
@@ -1126,6 +1141,48 @@ mod tests {
         stops[1].color.b = 255;
         let line = ColorLine::periodic(&stops, 4.).unwrap();
         assert!(line.stops.iter().any(|s| s.offset.get() == 0.25));
+    }
+
+    #[test]
+    fn oversized_period_clips_to_the_interpolated_midpoint() {
+        let black = CssColor {
+            r: 0,
+            g: 0,
+            b: 0,
+            a: 255,
+        };
+        let mut stops = solid_stops([-f32::MAX, f32::MAX], black);
+        stops[1].color.r = 255;
+        for reach in [0.5, 1.] {
+            let line = ColorLine::periodic(&stops, reach).unwrap();
+            let midpoint = stop(0., CssColor { r: 128, ..black });
+            for sample in line.stops {
+                assert_eq!(sample.color, midpoint.color);
+            }
+        }
+    }
+
+    #[test]
+    fn oversized_period_keeps_the_wrap_inside_the_visible_range() {
+        let black = CssColor {
+            r: 0,
+            g: 0,
+            b: 0,
+            a: 255,
+        };
+        for positions in [[0.25, f32::MAX], [-f32::MAX, 0.25]] {
+            let mut stops = solid_stops(positions, black);
+            stops[1].color.r = 255;
+            let line = ColorLine::periodic(&stops, 0.5).unwrap();
+            let edge = line
+                .stops
+                .windows(2)
+                .find(|pair| pair[0].offset == pair[1].offset)
+                .unwrap();
+            assert_eq!(edge[0].offset.get(), 0.5);
+            assert_eq!(edge[0].color, stop(0., stops[1].color).color);
+            assert_eq!(edge[1].color, stop(0., black).color);
+        }
     }
 
     #[test]
