@@ -2120,6 +2120,16 @@ pub(crate) fn link_text(doc: &BaseDocument, node: usize) -> Option<String> {
             doc.get_node(id)
                 .into_iter()
                 .flat_map(|n| n.children.iter().copied())
+                // Skip the entire subtree before it can supply text, image
+                // alternatives, SVG titles, or block separators.
+                .filter(|&child| {
+                    let Some(elem) = doc.get_node(child).and_then(|n| n.element_data()) else {
+                        return true;
+                    };
+                    !display_is_none(doc, child)
+                        && !get_attr(elem, "aria-hidden")
+                            .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"))
+                })
         },
         |id| Some(doc.get_node(id)?.element_data()?.name.local.as_ref()),
         |id| match &doc.get_node(id)?.data {
@@ -2129,15 +2139,11 @@ pub(crate) fn link_text(doc: &BaseDocument, node: usize) -> Option<String> {
         |id| {
             let child = doc.get_node(id)?;
             let elem = child.element_data()?;
-            if display_is_none(doc, id) || visibility_is_hidden(doc, id) {
+            if visibility_is_hidden(doc, id) {
                 return None;
             }
             if elem.name.local.as_ref() == "svg" {
                 return svg_name(doc, child);
-            }
-            if get_attr(elem, "aria-hidden").is_some_and(|v| v.trim().eq_ignore_ascii_case("true"))
-            {
-                return None;
             }
             explicit_name(doc, elem).or_else(|| {
                 get_attr(elem, "alt")
@@ -9926,5 +9932,27 @@ mod extract_html_title_tests {
             &[],
         );
         assert_eq!(super::extract_html_title(&doc), None);
+    }
+}
+
+#[cfg(test)]
+mod link_text_tests {
+    use super::*;
+
+    #[test]
+    fn link_text_skips_hidden_subtrees_and_keeps_visible_siblings() {
+        let mut doc = parse(
+            concat!(
+                r#"<a id="link" href="/">Open<span aria-hidden=" TRUE ">"#,
+                r#"<img aria-hidden="false" alt="Secret">Hidden<svg><title>Private</title></svg></span>"#,
+                r#"<span style="display:none">Invisible<img alt="Other"></span>"#,
+                r#"<span aria-hidden="false"><img alt="File"></span></a>"#,
+            ),
+            600.,
+            &[],
+        );
+        resolve(&mut doc);
+        let link = doc.get_element_by_id("link").unwrap();
+        assert_eq!(link_text(&doc, link).as_deref(), Some("OpenFile"));
     }
 }
