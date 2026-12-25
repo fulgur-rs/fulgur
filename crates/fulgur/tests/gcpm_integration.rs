@@ -1,3 +1,4 @@
+mod support;
 use fulgur::asset::AssetBundle;
 use fulgur::engine::Engine;
 
@@ -455,14 +456,16 @@ fn running_element_escaped_text_does_not_become_a_margin_box_link() {
     let pdf = render_with_running_header(
         "Report for &lt;a href=&quot;javascript:alert(1)&quot;&gt;click&lt;/a&gt;",
     );
-    let bytes = String::from_utf8_lossy(&pdf);
     assert!(
-        !bytes.contains("javascript:alert(1)"),
-        "escaped anchor became a live PDF URI action"
+        support::links::read(pdf).is_empty(),
+        "escaped anchor produced a live link"
     );
-    assert!(
-        !bytes.contains("/URI"),
-        "escaped anchor produced a link annotation"
+    let control = render_with_running_header(r#"<a href="https://example.com/report">Report</a>"#);
+    let links = support::links::read(control);
+    assert_eq!(links.len(), 1);
+    assert_eq!(
+        links[0].target,
+        support::links::Target::Uri("https://example.com/report".into())
     );
 }
 
@@ -472,12 +475,6 @@ fn running_element_escaped_text_does_not_become_margin_box_markup() {
     // Comparing against the same markup *authored* as elements is the check
     // — before the fix both serialized to the same string, so the two PDFs
     // were byte-identical.
-    //
-    // Asserting on the drawn text directly would be sharper, but `inspect`
-    // cannot recover it: lopdf 0.40 does not read krilla's `ToUnicode` CMap
-    // (no `/CMapVersion` / `/WMode` support), so extracted text comes back as
-    // raw glyph ids. Byte comparison against a known-good control is the
-    // available signal until that lands.
     let injected = render_with_running_header("Status: &lt;b&gt;APPROVED&lt;/b&gt;");
     let authored = render_with_running_header("Status: <b>APPROVED</b>");
     assert_ne!(

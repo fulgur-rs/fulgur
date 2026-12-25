@@ -5,7 +5,6 @@ use super::{
     accessible_name, classify, image_name, is_decorative_image,
 };
 use crate::paint::surface::Op;
-use smallvec::SmallVec;
 use std::io::{self, Write};
 use yuba::{Document, Role, Tag, TagId};
 
@@ -40,9 +39,42 @@ enum Item {
     Element(usize),
     Content(yuba::ContentId),
 }
-// A paragraph usually has a single marked sequence and no metadata.
-// Keep its first child inline, allocating attributes only on demand.
-type Items = SmallVec<[(Order, Item); 1]>;
+// Splitting one text node into several glyph runs leaves its reading
+// position unchanged. Store that key once until another position appears.
+#[derive(Default)]
+enum Items {
+    #[default]
+    Empty,
+    One(Order, Item),
+    Shared(Order, Vec<Item>),
+    Mixed(Vec<(Order, Item)>),
+}
+
+impl Items {
+    fn push(&mut self, (key, item): (Order, Item)) {
+        match self {
+            Self::Empty => *self = Self::One(key, item),
+            Self::One(..) => {
+                let Self::One(previous, first) = std::mem::take(self) else {
+                    unreachable!()
+                };
+                *self = if previous == key {
+                    Self::Shared(key, vec![first, item])
+                } else {
+                    Self::Mixed(vec![(previous, first), (key, item)])
+                };
+            }
+            Self::Shared(previous, items) if *previous == key => items.push(item),
+            Self::Shared(previous, items) => {
+                let mut mixed = Vec::with_capacity(items.len() + 1);
+                mixed.extend(items.drain(..).map(|item| (*previous, item)));
+                mixed.push((key, item));
+                *self = Self::Mixed(mixed);
+            }
+            Self::Mixed(items) => items.push((key, item)),
+        }
+    }
+}
 struct Element {
     role: Role,
     items: Items,
@@ -58,7 +90,7 @@ impl Element {
     fn new(role: Role) -> Self {
         Self {
             role,
-            items: Items::new(),
+            items: Items::default(),
             properties: None,
         }
     }
@@ -117,7 +149,10 @@ impl Native {
             if fragment.kind() == raikiri_html::FragmentKind::Box
                 && match dom.local_name(node) {
                     Some("td" | "th") => true,
-                    Some("h1" | "h2" | "h3" | "h4" | "h5" | "h6") => {
+                    Some(name)
+                        if fulgur_core::tagging::heading_tag(name, |key| dom.attr(node, key))
+                            .is_some() =>
+                    {
                         ["aria-label", "aria-labelledby", "title"]
                             .iter()
                             .any(|attr| {
@@ -209,7 +244,7 @@ impl Native {
                     }
                 }
                 if matches!(kind, PdfTag::H { .. } | PdfTag::Link)
-                    && let Some(name) = accessible_name(dom, node, &self.ids)
+                    && let Some(name) = accessible_name(page, node, &self.ids)
                 {
                     if kind == PdfTag::Link {
                         element.properties().link_name = Some(name);
@@ -231,8 +266,48 @@ impl Native {
         }
         parent
     }
-    pub(crate) fn link(&mut self, page: &Page<'_>, owner: NodeId, deferred: bool) -> Option<usize> {
+    pub(crate) fn link(
+        &mut self,
+        page: &Page<'_>,
+        owner: NodeId,
+        deferred: bool,
+    ) -> Option<std::num::NonZeroUsize> {
         let index = self.container(page, owner);
+        self.link_index(index, deferred)
+    }
+
+    // Keep the structure identity while the source DOM is live. No
+    // placeholder geometry is retained for the rebuilt margin box.
+    pub(crate) fn prepare_running_links(
+        &mut self,
+        page: &Page<'_>,
+        boxes: &[raikiri_html::MarginBox],
+    ) -> fulgur_core::Result<()> {
+        for b in boxes {
+            if let Some(running) = page
+                .margin_box_running_element(b)
+                .map_err(|e| fulgur_core::Error::Layout(e.to_string()))?
+            {
+                for link in running.layout.page().links() {
+                    if let Some(owner) = running.layout.source_node(link.owner) {
+                        self.container(page, owner);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn running_link(
+        &mut self,
+        owner: NodeId,
+        deferred: bool,
+    ) -> Option<std::num::NonZeroUsize> {
+        let index = *self.containers.get(&owner)?;
+        self.link_index(index, deferred)
+    }
+
+    fn link_index(&mut self, index: usize, deferred: bool) -> Option<std::num::NonZeroUsize> {
         let element = &mut self.elements[index];
         if element.role != Role::Link {
             return None;
@@ -240,7 +315,8 @@ impl Native {
         if deferred {
             element.properties().pending_link = true;
         }
-        Some(index)
+        // Index zero is always the Document root.
+        std::num::NonZeroUsize::new(index)
     }
 
     // All fragments of a link share one future structure element.
@@ -357,8 +433,8 @@ impl Native {
         )];
         while let Some((_, parent, rows, items)) = stack.last_mut() {
             match items.next() {
-                Some((_, Item::Content(content))) => doc.attach_tag(parent, &content)?,
-                Some((_, Item::Element(child))) => {
+                Some(Item::Content(content)) => doc.attach_tag(parent, &content)?,
+                Some(Item::Element(child)) => {
                     let element = &mut elements[child];
                     let Properties {
                         mut tag,
@@ -376,11 +452,7 @@ impl Native {
                     };
                     let link = pending_link.then_some((child, link_name));
                     headers.apply(child, &mut tag);
-                    let child_rows = rows.child(&mut tag, || {
-                        items.as_slice().iter().filter(|(_, item)| {
-                            matches!(item, Item::Element(index) if elements[*index].role == Role::TR)
-                        }).count()
-                    });
+                    let child_rows = rows.child(&mut tag, || items.remaining_rows(&elements));
                     let id = if let Some(reserved) = reserved {
                         doc.tag_annotations(parent, tag, *reserved)?
                     } else {
@@ -402,12 +474,50 @@ impl Native {
     }
 }
 
-fn ordered(element: &mut Element) -> smallvec::IntoIter<[(Order, Item); 1]> {
-    let mut items = std::mem::take(&mut element.items);
-    if !items.is_sorted_by_key(|(order, _)| *order) {
-        items.sort_by_key(|(order, _)| *order);
+enum Ordered {
+    One(Option<Item>),
+    Shared(std::vec::IntoIter<Item>),
+    Mixed(std::vec::IntoIter<(Order, Item)>),
+}
+
+impl Ordered {
+    fn remaining_rows(&self, elements: &[Element]) -> usize {
+        let row = |item: &Item| matches!(item, Item::Element(i) if elements[*i].role == Role::TR);
+        match self {
+            Self::One(items) => usize::from(items.as_ref().is_some_and(row)),
+            Self::Shared(items) => items.as_slice().iter().filter(|item| row(item)).count(),
+            Self::Mixed(items) => items
+                .as_slice()
+                .iter()
+                .filter(|(_, item)| row(item))
+                .count(),
+        }
     }
-    items.into_iter()
+}
+
+impl Iterator for Ordered {
+    type Item = Item;
+    fn next(&mut self) -> Option<Item> {
+        match self {
+            Self::One(items) => items.take(),
+            Self::Shared(items) => items.next(),
+            Self::Mixed(items) => items.next().map(|(_, item)| item),
+        }
+    }
+}
+
+fn ordered(element: &mut Element) -> Ordered {
+    match std::mem::take(&mut element.items) {
+        Items::Empty => Ordered::One(None),
+        Items::One(_, item) => Ordered::One(Some(item)),
+        Items::Shared(_, items) => Ordered::Shared(items.into_iter()),
+        Items::Mixed(mut items) => {
+            if !items.is_sorted_by_key(|(order, _)| *order) {
+                items.sort_by_key(|(order, _)| *order);
+            }
+            Ordered::Mixed(items.into_iter())
+        }
+    }
 }
 
 fn convert(kind: &PdfTag) -> Element {
@@ -447,7 +557,58 @@ mod storage_tests {
     fn one_child_and_default_attributes_stay_inline() {
         let mut e = Element::new(Role::P);
         e.items.push(((7, 0, 0, 0), Item::Element(3)));
-        assert!(!e.items.spilled());
+        assert!(matches!(e.items, Items::One(..)));
         assert!(e.properties.is_none());
+    }
+
+    #[test]
+    fn row_spans_count_only_unvisited_rows_in_reading_order() {
+        let children = [
+            Element::new(Role::TR),
+            Element::new(Role::Caption),
+            Element::new(Role::TR),
+            Element::new(Role::TR),
+        ];
+        // Cover inline storage, tied positions, and a late earlier sibling.
+        // A caption must never extend the span of a row-group header.
+        for (positions, expected) in [
+            (&[1][..], &[0][..]),
+            (&[1, 1, 1, 1], &[0, 1, 2, 3]),
+            (&[2, 1, 2, 0], &[3, 1, 0, 2]),
+            (&[2, 2, 2, 1], &[3, 0, 1, 2]),
+        ] {
+            let mut table = Element::new(Role::Table);
+            for (i, &key) in positions.iter().enumerate() {
+                table.items.push(((key, 0, 0, 0), Item::Element(i)));
+            }
+            let mut ordered = ordered(&mut table);
+            for (i, &index) in expected.iter().enumerate() {
+                let remaining = expected[i..].iter().filter(|&&id| id != 1).count();
+                assert_eq!(ordered.remaining_rows(&children), remaining);
+                assert!(matches!(ordered.next(), Some(Item::Element(id)) if id == index));
+            }
+            assert_eq!(ordered.remaining_rows(&children), 0);
+            assert!(ordered.next().is_none());
+        }
+    }
+
+    #[test]
+    fn equal_keys_share_storage_and_keep_stable_order_after_a_late_insert() {
+        let mut e = Element::new(Role::P);
+        for i in 0..1024 {
+            e.items.push(((7, 0, 0, 0), Item::Element(i)));
+        }
+        assert!(matches!(
+            &e.items,
+            Items::Shared(_, items) if items.len() == 1024 && items.capacity() == 1024
+        ));
+        e.items.push(((7, 1, 2, 5), Item::Element(1024)));
+        e.items.push(((6, 0, 0, 0), Item::Element(1025)));
+        e.items.push(((7, 0, 0, 0), Item::Element(1026)));
+        let mut actual = ordered(&mut e);
+        for expected in [1025].into_iter().chain(0..1024).chain([1026, 1024]) {
+            assert!(matches!(actual.next(), Some(Item::Element(i)) if i == expected));
+        }
+        assert!(actual.next().is_none());
     }
 }

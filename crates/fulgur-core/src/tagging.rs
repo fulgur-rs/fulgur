@@ -113,6 +113,40 @@ pub struct SemanticEntry {
     pub alt_text: Option<String>,
 }
 
+/// Resolve the numbered heading role for text containers and native headings.
+/// PDF 1.x provides H1 through H6. A generic heading without a usable level
+/// follows the browser fallback of 2. Preserve a native heading's own level.
+pub fn heading_tag<'a>(name: &str, attr: impl Fn(&str) -> Option<&'a str>) -> Option<PdfTag> {
+    let fallback = match name {
+        "div" | "p" | "span"
+            if attr("role")?
+                .split_ascii_whitespace()
+                .next()?
+                .eq_ignore_ascii_case("heading") =>
+        {
+            2
+        }
+        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => name.as_bytes()[1] - b'0',
+        _ => return None,
+    };
+    let level = attr("aria-level")
+        .and_then(|s| {
+            let s = s.trim();
+            // Saturate while parsing but still reject a non-digit suffix.
+            s.strip_prefix('+')
+                .unwrap_or(s)
+                .bytes()
+                .try_fold(0_u8, |n, digit| {
+                    digit
+                        .is_ascii_digit()
+                        .then(|| (n * 10 + (digit - b'0')).min(6))
+                })
+        })
+        .filter(|&n| n > 0)
+        .unwrap_or(fallback);
+    Some(PdfTag::H { level })
+}
+
 /// Map an HTML element local name to a `PdfTag` when the element has a
 /// known semantic mapping. Returns `None` for elements that should not
 /// participate in the StructTree (text-only wrappers, custom elements,
@@ -131,8 +165,10 @@ pub fn classify_element(local_name: &str) -> Option<PdfTag> {
         "h4" => Some(PdfTag::H { level: 4 }),
         "h5" => Some(PdfTag::H { level: 5 }),
         "h6" => Some(PdfTag::H { level: 6 }),
+        // HTML figures may contain text, multiple images or a table. Group
+        // their children and leave each image in charge of its own alt text.
         "div" | "blockquote" | "section" | "article" | "main" | "aside" | "nav" | "header"
-        | "footer" => Some(PdfTag::Div),
+        | "footer" | "caption" | "figure" | "figcaption" => Some(PdfTag::Div),
         "span" => Some(PdfTag::Span),
         "img" => Some(PdfTag::Figure),
         "ul" => Some(PdfTag::L {
@@ -157,6 +193,50 @@ pub fn classify_element(local_name: &str) -> Option<PdfTag> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn heading_levels_do_not_reclassify_links_or_list_items() {
+        let heading = |name: &str, role: &str, level: &str| {
+            let attrs = [("role", role), ("aria-level", level)];
+            heading_tag(name, |key| {
+                attrs
+                    .iter()
+                    .find(|(name, _)| *name == key)
+                    .map(|(_, value)| *value)
+            })
+        };
+        assert_eq!(
+            heading("div", "heading", " 7 "),
+            Some(PdfTag::H { level: 6 })
+        );
+        assert_eq!(
+            heading("span", "heading", "0"),
+            Some(PdfTag::H { level: 2 })
+        );
+        for level in ["4294967296", "+99999999999999999999999999999999999"] {
+            assert_eq!(
+                heading("div", "heading", level),
+                Some(PdfTag::H { level: 6 })
+            );
+            assert_eq!(heading("h4", "", level), Some(PdfTag::H { level: 6 }));
+        }
+        for level in ["0000", "+", "-1", "99999999999999999x"] {
+            assert_eq!(heading("h4", "", level), Some(PdfTag::H { level: 4 }));
+        }
+        assert_eq!(heading("h4", "", " +0003 "), Some(PdfTag::H { level: 3 }));
+        assert_eq!(heading("h4", "", "invalid"), Some(PdfTag::H { level: 4 }));
+        assert_eq!(heading("p", "doc-footnote heading", "1"), None);
+        assert_eq!(heading("p", " \t\n", "1"), None);
+        assert_eq!(heading_tag("div", |_| None), None);
+        assert_eq!(
+            heading_tag("span", |key| (key == "role").then_some("  HEADING note")),
+            Some(PdfTag::H { level: 2 })
+        );
+        assert_eq!(heading_tag("h3", |_| None), Some(PdfTag::H { level: 3 }));
+        for name in ["a", "li", "table", "th"] {
+            assert_eq!(heading(name, "heading", "1"), None);
+        }
+    }
 
     #[test]
     fn classify_element_recognises_block_text() {
@@ -190,6 +270,7 @@ mod tests {
             "nav",
             "header",
             "footer",
+            "caption",
         ] {
             assert_eq!(classify_element(tag), Some(PdfTag::Div), "tag = {tag}");
         }
@@ -425,9 +506,10 @@ mod tests {
     // --- classify_element edge cases ---
 
     #[test]
-    fn classify_element_figure_html_element_returns_none() {
-        // HTML <figure> has no mapping; only <img> maps to PdfTag::Figure.
-        assert_eq!(classify_element("figure"), None);
+    fn classify_element_groups_figure_content_separately_from_images() {
+        assert_eq!(classify_element("figure"), Some(PdfTag::Div));
+        assert_eq!(classify_element("figcaption"), Some(PdfTag::Div));
+        assert_eq!(classify_element("img"), Some(PdfTag::Figure));
     }
 
     #[test]

@@ -241,17 +241,15 @@ fn check_early_delivery_mode(renderer: &Renderer<'_>, archive: Option<PdfA>, mod
         .tagged(true)
         .build();
     let produce = |input: &mut dyn Write| -> Result<()> {
-        input.write_all(b"<html lang=en><head><title>Report</title><style>p{break-after:page}</style></head><body>")?;
-        write!(
-            input,
-            "{}<!--{}-->",
+        let head = format!(
+            "<html lang=en><head><title>Report</title><style>p{{break-after:page}}</style></head><body>{}<!--{}",
             "<p>Body</p>".repeat(4),
-            "x".repeat(70 * 1024)
-        )?;
-        input.flush()?;
+            "x".repeat(1024)
+        );
+        input.write_all(&head.as_bytes()[..1024])?;
         rx.recv_timeout(std::time::Duration::from_secs(10))
             .expect("text before EOF");
-        input.write_all(b"<p>End</p></body></html>")?;
+        input.write_all(b"--><p>End</p></body></html>")?;
         Ok(())
     };
     let check_diagnostics = |errors: &[Diagnostic]| {
@@ -466,7 +464,13 @@ fn checked_layout_pdfa_with_ua_and_attachments() {
             },
         )
         .unwrap();
-        assert_eq!(flpdf::pages::page_refs(&mut strict).unwrap().len(), 2);
+        assert_eq!(
+            flpdf::PageDocumentHelper::new(&mut strict)
+                .get_all_pages()
+                .unwrap()
+                .len(),
+            2
+        );
         assert!(!strict.any_warnings());
     }
 }
@@ -940,7 +944,9 @@ fn checked_opaque_sweep_verapdf() {
             },
         )
         .unwrap();
-        let first = flpdf::pages::page_refs(&mut pdf).unwrap()[0];
+        let pages = flpdf::PageDocumentHelper::new(&mut pdf)
+            .get_all_pages()
+            .unwrap();
         let mesh = color != "red";
         assert_eq!(
             contains(&out, b"/ShadingType 6"),
@@ -949,7 +955,7 @@ fn checked_opaque_sweep_verapdf() {
         );
         if !mesh {
             let mut fills = 0;
-            for stream in pdf.get_object_handle(first).get_page_contents().unwrap() {
+            for stream in pages[0].get_page_contents().unwrap() {
                 let content = stream
                     .get_stream_data(flpdf::DecodeLevel::Generalized)
                     .unwrap();
@@ -1037,4 +1043,172 @@ fn native_profiles_require_verification_and_stream_before_eof() {
         };
         check_early_delivery(renderer, archive);
     }
+}
+
+#[test]
+fn render_limits_apply_before_validation_and_across_input_modes() {
+    let (_dir, path) = input(HTML);
+    let config = Config::default();
+    let checked = Config::builder().pdf_ua(true).build();
+    let validation = || Validation {
+        attachments: vec![],
+        archive: None,
+        mode: Mode::Strict,
+        verifier: Reject::default(),
+    };
+    for (limits, kind) in [
+        (
+            RenderLimits::builder()
+                .max_cascade_output_bytes(Some(1))
+                .build(),
+            "CascadeOutputBytes",
+        ),
+        (
+            RenderLimits::builder().max_dom_nodes(Some(4)).build(),
+            "DomNodes",
+        ),
+        (
+            RenderLimits::builder().max_document_pages(Some(1)).build(),
+            "Pages",
+        ),
+        (
+            RenderLimits::builder()
+                .max_input_bytes(Some(HTML.len() as u64 - 1))
+                .build(),
+            "InputBytes",
+        ),
+    ] {
+        let renderer = Renderer::new(Default::default())
+            .unwrap()
+            .with_render_limits(limits);
+        let mut out = Vec::new();
+        let errors = [
+            renderer.render_html(HTML, None, &config).unwrap_err(),
+            renderer.render(&path, &config).unwrap_err(),
+            renderer.render_streaming(&path, &config).unwrap_err(),
+            renderer
+                .render_generated_streaming(None, &config, |dest| {
+                    dest.write_all(HTML.as_bytes())?;
+                    Ok(())
+                })
+                .unwrap_err(),
+            renderer
+                .render_html_checked(HTML, None, &checked, validation())
+                .unwrap_err(),
+            renderer
+                .render_checked_streaming_to(&path, &checked, &mut out, validation())
+                .unwrap_err(),
+        ];
+        for err in errors {
+            assert!(
+                matches!(&err, Error::Layout(msg) if msg.contains(kind)),
+                "{kind}: {err}"
+            );
+        }
+        assert!(!contains(&out, b"startxref"));
+    }
+}
+
+#[test]
+fn render_limits_reset_for_each_document_at_exact_input_boundary() {
+    let (_dir, path) = input(HTML);
+    let limits = RenderLimits::builder()
+        .max_input_bytes(Some(HTML.len() as u64))
+        .max_document_pages(Some(2))
+        .build();
+    let renderer = Renderer::new(Default::default())
+        .unwrap()
+        .with_render_limits(limits);
+    for pdf in [
+        renderer.render(&path, &Config::default()).unwrap(),
+        renderer
+            .render_streaming(&path, &Config::default())
+            .unwrap(),
+        renderer
+            .render_html(HTML, None, &Config::default())
+            .unwrap(),
+    ] {
+        let mut pdf = flpdf::Pdf::open_with_options(
+            io::Cursor::new(pdf),
+            flpdf::PdfOpenOptions {
+                repair: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            flpdf::PageDocumentHelper::new(&mut pdf)
+                .get_all_pages()
+                .unwrap()
+                .len(),
+            2
+        );
+        assert!(!pdf.any_warnings());
+    }
+}
+
+#[test]
+fn render_limits_preserve_batch_file_read_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let renderer = Renderer::new(Default::default())
+        .unwrap()
+        .with_render_limits(RenderLimits::default());
+    assert!(matches!(
+        renderer.render(dir.path(), &Config::default()),
+        Err(Error::Io(_))
+    ));
+}
+
+#[test]
+fn render_limits_reject_the_first_excess_byte_before_producer_eof() {
+    for limit in [0, 4096, 65536, 65539] {
+        let limits = RenderLimits::builder().max_input_bytes(Some(limit)).build();
+        let renderer = Renderer::new(Default::default())
+            .unwrap()
+            .with_render_limits(limits);
+        let mut out = Vec::new();
+        let result =
+            renderer.render_generated_streaming_to(None, &Config::default(), &mut out, |dest| {
+                let prefix = vec![b' '; limit as usize];
+                let (first, second) = prefix.split_at(prefix.len() / 2);
+                dest.write_all(first)?;
+                dest.flush()?;
+                dest.write_all(second)?;
+                assert!(dest.write_all(b"X").is_err(), "limit {limit}");
+                Ok(())
+            });
+        assert!(matches!(result, Err(Error::Layout(msg)) if msg.contains("InputBytes")));
+        assert!(!contains(&out, b"startxref"));
+    }
+}
+
+#[test]
+fn rejected_archive_preserves_resolved_page_counts_in_report_mode() {
+    let html = super::stream_tests::long_input(
+        "<title>Report</title><style>@page{size:300px 200px;margin:40px;@bottom-center{content:counter(page) '/' counter(pages)}}p{margin:0;break-after:page}</style>",
+        8,
+        |i| format!("<p>Page {i}</p>"),
+    );
+    let (_dir, path) = input(&html);
+    let renderer = Renderer::new(RenderOptions::default()).unwrap();
+    let archive = Some(PdfA::A2b);
+    let mut bytes = Vec::new();
+    let diagnostics = renderer
+        .render_checked_streaming_to(
+            &path,
+            &Config::default(),
+            &mut bytes,
+            Validation {
+                archive,
+                mode: Mode::Report,
+                verifier: Reject(Vec::new(), archive),
+                attachments: vec![],
+            },
+        )
+        .unwrap();
+    assert!(diagnostics.iter().any(|d| d.rule == "example"));
+    assert!(!contains(&bytes, b"pdfaid:part"));
+    let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+    assert_eq!(pdf.get_pages().len(), 9);
+    assert_eq!(super::stream_tests::margin_text(&pdf, 1).trim(), "1/9");
 }

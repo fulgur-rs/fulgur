@@ -19,13 +19,13 @@ use raikiri_html::{
 };
 use raikiri_traits::ConsumerPropertyEvent;
 use std::cell::RefCell;
-use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::Path;
 use std::rc::Rc;
 
 /// Input bytes handed to the layout at a time.
 const READ_CHUNK: usize = 64 * 1024;
+const FIRST_CHUNK: usize = 1024;
 
 #[cfg(test)]
 thread_local! {
@@ -40,9 +40,7 @@ thread_local! {
 /// these differences, which keep delivered pages final: `<style>` elements
 /// inside `<body>` are ignored, as is a `position: fixed` element that
 /// starts after the first page was delivered. A heading whose element has
-/// no fragment of its own gets no bookmark. On a page whose margin boxes
-/// show the page count, a margin box that shows a running element draws
-/// that element's text instead.
+/// no fragment of its own gets no bookmark.
 ///
 /// # Errors
 /// Returns the errors of [`crate::render_with_options`], and an error when
@@ -104,7 +102,7 @@ pub(super) fn render_generated(
 fn drive<T>(
     resources: &RenderResources<'_>,
     config: &Config,
-    options: &RenderOptions<'_>,
+    renderer: &crate::Renderer<'_>,
     sink: impl PageSink<Output = Result<T>>,
     failure: Rc<RefCell<Option<Error>>>,
     produce: impl FnOnce(&mut dyn Write) -> Result<()>,
@@ -115,7 +113,9 @@ fn drive<T>(
         Vec::new()
     };
     let defaults = page_defaults(config);
-    let layout_config = crate::print_layout_config(config, LayoutConfig::default());
+    let options = &renderer.options;
+    let layout_config = renderer.layout_config(config, LayoutConfig::default());
+    let remaining = layout_config.limits.max_input_bytes;
     let mut stream = StreamingLayout::new(resources, defaults, layout_config, sink)
         .consumer_properties(&registrations)
         .svg_rendering(options.svg_rendering)
@@ -124,6 +124,8 @@ fn drive<T>(
         stream: &mut stream,
         error: None,
         pending: Vec::new(),
+        forwarded: 0,
+        remaining,
     };
     // On failure discard any partial chunk without a second write on drop.
     let result = produce(&mut feed).and_then(|()| feed.flush().map_err(Error::from));
@@ -146,6 +148,8 @@ fn drive<T>(
 struct Feed<'s, 'r, 'a, S: PageSink> {
     stream: &'s mut StreamingLayout<'r, 'a, S>,
     pending: Vec<u8>,
+    forwarded: u64,
+    remaining: Option<u64>,
     /// The layout error that failed a write, which the writer can only
     /// report as an IO error.
     error: Option<raikiri_traits::RenderError>,
@@ -156,22 +160,42 @@ impl<S: PageSink> Write for Feed<'_, '_, '_, S> {
         if let Some(error) = &self.error {
             return Err(std::io::Error::other(error.to_string()));
         }
-        let len = buf.len().min(READ_CHUNK - self.pending.len());
-        let bytes = if self.pending.is_empty() && len == READ_CHUNK {
+        // Keep the 64 KiB boundaries even after a small initial feed or
+        // explicit flush. A pipe producer may pause at either boundary.
+        let boundary = if self.forwarded < FIRST_CHUNK as u64 {
+            FIRST_CHUNK
+        } else {
+            READ_CHUNK
+        };
+        let size = boundary - (self.forwarded % READ_CHUNK as u64) as usize;
+        let mut len = buf.len().min(size - self.pending.len());
+        // Forward the first excess byte immediately so Raikiri reports the
+        // limit to the producer even when a short write leaves space.
+        let excess = self.remaining.as_mut().is_some_and(|left| {
+            if *left < len as u64 {
+                len = *left as usize + 1;
+                true
+            } else {
+                *left -= len as u64;
+                false
+            }
+        });
+        let bytes = if self.pending.is_empty() && (len == size || excess) {
             &buf[..len]
         } else {
             if len == 0 {
                 return Ok(0);
             }
-            if self.pending.capacity() == 0 {
-                self.pending.reserve_exact(READ_CHUNK);
+            if self.pending.capacity() < size {
+                self.pending.reserve_exact(size - self.pending.len());
             }
             self.pending.extend_from_slice(&buf[..len]);
-            if self.pending.len() < READ_CHUNK {
+            if self.pending.len() < size && !excess {
                 return Ok(len);
             }
             &self.pending
         };
+        self.forwarded += bytes.len() as u64;
         let result = self.stream.feed(bytes);
         self.pending.clear();
         self.record(result)?;
@@ -185,6 +209,7 @@ impl<S: PageSink> Write for Feed<'_, '_, '_, S> {
         if self.pending.is_empty() {
             return Ok(());
         }
+        self.forwarded += self.pending.len() as u64;
         let result = self.stream.feed(&self.pending);
         self.pending.clear();
         self.record(result)

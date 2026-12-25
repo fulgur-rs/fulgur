@@ -349,7 +349,9 @@ impl<'doc, W: Write> Surface<'doc> for Native<'_, '_, W> {
         _: crate::image::ImageFormat,
         tiles: &[Tile],
     ) {
-        if tiles.is_empty() {
+        // Registration can write a complete image to the output immediately.
+        // A collapsed CSS box has no placement that can reference it.
+        if tiles.iter().all(|&(_, _, w, h)| w <= 0. || h <= 0.) {
             return;
         }
         self.paint(false, |s| {

@@ -17,7 +17,7 @@ use raikiri_html::{
     PageDefaults, RenderResources, layout, parse_html_with_resources,
 };
 use raikiri_traits::PageBox;
-use std::borrow::Cow;
+pub use raikiri_traits::RenderLimits;
 use std::path::Path;
 mod settings;
 pub use fulgur_pdf::{PdfSettings, PdfVersion};
@@ -66,6 +66,7 @@ impl Default for RenderOptions<'_> {
 /// resolver, web font layer and PDF caches.
 pub struct Renderer<'a> {
     options: RenderOptions<'a>,
+    limits: Option<RenderLimits>,
     fonts: Option<raikiri_html::RenderFonts>,
     settings: Settings,
     glyph_renderer: Option<SvgGlyphRenderer>,
@@ -81,12 +82,44 @@ impl<'a> Renderer<'a> {
     pub fn new(options: RenderOptions<'a>) -> Result<Self> {
         Ok(Self {
             fonts: assets::fonts(&options)?,
+            limits: None,
             settings: Default::default(),
             glyph_renderer: None,
             verification: None,
             document_name: None,
             options,
         })
+    }
+
+    /// Apply Raikiri's parsing and layout budgets to each document.
+    ///
+    /// Batch and streaming renders use the same limits, including when a
+    /// verifier is configured. Each render starts with fresh counters.
+    /// These limits do not impose a process memory cap or a PDF size limit.
+    /// Discard any partial output if a render exceeds a limit.
+    ///
+    /// ```
+    /// use fulgur_raikiri::{Renderer, RenderLimits};
+    ///
+    /// let limits = RenderLimits::builder()
+    ///     .max_dom_nodes(Some(50_000))
+    ///     .max_cascade_output_bytes(Some(128 << 20))
+    ///     .max_document_pages(Some(100))
+    ///     .build();
+    /// let renderer = Renderer::new(Default::default())?.with_render_limits(limits);
+    /// # Ok::<(), fulgur_core::Error>(())
+    /// ```
+    #[must_use]
+    pub fn with_render_limits(mut self, limits: RenderLimits) -> Self {
+        self.limits = Some(limits);
+        self
+    }
+
+    fn layout_config(&self, config: &Config, mut layout: LayoutConfig) -> LayoutConfig {
+        if let Some(limits) = &self.limits {
+            layout.limits = limits.clone();
+        }
+        print_layout_config(config, layout)
     }
 
     /// Give generated HTML a file name for same-document links. Only a
@@ -498,14 +531,6 @@ enum Source<'a> {
 }
 
 impl<'a> Source<'a> {
-    /// The HTML bytes.
-    fn html(self) -> Result<Cow<'a, [u8]>> {
-        Ok(match self {
-            Self::File(input) => Cow::Owned(std::fs::read(input)?),
-            Self::Html { html, .. } => Cow::Borrowed(html.as_bytes()),
-        })
-    }
-
     /// The file provider and the document URL.
     fn files(
         self,
@@ -576,9 +601,15 @@ fn with_layout<T>(
 ) -> Result<T> {
     let options = &renderer.options;
     with_resources(source, config, renderer, |resources, document_url| {
-        let html = source.html()?;
-        let document =
-            parse_html_with_resources(html.as_ref(), resources).map_err(images::layout_error)?;
+        // Let the parser enforce its byte budget while reading the file.
+        let document = match source {
+            Source::File(path) => parse_html_with_resources(std::fs::File::open(path)?, resources),
+            Source::Html { html, .. } => parse_html_with_resources(html.as_bytes(), resources),
+        }
+        .map_err(|error| match error {
+            raikiri_traits::RenderError::Parse(raikiri_traits::ParseError::Io(e)) => Error::Io(e),
+            other => images::layout_error(other),
+        })?;
         let registrations = if config.effective_bookmarks() {
             bookmarks::registrations()
         } else {
@@ -593,7 +624,7 @@ fn with_layout<T>(
             layout_options = layout_options.consumer_properties(&registrations, &mut collector);
         }
         let defaults = page_defaults(config);
-        let layout_config = print_layout_config(config, layout_config);
+        let layout_config = renderer.layout_config(config, layout_config);
         let status = layout(&document, defaults, layout_config, layout_options)
             .map_err(images::layout_error)?;
         consume(status, resources, collector, document_url)
@@ -625,6 +656,9 @@ fn with_resources<T>(
         // device pixel per CSS pixel; layout, painting and streaming all build
         // their resources here, so they agree on the snapped widths.
         .border_width_device_scale(Some(1.0));
+    if let Some(limits) = &renderer.limits {
+        resources = resources.render_limits(limits.clone());
+    }
     if config.effective_bookmarks() {
         resources = resources.stylesheet(bookmarks::heading_stylesheet());
     }

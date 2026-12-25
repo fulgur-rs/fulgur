@@ -22,9 +22,6 @@ use raikiri_html::{
 };
 use std::collections::{HashMap, HashSet};
 
-/// Deepest DOM nesting the structure walk follows.
-const MAX_DEPTH: usize = 512;
-
 /// Classification of non-content drawing, independent of the PDF writer.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ArtifactType {
@@ -154,14 +151,71 @@ fn image_name(dom: DomView<'_>, node: NodeId, ids: &Ids) -> Option<String> {
 /// The accessible name of the link or heading `node`: the text of the
 /// elements its `aria-labelledby` refers to, then its `aria-label`,
 /// text, title or the accessible name of a descendant image.
-fn accessible_name(dom: DomView<'_>, node: NodeId, ids: &Ids) -> Option<String> {
+fn accessible_name(page: &Page<'_>, node: NodeId, ids: &Ids) -> Option<String> {
+    use raikiri_html::computed::{ComputedDisplay, ComputedVisibility};
+    let dom = page.dom();
     let nonempty = |text: &str| Some(text.trim().to_owned()).filter(|text| !text.is_empty());
-    dom.attr(node, "aria-labelledby")
+    // A label explicitly referenced by ID may itself be hidden.
+    if let Some(label) = dom
+        .attr(node, "aria-labelledby")
         .and_then(|list| labelled_by(dom, ids, list))
         .or_else(|| dom.attr(node, "aria-label").and_then(nonempty))
-        .or_else(|| nonempty(&dom.text_content(node)))
+    {
+        return Some(label);
+    }
+    let mut text = String::new();
+    let mut image = None;
+    let mut stack = smallvec::SmallVec::<[(_, bool); 4]>::new();
+    let root_visible = page
+        .computed(node)
+        .is_none_or(|s| s.visibility == ComputedVisibility::Visible);
+    stack.push((dom.children(node), root_visible));
+    while let Some((children, visible)) = stack.last_mut() {
+        let Some(child) = children.next() else {
+            stack.pop();
+            continue;
+        };
+        if let Some(value) = dom.text(child) {
+            if *visible {
+                text.push_str(value);
+            }
+            continue;
+        }
+        let Some(tag) = dom.local_name(child) else {
+            continue;
+        };
+        let style = page.computed(child);
+        if style.is_some_and(|s| s.display == ComputedDisplay::None)
+            || dom
+                .attr(child, "aria-hidden")
+                .is_some_and(|v| v.eq_ignore_ascii_case("true"))
+        {
+            continue;
+        }
+        // A descendant can restore visibility even if its parent is hidden.
+        let shown = style.map_or(*visible, |s| s.visibility == ComputedVisibility::Visible);
+        if shown {
+            if tag == "img" && image.is_none() {
+                image = image_name(dom, child, ids);
+            }
+            if !text.is_empty()
+                && !text.ends_with(char::is_whitespace)
+                && (tag == "br"
+                    || style.is_some_and(|s| {
+                        !s.display.is_inline_level() && s.display != ComputedDisplay::Contents
+                    }))
+            {
+                text.push(' ');
+            }
+        }
+        stack.push((dom.children(child), shown));
+    }
+    if !text.is_empty() && text.trim().len() == text.len() {
+        return Some(text);
+    }
+    nonempty(&text)
         .or_else(|| dom.attr(node, "title").and_then(nonempty))
-        .or_else(|| image_alt(dom, node, ids, 0))
+        .or_else(|| image.as_deref().and_then(nonempty))
 }
 
 /// The text of the elements named by the space-separated ID list `ids`,
@@ -197,27 +251,6 @@ fn index_ids(dom: DomView<'_>) -> HashMap<String, NodeId> {
     ids
 }
 
-fn image_alt(dom: DomView<'_>, node: NodeId, ids: &Ids, depth: usize) -> Option<String> {
-    if depth >= MAX_DEPTH {
-        return None;
-    }
-    dom.children(node).find_map(|child| {
-        if dom.kind(child) != Some(NodeKind::Element) {
-            return None;
-        }
-        if dom.local_name(child) == Some("img")
-            && let Some(alt) = image_name(dom, child, ids)
-        {
-            return Some(if alt.trim().len() == alt.len() {
-                alt
-            } else {
-                alt.trim().to_owned()
-            });
-        }
-        image_alt(dom, child, ids, depth + 1)
-    })
-}
-
 /// The HTML mapping of [`classify_element`], refined by the element's
 /// attributes and computed style. Preserve inline code, quotations and
 /// language changes even on otherwise transparent text wrappers.
@@ -230,6 +263,9 @@ fn classify(
 ) -> Option<(PdfTag, Option<yuba::Role>)> {
     if is_decorative_image(dom, node, ids) {
         return None;
+    }
+    if let Some(heading) = fulgur_core::tagging::heading_tag(name, |key| dom.attr(node, key)) {
+        return Some((heading, None));
     }
     // Keep the shared HTML classification for role overrides such as
     // doc-footnote, even when the PDF has a more specific inline role.
