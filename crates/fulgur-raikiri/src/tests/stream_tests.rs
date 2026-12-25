@@ -6002,3 +6002,53 @@ fn invalid_html_reader_count_is_an_input_error() {
         .unwrap_err();
     assert!(err.to_string().contains("invalid HTML read count"), "{err}");
 }
+
+#[test]
+fn reader_bounds_extra_layout_requests_for_fragmented_input() {
+    use std::io::{self, Read, Write};
+
+    struct Fragments {
+        left: usize,
+        step: usize,
+    }
+    impl Read for Fragments {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let n = self.left.min(self.step).min(buf.len());
+            self.left -= n;
+            buf[..n].fill(b'x');
+            Ok(n)
+        }
+    }
+
+    #[derive(Default)]
+    struct Requests {
+        bytes: usize,
+        pauses: Vec<usize>,
+    }
+    impl Write for Requests {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.bytes += buf.len();
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            self.pauses.push(self.bytes);
+            Ok(())
+        }
+    }
+
+    for step in [1, 4096, 65536] {
+        let mut requests = Requests::default();
+        let reader = Fragments {
+            left: 2 * 65536,
+            step,
+        };
+        crate::stream::feed_reader(reader, &mut requests).unwrap();
+        assert_eq!(requests.bytes, 2 * 65536);
+        let expected: Vec<usize> = match step {
+            1 => (1..1024).chain(1025..=1040).collect(),
+            4096 => (4096..65536).step_by(4096).collect(),
+            _ => vec![],
+        };
+        assert_eq!(requests.pauses, expected);
+    }
+}

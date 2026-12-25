@@ -875,12 +875,16 @@ fn blitz_rejects_reader_without_consuming_it() {
 #[test]
 fn reader_delivers_first_page_before_requesting_the_tail() -> Result<(), Box<dyn std::error::Error>>
 {
-    check_reader_prefix(false)?;
-    check_reader_prefix(true)
+    check_reader_prefix(false, 0)?;
+    check_reader_prefix(true, 0)?;
+    check_reader_prefix(false, 16 * 1024)
 }
 
 #[cfg(feature = "raikiri")]
-fn check_reader_prefix(padded: bool) -> Result<(), Box<dyn std::error::Error>> {
+fn check_reader_prefix(
+    padded: bool,
+    header_bytes: usize,
+) -> Result<(), Box<dyn std::error::Error>> {
     use flpdf::content_stream::{ParseControl, parse_content_operations};
     use fulgur::{PdfSettings, PdfVersion};
     use std::{
@@ -940,9 +944,11 @@ fn check_reader_prefix(padded: bool) -> Result<(), Box<dyn std::error::Error>> {
     ));
     head.push_str(&"<p>Body</p>".repeat(7));
     head.push_str("<!--");
+    // A long header can take an entire pipe read before the first paragraph.
+    head.insert_str(head.find("<title>").unwrap(), &" ".repeat(header_bytes));
     let split = head.find('先').unwrap() + 1;
     let mut head = head.into_bytes();
-    assert!(head.len() < 1024);
+    assert!(head.len() - header_bytes < 1024);
     if padded {
         head.resize(1024, b'x');
     }

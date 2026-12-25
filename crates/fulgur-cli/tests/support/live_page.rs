@@ -15,11 +15,11 @@ pub fn live_page_with_profile(
     version: Option<&str>,
     icc: Option<&str>,
 ) {
-    run(binary, tagged, checked, archive, version, icc, false);
+    run(binary, tagged, checked, archive, version, icc, None);
 }
 
-pub fn live_stdin(binary: &str, checked: bool) {
-    run(binary, true, checked, None, None, None, true);
+pub fn live_stdin(binary: &str, checked: bool, padding: usize) {
+    run(binary, true, checked, None, None, None, Some(padding));
 }
 
 fn run(
@@ -29,14 +29,14 @@ fn run(
     archive: Option<&str>,
     version: Option<&str>,
     icc: Option<&str>,
-    stdin: bool,
+    stdin_padding: Option<usize>,
 ) {
     const INKS: &[u8] = include_bytes!("../../../fulgur/tests/data/inks.jpg");
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("live.html");
     let mut cmd = Command::new(binary);
     cmd.arg("render");
-    if stdin {
+    if stdin_padding.is_some() {
         cmd.arg("--stdin").stdin(Stdio::piped());
     } else {
         assert!(
@@ -101,7 +101,10 @@ fn run(
         } else {
             head
         };
-        // Pause before the first 1 KiB checkpoint on stdin and named pipes.
+        // A long comment can fill multiple pipe reads before any text.
+        if let Some(padding) = stdin_padding.filter(|&n| n > 0) {
+            write!(file, "<!--{}-->", "x".repeat(padding)).unwrap();
+        }
         assert!(head.len() < 1024);
         file.write_all(head.as_bytes()).unwrap();
         wait.recv_timeout(Duration::from_secs(30)).unwrap();

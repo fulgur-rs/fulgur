@@ -641,13 +641,14 @@ fn streaming_image_index_deduplicates_across_source_paths() {
 
 #[test]
 fn stdin_page_before_eof() {
-    live::live_stdin(env!("CARGO_BIN_EXE_fulgur"), false);
+    live::live_stdin(env!("CARGO_BIN_EXE_fulgur"), false, 0);
+    live::live_stdin(env!("CARGO_BIN_EXE_fulgur"), false, 32 * 1024);
 }
 
 #[test]
 #[ignore = "requires veraPDF"]
 fn checked_stdin_page_before_eof() {
-    live::live_stdin(env!("CARGO_BIN_EXE_fulgur"), true);
+    live::live_stdin(env!("CARGO_BIN_EXE_fulgur"), true, 0);
 }
 
 #[test]
