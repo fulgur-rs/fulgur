@@ -97,7 +97,7 @@ where
     for<'a, 'u> Sink<'a, 'u, W>: PageSink<Output = Result<T>>,
 {
     with_resources(source, config, renderer, |resources, document_url| {
-        let failure = Rc::new(RefCell::new(None));
+        let delivery = Rc::new(Delivery::default());
         let sink = Sink::new(
             resources,
             document_url,
@@ -105,9 +105,9 @@ where
             settings,
             renderer.glyph_renderer,
             out,
-            failure.clone(),
+            delivery.clone(),
         )?;
-        drive(resources, config, renderer, sink, failure, produce)
+        drive(resources, config, renderer, sink, delivery, produce)
     })
 }
 
@@ -150,7 +150,7 @@ impl<'a, 'u, W: Write> Sink<'a, 'u, W> {
         settings: PdfSettings,
         glyph_renderer: Option<crate::SvgGlyphRenderer>,
         out: W,
-        failure: Rc<RefCell<Option<Error>>>,
+        delivery: Rc<Delivery>,
     ) -> Result<Self> {
         let doc = settings.start(out)?;
         Self::with_document(
@@ -160,7 +160,7 @@ impl<'a, 'u, W: Write> Sink<'a, 'u, W> {
             settings,
             glyph_renderer,
             doc,
-            failure,
+            delivery,
         )
     }
 
@@ -171,7 +171,7 @@ impl<'a, 'u, W: Write> Sink<'a, 'u, W> {
         settings: PdfSettings,
         glyph_renderer: Option<crate::SvgGlyphRenderer>,
         mut doc: Doc<W>,
-        failure: Rc<RefCell<Option<Error>>>,
+        delivery: Rc<Delivery>,
     ) -> Result<Self> {
         // Checked documents derive the header version from their profiles.
         if settings.compress_content_streams && doc.version() >= (1, 5) {
@@ -190,7 +190,7 @@ impl<'a, 'u, W: Write> Sink<'a, 'u, W> {
             settings,
             glyph_renderer,
             doc,
-            failure,
+            delivery,
             original_ids: Default::default(),
             pages: PageIndex::default(),
             targets: Default::default(),
@@ -210,7 +210,7 @@ pub(crate) struct Sink<'a, 'u, W: Write> {
     settings: PdfSettings,
     glyph_renderer: Option<crate::SvgGlyphRenderer>,
     doc: Doc<W>,
-    failure: Rc<RefCell<Option<Error>>>,
+    delivery: Rc<Delivery>,
     original_ids: std::collections::HashMap<(usize, bool), NativeImage>,
     pages: PageIndex,
     targets: navigation::Targets,
@@ -266,7 +266,7 @@ impl<'a, W: Write> Sink<'a, '_, W> {
 
     fn delivery_error(&self, err: Error) -> std::io::Error {
         let io = std::io::Error::other(err.to_string());
-        *self.failure.borrow_mut() = Some(err);
+        self.delivery.failure.set(Some(err));
         io
     }
 
@@ -365,6 +365,7 @@ impl<'a, W: Write> Sink<'a, '_, W> {
         };
         if self.pages.is_empty() {
             self.doc.flush()?;
+            self.delivery.first_page.set(true);
         }
         self.pages.push(
             id,

@@ -10,13 +10,6 @@ mod attachment;
 mod plugin;
 use fulgur::validation::{PdfA, Targets};
 
-fn read_stdin_text() -> String {
-    std::io::read_to_string(std::io::stdin().lock()).unwrap_or_else(|error| {
-        eprintln!("Error reading stdin: {error}");
-        std::process::exit(1);
-    })
-}
-
 /// Layout engine selectable with `fulgur render --engine`.
 ///
 /// Both values exist in every build so the flag always parses; selecting
@@ -61,6 +54,15 @@ impl LayoutLimits {
         }
         Ok(renderer.with_render_limits(limits.build()))
     }
+}
+
+// MiniJinja needs the complete template and JSON. Plain streaming HTML
+// bypasses this helper and feeds the layout engine directly.
+fn read_stdin_text() -> String {
+    std::io::read_to_string(std::io::stdin().lock()).unwrap_or_else(|error| {
+        eprintln!("Error reading stdin: {error}");
+        std::process::exit(1);
+    })
 }
 
 fn regular_pdf_resource(
@@ -156,6 +158,13 @@ fn checked_render(
         EngineChoice::Raikiri => {
             let renderer = limits.renderer(engine, source)?;
             match source {
+                RenderInput::StreamingStdin => renderer.render_reader_checked_streaming_to(
+                    std::io::stdin().lock(),
+                    engine.base_path(),
+                    engine.config(),
+                    out,
+                    check,
+                )?,
                 RenderInput::File(path) if stream => {
                     renderer.render_checked_streaming_to(path, engine.config(), out, check)?
                 }
@@ -193,6 +202,7 @@ fn checked_render(
 
 enum RenderInput<'a> {
     Html(String),
+    StreamingStdin,
     Template,
     File(&'a Path),
 }
@@ -204,8 +214,11 @@ impl RenderInput<'_> {
             Self::Html(html) => Ok(Cow::Borrowed(html)),
             Self::Template => engine.expand_template().map(Cow::Owned),
             Self::File(path) => Err(fulgur::Error::Other(format!(
-                "Blitz received a direct input path {path:?}"
+                "direct file input {path:?} requires Raikiri"
             ))),
+            Self::StreamingStdin => Err(fulgur::Error::Other(
+                "stdin streaming requires Raikiri".into(),
+            )),
         }
     }
 }
@@ -308,7 +321,7 @@ enum Commands {
 ")]
     Render {
         /// Input HTML file (omit for --stdin)
-        #[arg()]
+        #[arg(required_unless_present = "stdin", conflicts_with = "stdin")]
         input: Option<PathBuf>,
 
         /// Read HTML from stdin
@@ -398,7 +411,7 @@ enum Commands {
 
         /// Stream HTML or MiniJinja output and paint finalized pages (Raikiri only).
         /// Use -o - to receive page content as layout finalizes each page.
-        #[arg(long, requires = "input", conflicts_with = "stdin")]
+        #[arg(long)]
         stream: bool,
 
         #[command(flatten)]
@@ -774,10 +787,8 @@ fn main() {
 
             let source = match (direct_file, stdin, input.as_deref()) {
                 (true, _, Some(path)) => RenderInput::File(path),
-                (false, true, _) => {
-                    let html = read_stdin_text();
-                    RenderInput::Html(html)
-                }
+                (false, true, _) if stream && data.is_none() => RenderInput::StreamingStdin,
+                (false, true, _) => RenderInput::Html(read_stdin_text()),
                 (false, false, Some(path)) => {
                     RenderInput::Html(std::fs::read_to_string(path).unwrap_or_else(|e| {
                         eprintln!("Error reading {}: {e}", path.display());
@@ -966,6 +977,12 @@ fn main() {
                     let renderer = limits.renderer(&engine, &source)?;
                     let config = engine.config();
                     return match &source {
+                        RenderInput::StreamingStdin => renderer.render_reader_streaming_to(
+                            std::io::stdin().lock(),
+                            engine.base_path(),
+                            config,
+                            out,
+                        ),
                         RenderInput::File(path) if stream => {
                             renderer.render_streaming_to(path, config, out)
                         }
@@ -1138,11 +1155,17 @@ mod tests {
     }
 
     #[test]
-    fn blitz_rejects_direct_paths_before_io() {
+    fn blitz_rejects_direct_sources_before_opening_them() {
         let engine = Engine::builder().build();
-        let source = RenderInput::File(Path::new("missing.html"));
-        let error = source.blitz_html(&engine).unwrap_err();
-        assert!(matches!(error, fulgur::Error::Other(message) if message.contains("Blitz")));
+        for input in [
+            RenderInput::StreamingStdin,
+            RenderInput::File(Path::new("missing.html")),
+        ] {
+            assert!(matches!(
+                input.blitz_html(&engine),
+                Err(fulgur::Error::Other(message)) if message.contains("Raikiri")
+            ));
+        }
     }
 
     #[test]

@@ -88,7 +88,25 @@ fn strict_verification_never_retries_and_is_fresh_per_document() {
                 .is_err()
         );
         assert!(String::from_utf8_lossy(&out).contains("endstream"));
-        assert_eq!(count.load(Ordering::Relaxed), 11);
+        out.clear();
+        assert!(
+            engine
+                .render_reader_streaming_to_with(Backend::Raikiri, HTML.as_bytes(), &mut out)
+                .is_err()
+        );
+        let partial = String::from_utf8_lossy(&out);
+        assert!(partial.contains("endstream"));
+        assert!(
+            !partial.contains("startxref")
+                && !partial.contains("pdfuaid:part")
+                && !partial.contains("pdfaid:part")
+        );
+        assert!(
+            engine
+                .render_reader_streaming_with(Backend::Raikiri, HTML.as_bytes())
+                .is_err()
+        );
+        assert_eq!(count.load(Ordering::Relaxed), 13);
     }
 }
 

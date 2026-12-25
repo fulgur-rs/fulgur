@@ -7,7 +7,8 @@
 //!
 //! With the `raikiri` feature the facade can also render through the Raikiri
 //! backend. See [`Backend`], [`EngineExt::render_html_with`] and
-//! [`EngineExt::render_streaming_with`].
+//! [`EngineExt::render_streaming_with`]. For forward-only input and output,
+//! use [`EngineExt::render_reader_streaming_to_with`].
 
 mod backend;
 

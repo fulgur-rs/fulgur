@@ -613,7 +613,7 @@ fn paint_fragments(
                         Slice::of(&fragment),
                         style,
                         Collapse::of(page, fragment.node(), style),
-                        raster::SvgChoice::of(page, fragment.node()),
+                        raster::ImageChoice::of(page, fragment.node(), style),
                         text,
                     )
                 },
@@ -742,7 +742,7 @@ fn paint_ordered(
                                 Slice::of(fragment),
                                 style,
                                 Collapse::of(page, fragment.node(), style),
-                                raster::SvgChoice::of(page, fragment.node()),
+                                raster::ImageChoice::of(page, fragment.node(), style),
                                 text,
                             )
                         },
@@ -766,7 +766,7 @@ fn paint_ordered(
                             Slice::generated(piece),
                             piece.style,
                             Collapse::Separate,
-                            raster::SvgChoice::of(page, piece.clip_owner),
+                            raster::ImageChoice::of(page, piece.clip_owner, piece.style),
                             text,
                         )
                     },
@@ -794,7 +794,7 @@ fn paint_ordered(
                                 Slice::line_piece(style, piece.has_start_edge, piece.has_end_edge),
                                 style,
                                 Collapse::Separate,
-                                raster::SvgChoice::of(page, node),
+                                raster::ImageChoice::of(page, node, style),
                                 text,
                             )
                         },
@@ -1168,7 +1168,7 @@ fn paint_box(
     slice: Slice,
     style: &ComputedValues,
     collapse: Collapse<'_>,
-    svg: raster::SvgChoice,
+    choice: raster::ImageChoice,
     text: impl FnOnce() -> Option<Path>,
 ) -> Result<()> {
     if !matches!(style.visibility, ComputedVisibility::Visible) {
@@ -1194,7 +1194,7 @@ fn paint_box(
         slice,
         style,
         None,
-        svg,
+        choice,
         text,
     )?;
     let padding_box = border_box.inset(slice.edges(border::widths(style)));
@@ -1299,7 +1299,7 @@ fn paint_background(
     slice: Slice,
     style: &ComputedValues,
     positioning: Option<&dyn Fn(&ComputedBackgroundLayer) -> RoundedRect>,
-    svg: raster::SvgChoice,
+    choice: raster::ImageChoice,
     text: impl FnOnce() -> Option<Path>,
 ) -> Result<()> {
     let borders = slice.edges(border::widths(style));
@@ -1386,7 +1386,7 @@ fn paint_background(
                     size: &layer.size,
                     position: &layer.position,
                     repeat: &layer.repeat,
-                    svg,
+                    choice,
                 };
                 raster.paint_background(
                     surface,

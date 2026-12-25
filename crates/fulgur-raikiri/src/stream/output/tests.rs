@@ -49,7 +49,7 @@ fn discarding_staged_pages_allows_repainting_from_page_zero() {
         Default::default(),
         None,
         Vec::new(),
-        Rc::new(RefCell::new(None)),
+        Default::default(),
     )
     .unwrap();
     let mut stream = StreamingLayout::new(

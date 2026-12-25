@@ -14,7 +14,7 @@
 //! page, and the root's `transform` moves them with the page content
 //! (CSS Transforms 1 §6) while the canvas still covers the page area.
 
-use super::raster::{RasterCache, SvgChoice};
+use super::raster::{ImageChoice, RasterCache};
 use super::shape::{Edges, RoundedRect, Slice};
 use super::surface::Surface;
 use super::{paint_background, transform};
@@ -138,8 +138,8 @@ pub(super) fn paint_page(
         page,
         Target::Artifact(ArtifactType::Layout),
         |surface| {
-            let svg = SvgChoice::of(page, owner);
-            paint(surface, raster, page, style, root, space, svg)
+            let choice = ImageChoice::of(page, owner, style);
+            paint(surface, raster, page, style, root, space, choice)
         },
     )
     .map(|()| Some(owner))
@@ -170,7 +170,7 @@ fn paint(
     style: &ComputedValues,
     root: Option<&RootBox>,
     space: RootSpace,
-    svg: SvgChoice,
+    choice: ImageChoice,
 ) -> Result<()> {
     let area = super::page_area(page);
     // The page area has no borders or padding of its own: every edge is
@@ -210,7 +210,7 @@ fn paint(
         open,
         &color,
         None,
-        svg,
+        choice,
         || None,
     )?;
     images.background_color = CssColor::TRANSPARENT;
@@ -224,7 +224,7 @@ fn paint(
             open,
             &images,
             Some(&positioning),
-            svg,
+            choice,
             || None,
         )
     };

@@ -25,6 +25,17 @@ fn run_cli(args: &[&str]) -> std::process::Output {
     Command::new(bin).args(args).output().expect("spawn fulgur")
 }
 
+#[cfg(feature = "raikiri")]
+#[path = "support/template_output.rs"]
+mod template_output;
+
+#[cfg(feature = "raikiri")]
+#[test]
+fn streaming_template_delivers_page_content_before_late_expansion_failure()
+-> Result<(), Box<dyn std::error::Error>> {
+    template_output::check(env!("CARGO_BIN_EXE_fulgur"))
+}
+
 #[test]
 fn template_fuel_requires_data() {
     let out = run_cli(&["render", "--stdin", "-o", "-", "--template-fuel", "10"]);
@@ -905,6 +916,39 @@ fn layout_limits_reach_files_and_templates() {
             assert_eq!(std::fs::read(&output).unwrap(), baseline);
         }
     }
+}
+
+#[test]
+fn schema_infers_boolean_from_stdin_data() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("template.html");
+    std::fs::write(&path, "<p>{{ active }}</p>").unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_fulgur"))
+        .args(["template", "schema"])
+        .arg(path)
+        .args(["--data", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(br#"{"active":true}"#)
+        .unwrap();
+    let result = child.wait_with_output().unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let schema: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(schema["properties"]["active"]["type"], "boolean");
 }
 
 #[cfg(feature = "raikiri")]
