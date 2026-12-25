@@ -35,6 +35,56 @@ fn visible(page: &Page<'_>, node: NodeId) -> bool {
     })
 }
 
+// An explicitly empty rt reads its base verbatim. Only infer the reading
+// for unambiguous text pairs, never from hidden or nested markup.
+fn ruby_reading(page: &Page<'_>, ruby: NodeId) -> Option<String> {
+    use raikiri_html::computed::ComputedDisplay;
+    let dom = page.dom();
+    if !visible(page, ruby)
+        || !dom
+            .children(ruby)
+            .any(|id| dom.local_name(id) == Some("rt") && dom.children(id).next().is_none())
+    {
+        return None;
+    }
+    let mut reading = String::new();
+    let mut base = String::new();
+    for id in dom.children(ruby) {
+        if let Some(value) = dom.text(id) {
+            base.push_str(value);
+            continue;
+        }
+        match dom.local_name(id) {
+            Some("rp") | None => continue,
+            Some("rt") => {}
+            _ => return None,
+        }
+        if base.trim().is_empty()
+            || !visible(page, id)
+            || page
+                .computed(id)
+                .is_some_and(|s| s.display == ComputedDisplay::None)
+            || dom
+                .attr(id, "aria-hidden")
+                .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"))
+        {
+            return None;
+        }
+        let mut children = dom.children(id);
+        if let Some(child) = children.next() {
+            let text = dom.text(child)?.trim();
+            if text.is_empty() || children.next().is_some() {
+                return None;
+            }
+            reading.push_str(text);
+        } else {
+            reading.push_str(base.trim());
+        }
+        base.clear();
+    }
+    base.trim().is_empty().then_some(reading)
+}
+
 enum Item {
     Element(usize),
     Content(yuba::ContentId),
@@ -224,6 +274,12 @@ impl Native {
                 }
                 if matches!(kind, PdfTag::Figure) {
                     element.properties().tag.alt = image_name(dom, node, &self.ids);
+                }
+                if element.role == Role::Ruby.into()
+                    && let Some(reading) = ruby_reading(page, node)
+                {
+                    // Transfer to the final RT once all page windows have closed.
+                    element.properties().tag.actual_text = Some(reading);
                 }
                 if matches!(kind, PdfTag::Th { .. } | PdfTag::Td) {
                     if let Some(tables) = &mut self.tables {
@@ -520,6 +576,11 @@ fn group_ruby(elements: &mut Vec<Element>, ruby: usize) {
         }
     }
     let key = (0, 0, 0, 0);
+    let reading = elements[ruby]
+        .properties
+        .as_mut()
+        .and_then(|p| p.tag.actual_text.take());
+    valid &= punctuation[0].is_some() == punctuation[1].is_some();
     if !valid || bases == 0 || readings == 0 {
         // Incomplete or hidden pairs still have readable content. Avoid
         // orphan RT and RP roles and preserve the original reading order.
@@ -561,6 +622,9 @@ fn group_ruby(elements: &mut Vec<Element>, ruby: usize) {
         elements.push(text);
         elements.len() - 1
     });
+    if let Some(reading) = reading {
+        elements[rt].properties().tag.actual_text = Some(reading);
+    }
     for index in [Some(rb), punctuation[0], Some(rt), punctuation[1]]
         .into_iter()
         .flatten()

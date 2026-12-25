@@ -1664,8 +1664,55 @@ fn ruby_pairs_group_base_text_and_readings_across_versions() {
 #[test]
 #[ignore = "requires veraPDF"]
 fn ruby_pairs_pass_pdf_ua() {
+    let omitted = "<html lang='ja'><title>振り仮名</title><p><ruby>振<rt>ふ</rt>り<rt></rt>仮名<rt>がな</rt></ruby></p></html>";
+    let pdf = tagged_pdf(omitted, &pdf_ua());
+    assert_eq!(text(elements(&pdf, b"RT")[0], b"ActualText"), "ふりがな");
     let pdf = tagged_pdf(RUBY_HTML, &pdf_ua());
     assert_eq!(elements(&pdf, b"Ruby").len(), 2);
+}
+
+#[test]
+fn ruby_incomplete_punctuation_preserves_original_order_as_spans() {
+    let html = "<p><ruby>字<rp style='display:inline'>(</rp><rt>じ</rt></ruby></p>\
+                <p><ruby>字<rt>じ</rt><rp style='display:inline'>)</rp></ruby></p>";
+    for pdf in [tagged_pdf(html, &tagged()), stream_pdf(html)] {
+        let tree = outline(&pdf);
+        assert_eq!(
+            tree.matches("P[Span[# Span[#] Span[#]]]").count(),
+            2,
+            "{tree}"
+        );
+    }
+}
+
+#[test]
+fn ruby_empty_readings_use_the_corresponding_base_in_actual_text() {
+    let html = "<p><ruby>振<rt>ふ</rt>り<rt></rt>仮名<rt>がな</rt></ruby></p>\
+                <p><ruby>書<rt>か</rt>く<rt></rt></ruby></p>";
+    for pdf in [tagged_pdf(html, &tagged()), stream_pdf(html)] {
+        let mut readings: Vec<_> = elements(&pdf, b"RT")
+            .into_iter()
+            .map(|rt| text(rt, b"ActualText"))
+            .collect();
+        readings.sort();
+        assert_eq!(readings, ["かく", "ふりがな"]);
+        assert!(
+            elements(&pdf, b"Ruby")
+                .iter()
+                .all(|ruby| !ruby.has(b"ActualText"))
+        );
+    }
+}
+
+#[test]
+fn ruby_does_not_infer_hidden_or_nested_readings() {
+    let html = "<p><ruby>書<rt>か</rt>く<rt></rt>字<rt style='display:none'>secret</rt></ruby></p>\
+                <p><ruby>東<rt>とう</rt><span>京</span><rt></rt></ruby></p>";
+    for pdf in [tagged_pdf(html, &tagged()), stream_pdf(html)] {
+        let readings = elements(&pdf, b"RT");
+        assert_eq!(readings.len(), 2);
+        assert!(readings.iter().all(|rt| !rt.has(b"ActualText")));
+    }
 }
 
 #[test]
