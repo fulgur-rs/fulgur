@@ -10560,4 +10560,173 @@ h2 { string-set: chapter-title content(text); }
             "store-only node (not in geom) must not produce a state entry"
         );
     }
+
+    // ── header_band_is_repeatable: false paths (lines 1452-1466) ─────────────
+
+    /// `header_band_is_repeatable` returns `false` (line 1461) when the
+    /// header cell itself carries `break-before: page` in the column-style
+    /// table. The `||` condition at lines 1454-1458 covers `break_before`.
+    ///
+    /// When non-repeatable the table fragments via `fragment_block_subtree_inner`
+    /// (no header repeat), so the header cell's geometry entry must have
+    /// `is_repeat = false` even though the table spans multiple pages.
+    #[test]
+    fn header_band_not_repeatable_when_cell_has_break_before_page() {
+        let html = r#"
+            <html><head><style>
+              html, body { margin: 0; padding: 0; }
+              table { border-spacing: 0; }
+              th, td { height: 30px; padding: 0; box-sizing: border-box; }
+            </style></head><body>
+              <table id="t">
+                <thead><tr><th id="h" style="break-before: page">Header</th></tr></thead>
+                <tbody>
+                  <tr><td>Row 1</td></tr>
+                  <tr><td>Row 2</td></tr>
+                  <tr><td>Row 3</td></tr>
+                  <tr><td>Row 4</td></tr>
+                </tbody>
+              </table>
+            </body></html>
+        "#;
+        let mut doc = parse(html, 200.0);
+        let header_id = find_by_id(&doc, "h").expect("th#h must exist");
+        let table_cs = blitz_adapter::extract_column_style_table(&doc, &[]);
+        // 100px page height forces a split across pages.
+        let geom = super::run_pass_with_break_styles(doc.deref_mut(), 100.0_f32.as_px(), &table_cs);
+        let header_geom = geom.get(&header_id).expect("th#h must be in geometry");
+        assert!(
+            !header_geom.is_repeat,
+            "header cell with break-before: page must disable repetition \
+             (header_band_is_repeatable line 1461 returns false); is_repeat={:?}",
+            header_geom.is_repeat,
+        );
+    }
+
+    /// `header_band_is_repeatable` returns `false` (line 1461) when the
+    /// header cell carries `break-after: page` — the other side of the `||`
+    /// guard at lines 1456-1458. Mirrors the break-before test.
+    #[test]
+    fn header_band_not_repeatable_when_cell_has_break_after_page() {
+        let html = r#"
+            <html><head><style>
+              html, body { margin: 0; padding: 0; }
+              table { border-spacing: 0; }
+              th, td { height: 30px; padding: 0; box-sizing: border-box; }
+            </style></head><body>
+              <table id="t">
+                <thead><tr><th id="h" style="break-after: page">Header</th></tr></thead>
+                <tbody>
+                  <tr><td>Row 1</td></tr>
+                  <tr><td>Row 2</td></tr>
+                  <tr><td>Row 3</td></tr>
+                  <tr><td>Row 4</td></tr>
+                </tbody>
+              </table>
+            </body></html>
+        "#;
+        let mut doc = parse(html, 200.0);
+        let header_id = find_by_id(&doc, "h").expect("th#h must exist");
+        let table_cs = blitz_adapter::extract_column_style_table(&doc, &[]);
+        let geom = super::run_pass_with_break_styles(doc.deref_mut(), 100.0_f32.as_px(), &table_cs);
+        let header_geom = geom.get(&header_id).expect("th#h must be in geometry");
+        assert!(
+            !header_geom.is_repeat,
+            "header cell with break-after: page must disable repetition \
+             (header_band_is_repeatable line 1461 returns false); is_repeat={:?}",
+            header_geom.is_repeat,
+        );
+    }
+
+    /// `header_band_is_repeatable` returns `false` (line 1466) when
+    /// `has_forced_break_below` detects a forced break inside a header
+    /// cell descendant.  The inner div's `break-after: page` propagates
+    /// upward through the recursive call at line 1507.
+    #[test]
+    fn header_band_not_repeatable_when_descendant_has_forced_break() {
+        let html = r#"
+            <html><head><style>
+              html, body { margin: 0; padding: 0; }
+              table { border-spacing: 0; }
+              th { height: 40px; padding: 0; box-sizing: border-box; }
+              td { height: 30px; padding: 0; box-sizing: border-box; }
+              #inner { height: 20px; }
+            </style></head><body>
+              <table id="t">
+                <thead>
+                  <tr>
+                    <th id="h">
+                      <div id="inner" style="break-after: page">Header inner</div>
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr><td>Row 1</td></tr>
+                  <tr><td>Row 2</td></tr>
+                  <tr><td>Row 3</td></tr>
+                  <tr><td>Row 4</td></tr>
+                </tbody>
+              </table>
+            </body></html>
+        "#;
+        let mut doc = parse(html, 200.0);
+        let header_id = find_by_id(&doc, "h").expect("th#h must exist");
+        let table_cs = blitz_adapter::extract_column_style_table(&doc, &[]);
+        let geom = super::run_pass_with_break_styles(doc.deref_mut(), 100.0_f32.as_px(), &table_cs);
+        let header_geom = geom.get(&header_id).expect("th#h must be in geometry");
+        assert!(
+            !header_geom.is_repeat,
+            "header cell with a forced-break descendant must disable repetition \
+             (has_forced_break_below → true, header_band_is_repeatable line 1466); \
+             is_repeat={:?}",
+            header_geom.is_repeat,
+        );
+    }
+
+    /// `has_page_name_change_below` returns `true` (line 1601) when two
+    /// adjacent in-flow block siblings inside a header cell have different
+    /// used page names.  This propagates through `header_band_is_repeatable`
+    /// (line 1466) and disables header repetition.
+    #[test]
+    fn header_band_not_repeatable_when_siblings_have_page_name_change() {
+        let html = r#"
+            <html><head><style>
+              html, body { margin: 0; padding: 0; }
+              table { border-spacing: 0; }
+              th { height: 50px; padding: 0; box-sizing: border-box; }
+              td { height: 30px; padding: 0; box-sizing: border-box; }
+              #child-a { height: 25px; page: chapter; }
+              #child-b { height: 25px; page: appendix; }
+            </style></head><body>
+              <table id="t">
+                <thead>
+                  <tr>
+                    <th id="h">
+                      <div id="child-a">Chapter</div>
+                      <div id="child-b">Appendix</div>
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr><td>Row 1</td></tr>
+                  <tr><td>Row 2</td></tr>
+                  <tr><td>Row 3</td></tr>
+                  <tr><td>Row 4</td></tr>
+                </tbody>
+              </table>
+            </body></html>
+        "#;
+        let mut doc = parse(html, 200.0);
+        let header_id = find_by_id(&doc, "h").expect("th#h must exist");
+        let table_cs = blitz_adapter::extract_column_style_table(&doc, &[]);
+        let geom = super::run_pass_with_break_styles(doc.deref_mut(), 100.0_f32.as_px(), &table_cs);
+        let header_geom = geom.get(&header_id).expect("th#h must be in geometry");
+        assert!(
+            !header_geom.is_repeat,
+            "header cell with sibling page-name change must disable repetition \
+             (has_page_name_change_below → true, header_band_is_repeatable line 1466); \
+             is_repeat={:?}",
+            header_geom.is_repeat,
+        );
+    }
 }
