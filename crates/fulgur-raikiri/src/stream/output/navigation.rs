@@ -68,6 +68,9 @@ enum Action<'a> {
     Uri(&'a str),
 }
 
+#[cfg(test)]
+mod tests;
+
 // Before PDF 1.6, each clickable region needs its own rectangle. A
 // single bounding box would cover whitespace between the fragments.
 fn regions(areas: &[Area], quads: bool) -> std::slice::Chunks<'_, Area> {
