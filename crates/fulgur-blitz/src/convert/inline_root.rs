@@ -593,6 +593,12 @@ pub(super) fn extract_paragraph(
                     let mut top = positioned.y;
                     let mut height = positioned.height;
                     if let Some(box_node) = doc.get_node(node_id) {
+                        if ctx.capture_inline
+                            && let Some(parent) = box_node.parent
+                        {
+                            Arc::make_mut(&mut out.inline_tags)
+                                .capture_box(doc, node.id, node_id, parent);
+                        }
                         if positioned::is_absolutely_positioned(box_node) {
                             if is_pseudo_node(doc, box_node) {
                                 continue;

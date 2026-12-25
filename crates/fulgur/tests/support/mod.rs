@@ -70,3 +70,6 @@ pub fn outline_titles(bytes: Vec<u8>) -> Vec<String> {
         .filter_map(|(depth, title)| (depth == 1).then_some(title))
         .collect()
 }
+
+#[allow(dead_code)]
+pub mod structure;

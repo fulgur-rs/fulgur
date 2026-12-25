@@ -525,6 +525,26 @@ impl Default for Drawables {
 }
 
 impl Drawables {
+    /// Only flattened spans can intervene between an inline image and
+    /// the paragraph that owns its runs. Inline blocks have their own runs.
+    pub(crate) fn is_inline_child_of(&self, mut parent: Option<NodeId>, owner: NodeId) -> bool {
+        while let Some(id) = parent {
+            if id == owner {
+                return true;
+            }
+            let Some(wrapper) = self.semantics.get(&id) else {
+                break;
+            };
+            if !matches!(wrapper.tag, crate::tagging::PdfTag::Span)
+                || self.paragraphs.contains_key(&id)
+            {
+                break;
+            }
+            parent = wrapper.parent;
+        }
+        false
+    }
+
     pub(crate) fn semantic_children(&self) -> BTreeMap<Option<NodeId>, Vec<NodeId>> {
         let mut children = BTreeMap::new();
         for (&id, entry) in &self.semantics {
@@ -636,6 +656,30 @@ mod tests {
     use super::*;
     use crate::paragraph::ShapedLine;
     use crate::units::F32Units;
+
+    #[test]
+    fn inline_ownership_stops_at_blocks_and_missing_ancestors() {
+        use crate::tagging::{PdfTag, SemanticEntry};
+        let mut drawables = Drawables::new();
+        for (id, parent, tag) in [
+            (2, 1, PdfTag::Div),
+            (3, 2, PdfTag::Span),
+            (4, 3, PdfTag::Span),
+        ] {
+            drawables.semantics.insert(
+                id,
+                SemanticEntry {
+                    parent: Some(parent),
+                    tag,
+                    alt_text: None,
+                },
+            );
+        }
+        assert!(drawables.is_inline_child_of(Some(4), 2));
+        assert!(!drawables.is_inline_child_of(Some(4), 1));
+        drawables.semantics.remove(&3);
+        assert!(!drawables.is_inline_child_of(Some(4), 2));
+    }
 
     #[test]
     fn drawables_default_is_empty() {
