@@ -178,7 +178,7 @@ impl crate::Renderer<'_> {
                 let layout = crate::completed(status)?;
                 let mut checked = Checked::new(resources, url, config, self, settings, out, check)?;
                 checked.sink.paint_layout(&layout, &mut collector)?;
-                checked.complete(layout.anchors(), FinalMargins::default())
+                checked.complete(layout.anchors())
             },
         )
     }
@@ -251,12 +251,8 @@ impl<'a, 'u, 'w, 'f, V: Verifier> Checked<'a, 'u, 'w, 'f, V> {
         })
     }
 
-    fn complete(
-        self,
-        anchors: &raikiri_html::AnchorIndex,
-        margins: FinalMargins,
-    ) -> Result<Vec<Diagnostic>> {
-        self.sink.finalize(anchors, margins, |mut doc, m| {
+    fn complete(self, anchors: &raikiri_html::AnchorIndex) -> Result<Vec<Diagnostic>> {
+        self.sink.finalize(anchors, |mut doc, m| {
             for (file, reader) in self.attachments {
                 doc.attach_reader(file, reader)?;
             }
@@ -274,11 +270,17 @@ impl<V: Verifier> PageSink for Checked<'_, '_, '_, '_, V> {
     ) -> std::io::Result<()> {
         self.sink.deliver(page, events)
     }
+    fn page_count_margins(
+        &mut self,
+        page: &raikiri_html::Page<'_>,
+        boxes: &[MarginBox],
+    ) -> std::io::Result<bool> {
+        self.sink.deliver_margins(page, boxes)
+    }
     fn finish(self, summary: StreamSummary) -> std::io::Result<Self::Output> {
         if let Err(error) = crate::images::check_limits(&summary.warnings) {
             return Ok(Err(error));
         }
-        let (anchors, margins) = split_summary(summary);
-        Ok(self.complete(&anchors, margins))
+        Ok(self.complete(&summary.anchors))
     }
 }

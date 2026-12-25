@@ -66,7 +66,7 @@ pub fn live_page_with_profile(
         let head = format!(
             "<html lang=en><title>Report</title><style>@page{{margin:40px;@bottom-center{{content:counter(pages)}}}}p{{break-after:page;border:2px dotted blue;background:linear-gradient(red,blue);box-shadow:1px 2px 3px gray}}</style><body>{image}{}<!--{}",
             "<p>live</p>".repeat(8),
-            "x".repeat(70000)
+            "x".repeat(1024)
         );
         // The shadow uses transparency, which is forbidden in PDF/A-1.
         let head = if opaque_only {
@@ -78,7 +78,7 @@ pub fn live_page_with_profile(
             head
         };
         // Stop exactly at the first layout checkpoint, with no next read.
-        file.write_all(&head.as_bytes()[..64 * 1024]).unwrap();
+        file.write_all(&head.as_bytes()[..1024]).unwrap();
         wait.recv_timeout(Duration::from_secs(30)).unwrap();
         file.write_all(b"--><p>tail</p></body>").unwrap();
     });

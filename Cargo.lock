@@ -2955,9 +2955,8 @@ checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 
 [[package]]
 name = "raikiri-dom"
-version = "0.0.18"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "42f1ecdd08358925c6c553e1e597bc02b3334578bb853f05fac8a4d488a9c9c7"
+version = "0.0.19"
+source = "git+https://github.com/fulgur-rs/raikiri?rev=de630a751390d36646a6d519c338ef5122540fb2#de630a751390d36646a6d519c338ef5122540fb2"
 dependencies = [
  "bitflags 2.13.2",
  "cssparser 0.37.0",
@@ -2979,9 +2978,8 @@ dependencies = [
 
 [[package]]
 name = "raikiri-html"
-version = "0.0.18"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "68e9c41f63b81a4019e92c3e62fc0ec6bb8ce34124ef57bfd45efcbfc32c5c87"
+version = "0.0.19"
+source = "git+https://github.com/fulgur-rs/raikiri?rev=de630a751390d36646a6d519c338ef5122540fb2#de630a751390d36646a6d519c338ef5122540fb2"
 dependencies = [
  "cssparser 0.37.0",
  "data-url",
@@ -3003,15 +3001,13 @@ dependencies = [
 
 [[package]]
 name = "raikiri-layout-geometry"
-version = "0.0.18"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9982129d0a663aa8e0444d12f15f5367ba2ded1e96369c20085a4e1450498d27"
+version = "0.0.19"
+source = "git+https://github.com/fulgur-rs/raikiri?rev=de630a751390d36646a6d519c338ef5122540fb2#de630a751390d36646a6d519c338ef5122540fb2"
 
 [[package]]
 name = "raikiri-layout-style"
-version = "0.0.18"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "15ae1717e72e5664004d358a83dc891c73b41be7364d2b34c921e2c01b27761b"
+version = "0.0.19"
+source = "git+https://github.com/fulgur-rs/raikiri?rev=de630a751390d36646a6d519c338ef5122540fb2#de630a751390d36646a6d519c338ef5122540fb2"
 dependencies = [
  "raikiri-layout-geometry",
  "raikiri-style",
@@ -3020,9 +3016,8 @@ dependencies = [
 
 [[package]]
 name = "raikiri-net"
-version = "0.0.18"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e10e0287af583254624c1f9aa794578845facac170c2f47d3fae3add4afeafee"
+version = "0.0.19"
+source = "git+https://github.com/fulgur-rs/raikiri?rev=de630a751390d36646a6d519c338ef5122540fb2#de630a751390d36646a6d519c338ef5122540fb2"
 dependencies = [
  "bytes",
  "data-url",
@@ -3034,9 +3029,8 @@ dependencies = [
 
 [[package]]
 name = "raikiri-style"
-version = "0.0.18"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "91b9a769bf6825c7c258c6a862a7c6264ad54a31b5ba3e6062d802490337a657"
+version = "0.0.19"
+source = "git+https://github.com/fulgur-rs/raikiri?rev=de630a751390d36646a6d519c338ef5122540fb2#de630a751390d36646a6d519c338ef5122540fb2"
 dependencies = [
  "cssparser 0.37.0",
  "precomputed-hash",
@@ -3049,9 +3043,8 @@ dependencies = [
 
 [[package]]
 name = "raikiri-svg"
-version = "0.0.18"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cb4165ce761cb9c0fd2efef024e5ed9d4574b6fd7d8e68b6197b553a542c00a5"
+version = "0.0.19"
+source = "git+https://github.com/fulgur-rs/raikiri?rev=de630a751390d36646a6d519c338ef5122540fb2#de630a751390d36646a6d519c338ef5122540fb2"
 dependencies = [
  "cssparser 0.37.0",
  "data-url",
@@ -3067,9 +3060,8 @@ dependencies = [
 
 [[package]]
 name = "raikiri-traits"
-version = "0.0.18"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "73d220058e2437a095b24f5453d281923077d57eee503088dd93fed12d014082"
+version = "0.0.19"
+source = "git+https://github.com/fulgur-rs/raikiri?rev=de630a751390d36646a6d519c338ef5122540fb2#de630a751390d36646a6d519c338ef5122540fb2"
 dependencies = [
  "bytes",
  "libc",
@@ -3610,9 +3602,8 @@ checksum = "0fda2ff0d084019ba4d7c6f371c95d8fd75ce3524c3cb8fb653a3023f6323e64"
 
 [[package]]
 name = "shodo"
-version = "0.0.54"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "12a5d65b8a133c8f294e5ce8ddb057966fed4b06fe0592f6e930127c6a141b8c"
+version = "0.0.58"
+source = "git+https://github.com/fulgur-rs/shodo?rev=094975106d24ea5c0727b3911d72cf0d2d1bb34e#094975106d24ea5c0727b3911d72cf0d2d1bb34e"
 dependencies = [
  "foldhash 0.2.0",
  "fontique 0.11.1",

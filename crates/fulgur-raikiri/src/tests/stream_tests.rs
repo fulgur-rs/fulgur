@@ -3,7 +3,7 @@ use super::*;
 /// Enough input for the streaming layout to deliver pages before the end:
 /// `pages` paragraphs, one per page, then a comment that pushes the input
 /// past the first layout checkpoint, then one more paragraph.
-fn long_input(css: &str, pages: usize, body: impl Fn(usize) -> String) -> String {
+pub(super) fn long_input(css: &str, pages: usize, body: impl Fn(usize) -> String) -> String {
     let mut html = format!("<html><head>{css}</head><body>");
     for index in 0..pages {
         html.push_str(&body(index));
@@ -103,7 +103,7 @@ fn compare_pages(batch: &[u8], streamed: &[u8]) {
     }
 }
 /// The text of the form XObject that a merged page draws below its body.
-fn margin_text(pdf: &lopdf::Document, page_number: u32) -> String {
+pub(super) fn margin_text(pdf: &lopdf::Document, page_number: u32) -> String {
     let page_id = pdf.get_pages()[&page_number];
     let page = pdf.get_dictionary(page_id).unwrap();
     let resources = match page.get(b"Resources").unwrap() {
@@ -1043,12 +1043,12 @@ fn check_early_input(tagged: bool, settings: PdfSettings, running: bool) {
             &Config::builder().tagged(tagged).build(),
             &mut pipe,
             |input| {
-                input.write_all(&html.as_bytes()[..65536])?;
-                input.flush()?;
+                // A producer can block after the first KiB, without flushing.
+                input.write_all(&html.as_bytes()[..1024])?;
                 arrived = rx
                     .recv_timeout(std::time::Duration::from_secs(10))
                     .expect("page body before EOF");
-                input.write_all(&html.as_bytes()[65536..])?;
+                input.write_all(&html.as_bytes()[1024..])?;
                 Ok(())
             },
         )
@@ -5689,4 +5689,47 @@ fn running_count_external_link_follows_body_destinations() {
         action(1).get(b"URI").unwrap().as_str().unwrap(),
         b"https://example.org/header"
     );
+}
+
+#[test]
+fn resolved_margin_form_precedes_the_tail() {
+    let html = long_input(
+        "<style>@page{size:300px 200px;margin:40px;@bottom-center{content:counter(page) '/' counter(pages)}}p{margin:0;break-after:page}</style>",
+        8,
+        |i| format!("<p>Page {i}</p>"),
+    );
+    let (_dir, path) = input(&html);
+    let config = Config::default();
+    let owned = render_streaming(&path, &config, &Default::default()).unwrap();
+    for data in [owned, via_writer(&html, &config, Default::default())] {
+        let pdf = lopdf::Document::load_mem(&data).unwrap();
+        let pages = pdf.get_pages();
+        assert_eq!(pages.len(), 9);
+        let first = pdf.get_dictionary(pages[&1]).unwrap();
+        let resources = pdf
+            .dereference(first.get(b"Resources").unwrap())
+            .unwrap()
+            .1
+            .as_dict()
+            .unwrap();
+        let form = resources
+            .get(b"XObject")
+            .unwrap()
+            .as_dict()
+            .unwrap()
+            .get(b"FulgurMarginBoxes")
+            .unwrap()
+            .as_reference()
+            .unwrap();
+        let offset = |id: lopdf::ObjectId| {
+            let Some(lopdf::xref::XrefEntry::Normal { offset, .. }) = pdf.reference_table.get(id.0)
+            else {
+                panic!("missing stream offset")
+            };
+            *offset
+        };
+        assert!(offset(pdf.get_page_contents(pages[&1])[0]) < offset(form));
+        assert!(offset(form) < offset(pdf.get_page_contents(pages[&9])[0]));
+        assert_eq!(margin_text(&pdf, 1).trim(), "1/9");
+    }
 }

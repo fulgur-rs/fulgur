@@ -197,52 +197,32 @@ impl<'a> Painter<'a> {
         })
     }
 
-    /// Paint the final boxes, borrowing their shared running layouts only
-    /// for this form. Links use the final clip and origin, in box order.
-    pub(crate) fn margin_form(
+    pub(crate) fn resolved_margin_form(
         &mut self,
+        page: &Page<'_>,
         boxes: &[MarginBox],
-        placements: &[raikiri_html::PageCountRunningElement],
-        layouts: &[raikiri_html::RunningElementLayout],
         targets: &LinkTargets<'_>,
     ) -> Result<Vec<PageLink>> {
-        let mut links = Vec::new();
-        let mut placements = placements.iter().peekable();
-        draw_page(Surface::record(&mut self.ops), |surface| {
-            for (index, b) in boxes.iter().enumerate() {
-                let running = if let Some(p) = placements.next_if(|p| p.margin_box == index) {
-                    let layout = layouts
-                        .get(p.layout)
-                        .ok_or_else(|| Error::Layout("missing running layout".into()))?;
-                    for mut link in margin_links(&layout.page(), p.origin, b.rect, targets) {
-                        link.owner = layout
-                            .source_node(link.owner)
-                            .ok_or_else(|| Error::Layout("unknown running link owner".into()))?;
-                        links.push(link);
-                    }
-                    Some(margin::Running {
-                        layout,
-                        origin: p.origin,
-                    })
-                } else {
-                    None
-                };
-                margin::paint_box(
-                    surface,
-                    b,
-                    running,
-                    &mut self.state.fonts,
-                    &mut self.state.svg,
-                    &mut self.state.raster,
-                    Default::default(),
-                )?;
-            }
-            Ok(())
+        let running = draw_page(Surface::record(&mut self.ops), |surface| {
+            margin::paint(
+                surface,
+                page,
+                boxes,
+                &mut self.state.fonts,
+                &mut self.state.svg,
+                &mut self.state.raster,
+                &mut Tags::disabled(),
+            )
         })?;
-        if placements.next().is_some() {
-            return Err(Error::Layout(
-                "missing margin box for running element".into(),
-            ));
+        let mut links = Vec::new();
+        for (r, bounds) in running {
+            for mut link in margin_links(&r.layout.page(), r.origin, bounds, targets) {
+                link.owner = r
+                    .layout
+                    .source_node(link.owner)
+                    .ok_or_else(|| Error::Layout("unknown running link owner".into()))?;
+                links.push(link);
+            }
         }
         Ok(links)
     }

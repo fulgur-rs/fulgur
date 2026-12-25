@@ -13,11 +13,6 @@ use raikiri_html::computed::ComputedVisualBox;
 use raikiri_html::{MarginBox, Page, PaintInsets, PaintRect, PlacedRunningElement};
 use yuba::geom::Transform;
 
-pub(super) struct Running<'a> {
-    pub layout: &'a raikiri_html::RunningElementLayout,
-    pub origin: (f32, f32),
-}
-
 /// Draw `margin_boxes` in Raikiri's order, below the page body. Margin boxes
 /// hold running headers and footers, which tagged output marks as pagination
 /// artifacts.
@@ -45,18 +40,7 @@ pub(super) fn paint<'a>(
             .map_err(|error| Error::Layout(error.to_string()))?;
         let artifact = Target::Artifact(margin_box_artifact(margin_box.slot));
         tags.mark(surface, page, artifact, |surface| {
-            paint_box(
-                surface,
-                margin_box,
-                running.map(|r| Running {
-                    layout: r.layout,
-                    origin: r.origin,
-                }),
-                fonts,
-                svg,
-                raster,
-                choice,
-            )
+            paint_box(surface, margin_box, running, fonts, svg, raster, choice)
         })?;
         if let Some(running) = running {
             drawn.push((running, margin_box.rect));
@@ -68,10 +52,10 @@ pub(super) fn paint<'a>(
 /// The background color and image, the solid borders, then the content
 /// clipped to the border box: the running element the box shows (CSS GCPM 3
 /// §1.2.2), drawn like a page body, or else the box text.
-pub(super) fn paint_box(
+fn paint_box(
     surface: &mut Surface<'_>,
     margin_box: &MarginBox,
-    running: Option<Running<'_>>,
+    running: Option<PlacedRunningElement<'_>>,
     fonts: &mut FontCache,
     svg: &mut svg::SvgCache,
     raster: &mut raster::RasterCache<'_>,
