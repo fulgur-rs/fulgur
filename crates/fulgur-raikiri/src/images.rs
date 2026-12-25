@@ -237,15 +237,21 @@ impl Originals {
                 return;
             }
             (fetched.bytes, fetched.shared)
-        } else if url.scheme() == "data"
-            && ["image/jpeg", "image/png", "image/webp", "image/gif"]
+        } else {
+            // Only data URLs reach this branch. Check the complete media
+            // type before decoding, without scanning the encoded payload.
+            let mime = url
+                .path()
+                .split([';', ','])
+                .next()
+                .unwrap_or_default()
+                .trim_ascii();
+            if !["image/jpeg", "image/png", "image/webp", "image/gif"]
                 .iter()
-                .any(|mime| {
-                    url.path()
-                        .get(..mime.len())
-                        .is_some_and(|s| s.eq_ignore_ascii_case(mime))
-                })
-        {
+                .any(|expected| mime.eq_ignore_ascii_case(expected))
+            {
+                return;
+            }
             if self.0.lock().unwrap().entries.contains_key(&identity) {
                 return;
             }
@@ -258,8 +264,6 @@ impl Originals {
                 return;
             };
             (bytes.into(), false)
-        } else {
-            return;
         };
         let oversized = bytes.len() > image.rgba.len();
         let orientation = original_orientation(&bytes, oversized);
@@ -419,17 +423,37 @@ mod tests {
         assert!(original_orientation(b"unknown", false).is_none());
     }
 
+    struct Source(Option<Arc<DecodedImage>>);
+    impl ImagePixelSource for Source {
+        fn decoded_byte_len(&self, _: &url::Url) -> Option<u64> {
+            Some(4)
+        }
+        fn get_decoded(&self, _: &url::Url) -> Option<Arc<DecodedImage>> {
+            self.0.clone()
+        }
+    }
+
+    #[test]
+    fn inline_originals_require_a_supported_media_type_and_decodable_url() {
+        let source = Source(Some(Arc::new(DecodedImage::new(1, 1, vec![0; 4]))));
+        let cache = Originals::default();
+        for raw in [
+            "data:image/gif",
+            "data:image/gif;base64,!",
+            "data:image/svg+xml,GIF89a",
+            "data:image/gif-other,GIF89a",
+        ] {
+            cache.remember(&source, &url::Url::parse(raw).unwrap(), None);
+            assert!(cache.0.lock().unwrap().entries.is_empty(), "{raw}");
+        }
+        let url = url::Url::parse("data:IMAGE/GIF;name=icon;base64,R0lGODlh").unwrap();
+        cache.remember(&source, &url, None);
+        let image = source.0.as_ref().unwrap();
+        assert_eq!(cache.get(image).unwrap().unwrap().0.as_ref(), b"GIF89a");
+    }
+
     #[test]
     fn original_capture_requires_matching_url_and_cached_pixels() {
-        struct Source(Option<Arc<DecodedImage>>);
-        impl ImagePixelSource for Source {
-            fn decoded_byte_len(&self, _: &url::Url) -> Option<u64> {
-                Some(4)
-            }
-            fn get_decoded(&self, _: &url::Url) -> Option<Arc<DecodedImage>> {
-                self.0.clone()
-            }
-        }
         let url = url::Url::parse("https://example.org/first.gif").unwrap();
         let fetched = || {
             Some(Fetched {
