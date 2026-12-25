@@ -187,7 +187,8 @@ action triggers).
   the application's URI policy before rendering.
 - CLI attachments come from explicit `--attach` paths for PDF/A-3 and
   PDF/A-4f. Keep file selection under the operator's control. Check file
-  contents independently before distributing the document.
+  contents independently before distributing the document. Set
+  `--max-attachment-bytes` to cap the combined input size before PDF output.
 - Ordinary and tagged output skip conformance validation. For development,
   use a trusted `--verapdf` executable with `--pdf-a` or `--pdf-ua`.
   A successful conformance check does not establish the safety of links

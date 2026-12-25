@@ -119,7 +119,7 @@ fn checked_render(
     (backend, stream, limits): (EngineChoice, bool, LayoutLimits),
     program: &Path,
     archive: Option<PdfA>,
-    paths: &[PathBuf],
+    attachments: &attachment::Attachments,
     out: &mut dyn std::io::Write,
 ) -> fulgur::Result<()> {
     use fulgur::{
@@ -127,18 +127,7 @@ fn checked_render(
         validation::{Mode, VeraPdf},
     };
 
-    let mut files = Vec::new();
-    let mut names = std::collections::HashSet::new();
-    for path in paths {
-        let (file, reader) = attachment::open(path)?;
-        if !names.insert(file.name) {
-            return Err(fulgur::Error::Other(format!(
-                "duplicate attachment filename {}",
-                file.name
-            )));
-        }
-        files.push((file, reader));
-    }
+    let mut files = attachments.open_all()?;
     let check = Validation {
         archive,
         mode: Mode::Strict,
@@ -429,9 +418,8 @@ enum Commands {
         #[arg(long, requires = "verapdf")]
         pdf_a: Option<PdfA>,
 
-        /// Embed a data file in PDF/A-3 or PDF/A-4f. Repeat for multiple files.
-        #[arg(long, requires = "pdf_a", value_name = "FILE")]
-        attach: Vec<PathBuf>,
+        #[command(flatten)]
+        attachments: attachment::Attachments,
 
         /// Generate PDF bookmarks (outline) from h1-h6 headings.
         #[arg(long)]
@@ -684,7 +672,7 @@ fn main() {
             cmyk_profile,
             verapdf,
             pdf_a,
-            attach,
+            attachments,
             bookmarks,
             tagged,
             pdf_ua,
@@ -729,11 +717,11 @@ fn main() {
                         eprintln!("Error: the selected validation profile requires PDF {required}");
                         std::process::exit(1);
                     }
-                    if pdf_a == Some(PdfA::A4f) && attach.is_empty() {
+                    if pdf_a == Some(PdfA::A4f) && attachments.attach.is_empty() {
                         eprintln!("Error: --pdf-a 4f requires --attach FILE");
                         std::process::exit(1);
                     }
-                    if !attach.is_empty()
+                    if !attachments.attach.is_empty()
                         && !matches!(pdf_a, Some(PdfA::A3a | PdfA::A3b | PdfA::A3u | PdfA::A4f))
                     {
                         eprintln!("Error: --attach requires PDF/A-3 or PDF/A-4f");
@@ -958,7 +946,7 @@ fn main() {
                         (engine_choice, stream, limits),
                         program,
                         pdf_a,
-                        &attach,
+                        &attachments,
                         out,
                     );
                 }

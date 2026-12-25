@@ -223,7 +223,13 @@ fn archive_templates() {
             .arg(std::env::var_os("VERAPDF").unwrap_or_else(|| "verapdf".into()));
         let attached = matches!(profile, "3b" | "4f");
         if attached {
-            cmd.arg("--attach").arg(&data).arg("--attach").arg(&input);
+            let total = fs::metadata(&data).unwrap().len() + fs::metadata(&input).unwrap().len();
+            cmd.arg("--attach")
+                .arg(&data)
+                .arg("--attach")
+                .arg(&input)
+                .arg("--max-attachment-bytes")
+                .arg(total.to_string());
         }
         let output = cmd.args(["-o", "-"]).output().unwrap();
         assert!(
@@ -771,4 +777,34 @@ fn checked_stdin_verifier_failure_preserves_existing_file() {
     let error = String::from_utf8_lossy(&result.stderr);
     assert!(error.contains("veraPDF result"), "{error}");
     assert_eq!(fs::read(output).unwrap(), b"previous");
+}
+
+#[test]
+fn attachment_budget_rejects_combined_length_before_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("test.html");
+    let first = dir.path().join("first.bin");
+    let second = dir.path().join("second.bin");
+    fs::write(&input, "<p>Report</p>").unwrap();
+    fs::write(&first, b"abc").unwrap();
+    fs::write(&second, b"de").unwrap();
+    for engine in ["blitz", "raikiri"] {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_fulgur"));
+        cmd.arg("render").arg(&input).args(["--engine", engine]);
+        if engine == "raikiri" {
+            cmd.arg("--stream");
+        }
+        let output = cmd
+            .args(["--pdf-a", "4f", "--verapdf", "missing", "--attach"])
+            .arg(&first)
+            .arg("--attach")
+            .arg(&second)
+            .args(["--max-attachment-bytes", "4", "-o", "-"])
+            .output()
+            .unwrap();
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success());
+        assert!(error.contains("exceed --max-attachment-bytes"), "{error}");
+        assert!(output.stdout.is_empty());
+    }
 }

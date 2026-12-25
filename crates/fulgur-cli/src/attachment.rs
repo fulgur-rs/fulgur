@@ -3,8 +3,43 @@
 use fulgur::{AssociationKind, Attachment};
 use std::fs::File;
 use std::io::{self, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+#[derive(clap::Args)]
+pub struct Attachments {
+    /// Embed a data file in PDF/A-3 or PDF/A-4f. Repeat for multiple files.
+    #[arg(long, requires = "pdf_a", value_name = "FILE")]
+    pub attach: Vec<PathBuf>,
+
+    /// Maximum combined size of all attachment files in bytes.
+    #[arg(long, requires = "attach", value_name = "N")]
+    max_attachment_bytes: Option<u64>,
+}
+
+impl Attachments {
+    pub fn open_all(&self) -> fulgur::Result<Vec<(Attachment<'_>, Payload)>> {
+        let mut files = Vec::new();
+        let mut remaining = self.max_attachment_bytes;
+        let mut names = std::collections::HashSet::new();
+        for path in &self.attach {
+            let (file, reader) = open(path)?;
+            if !names.insert(file.name) {
+                return Err(fulgur::Error::Other(format!(
+                    "duplicate attachment filename {}",
+                    file.name
+                )));
+            }
+            if let Some(left) = &mut remaining {
+                *left = left.checked_sub(reader.length).ok_or_else(|| {
+                    fulgur::Error::Other("attachments exceed --max-attachment-bytes".into())
+                })?;
+            }
+            files.push((file, reader));
+        }
+        Ok(files)
+    }
+}
 
 pub struct Payload {
     reader: io::Take<File>,
@@ -24,7 +59,7 @@ fn timestamp(time: SystemTime) -> io::Result<String> {
     Ok(date.format("%Y-%m-%dT%H:%M:%SZ").to_string())
 }
 
-pub fn open(path: &Path) -> fulgur::Result<(Attachment<'_>, Payload)> {
+fn open(path: &Path) -> fulgur::Result<(Attachment<'_>, Payload)> {
     let name = path
         .file_name()
         .and_then(|s| s.to_str())
