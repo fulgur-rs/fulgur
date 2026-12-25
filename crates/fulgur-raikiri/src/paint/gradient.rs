@@ -1002,7 +1002,7 @@ mod tests {
     }
 
     #[test]
-    fn large_negative_start_preserves_every_repeat() {
+    fn distant_repeats_cover_partial_cycles_at_both_edges() {
         let red = CssColor {
             r: 255,
             g: 0,
@@ -1010,13 +1010,17 @@ mod tests {
             a: 255,
         };
         let stops = solid_stops([-16777216., -16777215.], red);
-        let line = ColorLine::new(&stops, Some((0., 4.)), ALL).unwrap();
-        assert_eq!((line.start, line.end), (0., 4.));
-        for (index, pair) in line.stops.as_chunks::<2>().0.iter().enumerate() {
-            assert!((pair[0].offset.get() - index as f32 / 4.).abs() < 0.0001);
-            assert!((pair[1].offset.get() - (index + 1) as f32 / 4.).abs() < 0.0001);
-        }
+        let visible = (0.5, 3.5);
+        let line = ColorLine::new(&stops, Some(visible), visible).unwrap();
+        assert_eq!((line.start, line.end), visible);
         assert_eq!(line.stops.len(), 8);
+        for (edge, pair) in line.stops[1..7].as_chunks::<2>().0.iter().enumerate() {
+            let expected = (edge as f32 + 0.5) / 3.;
+            assert!(
+                pair.iter()
+                    .all(|s| (s.offset.get() - expected).abs() < 0.0001)
+            );
+        }
     }
 
     #[test]
