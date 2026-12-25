@@ -29,3 +29,19 @@ fn checked_page_before_input_eof() {
         None,
     );
 }
+
+#[test]
+fn stdin_page_before_eof() {
+    live::live_stdin(env!("CARGO_BIN_EXE_fulgur-dev"), false);
+}
+
+#[test]
+#[ignore = "requires veraPDF"]
+fn checked_stdin_page_before_eof() {
+    live::live_stdin(env!("CARGO_BIN_EXE_fulgur-dev"), true);
+}
+
+#[test]
+fn stdin_template_resolves_local_assets() {
+    live::stdin_template(env!("CARGO_BIN_EXE_fulgur-dev"));
+}

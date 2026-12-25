@@ -117,6 +117,7 @@ For large HTML files such as fixed-layout tables, try incremental layout.
 
 ```bash
 fulgur render rows.html --engine raikiri --stream -o rows.pdf
+fulgur render --stdin --engine raikiri --stream -o - < rows.html > rows.pdf
 fulgur render report.html --engine raikiri --stream --data rows.json -o report.pdf
 ```
 
@@ -127,7 +128,8 @@ With `-o -`, the first final page is flushed to stdout during layout.
 If rendering fails, discard the incomplete stream. Regular files are published
 by renaming a temporary file on success.
 Add `--tagged` for a logical structure tree with reading order and link
-annotations. Streaming requires a file and rejects `--stdin`.
+annotations. With `--stdin`, relative assets resolve under the current directory.
+For a template on stdin, pass a JSON file to `--data`.
 For large or complex documents, adjust Raikiri's per-document DOM node
 limit and per-cascade output budget independently. For example,
 `--max-dom-nodes 200000 --max-cascade-output-bytes 536870912` allows
@@ -174,7 +176,9 @@ Both Rust backends use Yuba by default.
 Use `EngineBuilder::pdf_settings` to configure output and enable `verapdf`
 to use the external verifier on both backends.
 Use `engine.render_streaming_with(Backend::Raikiri, path)` with a `&Path`
-to stream a file. For a template configured with `.template(...).data(...)`,
+to stream a file. For a reader such as a pipe, use
+`fulgur::raikiri_renderer(&engine)?.render_reader_streaming_to(reader, engine.base_path(), engine.config(), &mut output)?`.
+For a template configured with `.template(...).data(...)`,
 use `engine.render_template_streaming_with(Backend::Raikiri)`. Relative
 assets resolve under the engine's base path. For in-memory HTML, use the following API.
 

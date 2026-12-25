@@ -31,7 +31,7 @@ enum Commands {
         #[arg(required_unless_present = "stdin", conflicts_with = "stdin")]
         input: Option<PathBuf>,
         /// Read HTML from standard input.
-        #[arg(long, conflicts_with = "stream")]
+        #[arg(long)]
         stdin: bool,
         /// JSON template data from a file or - for standard input.
         #[arg(short, long)]
@@ -223,6 +223,15 @@ fn run(cli: Cli) -> Result<()> {
                 }
                 if let Some(name) = input.and_then(Path::file_name) {
                     renderer = renderer.with_document_name(Path::new(name));
+                }
+                if stream && data.is_none() {
+                    let base = base_dir(input)?;
+                    return renderer.render_reader_streaming_to(
+                        std::io::stdin().lock(),
+                        Some(&base),
+                        &config,
+                        out,
+                    );
                 }
                 if stream && let Some(path) = data {
                     let base = base_dir(input)?;

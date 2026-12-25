@@ -638,3 +638,52 @@ fn streaming_image_index_deduplicates_across_source_paths() {
     assert!(shared > 0);
     assert_eq!(images("0"), 2 * shared);
 }
+
+#[test]
+fn stdin_page_before_eof() {
+    live::live_stdin(env!("CARGO_BIN_EXE_fulgur"), false);
+}
+
+#[test]
+#[ignore = "requires veraPDF"]
+fn checked_stdin_page_before_eof() {
+    live::live_stdin(env!("CARGO_BIN_EXE_fulgur"), true);
+}
+
+#[test]
+fn stdin_template_resolves_local_assets() {
+    live::stdin_template(env!("CARGO_BIN_EXE_fulgur"));
+}
+
+#[test]
+fn invalid_template_stdin_is_an_input_error() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("input.html"), "{{ name }}").unwrap();
+    fs::write(dir.path().join("data.json"), "{}").unwrap();
+    for args in [
+        ["--stdin", "--data", "data.json"],
+        ["input.html", "--data", "-"],
+    ] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_fulgur"))
+            .current_dir(dir.path())
+            .arg("render")
+            .args(args)
+            .args(["--engine", "raikiri", "--stream", "-o", "-"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(&[0xff]).unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            error.contains("stdin") && !error.contains("panicked"),
+            "{error}"
+        );
+    }
+}

@@ -76,7 +76,8 @@ own fragment gets no bookmark. Running elements in margin boxes on pages
 that show the page count are rendered as text. The full PDF is returned in
 memory once rendering finishes.
 
-For forward-only PDF delivery use `Renderer::render_streaming_to` or
+For forward-only PDF delivery use `Renderer::render_streaming_to` for paths,
+`Renderer::render_reader_streaming_to` for UTF-8 readers or
 `Renderer::render_generated_streaming_to`, or the facade methods
 `EngineExt::render_streaming_to_with` and `render_template_streaming_to_with`.
 These methods and the CLI use Yuba with deferred margin forms and annotations.
@@ -141,7 +142,8 @@ the input tree even after the writer has emitted a page. Size these budgets
 for the entire document. Unspecified limits follow Raikiri's defaults.
 
 For checked output, use
-`Renderer::render_checked_streaming_to` for files or
+`Renderer::render_checked_streaming_to` for files,
+`Renderer::render_reader_checked_streaming_to` for readers or
 `Renderer::render_generated_checked_streaming_to` for generated HTML.
 For full layout, use `Renderer::render_checked_to` for a file or
 `Renderer::render_html_checked_to` for an HTML string. These methods hold the
@@ -208,8 +210,10 @@ Raikiri-enabled CLI or `EngineExt::render_streaming_with` in the Rust facade.
 Add `--data data.json` or use `EngineExt::render_template_streaming_with`
 to send MiniJinja output directly to layout. Other HTML producers can use
 `Renderer::render_generated_streaming` with a writer callback.
-Add `--tagged` to include the structure tree. The CLI requires a file and
-rejects `--stdin` in this mode. To validate the stream against PDF/UA-1,
+Add `--tagged` to include the structure tree. Use `--stdin` in place of
+the input path to read from a pipe and resolve assets from the working directory.
+With `--data`, the CLI first reads the full template and JSON into memory.
+To validate the stream against PDF/UA-1,
 add `--pdf-ua --verapdf /path/to/verapdf`. To validate against PDF/A,
 use `--pdf-a 2u --verapdf /path/to/verapdf` or another supported profile.
 Omit `--stream` to validate after full layout, including late styles.

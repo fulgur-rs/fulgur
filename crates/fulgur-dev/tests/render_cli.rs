@@ -730,7 +730,7 @@ fn invalid_render_inputs_never_write_a_pdf() {
     for (args, input) in [
         (&["--stdin", "--data", "-"][..], ""),
         (&["doc.html", "--data", "-"], "invalid"),
-        (&["--stdin", "--stream"], ""),
+        (&["--stdin", "--stream", "--data", "-"], ""),
         (&["doc.html", "--stream", "-d", "-"], "invalid"),
         (&["doc.html", "--template-fuel", "20"], ""),
         (&["--stdin", "doc.html"], ""),
