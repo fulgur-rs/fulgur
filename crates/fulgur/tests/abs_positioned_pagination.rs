@@ -6,7 +6,7 @@
 //! contribute to the height of its containing block's normal flow.
 
 mod support;
-use support::content_stream::text_matrix_ys;
+use support::content_stream::page_ops;
 
 use fulgur::{Engine, Margin, PageSize};
 
@@ -79,9 +79,8 @@ fn count_blocks_with_size(
 ///
 /// `assert!(!pdf.is_empty())` and `page_count == 1` are *not* sufficient
 /// oracles here — both stay true even when the abs child is dropped,
-/// because krilla always serialises a complete PDF and the surrounding
-/// in-flow text alone fills one page. We instead inspect the drawable
-/// tree directly and assert a 30×30 pt out-of-flow `BlockEntry`
+/// because the surrounding in-flow text alone fills one page.
+/// Inspect the drawable tree for the 30×30 pt out-of-flow `BlockEntry`
 /// (the abs `<div>`) is present (PR #260, CodeRabbit).
 #[test]
 fn abs_inside_zero_size_container_is_not_dropped_by_flatten() {
@@ -323,12 +322,8 @@ fn nested_abs_cb_uses_positioned_ancestor_padding_box() {
     };
     let pdf_plain = render("");
     let pdf_border = render("border-top: 40px solid black;");
-    let (Some(ys_plain), Some(ys_border)) =
-        (text_matrix_ys(&pdf_plain), text_matrix_ys(&pdf_border))
-    else {
-        eprintln!("qpdf not installed — skipping");
-        return;
-    };
+    let ys_plain = page_ops(pdf_plain).matrix_ys;
+    let ys_border = page_ops(pdf_border).matrix_ys;
     assert_eq!(ys_plain.len(), 1, "one text run expected, got {ys_plain:?}");
     assert_eq!(
         ys_border.len(),
@@ -372,10 +367,7 @@ fn abs_bottom_margin_offsets_above_sibling() {
         .build();
     let pdf = engine.render(html).expect("render");
 
-    let Some(ys) = text_matrix_ys(&pdf) else {
-        eprintln!("qpdf not installed — skipping");
-        return;
-    };
+    let ys = page_ops(pdf).matrix_ys;
     // Exactly the two single-glyph runs "A" and "B".
     assert_eq!(ys.len(), 2, "expected two text runs, got {ys:?}");
     let gap = (ys[0] - ys[1]).abs();
@@ -400,7 +392,6 @@ fn abs_bottom_margin_offsets_above_sibling() {
 /// line onto a boundary and clipped it away.
 #[test]
 fn nested_abs_text_renders_cleanly_on_extended_page() {
-    use support::content_stream::{count_ops, text_matrix_ys};
     let html = r#"<!doctype html><html><head><style>body{margin:0}</style></head><body>
       <div style="height:200vh;">flow</div>
       <div style="position:absolute; top:100vh;">
@@ -420,22 +411,43 @@ fn nested_abs_text_renders_cleanly_on_extended_page() {
 
     // Exactly two text runs render: the in-flow "flow" and the nested
     // "nestedtext". A dropped nested line would give 1; a boundary-split line
-    // would give 3. Skips gracefully when qpdf is unavailable.
-    if let Some(ops) = count_ops(&pdf) {
-        assert_eq!(
-            ops.bt, 2,
-            "expected exactly 2 text runs (flow + nested); nested text was dropped or split"
-        );
-    }
+    // would give 3.
+    let ops = page_ops(pdf);
+    assert_eq!(
+        ops.bt, 2,
+        "expected exactly 2 text runs (flow + nested); nested text was dropped or split"
+    );
 
     // Both runs sit at the top of their page: the nested text's baseline must
     // equal the in-flow text's page-top baseline (the layer-2b snap), proving
     // it is not offset onto a page boundary.
-    if let Some(ys) = text_matrix_ys(&pdf) {
-        assert_eq!(ys.len(), 2, "expected two text-run baselines");
-        assert!(
-            (ys[0] - ys[1]).abs() < 0.5,
-            "nested abs text must share the in-flow text's page-top baseline; got {ys:?}"
-        );
-    }
+    let ys = ops.matrix_ys;
+    assert_eq!(ys.len(), 2, "expected two text-run baselines");
+    assert!(
+        (ys[0] - ys[1]).abs() < 0.5,
+        "nested abs text must share the in-flow text's page-top baseline; got {ys:?}"
+    );
+}
+
+#[test]
+fn operator_checks_ignore_non_page_streams_and_parse_split_operands() -> flpdf::Result<()> {
+    let mut pdf = support::open_pdf(Engine::builder().build().render("<p>Fixture</p>").unwrap());
+    let id = flpdf::pages::page_refs(&mut pdf)?[0];
+    let page = pdf.get_object_handle(id);
+    let first = pdf.new_stream_with_data(b"BT 1 0 0 1".to_vec().into())?;
+    let second = pdf.new_stream_with_data(b"10 32 Tm ET".to_vec().into())?;
+    page.replace_key(
+        b"/Contents",
+        flpdf::ObjectHandle::array(vec![first, second]),
+    )?;
+    let extra = pdf.new_stream_with_data(b"BT\n1 0 0 1 10 999 Tm\nET\n".to_vec().into())?;
+    page.replace_key(b"/Fixture", extra)?;
+    let mut writer = flpdf::PdfWriter::new(&mut pdf);
+    writer.set_output_memory()?;
+    writer.write()?;
+    let bytes = writer.get_buffer()?;
+    let ops = page_ops(bytes);
+    assert_eq!(ops.matrix_ys, vec![32.]);
+    assert_eq!(ops.bt, 1);
+    Ok(())
 }
