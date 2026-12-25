@@ -1,3 +1,4 @@
+mod support;
 #[path = "../../../tests/fixtures/svg_font.rs"]
 mod svg_font;
 use fulgur::{
@@ -38,6 +39,35 @@ fn custom() -> fulgur::EngineBuilder {
         surface.draw_path(&geom::PathBuilder::from_rect(rect))?;
         Ok(Some(rect))
     })
+}
+
+#[test]
+fn svg_glyph_palette_is_used_for_both_instances() {
+    let engine = Engine::builder()
+        .assets(svg_font::palette_font_assets())
+        .system_fonts(false)
+        .svg_glyph_renderer(|glyph, _| {
+            assert!(glyph.xml.contains("var(--color0, yellow)"));
+            assert_eq!(glyph.palette_color(0), Some([255, 0, 0, 255]));
+            assert_eq!(glyph.palette_color(1), None);
+            Ok(None)
+        })
+        .template("glyphs", HTML)
+        .build();
+    let check_red = |bytes| {
+        let ops = support::content_stream::page_ops(bytes);
+        assert_eq!(ops.count_fills([255, 0, 0]), 2);
+    };
+    check_red(engine.render_html_with(Backend::Blitz, HTML).unwrap());
+    #[cfg(feature = "raikiri")]
+    {
+        check_red(engine.render_html_with(Backend::Raikiri, HTML).unwrap());
+        check_red(
+            engine
+                .render_template_streaming_with(Backend::Raikiri)
+                .unwrap(),
+        );
+    }
 }
 
 #[test]

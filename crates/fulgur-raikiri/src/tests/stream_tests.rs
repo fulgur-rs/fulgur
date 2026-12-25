@@ -3825,22 +3825,29 @@ use svg_font::svg_font_assets;
 #[test]
 #[ignore = "requires qpdf and Poppler"]
 fn writer_stream_svg_glyphs() {
-    let assets = svg_font_assets();
+    check_svg_glyph_colors(svg_font_assets());
+}
+
+#[test]
+#[ignore = "requires qpdf, Poppler and Ghostscript"]
+fn writer_stream_svg_glyph_palette() {
+    let pdf = check_svg_glyph_colors(svg_font::palette_font_assets());
+    assert_glyph_colors(&gs_raster(&pdf, 240, 120));
+}
+
+fn check_svg_glyph_colors(assets: fulgur_core::AssetBundle) -> Vec<u8> {
     let options = RenderOptions {
         assets: Some(&assets),
         system_fonts: false,
         ..Default::default()
     };
     let html = "<style>@page{size:240px 120px;margin:0}body{margin:0;font:72px/1.5 'Noto Sans';color:blue}span{color:lime}</style>A<span>A</span>";
-    let (_, new, pdf) = shading_rasters_with_options(html, 240, 120, options);
-    let pixel = |x: usize| new.as_chunks::<3>().0[60 * 240 + x];
-    assert_eq!(pixel(8), [255, 0, 0]);
-    assert_eq!(pixel(25), [0, 0, 255]);
-    assert_eq!(pixel(55), [255, 0, 0]);
-    assert_eq!(pixel(72), [0, 255, 0]);
+    let (full, stream, pdf) = shading_rasters_with_options(html, 240, 120, options);
+    assert_glyph_colors(&full);
+    assert_glyph_colors(&stream);
     let (dir, _) = input(html);
     let path = dir.path().join("glyph.pdf");
-    std::fs::write(&path, pdf).unwrap();
+    std::fs::write(&path, &pdf).unwrap();
     let out = std::process::Command::new("pdftotext")
         .arg(path)
         .arg("-")
@@ -3848,6 +3855,15 @@ fn writer_stream_svg_glyphs() {
         .unwrap();
     assert!(out.status.success());
     assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), "AA");
+    pdf
+}
+
+fn assert_glyph_colors(pixels: &[u8]) {
+    let pixel = |x: usize| pixels.as_chunks::<3>().0[60 * 240 + x];
+    assert_eq!(pixel(8), [255, 0, 0]);
+    assert_eq!(pixel(25), [0, 0, 255]);
+    assert_eq!(pixel(55), [255, 0, 0]);
+    assert_eq!(pixel(72), [0, 255, 0]);
 }
 
 #[test]
