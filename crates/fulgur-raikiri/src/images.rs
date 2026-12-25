@@ -84,7 +84,8 @@ fn original_candidate(data: &[u8]) -> bool {
         || (data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WEBP"))
 }
 
-// GIF uses the first frame in both layout and output. Other formats must be still.
+// GIF and WebP use the first frame in both layout and output. Keep APNG
+// on the layout path since its default image can differ from frame one.
 // Check actual chunks, since their compressed bodies can contain marker
 // strings. Leave ordinary untagged PNG/WebP pixels in the layout cache.
 fn original_orientation(data: &[u8], oversized: bool) -> Option<ImageOrientation> {
@@ -126,7 +127,8 @@ fn original_orientation(data: &[u8], oversized: bool) -> Option<ImageOrientation
         match kind {
             b"EXIF" if !png => has_exif = true,
             b"eXIf" if png => {}
-            b"eXIf" | b"EXIF" | b"ANIM" | b"ANMF" | b"acTL" | b"fcTL" => return None,
+            b"ANIM" | b"ANMF" if png => return None,
+            b"eXIf" | b"EXIF" | b"acTL" | b"fcTL" => return None,
             b"IHDR" if rest.get(16) != Some(&8) => return None,
             b"iCCP" if png => tagged = true,
             b"ICCP" if !png => tagged = true,
