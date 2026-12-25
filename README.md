@@ -86,7 +86,9 @@ before the input ends. Page content compression is configured separately.
 
 For long documents with many unique resources, try
 `--pdf-image-cache-limit 256 --pdf-paint-cache-limit 256`. Each full index
-resets when a new entry arrives. Zero disables that index. The layout engine
+resets when a new entry arrives. Zero disables that index. Raikiri applies
+the image limit separately to the PDF writer's image index and its own
+cross-page index of original image handles. The layout engine
 can still reuse the same image URL before PDF serialization. Smaller limits
 can increase output size when resources recur. These limits count entries,
 not bytes, and do not bound layout memory or decoded image sizes.
