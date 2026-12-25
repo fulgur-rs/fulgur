@@ -88,9 +88,14 @@ fn regular_pdf_resource(
     Ok((reader, meta))
 }
 
-fn read_cmyk_profile(path: &Path) -> fulgur::Result<Vec<u8>> {
+fn read_cmyk_profile(path: &Path, limit: Option<u64>) -> fulgur::Result<Vec<u8>> {
     use std::io::Read;
     let (mut file, meta) = regular_pdf_resource(path, "--cmyk-profile")?;
+    if limit.is_some_and(|max| meta.len() > max) {
+        return Err(fulgur::Error::Other(
+            "CMYK ICC profile exceeds --max-cmyk-profile-bytes".into(),
+        ));
+    }
     let mut header = [0; 128];
     if meta.len() < 132 {
         return Err(fulgur::Error::Other("truncated CMYK ICC profile".into()));
@@ -102,7 +107,13 @@ fn read_cmyk_profile(path: &Path) -> fulgur::Result<Vec<u8>> {
     {
         return Err(fulgur::Error::Other("invalid CMYK ICC header".into()));
     }
-    let mut bytes = header.to_vec();
+    // Reserve once after validating the header. The extra byte detects a
+    // growing file without doubling the buffer at the expected length.
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(meta.len() as usize + 1)
+        .map_err(std::io::Error::other)?;
+    bytes.extend_from_slice(&header);
     let remaining = meta.len() - header.len() as u64;
     file.take(remaining + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 != meta.len() {
@@ -119,7 +130,7 @@ fn checked_render(
     (backend, stream, limits): (EngineChoice, bool, LayoutLimits),
     program: &Path,
     archive: Option<PdfA>,
-    paths: &[PathBuf],
+    attachments: &attachment::Attachments,
     out: &mut dyn std::io::Write,
 ) -> fulgur::Result<()> {
     use fulgur::{
@@ -127,18 +138,7 @@ fn checked_render(
         validation::{Mode, VeraPdf},
     };
 
-    let mut files = Vec::new();
-    let mut names = std::collections::HashSet::new();
-    for path in paths {
-        let (file, reader) = attachment::open(path)?;
-        if !names.insert(file.name) {
-            return Err(fulgur::Error::Other(format!(
-                "duplicate attachment filename {}",
-                file.name
-            )));
-        }
-        files.push((file, reader));
-    }
+    let mut files = attachments.open_all()?;
     let check = Validation {
         archive,
         mode: Mode::Strict,
@@ -438,6 +438,10 @@ enum Commands {
         #[arg(long, value_name = "FILE")]
         cmyk_profile: Option<PathBuf>,
 
+        /// Maximum bytes in the file supplied with --cmyk-profile.
+        #[arg(long, value_name = "N")]
+        max_cmyk_profile_bytes: Option<u64>,
+
         /// Development option. Run a trusted veraPDF executable for strict PDF/A and PDF/UA-1 validation.
         #[arg(long)]
         verapdf: Option<PathBuf>,
@@ -446,9 +450,8 @@ enum Commands {
         #[arg(long, requires = "verapdf")]
         pdf_a: Option<PdfA>,
 
-        /// Embed a data file in PDF/A-3 or PDF/A-4f. Repeat for multiple files.
-        #[arg(long, requires = "pdf_a", value_name = "FILE")]
-        attach: Vec<PathBuf>,
+        #[command(flatten)]
+        attachments: attachment::Attachments,
 
         /// Generate PDF bookmarks (outline) from h1-h6 headings.
         #[arg(long)]
@@ -699,9 +702,10 @@ fn main() {
             pdf_image_cache_limit,
             pdf_paint_cache_limit,
             cmyk_profile,
+            max_cmyk_profile_bytes,
             verapdf,
             pdf_a,
-            attach,
+            attachments,
             bookmarks,
             tagged,
             pdf_ua,
@@ -746,11 +750,11 @@ fn main() {
                         eprintln!("Error: the selected validation profile requires PDF {required}");
                         std::process::exit(1);
                     }
-                    if pdf_a == Some(PdfA::A4f) && attach.is_empty() {
+                    if pdf_a == Some(PdfA::A4f) && attachments.attach.is_empty() {
                         eprintln!("Error: --pdf-a 4f requires --attach FILE");
                         std::process::exit(1);
                     }
-                    if !attach.is_empty()
+                    if !attachments.attach.is_empty()
                         && !matches!(pdf_a, Some(PdfA::A3a | PdfA::A3b | PdfA::A3u | PdfA::A4f))
                     {
                         eprintln!("Error: --attach requires PDF/A-3 or PDF/A-4f");
@@ -785,6 +789,12 @@ fn main() {
                 })
             };
 
+            let cmyk_profile = cmyk_profile.map(|path| {
+                read_cmyk_profile(&path, max_cmyk_profile_bytes).unwrap_or_else(|e| {
+                    eprintln!("Error reading CMYK ICC profile {}: {e}", path.display());
+                    std::process::exit(1);
+                })
+            });
             let source = match (direct_file, stdin, input.as_deref()) {
                 (true, _, Some(path)) => RenderInput::File(path),
                 (false, true, _) if stream && data.is_none() => RenderInput::StreamingStdin,
@@ -807,13 +817,7 @@ fn main() {
                 || cmyk_profile.is_some()
             {
                 let mut bundle = AssetBundle::new();
-                if let Some(path) = cmyk_profile {
-                    let bytes = read_cmyk_profile(&path).unwrap_or_else(|e| {
-                        eprintln!("Error reading CMYK ICC profile {}: {e}", path.display());
-                        std::process::exit(1);
-                    });
-                    bundle.cmyk_profile = Some(std::sync::Arc::new(bytes));
-                }
+                bundle.cmyk_profile = cmyk_profile.map(std::sync::Arc::new);
                 for font_path in &fonts {
                     bundle.add_font_file(font_path).unwrap_or_else(|e| {
                         eprintln!("Warning: failed to load font {}: {e}", font_path.display());
@@ -968,7 +972,7 @@ fn main() {
                         (engine_choice, stream, limits),
                         program,
                         pdf_a,
-                        &attach,
+                        &attachments,
                         out,
                     );
                 }

@@ -347,7 +347,13 @@ fn archive_templates() {
             .arg(std::env::var_os("VERAPDF").unwrap_or_else(|| "verapdf".into()));
         let attached = matches!(profile, "3b" | "4f");
         if attached {
-            cmd.arg("--attach").arg(&data).arg("--attach").arg(&input);
+            let total = fs::metadata(&data).unwrap().len() + fs::metadata(&input).unwrap().len();
+            cmd.arg("--attach")
+                .arg(&data)
+                .arg("--attach")
+                .arg(&input)
+                .arg("--max-attachment-bytes")
+                .arg(total.to_string());
         }
         let output = cmd.args(["-o", "-"]).output().unwrap();
         assert!(
@@ -764,6 +770,50 @@ fn streaming_image_index_deduplicates_across_source_paths() {
 }
 
 #[test]
+fn original_image_ids_respect_the_pdf_cache_limit_across_pages() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("images.html");
+    fs::write(
+        dir.path().join("inks.jpg"),
+        include_bytes!("../../fulgur/tests/data/inks.jpg"),
+    )
+    .unwrap();
+    // Two different interpolation settings create two PDF resources for
+    // the same source. The fourth page revisits the first setting.
+    fs::write(
+        &input,
+        "<style>p{break-after:page}</style>
+        <p><img src='inks.jpg'></p><p><img src='inks.jpg'></p>
+        <p><img style='image-rendering:pixelated' src='inks.jpg'></p>
+        <p><img src='inks.jpg'></p>",
+    )
+    .unwrap();
+    for (limit, expected) in [("0", 4), ("1", 3), ("2", 2)] {
+        let out = Command::new(env!("CARGO_BIN_EXE_fulgur"))
+            .arg("render")
+            .arg(&input)
+            .args([
+                "--engine",
+                "raikiri",
+                "--stream",
+                "--pdf-image-cache-limit",
+                limit,
+                "-o",
+                "-",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let pdf = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(pdf.matches("/DCTDecode").count(), expected, "limit {limit}");
+    }
+}
+
+#[test]
 fn stdin_page_before_eof() {
     live::live_stdin(env!("CARGO_BIN_EXE_fulgur"), false);
 }
@@ -851,4 +901,94 @@ fn checked_stdin_verifier_failure_preserves_existing_file() {
     let error = String::from_utf8_lossy(&result.stderr);
     assert!(error.contains("veraPDF result"), "{error}");
     assert_eq!(fs::read(output).unwrap(), b"previous");
+}
+
+#[test]
+fn attachment_budget_rejects_combined_length_before_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("test.html");
+    let first = dir.path().join("first.bin");
+    let second = dir.path().join("second.bin");
+    fs::write(&input, "<p>Report</p>").unwrap();
+    fs::write(&first, b"abc").unwrap();
+    fs::write(&second, b"de").unwrap();
+    for engine in ["blitz", "raikiri"] {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_fulgur"));
+        cmd.arg("render").arg(&input).args(["--engine", engine]);
+        if engine == "raikiri" {
+            cmd.arg("--stream");
+        }
+        let output = cmd
+            .args(["--pdf-a", "4f", "--verapdf", "missing", "--attach"])
+            .arg(&first)
+            .arg("--attach")
+            .arg(&second)
+            .args(["--max-attachment-bytes", "4", "-o", "-"])
+            .output()
+            .unwrap();
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success());
+        assert!(error.contains("exceed --max-attachment-bytes"), "{error}");
+        assert!(output.stdout.is_empty());
+    }
+}
+
+#[test]
+fn contradictory_verifier_success_cannot_publish_a_ua_claim() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let verifier = dir.path().join("verifier");
+    fs::write(
+        &verifier,
+        r#"#!/bin/sh
+cat >/dev/null
+cat <<'XML'
+<report>
+  <validationReport jobEndStatus="normal" profileName="PDF/UA-1 validation profile" isCompliant="true">
+    <details failedRules="0" failedChecks="0"/>
+  </validationReport>
+  <batchSummary totalJobs="1" failedToParse="0" encrypted="0" outOfMemory="0" veraExceptions="1">
+    <validationReports compliant="1" nonCompliant="0" failedJobs="0">1</validationReports>
+  </batchSummary>
+</report>
+XML
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&verifier, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(
+        dir.path().join("input.html"),
+        "<html lang=en><title>Report</title><p>Body</p></html>",
+    )
+    .unwrap();
+    let target = dir.path().join("report.pdf");
+    fs::write(&target, b"previous").unwrap();
+    for dest in ["report.pdf", "-"] {
+        let result = Command::new(env!("CARGO_BIN_EXE_fulgur"))
+            .current_dir(dir.path())
+            .args([
+                "render",
+                "input.html",
+                "--engine",
+                "raikiri",
+                "--stream",
+                "--pdf-ua",
+                "--verapdf",
+            ])
+            .arg(&verifier)
+            .args(["-o", dest])
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(1));
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert!(error.contains("veraPDF result"), "{error}");
+        assert_eq!(fs::read(&target).unwrap(), b"previous");
+        if dest == "-" {
+            assert!(result.stdout.starts_with(b"%PDF-"));
+            let pdf = String::from_utf8_lossy(&result.stdout);
+            assert!(!pdf.contains("pdfuaid:part"));
+            assert!(!pdf.contains("startxref"));
+        }
+    }
 }

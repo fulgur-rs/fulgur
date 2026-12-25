@@ -86,7 +86,9 @@ before the input ends. Page content compression is configured separately.
 
 For long documents with many unique resources, try
 `--pdf-image-cache-limit 256 --pdf-paint-cache-limit 256`. Each full index
-resets when a new entry arrives. Zero disables that index. The layout engine
+resets when a new entry arrives. Zero disables that index. Raikiri applies
+the image limit separately to the PDF writer's image index and its own
+cross-page index of original image handles. The layout engine
 can still reuse the same image URL before PDF serialization. Smaller limits
 can increase output size when resources recur. These limits count entries,
 not bytes, and do not bound layout memory or decoded image sizes.
@@ -104,7 +106,9 @@ use the same name in HTML and the bundle, for example
 `<img src="logo.png">` with `--image logo.png=logo.png`.
 
 For Adobe CMYK or YCCK JPEGs, use `--cmyk-profile print.icc` to associate
-the retained samples with a CMYK ICC profile. In Rust, set
+the retained samples with a CMYK ICC profile. Use
+`--max-cmyk-profile-bytes 4194304` to accept profile files up to 4 MiB.
+This limit applies only to the explicit profile file. In Rust, set
 `assets.cmyk_profile = Some(std::sync::Arc::new(icc_bytes))` on the
 `AssetBundle`. This does not convert RGB artwork or set the output intent.
 Raikiri can reuse the original JPEG, PNG or WebP with its embedded ICC
@@ -154,7 +158,9 @@ fulgur render report.html --engine raikiri --stream --pdf-a 3a --pdf-ua \
 
 Use one `--attach` per data file with PDF/A-3 or PDF/A-4f. PDF/A-4f needs
 at least one file. Each regular file must have a unique UTF-8 basename
-and fit in 2,147,483,647 bytes. The CLI opens the files before rendering
+and fit in 2,147,483,647 bytes. Use `--max-attachment-bytes 16777216` to
+allow up to 16 MiB across all input files. The CLI checks the combined
+size before writing PDF bytes. It opens the files before rendering
 and streams their contents after the last page. Keep them unchanged during
 generation. Files are associated as data with MIME type `application/octet-stream`.
 
@@ -302,6 +308,7 @@ fulgur render --pdf-ua --verapdf /path/to/verapdf --language en -o report.pdf re
 | `--bookmarks` | Generate PDF bookmarks (outline) from `h1`-`h6` headings | false |
 | `--tagged` | Enable Tagged PDF output (structure tree for accessibility) | false |
 | `--cmyk-profile` | CMYK ICC profile for retained ink samples | unset |
+| `--max-cmyk-profile-bytes <N>` | Maximum size in bytes of the explicit CMYK profile file | unset |
 | `--pdf-compress-fonts` | Compress embedded outline font subsets and Unicode maps. | off |
 | `--pdf-image-cache-limit N` | Limit image deduplication entries in the PDF writer. | unlimited |
 | `--pdf-paint-cache-limit N` | Limit entries in each PDF gradient, pattern and graphics state index. | unlimited |
@@ -311,6 +318,7 @@ fulgur render --pdf-ua --verapdf /path/to/verapdf --language en -o report.pdf re
 | `--engine <ENGINE>` | Layout engine (`blitz` or experimental `raikiri`) | blitz |
 | `--pdf-a <PROFILE>` | Strict PDF/A validation with Raikiri | unset |
 | `--attach <FILE>` | Embed a data file with PDF/A-3 or PDF/A-4f (repeatable) | unset |
+| `--max-attachment-bytes <N>` | Maximum combined size of all attachment files in bytes | unset |
 | `--verapdf` | Development check with a trusted executable. Required for PDF/A and PDF/UA | unset |
 | `--stream` | Incrementally lay out HTML or MiniJinja output (Raikiri only) | false |
 | `--max-dom-nodes N` | Limit DOM nodes per document (Raikiri only) | Engine default |
