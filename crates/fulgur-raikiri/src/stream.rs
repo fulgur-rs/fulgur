@@ -104,7 +104,7 @@ pub(super) fn render_generated(
 fn drive<T>(
     resources: &RenderResources<'_>,
     config: &Config,
-    options: &RenderOptions<'_>,
+    renderer: &crate::Renderer<'_>,
     sink: impl PageSink<Output = Result<T>>,
     failure: Rc<RefCell<Option<Error>>>,
     produce: impl FnOnce(&mut dyn Write) -> Result<()>,
@@ -115,7 +115,9 @@ fn drive<T>(
         Vec::new()
     };
     let defaults = page_defaults(config);
-    let layout_config = crate::print_layout_config(config, LayoutConfig::default());
+    let options = &renderer.options;
+    let layout_config = renderer.layout_config(config, LayoutConfig::default());
+    let remaining = layout_config.limits.max_input_bytes;
     let mut stream = StreamingLayout::new(resources, defaults, layout_config, sink)
         .consumer_properties(&registrations)
         .svg_rendering(options.svg_rendering)
@@ -124,6 +126,7 @@ fn drive<T>(
         stream: &mut stream,
         error: None,
         pending: Vec::new(),
+        remaining,
     };
     // On failure discard any partial chunk without a second write on drop.
     let result = produce(&mut feed).and_then(|()| feed.flush().map_err(Error::from));
@@ -146,6 +149,7 @@ fn drive<T>(
 struct Feed<'s, 'r, 'a, S: PageSink> {
     stream: &'s mut StreamingLayout<'r, 'a, S>,
     pending: Vec<u8>,
+    remaining: Option<u64>,
     /// The layout error that failed a write, which the writer can only
     /// report as an IO error.
     error: Option<raikiri_traits::RenderError>,
@@ -156,8 +160,19 @@ impl<S: PageSink> Write for Feed<'_, '_, '_, S> {
         if let Some(error) = &self.error {
             return Err(std::io::Error::other(error.to_string()));
         }
-        let len = buf.len().min(READ_CHUNK - self.pending.len());
-        let bytes = if self.pending.is_empty() && len == READ_CHUNK {
+        let mut len = buf.len().min(READ_CHUNK - self.pending.len());
+        // Forward the first excess byte immediately so Raikiri reports the
+        // limit to the producer even when a short write leaves space.
+        let excess = self.remaining.as_mut().is_some_and(|left| {
+            if *left < len as u64 {
+                len = *left as usize + 1;
+                true
+            } else {
+                *left -= len as u64;
+                false
+            }
+        });
+        let bytes = if self.pending.is_empty() && (len == READ_CHUNK || excess) {
             &buf[..len]
         } else {
             if len == 0 {
@@ -167,7 +182,7 @@ impl<S: PageSink> Write for Feed<'_, '_, '_, S> {
                 self.pending.reserve_exact(READ_CHUNK);
             }
             self.pending.extend_from_slice(&buf[..len]);
-            if self.pending.len() < READ_CHUNK {
+            if self.pending.len() < READ_CHUNK && !excess {
                 return Ok(len);
             }
             &self.pending

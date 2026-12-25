@@ -72,7 +72,7 @@ where
             out,
             failure.clone(),
         )?;
-        drive(resources, config, &renderer.options, sink, failure, produce)
+        drive(resources, config, renderer, sink, failure, produce)
     })
 }
 

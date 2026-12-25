@@ -196,7 +196,7 @@ impl crate::Renderer<'_> {
             let checked =
                 Checked::new(resources, document_url, config, self, settings, out, check)?;
             let failure = checked.sink.failure.clone();
-            drive(resources, config, &self.options, checked, failure, produce)
+            drive(resources, config, self, checked, failure, produce)
         })
     }
 
