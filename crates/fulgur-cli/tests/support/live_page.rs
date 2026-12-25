@@ -22,6 +22,7 @@ pub fn live_stdin(binary: &str, checked: bool) {
     run(binary, true, checked, None, None, None, Some(0));
     if !checked {
         run(binary, true, false, None, None, None, Some(32 * 1024));
+        run(binary, true, false, None, None, None, Some(256 * 1024));
     }
 }
 

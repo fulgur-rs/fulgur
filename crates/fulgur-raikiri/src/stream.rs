@@ -33,10 +33,13 @@ const PREFIX_READS: usize = READ_CHUNK / 4096;
 
 /// A producer can pause after a long header and a separate body read.
 /// Prompt layout on short reads through the first KiB and for a bounded
-/// number of further reads within the initial layout chunk.
+/// number of further reads within the initial layout chunk. After that,
+/// reserve prompts for possible markup boundaries, so a long comment or
+/// inline asset does not exhaust them before the first paragraph. Only
+/// Raikiri decides whether any pages are final.
 pub(super) fn feed_reader(mut input: impl std::io::Read, dest: &mut dyn Write) -> Result<()> {
     let mut buf = vec![0; READ_CHUNK];
-    let mut prefix = 0;
+    let mut received = 0u64;
     let mut prompts = PREFIX_READS;
     loop {
         match input.read(&mut buf) {
@@ -46,16 +49,25 @@ pub(super) fn feed_reader(mut input: impl std::io::Read, dest: &mut dyn Write) -
                     std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid HTML read count")
                 })?;
                 dest.write_all(bytes)?;
-                if prefix < READ_CHUNK {
-                    let initial = prefix < FIRST_CHUNK;
-                    prefix += n;
-                    // Exact boundaries already trigger layout in Feed.
-                    if prefix != FIRST_CHUNK && prefix != READ_CHUNK && (initial || prompts > 0) {
-                        dest.flush()?;
-                        if !initial {
-                            prompts -= 1;
-                        }
-                    }
+                let before = received;
+                received = received.saturating_add(n as u64);
+                // A cascade may copy the growing document. Refill only on
+                // doubling to keep total snapshot work linear even for a
+                // reader returning a single '>' at a time.
+                if received >= READ_CHUNK as u64
+                    && received.leading_zeros() != before.leading_zeros()
+                {
+                    prompts = PREFIX_READS;
+                }
+                // Exact initial boundaries already trigger layout in Feed.
+                if received == FIRST_CHUNK as u64 || received == READ_CHUNK as u64 {
+                    continue;
+                }
+                if before < FIRST_CHUNK as u64 {
+                    dest.flush()?;
+                } else if prompts > 0 && (before < READ_CHUNK as u64 || bytes.contains(&b'>')) {
+                    prompts -= 1;
+                    dest.flush()?;
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
