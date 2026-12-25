@@ -1,4 +1,7 @@
 #![cfg(all(feature = "raikiri", unix))]
+#[path = "../../../tests/fixtures/ghostscript.rs"]
+mod ghostscript;
+
 use std::{fs, process::Command};
 
 #[path = "support/live_page.rs"]
@@ -44,6 +47,19 @@ fn archive_page_before_input_eof() {
     }
 }
 #[test]
+#[ignore = "requires Ghostscript CMYK profile"]
+fn ordinary_cmyk_page_before_input_eof() {
+    live_page_with_profile(
+        env!("CARGO_BIN_EXE_fulgur"),
+        false,
+        false,
+        None,
+        None,
+        Some(&ghostscript::profile("default_cmyk")),
+    );
+}
+
+#[test]
 #[ignore = "requires Ghostscript CMYK profile and veraPDF"]
 fn cmyk_page_before_input_eof() {
     live_page_with_profile(
@@ -52,7 +68,7 @@ fn cmyk_page_before_input_eof() {
         false,
         Some("2b"),
         Some("1.7"),
-        Some("/usr/share/ghostscript/iccprofiles/default_cmyk.icc"),
+        Some(&ghostscript::profile("default_cmyk")),
     );
 }
 

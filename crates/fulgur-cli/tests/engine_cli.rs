@@ -1,3 +1,6 @@
+#[path = "../../../tests/fixtures/ghostscript.rs"]
+mod ghostscript;
+
 use std::process::Command;
 
 use tempfile::TempDir;
@@ -582,7 +585,7 @@ fn checked_cmyk_jpeg_keeps_the_compressed_samples() {
             .args(args)
             .args([
                 "--cmyk-profile",
-                "/usr/share/ghostscript/iccprofiles/default_cmyk.icc",
+                &ghostscript::profile("default_cmyk"),
                 "--pdf-a",
                 "2b",
                 "--verapdf",

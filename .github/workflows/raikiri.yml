@@ -32,6 +32,9 @@ on:
       - "crates/fulgur/tests/backend_selection.rs"
       - "crates/fulgur/tests/verification.rs"
       - "crates/fulgur/tests/raikiri_corpus_page_layout.rs"
+      - "crates/fulgur/tests/ink_images.rs"
+      - "crates/fulgur/tests/data/inks.jpg"
+      - "tests/fixtures/ghostscript.rs"
       - "crates/fulgur-cli/**"
       - "crates/fulgur-blitz/src/engine.rs"
       - "crates/fulgur-blitz/src/render.rs"
@@ -65,6 +68,9 @@ on:
       - "crates/fulgur/tests/backend_selection.rs"
       - "crates/fulgur/tests/verification.rs"
       - "crates/fulgur/tests/raikiri_corpus_page_layout.rs"
+      - "crates/fulgur/tests/ink_images.rs"
+      - "crates/fulgur/tests/data/inks.jpg"
+      - "tests/fixtures/ghostscript.rs"
       - "crates/fulgur-cli/**"
       - "crates/fulgur-blitz/src/engine.rs"
       - "crates/fulgur-blitz/src/render.rs"
@@ -175,6 +181,9 @@ jobs:
         run: |
           # veraPDF tests require a separate opt-in feature.
           cargo llvm-cov nextest -p fulgur-raikiri --lib --profile ci --no-report --run-ignored only
+          # Exercise embedded ICC profiles and delivery before EOF without a validator.
+          cargo llvm-cov nextest -p fulgur --features fulgur/raikiri,fulgur/parallel --test ink_images --profile ci --no-report --run-ignored all
+          cargo llvm-cov nextest -p fulgur-cli --features fulgur-cli/raikiri --test streaming --profile ci --no-report --run-ignored only ordinary_cmyk_page_before_input_eof
           cargo llvm-cov report --lcov --output-path lcov.info
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@v7.1.1
