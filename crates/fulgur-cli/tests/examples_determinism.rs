@@ -50,7 +50,8 @@ fn render_example(example_dir: &Path, out_path: &Path) {
     let fulgur_bin = PathBuf::from(env!("CARGO_BIN_EXE_fulgur"));
 
     let mut cmd = Command::new(&fulgur_bin);
-    cmd.current_dir(&root)
+    // Older Fontconfig resolves ../.fonts from the working directory.
+    cmd.current_dir(example_dir)
         .env("FONTCONFIG_FILE", &fontconfig)
         .arg("render")
         .arg(&html);
@@ -289,18 +290,12 @@ fn committed_template_matches_rendered() {
     let tmp = tempfile::tempdir().unwrap();
     let output = tmp.path().join("invoice.pdf");
     let status = Command::new(env!("CARGO_BIN_EXE_fulgur"))
-        .current_dir(&root)
+        .current_dir(root.join("examples/template"))
         .env(
             "FONTCONFIG_FILE",
             root.join("examples/.fontconfig/fonts.conf"),
         )
-        .args([
-            "render",
-            "examples/template/template.html",
-            "--data",
-            "examples/template/data.json",
-            "-o",
-        ])
+        .args(["render", "template.html", "--data", "data.json", "-o"])
         .arg(&output)
         .status()
         .unwrap();
