@@ -244,6 +244,30 @@ fn through(space: RootSpace, corners: [(f32, f32); 4]) -> Option<[(f32, f32); 4]
     ])
 }
 
+// Scan at most once per page, and only for decorated text links. Keep
+// their fragments and direct containing blocks, not every painted box.
+type LinkBoxes<'a> = std::collections::HashMap<NodeId, Option<raikiri_html::Fragment<'a>>>;
+
+fn link_boxes<'a>(
+    page: &Page<'a>,
+    lines: &std::collections::HashMap<NodeId, LineExtents>,
+) -> LinkBoxes<'a> {
+    let dom = page.dom();
+    let parents: std::collections::HashSet<_> =
+        lines.keys().filter_map(|&id| dom.parent(id)).collect();
+    let mut boxes = LinkBoxes::new();
+    for f in page.fragments() {
+        if lines.contains_key(&f.node()) || parents.contains(&f.node()) {
+            // Multiple placements cannot be matched by node alone.
+            boxes
+                .entry(f.node())
+                .and_modify(|entry| *entry = None)
+                .or_insert(Some(f));
+        }
+    }
+    boxes
+}
+
 // Text fragments can span the whole line box, including unrelated
 // siblings. For simple inline links match each line to the positioned
 // text and narrow only the inline axis. Keep layout geometry for boxes,
@@ -281,16 +305,17 @@ impl LineExtents {
         }
     }
 
-    fn narrow(&self, quads: &mut [[(f32, f32); 4]], style: &super::ComputedValues) {
+    fn narrow<'a>(
+        &self,
+        quads: &mut [[(f32, f32); 4]],
+        style: &super::ComputedValues,
+        geometry: impl FnOnce() -> Option<(raikiri_html::Fragment<'a>, Option<f32>)>,
+    ) {
         use super::ComputedLengthPercentageOrCalc::Px;
         use raikiri_style::ComputedPadding::Linear;
-
         if self.unsupported || self.lines.len() != quads.len() {
             return;
         }
-        // A percentage needs the containing block. Decorated fragments
-        // split across lines can also have different start and end edges.
-        // Keep layout geometry when these edges cannot be inferred.
         let border = super::border::widths(style);
         let (padding, before, after) = if self.vertical {
             (
@@ -305,15 +330,48 @@ impl LineExtents {
                 border.right,
             )
         };
-        let (Linear(Px(start_pad)), Linear(Px(end_pad))) = padding else {
-            return;
+        let plain =
+            matches!(padding, (Linear(Px(0.)), Linear(Px(0.)))) && before == 0. && after == 0.;
+        let (start, end, sliced) = if plain {
+            (0., 0., None)
+        } else {
+            let Some((f, basis)) = geometry() else { return };
+            let (a, b) = match padding {
+                (Linear(Px(a)), Linear(Px(b))) => (*a, *b),
+                _ if f.content_rect().is_some() => {
+                    let pad = super::padding(style, f.paint_rect(), f.content_rect());
+                    if self.vertical {
+                        (pad.top, pad.bottom)
+                    } else {
+                        (pad.left, pad.right)
+                    }
+                }
+                // Split inline boxes lack a single content rectangle. Resolve
+                // percentages only with a known containing block.
+                (a, b) => {
+                    let Some(basis) = basis else { return };
+                    (a.resolve(basis), b.resolve(basis))
+                }
+            };
+            let sliced = (style.box_decoration_break
+                != raikiri_style::property::BoxDecorationBreak::Clone)
+                .then_some((
+                    f.is_first_fragment().unwrap_or(true),
+                    f.is_last_fragment().unwrap_or(true),
+                ));
+            (a.max(0.) + before, b.max(0.) + after, sliced)
         };
-        let start = start_pad.max(0.) + before;
-        let end = end_pad.max(0.) + after;
-        if quads.len() != 1 && (start > 0. || end > 0.) {
-            return;
-        }
-        for (quad, &(baseline, first, last)) in quads.iter_mut().zip(&self.lines) {
+        let count = quads.len();
+        for (i, (quad, &(baseline, first, last))) in quads.iter_mut().zip(&self.lines).enumerate() {
+            let (start, end) = if let Some((first, last)) = sliced {
+                let cut = super::Slice::line_piece(style, first && i == 0, last && i + 1 == count);
+                (
+                    if cut.left { 0. } else { start },
+                    if cut.right { 0. } else { end },
+                )
+            } else {
+                (start, end)
+            };
             let [a, b, c, d] = *quad;
             if a.1 != b.1 || c.1 != d.1 || a.0 != d.0 || b.0 != c.0 {
                 continue;
@@ -364,6 +422,7 @@ pub(crate) fn links(
             }
         }
     }
+    let mut boxes = None;
     links.filter_map(move |mut link| {
         if let Some(extent) = extents.get(&link.owner)
             && let Some(style) = page.computed(link.owner)
@@ -372,7 +431,17 @@ pub(crate) fn links(
                 .children(link.owner)
                 .all(|n| dom.kind(n) == Some(NodeKind::Text) || dom.local_name(n) == Some("br"))
         {
-            extent.narrow(&mut link.paint_quads, style);
+            extent.narrow(&mut link.paint_quads, style, || {
+                let boxes = boxes.get_or_insert_with(|| link_boxes(page, &extents));
+                let f = boxes.get(&link.owner).copied().flatten()?;
+                let basis = dom.parent(link.owner).and_then(|parent| {
+                    if page.computed(parent)?.display != ComputedDisplay::Block {
+                        return None;
+                    }
+                    Some(boxes.get(&parent).copied().flatten()?.content_rect()?.width)
+                });
+                Some((f, basis))
+            });
         }
         if link.target.is_empty() {
             return None;
