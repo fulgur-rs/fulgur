@@ -2438,6 +2438,74 @@ div{writing-mode:vertical-rl;height:270px;color:rgba(16,80,180,.65)}
 </style><div>吾輩は猫 ABC</div>"#;
 
 #[test]
+fn vertical_links_exclude_surrounding_text() -> std::result::Result<(), Box<dyn std::error::Error>>
+{
+    let mut assets = fulgur_core::AssetBundle::new();
+    assets.add_font_file(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/.fonts/NotoSansJP-Regular.otf"),
+    )?;
+    let renderer = Renderer::new(RenderOptions {
+        assets: Some(&assets),
+        system_fonts: false,
+        ..Default::default()
+    })?;
+    let config = Config::builder().tagged(true).build();
+    for (mode, style, nested, expected_bottom) in [
+        ("vertical-rl", "", false, 144.),
+        ("vertical-lr", "", false, 144.),
+        (
+            "vertical-rl",
+            "padding:4px 0 8px;border:2px solid",
+            false,
+            132.,
+        ),
+        ("vertical-lr", "padding:5% 0", false, 123.75),
+        ("vertical-rl", "padding:5% 0", true, 123.75),
+    ] {
+        let mut link = format!("<a href='https://example.org' style='{style}'>日本</a>");
+        if nested {
+            link = format!("<span>{link}</span>");
+        }
+        let html = VERTICAL_TEXT
+            .replace("vertical-rl", mode)
+            .replace("吾輩は猫 ABC", &format!("前前{link}後後"));
+        let (_dir, path) = input(&html);
+        for bytes in [
+            renderer.render(&path, &config)?,
+            renderer.render_streaming(&path, &config)?,
+        ] {
+            let mut doc = flpdf::Pdf::open_with_options(
+                std::io::Cursor::new(bytes),
+                flpdf::PdfOpenOptions {
+                    repair: false,
+                    ..Default::default()
+                },
+            )?;
+            let pages = flpdf::PageDocumentHelper::new(&mut doc).get_all_pages()?;
+            let links = pages[0]
+                .try_get_key(b"/Annots")?
+                .try_get_array_as_vector()?;
+            assert_eq!(links.len(), 1);
+            links[0]
+                .try_get_key(b"/StructParent")?
+                .try_get_int_value()?;
+            let rect = links[0].try_get_key(b"/Rect")?.try_get_array_as_vector()?;
+            let bottom = rect[1].try_get_numeric_value()?;
+            let top = rect[3].try_get_numeric_value()?;
+            // Two 24px characters follow two unlinked ones, below 12px
+            // of body margin. Fixed decoration adds 16px. Each percentage
+            // edge uses 5% of the 270px vertical inline size.
+            assert!(
+                (top - 180.).abs() < 0.1 && (bottom - expected_bottom).abs() < 0.1,
+                "{mode} {style}: {bottom}..{top}"
+            );
+            assert!(!doc.any_warnings());
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn writer_stream_vertical_and_alpha_text() {
     let mut assets = fulgur_core::AssetBundle::new();
     assets
