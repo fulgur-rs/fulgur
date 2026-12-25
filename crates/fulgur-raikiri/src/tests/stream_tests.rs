@@ -5520,24 +5520,6 @@ fn short_producer_writes_reach_the_parser_at_input_boundaries() {
     }
 }
 
-fn running_count_input(last: usize) -> String {
-    long_input(
-        "<style>@page { size:300px 200px; margin:40px;
-        @top-center { content:element(header) }
-        @bottom-center { content:counter(pages) } }
-        body,p { margin:0 } p { break-after:page }
-        header { position:running(header); background:#ff0000; width:60px; height:20px }
-        header a { display:block; background:#008000; width:25px; height:12px }
-        </style>",
-        last,
-        |i| match i {
-            0 => "<header><a href='#end' aria-label='Last'></a></header><p>First</p>".into(),
-            n if n == last => "<p id=end>Last</p>".into(),
-            _ => format!("<p>Page {i}</p>"),
-        },
-    )
-}
-
 #[test]
 fn running_count_omits_suppressed_and_unresolved_links() {
     let html = running_count_input(4).replace(
@@ -5568,6 +5550,24 @@ fn running_count_omits_suppressed_and_unresolved_links() {
             }
         }
     }
+}
+
+fn running_count_input(last: usize) -> String {
+    long_input(
+        "<style>@page { size:300px 200px; margin:40px;
+        @top-center { content:element(header) }
+        @bottom-center { content:counter(pages) } }
+        body,p { margin:0 } p { break-after:page }
+        header { position:running(header); background:#ff0000; width:60px; height:20px }
+        header a { display:block; background:#008000; width:25px; height:12px }
+        </style>",
+        last,
+        |i| match i {
+            0 => "<header><a href='#end' aria-label='Last'></a></header><p>First</p>".into(),
+            n if n == last => "<p id=end>Last</p>".into(),
+            _ => format!("<p>Page {i}</p>"),
+        },
+    )
 }
 
 #[test]
