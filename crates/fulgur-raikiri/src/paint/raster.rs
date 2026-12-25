@@ -8,7 +8,8 @@ use fulgur_core::Result;
 use yuba::geom::{NormalizedF32, Size, Transform};
 
 use raikiri_html::computed::{
-    ComputedBackgroundRepeat, ComputedBackgroundSize, ComputedCssPosition,
+    ComputedBackgroundRepeat, ComputedBackgroundSize, ComputedCssPosition, ComputedImageRendering,
+    ComputedValues,
 };
 use raikiri_html::image_geometry::{background_image_dimensions, background_tiles};
 use raikiri_html::{
@@ -36,32 +37,43 @@ pub(super) fn valid_rgba(pixels: &DecodedImage) -> bool {
 /// Irregular grids keep the raster fallback to avoid expanding the scene.
 const DIRECT_VECTOR_TILES: usize = 64;
 
-/// How the SVG images of an element are drawn: the choice of the element that
-/// owns them and the layout's raster scale.
+/// Raster interpolation and SVG policy of the element owning an image.
 #[derive(Clone, Copy)]
-pub(super) struct SvgChoice {
+pub(super) struct ImageChoice {
     pub rendering: SvgRendering,
+    smooth: bool,
     /// Device pixels per CSS pixel of an SVG image drawn as pixels.
     pub scale: f32,
 }
 
-impl Default for SvgChoice {
+impl Default for ImageChoice {
     fn default() -> Self {
         Self {
             rendering: SvgRendering::default(),
             scale: 1.0,
+            smooth: true,
         }
     }
 }
 
-impl SvgChoice {
+impl ImageChoice {
     /// The choice for the images that `owner` owns on `page`.
-    pub(super) fn of(page: &Page<'_>, owner: NodeId) -> Self {
+    pub(super) fn of(page: &Page<'_>, owner: NodeId, style: &ComputedValues) -> Self {
         Self {
             rendering: page.svg_rendering(owner),
             scale: page.svg_raster_scale(),
+            smooth: smooth_image(style),
         }
     }
+}
+
+// PDF has a single interpolation hint. Keep auto smooth and let
+// viewers preserve hard edges for both pixel-oriented CSS values.
+pub(super) fn smooth_image(style: &ComputedValues) -> bool {
+    !matches!(
+        style.image_rendering,
+        ComputedImageRendering::CrispEdges | ComputedImageRendering::Pixelated
+    )
 }
 
 /// One `url()` background image layer as computed for a box.
@@ -71,8 +83,7 @@ pub(super) struct BackgroundLayer<'s> {
     pub size: &'s ComputedBackgroundSize,
     pub position: &'s ComputedCssPosition,
     pub repeat: &'s ComputedBackgroundRepeat,
-    /// How an SVG image is drawn, by the element that owns the layer.
-    pub svg: SvgChoice,
+    pub choice: ImageChoice,
 }
 
 /// Parsed CSS image URLs live only for the current drawing surface.
@@ -173,7 +184,11 @@ impl<'a> RasterCache<'a> {
             placement.rect.y,
         ));
         let result = match &placement.content {
-            ImageContent::Raster(pixels) => surface.picture(pixels, size, true),
+            ImageContent::Raster(pixels) => surface.picture(
+                pixels,
+                size,
+                page.computed(placement.node).is_none_or(smooth_image),
+            ),
             ImageContent::Vector(scene) => self.draw_tile(surface, scene, size),
             _ => Ok(()),
         };
@@ -254,8 +269,8 @@ impl<'a> RasterCache<'a> {
         };
         // `round` rescales the tile, so draw it at the size actually drawn.
         let count = tiles.x.len().saturating_mul(tiles.y.len());
-        let svg = layer.svg;
-        if svg.rendering == SvgRendering::Vector
+        let choice = layer.choice;
+        if choice.rendering == SvgRendering::Vector
             && let Some(scene) = source.get_vector(
                 &url,
                 &ImageVectorRequest::new(ImageRasterSize {
@@ -283,9 +298,11 @@ impl<'a> RasterCache<'a> {
                 return result;
             }
         }
-        let Some(pixels) =
-            self.sized_pixels(&url, size.width() * svg.scale, size.height() * svg.scale)
-        else {
+        let Some(pixels) = self.sized_pixels(
+            &url,
+            size.width() * choice.scale,
+            size.height() * choice.scale,
+        ) else {
             return Ok(());
         };
         let grid = super::surface::RasterPlacement::background(
@@ -295,7 +312,7 @@ impl<'a> RasterCache<'a> {
             tiles.height,
         )?;
         area.clip(surface);
-        let result = surface.place_picture(&pixels, size, grid, true);
+        let result = surface.place_picture(&pixels, size, grid, choice.smooth);
         surface.pop();
         result
     }

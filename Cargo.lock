@@ -2956,7 +2956,7 @@ checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 [[package]]
 name = "raikiri-dom"
 version = "0.0.19"
-source = "git+https://github.com/fulgur-rs/raikiri?rev=6f2c1df41a16fc63cdde4e3851593f81e844131e#6f2c1df41a16fc63cdde4e3851593f81e844131e"
+source = "git+https://github.com/fulgur-rs/raikiri?rev=3e4d7826f4a63ea010ef57e3bfe2c1e4ce1f8733#3e4d7826f4a63ea010ef57e3bfe2c1e4ce1f8733"
 dependencies = [
  "bitflags 2.13.2",
  "cssparser 0.37.0",
@@ -2979,7 +2979,7 @@ dependencies = [
 [[package]]
 name = "raikiri-html"
 version = "0.0.19"
-source = "git+https://github.com/fulgur-rs/raikiri?rev=6f2c1df41a16fc63cdde4e3851593f81e844131e#6f2c1df41a16fc63cdde4e3851593f81e844131e"
+source = "git+https://github.com/fulgur-rs/raikiri?rev=3e4d7826f4a63ea010ef57e3bfe2c1e4ce1f8733#3e4d7826f4a63ea010ef57e3bfe2c1e4ce1f8733"
 dependencies = [
  "cssparser 0.37.0",
  "data-url",
@@ -3002,12 +3002,12 @@ dependencies = [
 [[package]]
 name = "raikiri-layout-geometry"
 version = "0.0.19"
-source = "git+https://github.com/fulgur-rs/raikiri?rev=6f2c1df41a16fc63cdde4e3851593f81e844131e#6f2c1df41a16fc63cdde4e3851593f81e844131e"
+source = "git+https://github.com/fulgur-rs/raikiri?rev=3e4d7826f4a63ea010ef57e3bfe2c1e4ce1f8733#3e4d7826f4a63ea010ef57e3bfe2c1e4ce1f8733"
 
 [[package]]
 name = "raikiri-layout-style"
 version = "0.0.19"
-source = "git+https://github.com/fulgur-rs/raikiri?rev=6f2c1df41a16fc63cdde4e3851593f81e844131e#6f2c1df41a16fc63cdde4e3851593f81e844131e"
+source = "git+https://github.com/fulgur-rs/raikiri?rev=3e4d7826f4a63ea010ef57e3bfe2c1e4ce1f8733#3e4d7826f4a63ea010ef57e3bfe2c1e4ce1f8733"
 dependencies = [
  "raikiri-layout-geometry",
  "raikiri-style",
@@ -3017,7 +3017,7 @@ dependencies = [
 [[package]]
 name = "raikiri-net"
 version = "0.0.19"
-source = "git+https://github.com/fulgur-rs/raikiri?rev=6f2c1df41a16fc63cdde4e3851593f81e844131e#6f2c1df41a16fc63cdde4e3851593f81e844131e"
+source = "git+https://github.com/fulgur-rs/raikiri?rev=3e4d7826f4a63ea010ef57e3bfe2c1e4ce1f8733#3e4d7826f4a63ea010ef57e3bfe2c1e4ce1f8733"
 dependencies = [
  "bytes",
  "data-url",
@@ -3030,7 +3030,7 @@ dependencies = [
 [[package]]
 name = "raikiri-style"
 version = "0.0.19"
-source = "git+https://github.com/fulgur-rs/raikiri?rev=6f2c1df41a16fc63cdde4e3851593f81e844131e#6f2c1df41a16fc63cdde4e3851593f81e844131e"
+source = "git+https://github.com/fulgur-rs/raikiri?rev=3e4d7826f4a63ea010ef57e3bfe2c1e4ce1f8733#3e4d7826f4a63ea010ef57e3bfe2c1e4ce1f8733"
 dependencies = [
  "cssparser 0.37.0",
  "precomputed-hash",
@@ -3044,7 +3044,7 @@ dependencies = [
 [[package]]
 name = "raikiri-svg"
 version = "0.0.19"
-source = "git+https://github.com/fulgur-rs/raikiri?rev=6f2c1df41a16fc63cdde4e3851593f81e844131e#6f2c1df41a16fc63cdde4e3851593f81e844131e"
+source = "git+https://github.com/fulgur-rs/raikiri?rev=3e4d7826f4a63ea010ef57e3bfe2c1e4ce1f8733#3e4d7826f4a63ea010ef57e3bfe2c1e4ce1f8733"
 dependencies = [
  "cssparser 0.37.0",
  "data-url",
@@ -3061,7 +3061,7 @@ dependencies = [
 [[package]]
 name = "raikiri-traits"
 version = "0.0.19"
-source = "git+https://github.com/fulgur-rs/raikiri?rev=6f2c1df41a16fc63cdde4e3851593f81e844131e#6f2c1df41a16fc63cdde4e3851593f81e844131e"
+source = "git+https://github.com/fulgur-rs/raikiri?rev=3e4d7826f4a63ea010ef57e3bfe2c1e4ce1f8733#3e4d7826f4a63ea010ef57e3bfe2c1e4ce1f8733"
 dependencies = [
  "bytes",
  "libc",
