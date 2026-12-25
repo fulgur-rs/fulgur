@@ -281,6 +281,45 @@ fn adjacent_links_do_not_cover_each_other_or_the_intervening_text() {
 
 #[cfg(feature = "raikiri")]
 #[test]
+fn generated_inline_icons_stay_inside_the_link() {
+    use fulgur::{Backend, EngineExt};
+    let html = r##"<!doctype html><style>
+    p{margin:0} .start::before,.end::after{content:'';display:inline-block;width:40px;height:16px;background:red}
+    .image::after{content:url('https://example.org/pixel.png')}
+    </style>
+    <p><a href="#end">Click</a>Next</p>
+    <p><a href="#end" class="start">Click</a>Next</p>
+    <p><a href="#end" class="end">Click</a>Next</p>
+    <p><a href="#end" class="start end">Click</a>Next</p>
+    <p><a href="#end" class="image">Click</a>Next</p>
+    <p id="end" style="break-before:page">End</p>"##;
+    let mut assets = AssetBundle::new();
+    assets.add_image("https://example.org/pixel.png", MINIMAL_PNG.to_vec());
+    let e = Engine::builder()
+        .assets(assets)
+        .tagged(true)
+        .template("links", html)
+        .build();
+    for bytes in [
+        e.render_html_with(Backend::Raikiri, html).unwrap(),
+        e.render_template_streaming_with(Backend::Raikiri).unwrap(),
+    ] {
+        let links = read(bytes);
+        assert_eq!(links.len(), 5, "{links:?}");
+        let plain = &links[0].rect;
+        for (link, extra) in links[1..].iter().zip([30., 30., 60., 0.75]) {
+            assert!(link.tag.is_some() && link.target == Target::Page(2));
+            assert!((link.rect.llx - plain.llx).abs() < 0.02, "{links:?}");
+            assert!(
+                (link.rect.urx - plain.urx - extra).abs() < 0.02,
+                "{links:?}"
+            );
+        }
+    }
+}
+
+#[cfg(feature = "raikiri")]
+#[test]
 fn inline_link_includes_padding_and_border_but_not_adjacent_text() {
     use fulgur::{Backend, EngineExt};
     let html = r#"<!doctype html>

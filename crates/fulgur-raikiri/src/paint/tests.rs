@@ -737,6 +737,7 @@ fn unmapped_text_run_still_paints_via_fragment_order() {
         &mut Tags::disabled(),
         None,
         &runs,
+        &page.paint_order_for_text_runs(&runs),
     )
     .unwrap();
     surface.finish();

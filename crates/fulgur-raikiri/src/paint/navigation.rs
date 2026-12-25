@@ -294,7 +294,7 @@ struct LineExtents {
 }
 
 impl LineExtents {
-    fn add(&mut self, run: &PositionedGlyphRun<'_>) {
+    fn add(&mut self, run: &PositionedGlyphRun<'_>, icon: Option<PaintRect>) {
         if run.transform.is_some() || (!self.lines.is_empty() && self.vertical != run.vertical) {
             self.unsupported = true;
             return;
@@ -309,13 +309,24 @@ impl LineExtents {
         if run.advance <= 0. {
             return;
         }
-        if let Some((baseline, start, end)) = self.lines.last_mut()
+        let mut start = inline;
+        let mut end = inline + run.advance;
+        if let Some(rect) = icon {
+            let (pos, size) = if run.vertical {
+                (rect.y, rect.height)
+            } else {
+                (rect.x, rect.width)
+            };
+            start = start.min(pos);
+            end = end.max(pos + size);
+        }
+        if let Some((baseline, left, right)) = self.lines.last_mut()
             && *baseline == block
         {
-            *start = start.min(inline);
-            *end = end.max(inline + run.advance);
+            *left = left.min(start);
+            *right = right.max(end);
         } else {
-            self.lines.push((block, inline, inline + run.advance));
+            self.lines.push((block, start, end));
         }
     }
 
@@ -420,16 +431,40 @@ pub(crate) fn links(
     space: RootSpace,
     targets: &LinkTargets<'_>,
     runs: &[PositionedGlyphRun<'_>],
+    events: &[raikiri_html::PaintEvent<'_>],
 ) -> impl Iterator<Item = PageLink> {
     let mut links = page.links().peekable();
     let dom = page.dom();
     let mut extents = std::collections::HashMap::<NodeId, LineExtents>::new();
     if links.peek().is_some() {
+        // Pseudo-elements (including generated images) are absent from the DOM.
+        // Include their boxes only on the line on which they were painted.
+        let mut icons = std::collections::HashMap::new();
+        for event in events {
+            if let raikiri_html::PaintEvent::GeneratedBox(b) = event
+                && dom.local_name(b.owner) == Some("a")
+            {
+                icons
+                    .entry((b.owner, b.line))
+                    .and_modify(|rect: &mut PaintRect| {
+                        let right = (rect.x + rect.width).max(b.rect.x + b.rect.width);
+                        let bottom = (rect.y + rect.height).max(b.rect.y + b.rect.height);
+                        rect.x = rect.x.min(b.rect.x);
+                        rect.y = rect.y.min(b.rect.y);
+                        rect.width = right - rect.x;
+                        rect.height = bottom - rect.y;
+                    })
+                    .or_insert(b.rect);
+            }
+        }
         for run in runs {
             if let Some(owner) = super::text_clip::run_element(dom, run)
                 && dom.local_name(owner) == Some("a")
             {
-                extents.entry(owner).or_default().add(run);
+                extents
+                    .entry(owner)
+                    .or_default()
+                    .add(run, icons.get(&(owner, run.line)).copied());
             }
         }
     }
