@@ -115,15 +115,14 @@ fn load_template(
 ) -> Result<fulgur_blitz::Engine> {
     let source = read_text(input)?;
     let json = read_text((data != Path::new("-")).then_some(data))?;
-    let values =
-        serde_json::from_str(&json).map_err(|e| Error::Template(format!("invalid JSON: {e}")))?;
     let name = input
         .and_then(Path::file_name)
         .and_then(|n| n.to_str())
         .unwrap_or(DEFAULT_TEMPLATE_NAME);
     let mut builder = fulgur_blitz::Engine::builder()
         .template(name, source)
-        .data(values);
+        .data_json(&json)
+        .map_err(|e| Error::Template(format!("invalid JSON: {e}")))?;
     if let Some(limit) = fuel {
         builder = builder.template_fuel(limit);
     }

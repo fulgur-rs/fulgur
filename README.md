@@ -187,7 +187,10 @@ to stream a file. For a reader such as a pipe, use
 Use `engine.render_reader_streaming_with(Backend::Raikiri, reader)?` to collect
 the PDF in a `Vec<u8>`. Reader input is UTF-8 HTML. Relative assets resolve
 under the engine's base path. Discard partial output on error.
-For a template configured with `.template(...).data(...)`,
+If you already have JSON text, `.data_json(json)?` parses it directly into the
+template context. Use `.data(value)` for a `serde_json::Value`. Both methods
+prepare the data once for repeated expansions.
+For a template configured with `.template(...)` and either data method,
 use `engine.render_template_streaming_with(Backend::Raikiri)`. Relative
 assets resolve under the engine's base path. For in-memory HTML, use the following API.
 
