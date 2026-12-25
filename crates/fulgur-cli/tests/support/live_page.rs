@@ -59,7 +59,8 @@ fn run(
         ("en", "", "live", "tail")
     };
     let image = if let Some(profile) = icc {
-        cmd.args(["--cmyk-profile", profile]);
+        cmd.args(["--cmyk-profile", profile, "--max-cmyk-profile-bytes"])
+            .arg(fs::metadata(profile).unwrap().len().to_string());
         fs::write(dir.path().join("inks.jpg"), INKS).unwrap();
         "<img src='inks.jpg' alt='Swatches'>"
     } else {
@@ -76,7 +77,9 @@ fn run(
         if profile == "4f" {
             let data = dir.path().join("data.txt");
             fs::write(&data, "Evidence").unwrap();
-            cmd.arg("--attach").arg(data);
+            cmd.arg("--attach")
+                .arg(data)
+                .args(["--max-attachment-bytes", "8"]);
         }
     }
     if checked || archive.is_some() {
