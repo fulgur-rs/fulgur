@@ -498,7 +498,10 @@ fn main() {
 
             let source = match (stream_file, stdin, input.as_deref()) {
                 (true, _, Some(path)) => RenderInput::Stream(path),
-                (false, true, _) => RenderInput::Html(read_stdin_text()),
+                (false, true, _) => {
+                    let html = read_stdin_text();
+                    RenderInput::Html(html)
+                }
                 (false, false, Some(path)) => {
                     RenderInput::Html(std::fs::read_to_string(path).unwrap_or_else(|e| {
                         eprintln!("Error reading {}: {e}", path.display());
