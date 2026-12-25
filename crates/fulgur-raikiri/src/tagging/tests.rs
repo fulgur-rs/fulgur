@@ -121,6 +121,25 @@ fn headings_and_paragraphs_follow_document_order() {
 }
 
 #[test]
+fn all_html_heading_levels_keep_their_roles_and_titles() {
+    let pdf = tagged_pdf(
+        "<h1>One</h1><h2>Two</h2><h3>Three</h3><h4>Four</h4><h5>Five</h5><h6>Six</h6>",
+        &tagged(),
+    );
+    assert_eq!(
+        outline(&pdf),
+        "Document[H1[#] H2[#] H3[#] H4[#] H5[#] H6[#]]"
+    );
+    for (level, title) in ["One", "Two", "Three", "Four", "Five", "Six"]
+        .iter()
+        .enumerate()
+    {
+        let key = format!("H{}", level + 1);
+        assert_eq!(text(elements(&pdf, key.as_bytes())[0], b"T"), *title);
+    }
+}
+
+#[test]
 fn text_outside_classified_elements_gets_a_paragraph() {
     let pdf = tagged_pdf("Loose text<p>Para</p>", &tagged());
     assert_eq!(outline(&pdf), "Document[P[#] P[#]]");

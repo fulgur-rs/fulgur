@@ -173,6 +173,11 @@ mod glyph_tests {
             },
         ];
         let run = GlyphRun::new("水fi", &glyphs[..], (10., -20.), 8., 43).unwrap();
+        // The recorded page owns the source after layout releases its buffers.
+        let run = run.into_owned();
+        assert_eq!(run.start(), (10., -20.));
+        assert_eq!(run.text(), "水fi");
+        assert_eq!(run.source()[1].text_range, 3..5);
         let mut iter = run.glyphs();
         let (key, a) = iter.next().unwrap();
         assert_eq!((key, a.x, a.y, a.text), (0, 12., -24., "水"));

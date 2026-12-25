@@ -367,6 +367,58 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_actual_animation_chunks_disqualify_a_tagged_png() {
+        // Exercise the chunk scanner; the decoder checks payloads and CRCs.
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        png.extend_from_slice(b"\0\0\0\x08iCCPacTLfcTL\0\0\0\0");
+        assert_eq!(
+            original_orientation(&png, false),
+            Some(ImageOrientation::NoTransforms)
+        );
+        for chunk in [b"acTL", b"fcTL"] {
+            let mut animated = png.clone();
+            animated.extend_from_slice(&[0; 4]);
+            animated.extend_from_slice(chunk);
+            animated.extend_from_slice(&[0; 4]);
+            assert!(original_orientation(&animated, false).is_none());
+        }
+        assert!(original_orientation(&png[..png.len() - 1], false).is_none());
+        assert!(original_orientation(b"unknown", false).is_none());
+    }
+
+    #[test]
+    fn original_capture_requires_matching_url_and_cached_pixels() {
+        struct Source(Option<Arc<DecodedImage>>);
+        impl ImagePixelSource for Source {
+            fn decoded_byte_len(&self, _: &url::Url) -> Option<u64> {
+                Some(4)
+            }
+            fn get_decoded(&self, _: &url::Url) -> Option<Arc<DecodedImage>> {
+                self.0.clone()
+            }
+        }
+        let url = url::Url::parse("https://example.org/first.gif").unwrap();
+        let fetched = || {
+            Some(Fetched {
+                url: url.clone(),
+                // A malformed GIF is retained for Yuba to diagnose on use.
+                bytes: Bytes::from_static(b"GIF89a"),
+                shared: true,
+            })
+        };
+        let cache = Originals::default();
+        let pixels = Arc::new(DecodedImage::new(1, 1, vec![0; 4]));
+        let source = Source(Some(pixels.clone()));
+        cache.remember(&Source(None), &url, fetched());
+        cache.remember(&source, &url.join("other.gif").unwrap(), fetched());
+        assert!(cache.0.lock().unwrap().entries.is_empty());
+        cache.remember(&source, &url, fetched());
+        assert_eq!(cache.get(&pixels).unwrap().unwrap().0.as_ref(), b"GIF89a");
+        drop(source);
+        assert_eq!(Arc::strong_count(&pixels), 1);
+    }
+
+    #[test]
     fn stored_originals_survive_out_of_order_replay_and_report_io_errors() -> io::Result<()> {
         let mut cache = Cache::default();
         let insert = |cache: &mut Cache, id, bytes: &[u8]| {
