@@ -2187,3 +2187,41 @@ fn block_image_names_preserve_word_boundaries() {
         }
     }
 }
+
+thread_local! {
+    pub(super) static ID_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[test]
+fn label_index_is_lazy_and_shared_within_one_layout() {
+    ID_SCANS.set(0);
+    tagged_pdf("<h1>Plain</h1>", &tagged());
+    assert_eq!(ID_SCANS.get(), 0);
+    let pdf = tagged_pdf(
+        "<div hidden id='a'>First</div><div hidden id='a'>Duplicate</div>
+         <h1 aria-labelledby='a'>Fallback</h1>
+         <h2 style='break-before:page' aria-labelledby='b a'>Fallback</h2>
+         <div hidden id='b'>Second</div>",
+        &tagged(),
+    );
+    assert_eq!(pdf.get_pages().len(), 2);
+    assert_eq!(text(elements(&pdf, b"H1")[0], b"T"), "First");
+    assert_eq!(text(elements(&pdf, b"H2")[0], b"T"), "Second First");
+    assert_eq!(ID_SCANS.get(), 1);
+}
+
+#[test]
+fn label_index_sees_ids_in_later_streaming_input() {
+    let html = format!(
+        "<div hidden id='early'>Early</div><h1 aria-labelledby='early'>Fallback</h1>
+         <p style='break-before:page'>Page two</p><p style='break-before:page'>Page three</p>
+         <!--{}--><div hidden id='late'>Late</div>
+         <h2 style='break-before:page' aria-labelledby='late'>Fallback</h2>",
+        "x".repeat(70 * 1024),
+    );
+    ID_SCANS.set(0);
+    let pdf = stream_pdf(&html);
+    assert_eq!(text(elements(&pdf, b"H1")[0], b"T"), "Early");
+    assert_eq!(text(elements(&pdf, b"H2")[0], b"T"), "Late");
+    assert!(ID_SCANS.get() >= 2);
+}
