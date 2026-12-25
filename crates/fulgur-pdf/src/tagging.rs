@@ -20,7 +20,7 @@ pub fn grouping_role(name: &str) -> Option<Role> {
         "article" => Some(Role::Art),
         "section" => Some(Role::Sect),
         "blockquote" => Some(Role::BlockQuote),
-        "caption" => Some(Role::Caption),
+        "caption" | "figcaption" => Some(Role::Caption),
         _ => None,
     }
 }

@@ -44,6 +44,9 @@ partial PDF if the call fails. Use `EngineBuilder::pdf_settings` to configure
 output. `Engine::render` collects the same output in a byte vector.
 
 Yuba is the default PDF writer. Ordinary and tagged output run without a validator.
+In tagged output, an HTML `<figure>` groups its contents in a `Div`.
+A `<figcaption>` becomes a `Caption` in source order. Each nondecorative
+image retains its own `Figure` tag and accessible name.
 PDF/UA requires a verifier even for vector output.
 Use `AssetBundle::cmyk_profile` for CMYK and
 `EngineBuilder::svg_glyph_renderer` for custom SVG glyphs.

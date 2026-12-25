@@ -1423,6 +1423,16 @@ fn streamed_grouping_spans_pages() {
     assert_eq!(outline(&pdf), outline(&tagged_pdf(html, &tagged())));
 }
 
+#[test]
+fn streamed_figure_caption_spans_pages_without_repeating_the_image() {
+    let html = r#"<figure><img alt="Chart" src="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'><rect width='8' height='8'/></svg>"><figcaption style="break-before:page">Summary</figcaption></figure>"#;
+    let pdf = stream_pdf(html);
+    assert_eq!(pdf.get_pages().len(), 2);
+    assert_eq!(outline(&pdf), "Document[Div[Figure[#] Caption[#]]]");
+    assert_eq!(text(elements(&pdf, b"Figure")[0], b"Alt"), "Chart");
+    assert_eq!(outline(&pdf), outline(&tagged_pdf(html, &tagged())));
+}
+
 const INLINE_ROLES: &str = "<!doctype html><html lang=en><title>Terms</title>\
 <style>code{font-family:inherit}q::before,q::after{content:none}</style>\
 <p>Start <q lang=fr>voir <code lang=en>main</code></q> end</p>\

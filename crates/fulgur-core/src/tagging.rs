@@ -131,8 +131,10 @@ pub fn classify_element(local_name: &str) -> Option<PdfTag> {
         "h4" => Some(PdfTag::H { level: 4 }),
         "h5" => Some(PdfTag::H { level: 5 }),
         "h6" => Some(PdfTag::H { level: 6 }),
+        // HTML figures may contain text, multiple images or a table. Group
+        // their children and leave each image in charge of its own alt text.
         "div" | "blockquote" | "section" | "article" | "main" | "aside" | "nav" | "header"
-        | "footer" | "caption" => Some(PdfTag::Div),
+        | "footer" | "caption" | "figure" | "figcaption" => Some(PdfTag::Div),
         "span" => Some(PdfTag::Span),
         "img" => Some(PdfTag::Figure),
         "ul" => Some(PdfTag::L {
@@ -426,9 +428,10 @@ mod tests {
     // --- classify_element edge cases ---
 
     #[test]
-    fn classify_element_figure_html_element_returns_none() {
-        // HTML <figure> has no mapping; only <img> maps to PdfTag::Figure.
-        assert_eq!(classify_element("figure"), None);
+    fn classify_element_groups_figure_content_separately_from_images() {
+        assert_eq!(classify_element("figure"), Some(PdfTag::Div));
+        assert_eq!(classify_element("figcaption"), Some(PdfTag::Div));
+        assert_eq!(classify_element("img"), Some(PdfTag::Figure));
     }
 
     #[test]

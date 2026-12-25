@@ -525,7 +525,7 @@ impl Default for Drawables {
 }
 
 impl Drawables {
-    /// Only flattened spans can intervene between an inline image and
+    /// Only flattened wrappers can intervene between an inline image and
     /// the paragraph that owns its runs. Inline blocks have their own runs.
     pub(crate) fn is_inline_child_of(&self, mut parent: Option<NodeId>, owner: NodeId) -> bool {
         while let Some(id) = parent {
@@ -535,9 +535,7 @@ impl Drawables {
             let Some(wrapper) = self.semantics.get(&id) else {
                 break;
             };
-            if !matches!(wrapper.tag, crate::tagging::PdfTag::Span)
-                || self.paragraphs.contains_key(&id)
-            {
+            if !self.inline_tags.is_wrapper(id, &wrapper.tag) || self.paragraphs.contains_key(&id) {
                 break;
             }
             parent = wrapper.parent;
