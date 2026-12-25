@@ -446,10 +446,8 @@ fn inline_links_preserve_layout_when_the_text_axis_changes() {
     }
 }
 
-#[cfg(feature = "raikiri")]
 #[test]
 fn linked_images_keep_language_and_order() -> Result<(), Box<dyn std::error::Error>> {
-    use fulgur::{Backend, EngineExt};
     let html = r#"<!doctype html><html lang="en"><p>
       <a href="https://example.org/map"><span lang="fr"><img
         src="https://example.org/pixel.png" alt="Carte" width="20" height="20"><img
@@ -464,11 +462,7 @@ fn linked_images_keep_language_and_order() -> Result<(), Box<dyn std::error::Err
         .tagged(true)
         .template("links", html)
         .build();
-    for bytes in [
-        engine.render(html)?,
-        engine.render_html_with(Backend::Raikiri, html)?,
-        engine.render_template_streaming_with(Backend::Raikiri)?,
-    ] {
+    let check = |bytes| -> Result<(), Box<dyn std::error::Error>> {
         let mut pdf = support::open_pdf(bytes);
         let links = support::links::collect(&mut pdf)?;
         assert_eq!(links.len(), 2, "{links:?}");
@@ -510,6 +504,15 @@ fn linked_images_keep_language_and_order() -> Result<(), Box<dyn std::error::Err
             }
         }
         assert!(!pdf.any_warnings());
+        Ok(())
+    };
+    check(engine.render(html)?)?;
+    check(engine.render_template()?)?;
+    #[cfg(feature = "raikiri")]
+    {
+        use fulgur::{Backend, EngineExt};
+        check(engine.render_html_with(Backend::Raikiri, html)?)?;
+        check(engine.render_template_streaming_with(Backend::Raikiri)?)?;
     }
     Ok(())
 }
