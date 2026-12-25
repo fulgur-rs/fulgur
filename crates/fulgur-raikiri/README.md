@@ -66,8 +66,12 @@ let pdf = fulgur_raikiri::render_html(
 Raikiri finalizes it, while the input file is still being read.
 Readers and named pipes request the first page after each short read that
 starts in the first 1 KiB, including reads crossing that boundary.
-Further reads use the regular 64 KiB input boundaries and adaptive
-layout schedule. Flushing the writing end of a pipe sends no layout
+A long header can occupy that entire read. To reach the body, up to 16
+more reads starting within the first 64 KiB can prompt layout. Exact
+1 KiB and 64 KiB boundaries already trigger layout. Later input uses
+the regular adaptive layout schedule.
+
+Flushing the writing end of a pipe sends no layout
 request to the reader. A pipe producer that waits for a page between
 checkpoints can stall if the reader needs more input.
 

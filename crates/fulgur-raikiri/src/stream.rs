@@ -27,13 +27,17 @@ use std::rc::Rc;
 const READ_CHUNK: usize = 64 * 1024;
 const FIRST_CHUNK: usize = 1024;
 
-/// A pipe producer may wait for a page after its first write. Preserve
-/// the full read even if it crosses the first parser boundary. Request
-/// extra layout only for reads starting in the first KiB, so fragmented
-/// input cannot force full cascades throughout a growing document.
+// Cover a 64 KiB prefix arriving in 4 KiB pipe reads. Bound the number
+// of additional cascades even if a reader returns one byte at a time.
+const PREFIX_READS: usize = READ_CHUNK / 4096;
+
+/// A producer can pause after a long header and a separate body read.
+/// Prompt layout on short reads through the first KiB and for a bounded
+/// number of further reads within the initial layout chunk.
 pub(super) fn feed_reader(mut input: impl std::io::Read, dest: &mut dyn Write) -> Result<()> {
     let mut buf = vec![0; READ_CHUNK];
-    let mut initial = FIRST_CHUNK;
+    let mut prefix = 0;
+    let mut prompts = PREFIX_READS;
     loop {
         match input.read(&mut buf) {
             Ok(0) => return Ok(()),
@@ -42,11 +46,16 @@ pub(super) fn feed_reader(mut input: impl std::io::Read, dest: &mut dyn Write) -
                     std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid HTML read count")
                 })?;
                 dest.write_all(bytes)?;
-                if initial != 0 {
-                    if n != initial && n != buf.len() {
+                if prefix < READ_CHUNK {
+                    let initial = prefix < FIRST_CHUNK;
+                    prefix += n;
+                    // Exact boundaries already trigger layout in Feed.
+                    if prefix != FIRST_CHUNK && prefix != READ_CHUNK && (initial || prompts > 0) {
                         dest.flush()?;
+                        if !initial {
+                            prompts -= 1;
+                        }
                     }
-                    initial = initial.saturating_sub(n);
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
