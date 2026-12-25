@@ -170,6 +170,9 @@ fn native_pixels_cover_groups_tiles_rasters_and_svg() {
     </style><div class=a></div><div class=b></div><div class=c></div><div class=d></div><div class=e></div><img src="duo.png"><svg width="40" height="40" viewBox="0 0 40 40"><rect width="40" height="20" fill="red"/><rect y="20" width="40" height="20" fill="blue"/></svg>"#).unwrap();
     check_pixels(
         pdf,
+        // Ghostscript 10.06 skips both horizontal sectors of the repeating
+        // sweep at 96–384 dpi. Sample at 480 dpi and return a 96 dpi grid.
+        5,
         &[
             (4, 15, [230, 0, 25]),
             (76, 15, [25, 0, 230]),
@@ -200,6 +203,7 @@ fn repeated_axes_preserve_phase_beyond_256_cycles_and_outside_the_ellipse() {
     </style><div class=a></div><div class=b></div>"#).unwrap();
     check_pixels(
         pdf,
+        1,
         &[
             (20, 20, [255, 0, 0]),
             (30, 20, [0, 0, 255]),
@@ -215,7 +219,7 @@ fn repeated_axes_preserve_phase_beyond_256_cycles_and_outside_the_ellipse() {
     );
 }
 
-fn check_pixels(pdf: Vec<u8>, samples: &[(u32, u32, [u8; 3])]) {
+fn check_pixels(pdf: Vec<u8>, gs_scale: u32, samples: &[(u32, u32, [u8; 3])]) {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("out.pdf");
     std::fs::write(&file, pdf).unwrap();
@@ -227,7 +231,8 @@ fn check_pixels(pdf: Vec<u8>, samples: &[(u32, u32, [u8; 3])]) {
                 "-dBATCH",
                 "-dNOPAUSE",
                 "-sDEVICE=png16m",
-                "-r96",
+                &format!("-r{}", 96 * gs_scale),
+                &format!("-dDownScaleFactor={gs_scale}"),
                 "-sOutputFile=-",
             ]);
         } else {
