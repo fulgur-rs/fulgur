@@ -295,7 +295,7 @@ fn tagged_figure_owns_its_painted_image() {
     let text = String::from_utf8_lossy(&pdf);
     assert!(text.contains("/S /Figure"));
     assert!(text.contains("/Alt (sample)"));
-    assert!(text.contains("/MCID"));
+    check_page_roles(pdf, &[b"/Figure"], false).unwrap();
 }
 
 #[test]
@@ -393,12 +393,26 @@ fn anonymous_paragraphs_keep_source_order_around_blocks() -> Result<(), Box<dyn 
         assert_eq!(owners.try_get_array_n_items()?, expected.len());
         for (child, role) in children.try_get_array_as_vector()?.iter().zip(expected) {
             assert_eq!(child.try_get_key(b"/S")?.try_get_name()?, *role);
-            let mark = child.try_get_key(b"/K")?.try_get_array_item(0)?;
-            let mcid = mark.try_get_key(b"/MCID")?.try_get_int_value()?;
+            let (_, mcid) = first_page_mark(child)?;
             assert!(owners.try_get_array_item(mcid)?.is_same_object_as(child));
         }
     }
     Ok(())
+}
+
+// A page MCID inherits /Pg from the structure element when stored as
+// an integer. An explicit marked-content reference carries its own /Pg.
+fn first_page_mark(owner: &flpdf::ObjectHandle) -> flpdf::Result<(flpdf::ObjectHandle, i64)> {
+    let mark = owner.try_get_key(b"/K")?.try_get_array_item(0)?;
+    if mark.try_is_integer()? {
+        Ok((owner.try_get_key(b"/Pg")?, mark.try_get_int_value()?))
+    } else {
+        assert_eq!(mark.try_get_key(b"/Type")?.try_get_name()?, b"/MCR");
+        Ok((
+            mark.try_get_key(b"/Pg")?,
+            mark.try_get_key(b"/MCID")?.try_get_int_value()?,
+        ))
+    }
 }
 
 fn check_page_roles(
@@ -441,9 +455,9 @@ fn check_page_roles(
                         assert_eq!(nums.try_get_array_item(0)?.try_get_int_value()?, key);
                         let mcid = props.try_get_key(b"/MCID")?.try_get_int_value()?;
                         let owner = nums.try_get_array_item(1)?.try_get_array_item(mcid)?;
-                        let mark = owner.try_get_key(b"/K")?.try_get_array_item(0)?;
-                        assert_eq!(mark.try_get_key(b"/MCID")?.try_get_int_value()?, mcid);
-                        assert!(mark.try_get_key(b"/Pg")?.is_same_object_as(&page));
+                        let (target, mark) = first_page_mark(&owner)?;
+                        assert_eq!(mark, mcid);
+                        assert!(target.is_same_object_as(&page));
                         owner.try_get_key(b"/S")?.try_get_name()?
                     });
                 }
@@ -453,6 +467,7 @@ fn check_page_roles(
                 b"Tj" | b"TJ" | b"'" => {
                     roles.push(role.clone().expect("text without structure or artifact"))
                 }
+                b"Do" => roles.push(role.clone().expect("image without structure or artifact")),
                 b"f" | b"f*" => fills.push(role.clone().expect("untagged fill")),
                 _ => {}
             }
@@ -460,6 +475,7 @@ fn check_page_roles(
         })?;
     }
     assert!(role.is_none());
+    assert!(!pdf.any_warnings());
     assert_eq!(fills.iter().any(|r| r == b"/Layout"), layout_fill);
     roles.dedup();
     assert_eq!(roles, expected);

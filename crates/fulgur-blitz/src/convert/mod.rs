@@ -517,6 +517,28 @@ fn walk_semantics(
     };
 
     let child_override = if let Some(elem) = node.element_data() {
+        // CaptionRestructurePass lifts the caption into a layout-only div.
+        // Restore the table as its semantic parent, even for bottom captions.
+        if elem.name.local.as_ref() == "div"
+            && let &[a, b] = node.children.as_slice()
+            && let Some(first) = doc.get_node(a).and_then(Node::element_data)
+            && let Some(second) = doc.get_node(b).and_then(Node::element_data)
+        {
+            let pair = match (first.name.local.as_ref(), second.name.local.as_ref()) {
+                ("caption", "table") => Some((a, b)),
+                ("table", "caption") => Some((b, a)),
+                _ => None,
+            };
+            if let Some((caption, table)) = pair {
+                walk_semantics(doc, table, depth + 1, parent_override, out, tables);
+                walk_semantics(doc, caption, depth + 1, Some(table), out, tables);
+                return;
+            }
+        }
+        // Hidden or additional captions left inside a table have no painted box.
+        if elem.name.local.as_ref() == "caption" && parent_override.is_none() {
+            return;
+        }
         // A body that is itself an inline formatting root owns the text
         // directly. Block children already carry their own structure.
         let tag = if Some(node_id) == out.body_id && out.paragraphs.contains_key(&node_id) {
