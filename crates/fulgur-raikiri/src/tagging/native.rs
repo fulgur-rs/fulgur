@@ -787,12 +787,13 @@ mod storage_tests {
     }
 
     #[test]
-    fn compact_table_order_counts_only_unconsumed_rows() {
+    fn late_generated_caption_preserves_remaining_row_counts() {
         let children = [Role::TR, Role::Caption, Role::TR].map(Element::new);
         let mut table = Element::new(Role::Table);
-        for i in [2, 0, 1] {
+        for i in [2, 0] {
             table.items.push(((i as u64, 0, 0, 0), Item::Element(i)));
         }
+        table.items.push(((0, 0, 1, 0), Item::Element(1)));
         let mut items = ordered(&mut table);
         assert_eq!(items.remaining_rows(&children), 2);
         for (index, count) in [1, 1, 0].into_iter().enumerate() {
@@ -832,16 +833,46 @@ mod storage_tests {
     }
 
     #[test]
+    fn row_spans_count_only_unvisited_rows_in_reading_order() {
+        let children = [
+            Element::new(Role::TR),
+            Element::new(Role::Caption),
+            Element::new(Role::TR),
+            Element::new(Role::TR),
+        ];
+        // Cover inline storage, tied positions, and a late earlier sibling.
+        // A caption must never extend the span of a row-group header.
+        for (positions, expected) in [
+            (&[1][..], &[0][..]),
+            (&[1, 1, 1, 1], &[0, 1, 2, 3]),
+            (&[2, 1, 2, 0], &[3, 1, 0, 2]),
+            (&[2, 2, 2, 1], &[3, 0, 1, 2]),
+        ] {
+            let mut table = Element::new(Role::Table);
+            for (i, &key) in positions.iter().enumerate() {
+                table.items.push(((key, 0, 0, 0), Item::Element(i)));
+            }
+            let mut ordered = ordered(&mut table);
+            for (i, &index) in expected.iter().enumerate() {
+                let remaining = expected[i..].iter().filter(|&&id| id != 1).count();
+                assert_eq!(ordered.remaining_rows(&children), remaining);
+                assert!(matches!(ordered.next(), Some(Item::Element(id)) if id == index));
+            }
+            assert_eq!(ordered.remaining_rows(&children), 0);
+            assert!(ordered.next().is_none());
+        }
+    }
+
+    #[test]
     fn equal_keys_share_storage_and_keep_stable_order_after_a_late_insert() {
         let mut e = Element::new(Role::P);
         for i in 0..1024 {
             e.items.push(((7, 0, 0, 0), Item::Element(i)));
         }
-        let Items::Shared(_, items) = &e.items else {
-            panic!("expected one shared key")
-        };
-        let bytes = items.capacity() * size_of::<Item>();
-        assert!(bytes <= 1024 * size_of::<Item>(), "{bytes} bytes");
+        assert!(matches!(
+            &e.items,
+            Items::Shared(_, items) if items.len() == 1024 && items.capacity() == 1024
+        ));
         e.items.push(((7, 1, 2, 5), Item::Element(1024)));
         e.items.push(((6, 0, 0, 0), Item::Element(1025)));
         e.items.push(((7, 0, 0, 0), Item::Element(1026)));
