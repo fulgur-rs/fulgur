@@ -2,6 +2,34 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.46.0] - 2026-12-25
+
+<!-- release-notes:auto:begin -->
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+### Features
+* feat: support per-render template fuel with MiniJinja 3.1 by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1080
+### Bug Fixes
+* fix(raikiri): draw vertical text runs down the page by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1075
+* fix(raikiri): evaluate print media queries against the selected paper size by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1077
+* fix(raikiri): preserve physical sheet dimensions for print media queries by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1078
+* fix(raikiri): clip page content and paint resolved collapsed cell borders by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1079
+* fix(raikiri): paint whole borders on repeated table headers and footers by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1102
+* fix(cli): report stdin read errors without panicking by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1143
+* fix(blitz): resolve bundled image dimensions before layout by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1142
+* fix(cli): keep parser diagnostics out of Windows PDF pipes by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1144
+* fix(raikiri): keep repeating gradients accurate at distant stops by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1145
+### Documentation
+* docs: repair the public Rust API references for core and Blitz by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1146
+### Other Changes
+* chore: release v0.45.0 by @fulgur-release-bot[bot] in https://github.com/fulgur-rs/fulgur/pull/1053
+* perf(blitz): reuse the last Krilla font across shaped runs by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1072
+* feat(raikiri): stream MiniJinja output into layout with --stream --data by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1071
+
+
+**Full Changelog**: https://github.com/fulgur-rs/fulgur/compare/v0.45.0...v0.46.0
+<!-- release-notes:auto:end -->
+
 ## [0.45.0] - 2026-12-21
 
 <!-- release-notes:auto:begin -->
