@@ -99,13 +99,11 @@ impl InlineTags {
                 name @ ("figure" | "figcaption") => {
                     // An anonymous paragraph can have a block figure as a DOM
                     // ancestor. Only capture groups flattened into this run.
-                    let Some(style) = node.primary_styles() else {
-                        continue;
-                    };
-                    let display = style.clone_display();
-                    if display.outside() != DisplayOutside::Inline
-                        || display.inside() != DisplayInside::Flow
-                    {
+                    if !node.primary_styles().is_some_and(|style| {
+                        let display = style.clone_display();
+                        display.outside() == DisplayOutside::Inline
+                            && display.inside() == DisplayInside::Flow
+                    }) {
                         continue;
                     }
                     if fulgur_pdf::is_document_note(&super::PdfTag::Div, get_attr(elem, "role")) {

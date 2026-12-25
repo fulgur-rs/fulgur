@@ -1107,6 +1107,31 @@ fn native_inline_roles_keep_their_content() -> Result<(), Box<dyn std::error::Er
     Ok(())
 }
 
+#[test]
+fn inline_figure_caption_keeps_explicit_document_notes() -> Result<(), Box<dyn std::error::Error>> {
+    let engine = Engine::builder().tagged(true).build();
+    let html = "<!doctype html><style>figure,figcaption{display:inline}</style>\
+        <div>A<figure role=doc-footnote lang=fr>Texte<figcaption>Source</figcaption></figure>B</div>\
+        <div>C<figure>Text<figcaption role=doc-endnote lang=de>Quelle</figcaption></figure>D</div>";
+    for &backend in BACKENDS {
+        support::structure::check_document(engine.render_html_with(backend, html)?, |doc| {
+            let first = child(doc, 0, b"/Div")?;
+            let footnote = child(&first, 1, b"/Note")?;
+            child(&footnote, 1, b"/Caption")?;
+            let second = child(doc, 1, b"/Div")?;
+            let group = child(&second, 1, b"/Div")?;
+            let endnote = child(&group, 1, b"/Note")?;
+            for (note, lang) in [(&footnote, b"fr"), (&endnote, b"de")] {
+                assert_eq!(note.try_get_key(b"/Lang")?.try_get_utf8_value()?, lang);
+                let mark = note.try_get_key(b"/K")?.try_get_array_item(0)?;
+                assert!(mark.try_is_integer()? || mark.try_get_key(b"/MCID")?.try_is_integer()?);
+            }
+            Ok(())
+        });
+    }
+    Ok(())
+}
+
 const FIGURE_HTML: &str = "<!doctype html><html lang=en><title>Figures</title><style>
 figure, figcaption, img.block { display:block } .inline, .inline figcaption { display:inline } img { width:40px;height:40px }
 </style><body><figure><img class=block src='figure.png' alt='黒い正方形'><figcaption lang=fr>Figure un</figcaption></figure>
