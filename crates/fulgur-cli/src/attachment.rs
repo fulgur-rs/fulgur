@@ -87,6 +87,41 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn rejects_non_utf8_attachment_names_before_opening_the_file() {
+        use std::os::unix::ffi::OsStrExt;
+        let name = std::ffi::OsStr::from_bytes(b"invoice-\xff.xml");
+        let Err(err) = open(Path::new(name)) else {
+            panic!("unexpected file")
+        };
+        assert!(err.to_string().contains("UTF-8 attachment filename"));
+    }
+
+    #[test]
+    fn empty_read_does_not_consume_payload_or_check_for_eof() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), b"data").unwrap();
+        let (_, mut payload) = open(file.path()).unwrap();
+        assert_eq!(payload.read(&mut []).unwrap(), 0);
+        let mut bytes = Vec::new();
+        payload.read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, b"data");
+    }
+
+    #[cfg(all(unix, target_pointer_width = "64"))]
+    #[test]
+    fn rejects_attachment_dates_outside_the_calendar_range() {
+        let beyond_calendar = chrono::DateTime::<chrono::Utc>::MAX_UTC.timestamp() as u64 + 1;
+        let time = UNIX_EPOCH + std::time::Duration::from_secs(beyond_calendar);
+        assert!(
+            timestamp(time)
+                .unwrap_err()
+                .to_string()
+                .contains("out of range")
+        );
+    }
+
     #[test]
     fn growth_is_not_followed() {
         let file = tempfile::NamedTempFile::new().unwrap();
