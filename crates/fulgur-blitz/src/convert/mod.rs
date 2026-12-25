@@ -553,13 +553,14 @@ fn walk_semantics(
             Some(crate::tagging::PdfTag::P)
         } else {
             let name = elem.name.local.as_ref();
-            // A flattened span owns its heading role in the paragraph's
-            // inline scopes. Keep the wrapper collapsible in that case.
-            if name == "span" && out.inline_tags.nodes.contains_key(&node_id) {
+            // A flattened heading owns its marks in the paragraph's inline
+            // scopes. Keep the wrapper collapsible to avoid a second heading.
+            let heading = crate::tagging::heading_tag(name, |key| get_attr(elem, key));
+            if (name == "span" || heading.is_some()) && out.inline_tags.nodes.contains_key(&node_id)
+            {
                 Some(PdfTag::Span)
             } else {
-                crate::tagging::heading_tag(name, |key| get_attr(elem, key))
-                    .or_else(|| crate::tagging::classify_element(name))
+                heading.or_else(|| crate::tagging::classify_element(name))
             }
         };
         // Visibility can be restored on descendants, so keep walking them.

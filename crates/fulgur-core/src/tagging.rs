@@ -130,9 +130,20 @@ pub fn heading_tag<'a>(name: &str, attr: impl Fn(&str) -> Option<&'a str>) -> Op
         _ => return None,
     };
     let level = attr("aria-level")
-        .and_then(|s| s.trim().parse::<u32>().ok())
+        .and_then(|s| {
+            let s = s.trim();
+            // Saturate while parsing but still reject a non-digit suffix.
+            s.strip_prefix('+')
+                .unwrap_or(s)
+                .bytes()
+                .try_fold(0_u8, |n, digit| {
+                    digit
+                        .is_ascii_digit()
+                        .then(|| (n * 10 + (digit - b'0')).min(6))
+                })
+        })
         .filter(|&n| n > 0)
-        .map_or(fallback, |n| n.min(6) as u8);
+        .unwrap_or(fallback);
     Some(PdfTag::H { level })
 }
 
@@ -202,6 +213,17 @@ mod tests {
             heading("span", "heading", "0"),
             Some(PdfTag::H { level: 2 })
         );
+        for level in ["4294967296", "+99999999999999999999999999999999999"] {
+            assert_eq!(
+                heading("div", "heading", level),
+                Some(PdfTag::H { level: 6 })
+            );
+            assert_eq!(heading("h4", "", level), Some(PdfTag::H { level: 6 }));
+        }
+        for level in ["0000", "+", "-1", "99999999999999999x"] {
+            assert_eq!(heading("h4", "", level), Some(PdfTag::H { level: 4 }));
+        }
+        assert_eq!(heading("h4", "", " +0003 "), Some(PdfTag::H { level: 3 }));
         assert_eq!(heading("h4", "", "invalid"), Some(PdfTag::H { level: 4 }));
         assert_eq!(heading("p", "doc-footnote heading", "1"), None);
         assert_eq!(heading("p", " \t\n", "1"), None);

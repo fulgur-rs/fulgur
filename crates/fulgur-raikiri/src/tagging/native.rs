@@ -149,7 +149,10 @@ impl Native {
             if fragment.kind() == raikiri_html::FragmentKind::Box
                 && match dom.local_name(node) {
                     Some("td" | "th") => true,
-                    Some("h1" | "h2" | "h3" | "h4" | "h5" | "h6") => {
+                    Some(name)
+                        if fulgur_core::tagging::heading_tag(name, |key| dom.attr(node, key))
+                            .is_some() =>
+                    {
                         ["aria-label", "aria-labelledby", "title"]
                             .iter()
                             .any(|attr| {

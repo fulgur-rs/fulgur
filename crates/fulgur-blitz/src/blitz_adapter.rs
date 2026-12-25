@@ -2491,7 +2491,7 @@ fn display_is_none(doc: &HtmlDocument, node_id: usize) -> bool {
 /// from leaking its caption: fulgur already suppresses such a table's cells,
 /// so restructuring would otherwise move the caption into a visible wrapper
 /// where it re-inherits `visible` and renders alone (fulgur-uoao).
-fn visibility_is_hidden(doc: &HtmlDocument, node_id: usize) -> bool {
+pub(crate) fn visibility_is_hidden(doc: &BaseDocument, node_id: usize) -> bool {
     use style::properties::longhands::visibility::computed_value::T as Visibility;
     doc.get_node(node_id)
         .and_then(|n| n.primary_styles())
