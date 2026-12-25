@@ -5947,3 +5947,28 @@ fn translucent_sweep_applies_opacity_once_at_mesh_boundaries() {
         }
     }
 }
+
+#[test]
+fn reader_stream_preserves_late_read_failure_after_delivery() {
+    use std::io::{self, Read};
+    struct Disconnect;
+    impl Read for Disconnect {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(io::Error::new(
+                io::ErrorKind::ConnectionReset,
+                "source disconnected",
+            ))
+        }
+    }
+    let html = long_input(PAGE_CSS, 8, |i| format!("<p>page {i}</p>"));
+    let mut bytes = Vec::new();
+    let reader = html.as_bytes()[..1024].chain(Disconnect);
+    let err = Renderer::new(RenderOptions::default())
+        .unwrap()
+        .render_reader_streaming_to(reader, None, &Config::default(), &mut bytes)
+        .unwrap_err();
+    assert!(err.to_string().contains("source disconnected"), "{err}");
+    assert!(bytes.windows(9).any(|w| w == b"endstream"));
+    assert!(bytes.windows(11).any(|w| w == b"/Type /Page"));
+    assert!(!bytes.windows(9).any(|w| w == b"startxref"));
+}

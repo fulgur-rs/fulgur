@@ -308,6 +308,25 @@ impl<'a> Renderer<'a> {
         })
     }
 
+    /// Read UTF-8 HTML incrementally from a pipe or other forward-only reader.
+    /// Relative assets resolve against `base_dir`. Final pages can reach `out`
+    /// before the reader returns EOF. Neither side needs to seek.
+    ///
+    /// # Errors
+    /// Propagates input, rendering and output errors. Discard partial output on error.
+    pub fn render_reader_streaming_to(
+        &self,
+        mut input: impl std::io::Read,
+        base_dir: Option<&Path>,
+        config: &Config,
+        out: &mut dyn std::io::Write,
+    ) -> Result<()> {
+        self.render_generated_streaming_to(base_dir, config, out, |dest| {
+            std::io::copy(&mut input, dest)?;
+            Ok(())
+        })
+    }
+
     /// Supply generated UTF-8 HTML while receiving final pages on a separate writer.
     ///
     /// # Errors

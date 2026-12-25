@@ -74,6 +74,25 @@ impl crate::Renderer<'_> {
         })
     }
 
+    /// Stream UTF-8 HTML from a reader with the supplied conformance checks.
+    /// Pages can reach the writer before input EOF and verification.
+    ///
+    /// # Errors
+    /// Discard partial output on input, rendering, verifier or output errors.
+    pub fn render_reader_checked_streaming_to(
+        &self,
+        mut input: impl std::io::Read,
+        base_dir: Option<&Path>,
+        config: &Config,
+        out: &mut dyn Write,
+        check: Validation<'_, impl Verifier>,
+    ) -> Result<Vec<Diagnostic>> {
+        self.render_generated_checked_streaming_to(base_dir, config, out, check, |dest| {
+            std::io::copy(&mut input, dest)?;
+            Ok(())
+        })
+    }
+
     /// Stream generated HTML. Pages reach the writer before validation.
     /// Report mode returns diagnostics and omits failed declarations.
     ///
