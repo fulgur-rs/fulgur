@@ -165,6 +165,9 @@ pub(super) fn links(
     let quads = doc.version() >= (1, 6);
     let mut slots = slots.iter();
     for link in &links {
+        let dest = *dests
+            .get(link.target)
+            .ok_or_else(|| Error::PdfGeneration("missing internal link destination slot".into()))?;
         let single;
         let areas = match &link.areas {
             PendingAreas::Rect(rect) => {
@@ -176,7 +179,7 @@ pub(super) fn links(
         for areas in regions(areas, quads) {
             // Missing targets still own their slots in the annotation order.
             let slot = slots.next();
-            let Some(dest) = dests[link.target] else {
+            let Some(dest) = dest else {
                 continue;
             };
             let parent = link
@@ -294,4 +297,39 @@ fn pending_link_storage() {
     // footprint on 64-bit platforms.
     #[cfg(target_pointer_width = "64")]
     assert!(size_of::<PendingLink>() <= size_of::<(usize, Option<usize>, Box<[Area]>)>());
+}
+
+#[test]
+fn deferred_links_distinguish_missing_anchors_from_broken_indexes() {
+    use super::{PaintRect, PendingLinks, RootSpace};
+
+    fn resolve(dests: &[Option<Ref>]) -> Result<()> {
+        let mut doc = Doc::new(Vec::new())?;
+        let mut page = doc.start_page(75., 75.)?;
+        let annotations = page.defer_annotations()?;
+        let info = PageInfo {
+            id: page.finish_with(|_| {})?,
+            bounds: PaintRect::new(0., 0., 100., 100.),
+            space: RootSpace::Plain,
+        };
+        let pending = PendingLinks {
+            annotations,
+            slots: Box::default(),
+            links: Box::new([PendingLink {
+                target: 0,
+                tag: NonZeroUsize::new(1),
+                areas: PendingAreas::Rect(yuba::geom::Rect::from_xywh(1., 2., 3., 4.).unwrap()),
+            }]),
+        };
+        links(&mut doc, &info, pending, &Default::default(), dests)
+    }
+
+    // An absent HTML anchor has an entry but no destination or tag.
+    resolve(&[None]).unwrap();
+    assert!(
+        matches!(resolve(&[Some(Ref::new(1))]), Err(Error::PdfGeneration(msg)) if msg == "missing internal link structure element")
+    );
+    assert!(
+        matches!(resolve(&[]), Err(Error::PdfGeneration(msg)) if msg == "missing internal link destination slot")
+    );
 }
