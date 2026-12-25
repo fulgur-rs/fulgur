@@ -544,7 +544,9 @@ fn sample_hint(
         emit(hint, if hint == start { b } else { a });
         return;
     }
-    let h = (hint - start) / (end - start);
+    // Two finite CSS offsets can have a difference larger than f32::MAX.
+    let span = f64::from(end) - f64::from(start);
+    let h = ((f64::from(hint) - f64::from(start)) / span) as f32;
     if (h - 0.5).abs() <= f32::EPSILON {
         return;
     }
@@ -553,7 +555,7 @@ fn sample_hint(
     let power = -h.log2();
     for i in 1..steps {
         let t = i as f32 / steps as f32;
-        let x = start + (end - start) * t.powf(power);
+        let x = (f64::from(start) + span * f64::from(t.powf(power))) as f32;
         if x > start && x < end {
             emit(x, mix_premultiplied(a, b, t));
         }
@@ -915,9 +917,10 @@ fn fix_up(positions: &[Option<f32>]) -> Vec<f32> {
             .find(|&i| fixed[i].is_some())
             .unwrap_or(count - 1);
         let after = fixed[after_index].unwrap_or(before);
-        let steps = (after_index - index + 1) as f32;
+        let before = f64::from(before);
+        let step = (f64::from(after) - before) / (after_index - index + 1) as f64;
         for (offset, slot) in fixed[index..after_index].iter_mut().enumerate() {
-            *slot = Some(before + (after - before) * (offset as f32 + 1.0) / steps);
+            *slot = Some((before + step * (offset + 1) as f64) as f32);
         }
         index = after_index;
     }
@@ -1091,6 +1094,38 @@ mod tests {
         // A period of a quarter repeated over [0, 1] gives four copies.
         let line = ColorLine::new(&solid_stops([0.0, 0.25], red), Some((0.0, 1.0)), ALL).unwrap();
         assert_eq!(line.stops.len(), 8);
+    }
+
+    #[test]
+    fn implicit_stops_keep_their_phase_across_large_finite_endpoints() {
+        let red = CssColor {
+            r: 255,
+            g: 0,
+            b: 0,
+            a: 255,
+        };
+        let mut stops = solid_stops([-f32::MAX, 0., f32::MAX], red);
+        stops[1].position = None;
+        stops[1].color.b = 255;
+        let line = ColorLine::periodic(&stops, 4.).unwrap();
+        let offsets: Vec<_> = line.stops.iter().map(|s| s.offset.get()).collect();
+        assert_eq!(offsets, [0., 0.5, 1.]);
+        assert!(line.interval.unwrap().end.is_finite());
+    }
+
+    #[test]
+    fn a_quarter_hint_survives_a_span_larger_than_f32() {
+        let red = CssColor {
+            r: 255,
+            g: 0,
+            b: 0,
+            a: 255,
+        };
+        let mut stops = solid_stops([-f32::MAX, f32::MAX], red);
+        stops[1].hint = Some(-f32::MAX / 2.);
+        stops[1].color.b = 255;
+        let line = ColorLine::periodic(&stops, 4.).unwrap();
+        assert!(line.stops.iter().any(|s| s.offset.get() == 0.25));
     }
 
     #[test]
