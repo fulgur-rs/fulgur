@@ -1,6 +1,9 @@
 //! The fixture contains sixteen 16px ink patches in an Adobe CMYK JPEG.
 use fulgur::{Backend, Engine, EngineExt, asset::AssetBundle};
 
+#[path = "../../../tests/fixtures/ghostscript.rs"]
+mod ghostscript;
+
 const JPEG: &[u8] = include_bytes!("data/inks.jpg");
 const HTML: &str = r#"<html lang="en"><title>Inks</title><img src="https://example.org/inks.jpg"><img style="display:block;break-before:page" src="https://example.org/inks.jpg"></html>"#;
 
@@ -99,9 +102,7 @@ fn check_profile(bytes: &[u8], icc: &[u8]) {
 #[ignore = "requires Ghostscript CMYK profiles"]
 fn managed_ink_samples_use_the_selected_profile() {
     for name in ["default_cmyk", "ps_cmyk"] {
-        let data = std::sync::Arc::new(
-            std::fs::read(format!("/usr/share/ghostscript/iccprofiles/{name}.icc")).unwrap(),
-        );
+        let data = std::sync::Arc::new(std::fs::read(ghostscript::profile(name)).unwrap());
         let mut assets = AssetBundle::new();
         assets.add_image("https://example.org/inks.jpg", JPEG.to_vec());
         assets.cmyk_profile = Some(data.clone());
@@ -149,8 +150,7 @@ fn invalid_ink_profile_is_not_silently_ignored() {
 #[ignore = "requires Ghostscript CMYK profile"]
 fn embedded_icc_is_preserved_in_both_backends() {
     for name in ["ps_cmyk", "default_cmyk"] {
-        let profile =
-            std::fs::read(format!("/usr/share/ghostscript/iccprofiles/{name}.icc")).unwrap();
+        let profile = std::fs::read(ghostscript::profile(name)).unwrap();
         check_embedded_cmyk(&profile, false);
         if name == "ps_cmyk" {
             check_embedded_cmyk(&profile, true);
@@ -260,7 +260,7 @@ fn rgb_profiles_survive_raikiri_layout_and_streaming() {
         ExtendedColorType, ImageEncoder,
         codecs::{png::PngEncoder, webp::WebPEncoder},
     };
-    let icc = std::fs::read("/usr/share/ghostscript/iccprofiles/a98.icc").unwrap();
+    let icc = std::fs::read(ghostscript::profile("a98")).unwrap();
     let samples = [128, 64, 192].repeat(8 * 4);
     for (format, exif) in [
         ("png", false),
