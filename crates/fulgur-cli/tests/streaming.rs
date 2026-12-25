@@ -124,6 +124,64 @@ fn disconnected_stdout_fails() {
 }
 
 #[test]
+fn empty_verifier_report_never_publishes_a_completed_archive() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("input.html");
+    let data = dir.path().join("data.json");
+    let payload = dir.path().join("payload.bin");
+    let dest = dir.path().join("result.pdf");
+    fs::write(
+        &input,
+        "<!doctype html><html lang=en><title>Report</title><p>Report {{ value }}</p>",
+    )
+    .unwrap();
+    fs::write(&data, r#"{"value": "A"}"#).unwrap();
+    // Exceed the stdout buffer before the verifier runs.
+    fs::write(&payload, vec![0xa5; 192 * 1024]).unwrap();
+    fs::write(&dest, b"previous").unwrap();
+    for mode in [
+        &["--engine", "blitz"][..],
+        &["--engine", "raikiri"],
+        &["--engine", "raikiri", "--stream"],
+    ] {
+        for (template, stdout) in [(false, true), (true, false), (true, true), (false, false)] {
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_fulgur"));
+            cmd.arg("render").arg(&input).args(mode);
+            if template {
+                cmd.arg("--data").arg(&data);
+            }
+            // An exit status of zero alone cannot establish conformance.
+            cmd.args(["--pdf-a", "3b", "--verapdf", "true", "--attach"])
+                .arg(&payload)
+                .arg("-o");
+            if !stdout {
+                cmd.arg(&dest);
+            } else {
+                cmd.arg("-");
+            }
+            let result = cmd.output().unwrap();
+            let error = String::from_utf8_lossy(&result.stderr);
+            assert_eq!(result.status.code(), Some(1), "{mode:?} {error}");
+            assert!(
+                error.contains("inconclusive veraPDF result"),
+                "{mode:?} {error}"
+            );
+            if !stdout {
+                assert!(result.stdout.is_empty());
+                assert_eq!(fs::read(&dest).unwrap(), b"previous");
+            } else {
+                let bytes = result.stdout;
+                assert!(bytes.starts_with(b"%PDF-1.7"));
+                assert!(bytes.as_chunks::<1024>().0.contains(&[0xa5; 1024]));
+                for marker in ["pdfaid:part", "startxref", "%%EOF"] {
+                    assert!(!bytes.windows(marker.len()).any(|w| w == marker.as_bytes()));
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn verifier_failure_preserves_output() {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("test.html");
