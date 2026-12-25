@@ -29,15 +29,15 @@ fulgur-pdf = { version = "0.45.0", path = "../fulgur-pdf" }
 yuba = { workspace = true, features = ["svg"] }
 pdf-writer = "0.14"
 rayon = "1"
-raikiri-dom = { git = "https://github.com/fulgur-rs/raikiri", rev = "6f2c1df41a16fc63cdde4e3851593f81e844131e" }
-raikiri-style = { git = "https://github.com/fulgur-rs/raikiri", rev = "6f2c1df41a16fc63cdde4e3851593f81e844131e" }
+raikiri-dom = { git = "https://github.com/fulgur-rs/raikiri", rev = "c4e4afcba80dcc1065635f5885d3451f44d17474" }
+raikiri-style = { git = "https://github.com/fulgur-rs/raikiri", rev = "c4e4afcba80dcc1065635f5885d3451f44d17474" }
 tiny-skia = "0.12"
 smallvec = "1"
 skrifa.workspace = true
 fulgur-core = { version = "0.45.0", path = "../fulgur-core" }
-raikiri-html = { git = "https://github.com/fulgur-rs/raikiri", rev = "6f2c1df41a16fc63cdde4e3851593f81e844131e" }
-raikiri-net = { git = "https://github.com/fulgur-rs/raikiri", rev = "6f2c1df41a16fc63cdde4e3851593f81e844131e" }
-raikiri-traits = { git = "https://github.com/fulgur-rs/raikiri", rev = "6f2c1df41a16fc63cdde4e3851593f81e844131e" }
+raikiri-html = { git = "https://github.com/fulgur-rs/raikiri", rev = "c4e4afcba80dcc1065635f5885d3451f44d17474" }
+raikiri-net = { git = "https://github.com/fulgur-rs/raikiri", rev = "c4e4afcba80dcc1065635f5885d3451f44d17474" }
+raikiri-traits = { git = "https://github.com/fulgur-rs/raikiri", rev = "c4e4afcba80dcc1065635f5885d3451f44d17474" }
 url = "2.5"
 percent-encoding = "2"
 tempfile = "3"

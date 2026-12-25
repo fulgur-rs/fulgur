@@ -100,6 +100,13 @@ Yuba writes the information dictionary and XMP directly. It can render
 horizontal and vertical text, text decorations, backgrounds, mixed border
 styles, column rules, box and text shadows, placed raster images, tiled
 raster backgrounds and rounded clips on each page.
+
+For placed raster images and raster backgrounds, the inherited CSS
+`image-rendering` property controls the PDF interpolation hint. Both
+`pixelated` and `crisp-edges` disable interpolation. The default `auto`,
+`smooth` and `high-quality` request smoothing. The PDF viewer chooses the
+scaling algorithm, so fractional zoom may differ from a browser. Vector
+paths are unaffected.
 Transformed canvas layers use the page clip. Border images reuse one image
 or gradient group across all nine slices. Uniform tile grids share a PDF
 pattern for each repeated slice.

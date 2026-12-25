@@ -3,7 +3,7 @@
 
 use super::canvas::root;
 use super::decoration::{self, Phase};
-use super::raster::{BackgroundLayer, SvgChoice};
+use super::raster::{BackgroundLayer, ImageChoice};
 use super::shape::{Edges, RoundedRect};
 use super::surface::Surface;
 use super::{FontCache, RootSpace, paint_body, paint_glyph_run, paints_glyphs, raster, svg};
@@ -32,7 +32,7 @@ pub(super) fn paint<'a>(
     // A margin box is no element, so the root element decides how the SVG
     // images in its background are drawn.
     let choice = root(page)
-        .map(|root| SvgChoice::of(page, root))
+        .and_then(|root| Some(ImageChoice::of(page, root, page.computed(root)?)))
         .unwrap_or_default();
     for margin_box in margin_boxes {
         let running = page
@@ -59,7 +59,7 @@ fn paint_box(
     fonts: &mut FontCache,
     svg: &mut svg::SvgCache,
     raster: &mut raster::RasterCache<'_>,
-    choice: SvgChoice,
+    choice: ImageChoice,
 ) -> Result<()> {
     let rect = margin_box.rect;
     let outer = RoundedRect::rect(rect.x, rect.y, rect.width, rect.height);
@@ -101,7 +101,7 @@ fn paint_box(
                 size: &image.size,
                 position: &image.position,
                 repeat: &image.repeat,
-                svg: choice,
+                choice,
             };
             raster.paint_background(
                 surface,

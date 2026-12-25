@@ -6052,3 +6052,83 @@ fn reader_bounds_extra_layout_requests_for_fragmented_input() {
         assert_eq!(requests.pauses, expected);
     }
 }
+
+#[test]
+fn image_rendering_controls_raster_interpolation() {
+    for (html, expected) in [
+        (
+            "<style>p::before{content:url(dot.png);image-rendering:pixelated}</style><p>B</p>",
+            &[false][..],
+        ),
+        (
+            "<style>p{image-rendering:pixelated}p::after{content:url(dot.png)}</style><p>B</p>",
+            &[false],
+        ),
+        (
+            "<style>p{image-rendering:pixelated}p::after{content:url(dot.png);image-rendering:auto}</style><p>B</p>",
+            &[true],
+        ),
+        (
+            "<style>p::before,p::after{content:url(dot.png)}p::after{image-rendering:crisp-edges}</style><p>B</p>",
+            &[false, true],
+        ),
+        (
+            "<div style='image-rendering:pixelated'><img src='dot.png'></div>",
+            &[false],
+        ),
+        (
+            "<div style='width:24px;height:24px;background:url(dot.png);image-rendering:crisp-edges'></div>",
+            &[false],
+        ),
+        (
+            "<style>p::before{content:'A';background:url(dot.png);image-rendering:pixelated}</style><p>B</p>",
+            &[false],
+        ),
+        (
+            "<div style='image-rendering:pixelated'><img src='dot.png'><img style='image-rendering:auto' src='dot.png'></div>",
+            &[false, true],
+        ),
+        (
+            "<img style='image-rendering:smooth' src='dot.png'><img style='image-rendering:high-quality' src='dot.png'>",
+            &[true],
+        ),
+    ] {
+        let (dir, path) = input(&format!("{PAGE_CSS}{html}"));
+        std::fs::write(dir.path().join("dot.png"), super::assets_tests::dot_png()).unwrap();
+        let renderer = Renderer::new(RenderOptions::default()).unwrap();
+        let config = Config::default();
+        let mut streamed = Vec::new();
+        renderer
+            .render_streaming_to(
+                &path,
+                &Config::builder().tagged(true).build(),
+                &mut streamed,
+            )
+            .unwrap();
+        for data in [
+            streamed,
+            renderer.render(&path, &config).unwrap(),
+            renderer.render_streaming(&path, &config).unwrap(),
+        ] {
+            let pdf = lopdf::Document::load_mem(&data).unwrap();
+            let mut images: Vec<_> = pdf
+                .objects
+                .values()
+                .filter_map(|o| o.as_stream().ok())
+                .filter(|s| {
+                    s.dict.get(b"Subtype").and_then(|o| o.as_name()).ok() == Some(b"Image")
+                        && s.dict.get(b"ColorSpace").and_then(|o| o.as_name()).ok()
+                            != Some(b"DeviceGray")
+                })
+                .map(|s| {
+                    s.dict
+                        .get(b"Interpolate")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false)
+                })
+                .collect();
+            images.sort();
+            assert_eq!(images, expected, "{html}");
+        }
+    }
+}
