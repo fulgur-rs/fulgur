@@ -452,6 +452,7 @@ pub struct Drawables {
     pub semantics: BTreeMap<NodeId, crate::tagging::SemanticEntry>,
     /// Source ranges for inline structure flattened by the text shaper.
     pub(crate) inline_tags: std::sync::Arc<crate::tagging::InlineTags>,
+    pub(crate) decorative_svgs: std::collections::BTreeSet<NodeId>,
     /// Explicit language changes. Descendants inherit through the structure tree.
     pub tag_languages: BTreeMap<NodeId, String>,
     /// HTML groups with a more specific role than Div.
@@ -509,6 +510,7 @@ impl Default for Drawables {
             link_spans: Vec::new(),
             semantics: BTreeMap::new(),
             inline_tags: Default::default(),
+            decorative_svgs: Default::default(),
             tag_languages: BTreeMap::new(),
             grouping_roles: BTreeMap::new(),
             note_nodes: Default::default(),

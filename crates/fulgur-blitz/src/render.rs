@@ -1117,15 +1117,15 @@ fn try_start_tagged(
     canvas: &mut crate::draw_primitives::Canvas<'_, '_>,
     node_id: usize,
     drawables: &Drawables,
-) -> Option<(
-    usize, // record_id (TagCollector.record() に渡す NodeId)
-    crate::tagging::PdfTag,
-    crate::surface::Mark,
-    Option<String>,
-)> {
+) -> Option<PaintTag> {
     canvas.tag_collector.as_ref()?;
     if canvas.in_marked_content {
         return None;
+    }
+    if drawables.decorative_svgs.contains(&node_id) {
+        canvas.surface.begin_layout_artifact();
+        canvas.in_marked_content = true;
+        return Some(PaintTag::Artifact);
     }
     let semantic = drawables.semantics.get(&node_id)?;
     let result = match &semantic.tag {
@@ -1157,7 +1157,17 @@ fn try_start_tagged(
     if result.is_some() {
         canvas.in_marked_content = true;
     }
-    result
+    result.map(|(node, tag, mark, title)| PaintTag::Structure(node, tag, mark, title))
+}
+
+enum PaintTag {
+    Artifact,
+    Structure(
+        usize,
+        crate::tagging::PdfTag,
+        crate::surface::Mark,
+        Option<String>,
+    ),
 }
 
 /// Close a tagged content sequence opened by `try_start_tagged` and record
@@ -1170,18 +1180,13 @@ fn try_start_tagged(
 /// same `canvas`. `try_start_tagged` returns `None` when `tag_collector` is
 /// absent, so if `tag_info` is `Some`, `canvas.tag_collector` is guaranteed
 /// to be `Some` as well.
-fn finish_tagged(
-    canvas: &mut crate::draw_primitives::Canvas<'_, '_>,
-    tag_info: Option<(
-        usize, // record_id
-        crate::tagging::PdfTag,
-        crate::surface::Mark,
-        Option<String>,
-    )>,
-) {
-    if let Some((record_id, tag, id, heading_title)) = tag_info {
-        canvas.surface.end_span();
-        canvas.in_marked_content = false;
+fn finish_tagged(canvas: &mut crate::draw_primitives::Canvas<'_, '_>, tag_info: Option<PaintTag>) {
+    let Some(info) = tag_info else {
+        return;
+    };
+    canvas.surface.end_span();
+    canvas.in_marked_content = false;
+    if let PaintTag::Structure(record_id, tag, id, heading_title) = info {
         canvas
             .tag_collector
             .as_mut()

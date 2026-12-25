@@ -244,17 +244,31 @@ fn through(space: RootSpace, corners: [(f32, f32); 4]) -> Option<[(f32, f32); 4]
     ])
 }
 
+// An inline wrapper does not establish the percentage padding basis.
+fn link_block(page: &Page<'_>, mut id: NodeId) -> Option<NodeId> {
+    let dom = page.dom();
+    loop {
+        id = dom.parent(id)?;
+        match page.computed(id)?.display {
+            ComputedDisplay::Block => return Some(id),
+            ComputedDisplay::Inline => continue,
+            _ => return None,
+        }
+    }
+}
+
 // Scan at most once per page, and only for decorated text links. Keep
-// their fragments and direct containing blocks, not every painted box.
+// their fragments and containing blocks, not every painted box.
 type LinkBoxes<'a> = std::collections::HashMap<NodeId, Option<raikiri_html::Fragment<'a>>>;
 
 fn link_boxes<'a>(
     page: &Page<'a>,
-    lines: &std::collections::HashMap<NodeId, LineWidths>,
+    lines: &std::collections::HashMap<NodeId, LineExtents>,
 ) -> LinkBoxes<'a> {
-    let dom = page.dom();
-    let parents: std::collections::HashSet<_> =
-        lines.keys().filter_map(|&id| dom.parent(id)).collect();
+    let parents: std::collections::HashSet<_> = lines
+        .keys()
+        .filter_map(|&id| link_block(page, id))
+        .collect();
     let mut boxes = LinkBoxes::new();
     for f in page.fragments() {
         if lines.contains_key(&f.node()) || parents.contains(&f.node()) {
@@ -273,28 +287,46 @@ fn link_boxes<'a>(
 // text and narrow only the inline axis. Keep layout geometry for boxes,
 // images, transformed text and ambiguous matches.
 #[derive(Default)]
-struct LineWidths {
+struct LineExtents {
     lines: Vec<(f32, f32, f32)>,
+    vertical: bool,
     unsupported: bool,
 }
 
-impl LineWidths {
-    fn add(&mut self, run: &PositionedGlyphRun<'_>) {
-        if run.vertical || run.transform.is_some() {
+impl LineExtents {
+    fn add(&mut self, run: &PositionedGlyphRun<'_>, icon: Option<PaintRect>) {
+        if run.transform.is_some() || (!self.lines.is_empty() && self.vertical != run.vertical) {
             self.unsupported = true;
             return;
         }
+        self.vertical = run.vertical;
         let (x, y) = run.origin;
+        let (inline, block) = if run.vertical {
+            (run.inline_min(), x)
+        } else {
+            (x, y)
+        };
         if run.advance <= 0. {
             return;
         }
+        let mut start = inline;
+        let mut end = inline + run.advance;
+        if let Some(rect) = icon {
+            let (pos, size) = if run.vertical {
+                (rect.y, rect.height)
+            } else {
+                (rect.x, rect.width)
+            };
+            start = start.min(pos);
+            end = end.max(pos + size);
+        }
         if let Some((baseline, left, right)) = self.lines.last_mut()
-            && *baseline == y
+            && *baseline == block
         {
-            *left = left.min(x);
-            *right = right.max(x + run.advance);
+            *left = left.min(start);
+            *right = right.max(end);
         } else {
-            self.lines.push((y, x, x + run.advance));
+            self.lines.push((block, start, end));
         }
     }
 
@@ -310,8 +342,19 @@ impl LineWidths {
             return;
         }
         let border = super::border::widths(style);
-        let padding = (&style.padding.left, &style.padding.right);
-        let (before, after) = (border.left, border.right);
+        let (padding, before, after) = if self.vertical {
+            (
+                (&style.padding.top, &style.padding.bottom),
+                border.top,
+                border.bottom,
+            )
+        } else {
+            (
+                (&style.padding.left, &style.padding.right),
+                border.left,
+                border.right,
+            )
+        };
         let plain =
             matches!(padding, (Linear(Px(0.)), Linear(Px(0.)))) && before == 0. && after == 0.;
         let (start, end, sliced) = if plain {
@@ -320,12 +363,13 @@ impl LineWidths {
             let Some((f, basis)) = geometry() else { return };
             let (a, b) = match padding {
                 (Linear(Px(a)), Linear(Px(b))) => (*a, *b),
-                _ if f.content_rect().is_some() => {
+                _ if !self.vertical && f.content_rect().is_some() => {
                     let pad = super::padding(style, f.paint_rect(), f.content_rect());
                     (pad.left, pad.right)
                 }
-                // Split inline boxes lack a single content rectangle. Resolve
-                // percentages only with a known containing block.
+                // Split inlines have no single content rectangle. Vertical
+                // insets in the projected rectangle can use the column width
+                // even when layout used the containing block's inline size.
                 (a, b) => {
                     let Some(basis) = basis else { return };
                     (a.resolve(basis), b.resolve(basis))
@@ -340,7 +384,7 @@ impl LineWidths {
             (a.max(0.) + before, b.max(0.) + after, sliced)
         };
         let count = quads.len();
-        for (i, (quad, &(y, left, right))) in quads.iter_mut().zip(&self.lines).enumerate() {
+        for (i, (quad, &(baseline, first, last))) in quads.iter_mut().zip(&self.lines).enumerate() {
             let (start, end) = if let Some((first, last)) = sliced {
                 let cut = super::Slice::line_piece(style, first && i == 0, last && i + 1 == count);
                 (
@@ -351,21 +395,28 @@ impl LineWidths {
                 (start, end)
             };
             let [a, b, c, d] = *quad;
-            if a.1 == b.1
-                && c.1 == d.1
-                && a.0 == d.0
-                && b.0 == c.0
-                && a.1 <= y
-                && y <= c.1
-                && a.0 <= left
-                && right <= b.0
-            {
-                let left = (left - start).max(a.0);
-                let right = (right + end).min(b.0);
-                quad[0].0 = left;
-                quad[3].0 = left;
-                quad[1].0 = right;
-                quad[2].0 = right;
+            if a.1 != b.1 || c.1 != d.1 || a.0 != d.0 || b.0 != c.0 {
+                continue;
+            }
+            let (min, max, near, far) = if self.vertical {
+                (a.1, c.1, a.0, c.0)
+            } else {
+                (a.0, c.0, a.1, c.1)
+            };
+            if near <= baseline && baseline <= far && min <= first && last <= max {
+                let first = (first - start).max(min);
+                let last = (last + end).min(max);
+                if self.vertical {
+                    quad[0].1 = first;
+                    quad[1].1 = first;
+                    quad[2].1 = last;
+                    quad[3].1 = last;
+                } else {
+                    quad[0].0 = first;
+                    quad[3].0 = first;
+                    quad[1].0 = last;
+                    quad[2].0 = last;
+                }
             }
         }
     }
@@ -380,36 +431,62 @@ pub(crate) fn links(
     space: RootSpace,
     targets: &LinkTargets<'_>,
     runs: &[PositionedGlyphRun<'_>],
+    events: &[raikiri_html::PaintEvent<'_>],
 ) -> impl Iterator<Item = PageLink> {
     let mut links = page.links().peekable();
     let dom = page.dom();
-    let mut widths = std::collections::HashMap::<NodeId, LineWidths>::new();
+    let mut extents = std::collections::HashMap::<NodeId, LineExtents>::new();
     if links.peek().is_some() {
+        // Pseudo-elements (including generated images) are absent from the DOM.
+        // Include their boxes only on the line on which they were painted.
+        let mut icons = std::collections::HashMap::new();
+        for event in events {
+            if let raikiri_html::PaintEvent::GeneratedBox(b) = event
+                && dom.local_name(b.owner) == Some("a")
+            {
+                icons
+                    .entry((b.owner, b.line))
+                    .and_modify(|rect: &mut PaintRect| {
+                        let right = (rect.x + rect.width).max(b.rect.x + b.rect.width);
+                        let bottom = (rect.y + rect.height).max(b.rect.y + b.rect.height);
+                        rect.x = rect.x.min(b.rect.x);
+                        rect.y = rect.y.min(b.rect.y);
+                        rect.width = right - rect.x;
+                        rect.height = bottom - rect.y;
+                    })
+                    .or_insert(b.rect);
+            }
+        }
         for run in runs {
             if let Some(owner) = super::text_clip::run_element(dom, run)
                 && dom.local_name(owner) == Some("a")
             {
-                widths.entry(owner).or_default().add(run);
+                extents
+                    .entry(owner)
+                    .or_default()
+                    .add(run, icons.get(&(owner, run.line)).copied());
             }
         }
     }
     let mut boxes = None;
     links.filter_map(move |mut link| {
-        if let Some(width) = widths.get(&link.owner)
+        if let Some(extent) = extents.get(&link.owner)
             && let Some(style) = page.computed(link.owner)
             && style.display == ComputedDisplay::Inline
             && dom
                 .children(link.owner)
                 .all(|n| dom.kind(n) == Some(NodeKind::Text) || dom.local_name(n) == Some("br"))
         {
-            width.narrow(&mut link.paint_quads, style, || {
-                let boxes = boxes.get_or_insert_with(|| link_boxes(page, &widths));
+            extent.narrow(&mut link.paint_quads, style, || {
+                let boxes = boxes.get_or_insert_with(|| link_boxes(page, &extents));
                 let f = boxes.get(&link.owner).copied().flatten()?;
-                let basis = dom.parent(link.owner).and_then(|parent| {
-                    if page.computed(parent)?.display != ComputedDisplay::Block {
-                        return None;
-                    }
-                    Some(boxes.get(&parent).copied().flatten()?.content_rect()?.width)
+                let basis = link_block(page, link.owner).and_then(|parent| {
+                    let rect = boxes.get(&parent).copied().flatten()?.content_rect()?;
+                    Some(if extent.vertical {
+                        rect.height
+                    } else {
+                        rect.width
+                    })
                 });
                 Some((f, basis))
             });

@@ -90,7 +90,7 @@ impl SolidPath {
                 ..Default::default()
             },
             |page| {
-                paint::fill_path(page.content(), path, fill);
+                paint::fill_path(page.content(), path, fill)?;
                 paint::stroke_path(page.content(), path, &stroke)
             },
         )

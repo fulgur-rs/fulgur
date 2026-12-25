@@ -1,12 +1,7 @@
 //! Keep geometry and CSS stops until the page's output path is known.
 use super::*;
 use std::io::{Result, Write};
-use yuba::{Gradient, GradientId, GradientSpread, paint::Color};
-
-pub(super) struct Stop {
-    pub(super) offset: NormalizedF32,
-    pub(super) color: CssColor,
-}
+use yuba::{Gradient, GradientId, GradientSpread, RgbaStop as Stop};
 
 type GradientIds = (GradientId, Option<GradientId>);
 pub(super) enum Domain {
@@ -62,7 +57,8 @@ impl Resolved {
         source: impl ExactSizeIterator<Item = (NormalizedF32, CssColor)>,
     ) -> Option<Self> {
         let mut stops: Vec<Stop> = Vec::with_capacity(source.len() + 2);
-        for (offset, color) in source {
+        for (offset, c) in source {
+            let color = [c.r, c.g, c.b, c.a];
             if stops.is_empty() && offset != NormalizedF32::ZERO {
                 stops.push(Stop {
                     offset: NormalizedF32::ZERO,
@@ -124,11 +120,12 @@ impl Layer {
         if matches!(self.placement, Placement::Fill)
             && let [a, b] = self.gradient.stops.as_slice()
             && a.color == b.color
-            && a.color.a == 255
+            && let [r, g, b, 255] = a.color
         {
+            let color = CssColor { r, g, b, a: 255 };
             match self.area {
-                Area::Box(shape) => surface.solid_box(shape, None, a.color),
-                Area::Outline(path, rule) => surface.fill_path(path, rule, a.color),
+                Area::Box(shape) => surface.solid_box(shape, None, color),
+                Area::Outline(path, rule) => surface.fill_path(path, rule, color),
             }
         } else {
             surface.capture_gradient(Box::new(self));
@@ -150,11 +147,11 @@ impl Layer {
                 page,
                 &path,
                 geometry,
-                self.gradient.stops.iter().map(|s| {
-                    let c = s.color;
-                    (s.offset.get(), [c.r, c.g, c.b, c.a])
-                }),
-            )
+                self.gradient
+                    .stops
+                    .iter()
+                    .map(|s| (s.offset.get(), s.color)),
+            )?
         {
             return Ok(());
         }
@@ -227,17 +224,36 @@ impl Layer {
         page.content().save_state().transform(matrix);
         if let Some(alpha) = alpha {
             let b = path.bounds();
-            page.begin_group(yuba::PageBox::new(b.left(), b.top(), b.right(), b.bottom()))?;
+            let bounds = yuba::PageBox::new(b.left(), b.top(), b.right(), b.bottom());
+            page.begin_group(bounds)?;
             // Only the color pass clips the antialiased edge of the shape.
             let mask_area = yuba::geom::PathBuilder::from_rect(b);
             page.fill_gradient(alpha, &mask_area, rule)?;
             let mask = page.end_group(yuba::GroupOptions::default())?;
+            // Poppler can cover the same pixel with adjacent mesh patches.
+            // Apply the mask once to the assembled sweep. Repeating sweeps
+            // use a function shading and need no extra group.
+            let mesh = if matches!(self.gradient.shape, Gradient::Sweep(_))
+                && matches!(self.gradient.domain, Domain::Full)
+            {
+                page.begin_group(bounds)?;
+                page.fill_gradient(id, &path, rule)?;
+                Some(page.end_group(yuba::GroupOptions {
+                    isolated: false,
+                    knockout: false,
+                })?)
+            } else {
+                None
+            };
             page.with_transparency(
                 yuba::Transparency {
                     mask: Some((mask, yuba::MaskType::Luminosity)),
                     ..Default::default()
                 },
-                |p| p.fill_gradient(id, &path, rule),
+                |p| match &mesh {
+                    Some(mesh) => p.draw_group(mesh),
+                    None => p.fill_gradient(id, &path, rule),
+                },
             )?;
         } else if page.allows_transparency() && matches!(self.gradient.shape, Gradient::Sweep(_)) {
             // PDF/A-1 relies on the path clip alone for opaque sweeps.
@@ -252,7 +268,7 @@ impl Layer {
                     color: yuba::paint::Color::Gray(255),
                     rule,
                 },
-            );
+            )?;
             let mask = page.end_group(yuba::GroupOptions::default())?;
             page.with_transparency(
                 yuba::Transparency {
@@ -291,46 +307,26 @@ impl Resolved {
         page: &mut yuba::Page<'_, W>,
         bounds: impl FnOnce() -> Result<yuba::geom::Rect>,
     ) -> Result<GradientIds> {
-        let g = self;
-        let mut colors: Vec<_> = g
-            .stops
-            .iter()
-            .map(|s| {
-                let c = s.color;
-                (s.offset.get(), Color::Rgb(c.r, c.g, c.b))
-            })
-            .collect();
-        let bounds = if g.spread == GradientSpread::Pad {
+        if let Domain::Period(interval) = &self.domain {
+            return page.register_rgba_gradient(
+                self.shape.interval(interval.clone()),
+                &self.stops,
+                GradientSpread::Repeat,
+                None,
+            );
+        }
+        let bounds = if self.spread == GradientSpread::Pad {
             None
         } else {
             let b = bounds()?;
-            let local = g.transform;
             Some(
-                local
+                self.transform
                     .invert()
                     .and_then(|inv| b.transform(inv))
                     .ok_or_else(|| std::io::Error::other("invalid repeating gradient bounds"))?,
             )
         };
-        let mut register = |colors: &[(f32, Color)]| {
-            if let Domain::Period(interval) = &g.domain {
-                return page.register_repeating_gradient(g.shape, interval.clone(), colors);
-            }
-            match bounds {
-                Some(b) => page.register_gradient_with_spread(g.shape, colors, g.spread, b),
-                None => page.register_gradient(g.shape, colors),
-            }
-        };
-        let id = register(&colors)?;
-        let alpha = if g.stops.iter().any(|s| s.color.a != 255) {
-            for ((_, color), s) in colors.iter_mut().zip(&g.stops) {
-                *color = Color::Gray(s.color.a);
-            }
-            Some(register(&colors)?)
-        } else {
-            None
-        };
-        Ok((id, alpha))
+        page.register_rgba_gradient(self.shape, &self.stops, self.spread, bounds)
     }
 
     pub(in crate::paint) fn with_pattern<W: Write>(
@@ -371,5 +367,53 @@ impl Resolved {
             },
             |page| draw(page, &pattern),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gradient_coverage_uses_the_document_mask_space() -> Result<()> {
+        let mut doc = yuba::Document::new(Vec::new())?;
+        let gray = doc.register_icc_profile(yuba::SGRAY)?;
+        doc.set_default_profile(gray)?;
+        let shape = Gradient::Linear([0., 0., 100., 0.]);
+        let gradient = Resolved::for_svg(
+            shape,
+            Transform::identity(),
+            GradientSpread::Pad,
+            [
+                (
+                    NormalizedF32::ZERO,
+                    CssColor {
+                        r: 42,
+                        g: 23,
+                        b: 7,
+                        a: 64,
+                    },
+                ),
+                (NormalizedF32::ONE, CssColor::BLACK),
+            ]
+            .into_iter(),
+        )
+        .unwrap();
+        let mut page = doc.start_page(100., 100.)?;
+        let (color, mask) = gradient.register(&mut page, || panic!("Pad needs no bounds"))?;
+        use yuba::paint::Color::Rgb;
+        assert_eq!(
+            color,
+            page.register_gradient(shape, &[(0., Rgb(42, 23, 7)), (1., Rgb(0, 0, 0))])?
+        );
+        assert_eq!(
+            mask,
+            Some(
+                page.register_gradient(shape, &[(0., Rgb(64, 64, 64)), (1., Rgb(255, 255, 255))])?
+            )
+        );
+        page.finish()?;
+        doc.finish()?;
+        Ok(())
     }
 }
