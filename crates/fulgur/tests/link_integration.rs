@@ -367,3 +367,39 @@ fn decorated_link_fragments() {
         }
     }
 }
+
+#[cfg(feature = "raikiri")]
+#[test]
+fn inline_links_preserve_layout_when_the_text_axis_changes() {
+    use fulgur::{Backend, EngineExt};
+    let html = r##"<!doctype html><style>p{width:320px;margin:0}</style>
+    <p><a href="#end">Alpha</a> text</p>
+    <p><span><a href="#end" style="padding:0 10%">Alpha</a> text</span></p>
+    <p style="transform:rotate(15deg)"><a href="#end">Alpha</a> text</p>
+    <p style="writing-mode:vertical-rl;height:200px"><a href="#end">Alpha</a> text</p>
+    <p id="end" style="break-before:page">End</p>"##;
+    let e = Engine::builder()
+        .tagged(true)
+        .template("links", html)
+        .build();
+    for bytes in [
+        e.render_html_with(Backend::Raikiri, html).unwrap(),
+        e.render_template_streaming_with(Backend::Raikiri).unwrap(),
+    ] {
+        let links = read(bytes);
+        assert_eq!(links.len(), 4, "{links:?}");
+        assert!(
+            links
+                .iter()
+                .all(|l| l.tag.is_some() && l.target == Target::Page(2)),
+            "{links:?}"
+        );
+        let width = |i: usize| links[i].rect.urx - links[i].rect.llx;
+        assert!((width(1) - width(0) - 48.).abs() < 0.02, "{links:?}");
+        assert_eq!(links[2].quads, 1, "{links:?}");
+        assert!(
+            links[3].rect.ury - links[3].rect.lly > width(3),
+            "{links:?}"
+        );
+    }
+}
