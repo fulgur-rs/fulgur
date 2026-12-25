@@ -34,8 +34,11 @@ enum Commands {
         #[arg(long, conflicts_with = "stream")]
         stdin: bool,
         /// JSON template data from a file or - for standard input.
-        #[arg(short, long, conflicts_with = "stream")]
+        #[arg(short, long)]
         data: Option<PathBuf>,
+        /// MiniJinja fuel budget per expansion (default unlimited).
+        #[arg(long, requires = "data")]
+        template_fuel: Option<u64>,
         /// Output PDF file or - for standard output.
         #[arg(short, long)]
         output: PathBuf,
@@ -91,7 +94,7 @@ fn read_text(path: Option<&Path>) -> Result<String> {
     Ok(text)
 }
 
-fn expand_input(input: Option<&Path>, data: Option<&Path>) -> Result<(String, PathBuf)> {
+fn base_dir(input: Option<&Path>) -> Result<PathBuf> {
     // Keep relative assets next to the input path even when it is a symlink.
     let base = match input
         .and_then(Path::parent)
@@ -100,17 +103,41 @@ fn expand_input(input: Option<&Path>, data: Option<&Path>) -> Result<(String, Pa
         Some(parent) => parent.canonicalize()?,
         None => std::env::current_dir()?,
     };
-    let mut html = read_text(input)?;
-    if let Some(path) = data {
-        let json = read_text((path != Path::new("-")).then_some(path))?;
-        let values = serde_json::from_str(&json)
-            .map_err(|e| Error::Template(format!("invalid JSON: {e}")))?;
-        let name = input
-            .and_then(Path::file_name)
-            .and_then(|n| n.to_str())
-            .unwrap_or("template.html");
-        html = fulgur_blitz::template::render_template(name, &html, &values)?;
+    Ok(base)
+}
+
+fn load_template(
+    input: Option<&Path>,
+    data: &Path,
+    fuel: Option<u64>,
+) -> Result<fulgur_blitz::Engine> {
+    let source = read_text(input)?;
+    let json = read_text((data != Path::new("-")).then_some(data))?;
+    let values =
+        serde_json::from_str(&json).map_err(|e| Error::Template(format!("invalid JSON: {e}")))?;
+    let name = input
+        .and_then(Path::file_name)
+        .and_then(|n| n.to_str())
+        .unwrap_or("template.html");
+    let mut builder = fulgur_blitz::Engine::builder()
+        .template(name, source)
+        .data(values);
+    if let Some(limit) = fuel {
+        builder = builder.template_fuel(limit);
     }
+    Ok(builder.build())
+}
+
+fn expand_input(
+    input: Option<&Path>,
+    data: Option<&Path>,
+    fuel: Option<u64>,
+) -> Result<(String, PathBuf)> {
+    let base = base_dir(input)?;
+    let html = match data {
+        Some(path) => load_template(input, path, fuel)?.expand_template()?,
+        None => read_text(input)?,
+    };
     Ok((html, base))
 }
 
@@ -120,6 +147,7 @@ fn run(cli: Cli) -> Result<()> {
             input,
             stdin,
             data,
+            template_fuel,
             output,
             engine,
             stream,
@@ -164,7 +192,7 @@ fn run(cli: Cli) -> Result<()> {
                     return if let (Some(path), None) = (input, data) {
                         blitz::render(path, &config, assets, system_fonts, verapdf.as_deref(), out)
                     } else {
-                        let (html, base) = expand_input(input, data)?;
+                        let (html, base) = expand_input(input, data, template_fuel)?;
                         blitz::render_html(
                             &html,
                             &base,
@@ -193,7 +221,20 @@ fn run(cli: Cli) -> Result<()> {
                     }
                     return renderer.render_to(path, &config, out);
                 }
-                let (html, base) = expand_input(input, data)?;
+                if let Some(name) = input.and_then(Path::file_name) {
+                    renderer = renderer.with_document_name(Path::new(name));
+                }
+                if stream && let Some(path) = data {
+                    let base = base_dir(input)?;
+                    let template = load_template(input, path, template_fuel)?;
+                    return renderer.render_generated_streaming_to(
+                        Some(&base),
+                        &config,
+                        out,
+                        |writer| template.expand_template_to(writer),
+                    );
+                }
+                let (html, base) = expand_input(input, data, template_fuel)?;
                 renderer.render_html_to(&html, Some(&base), &config, out)
             };
             use fulgur_pdf::output::{buffered_output, layout_file_output, stream_file_output};

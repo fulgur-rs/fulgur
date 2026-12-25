@@ -251,6 +251,13 @@ impl PageSink for PdfSink<'_, '_> {
             .then(OutlineBuilder::default);
     }
 
+    fn page_count_margins(
+        &mut self,
+        page: &raikiri_html::Page<'_>,
+        boxes: &[MarginBox],
+    ) -> std::io::Result<bool> {
+        self.deliver_margins(page, boxes)
+    }
     fn finish(self, summary: StreamSummary) -> std::io::Result<Self::Output> {
         Ok(self.complete(summary))
     }

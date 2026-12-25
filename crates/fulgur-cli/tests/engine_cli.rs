@@ -424,34 +424,105 @@ mod raikiri {
 }
 
 #[test]
-fn pdf_version_controls_the_output_header() {
+fn pdf_version_controls_header_and_multiline_link_geometry()
+-> Result<(), Box<dyn std::error::Error>> {
     let dir = TempDir::new().unwrap();
     let input = dir.path().join("doc.html");
-    std::fs::write(&input, HTML).unwrap();
+    std::fs::write(
+        &input,
+        r#"<!doctype html><p><a href="https://example.org/lines">First line<br>X</a></p>"#,
+    )?;
     for version in ["1.4", "1.5", "1.6", "1.7", "2.0"] {
         for &extra in RENDER_MODES {
-            let mut args = vec![
-                "render",
-                input.to_str().unwrap(),
-                "--pdf-version",
-                version,
-                "-o",
-                "-",
-            ];
-            args.extend_from_slice(extra);
-            let out = run_cli(&args);
-            assert!(
-                out.status.success(),
-                "{args:?}: {}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-            assert!(
-                out.stdout.starts_with(format!("%PDF-{version}").as_bytes()),
-                "{args:?}: unexpected prefix {:?}",
-                String::from_utf8_lossy(&out.stdout[..out.stdout.len().min(80)])
-            );
+            for tagged in [false, true] {
+                let mut args = vec![
+                    "render",
+                    input.to_str().unwrap(),
+                    "--pdf-version",
+                    version,
+                    "-o",
+                    "-",
+                ];
+                args.extend_from_slice(extra);
+                if tagged {
+                    args.push("--tagged");
+                }
+                let out = run_cli(&args);
+                assert!(
+                    out.status.success(),
+                    "{args:?}: {}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
+                assert!(
+                    out.stdout.starts_with(format!("%PDF-{version}").as_bytes()),
+                    "{args:?}: unexpected prefix {:?}",
+                    String::from_utf8_lossy(&out.stdout[..out.stdout.len().min(80)])
+                );
+                check_link_geometry(out.stdout, version, tagged)?;
+            }
         }
     }
+    Ok(())
+}
+
+fn check_link_geometry(
+    bytes: Vec<u8>,
+    version: &str,
+    tagged: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut pdf = flpdf::Pdf::open_with_options(
+        std::io::Cursor::new(bytes),
+        flpdf::PdfOpenOptions {
+            repair: false,
+            ..Default::default()
+        },
+    )?;
+    let pages = flpdf::PageDocumentHelper::new(&mut pdf).get_all_pages()?;
+    assert_eq!(pages.len(), 1);
+    let links = pages[0]
+        .try_get_key(b"/Annots")?
+        .try_get_array_as_vector()?;
+    let split = matches!(version, "1.4" | "1.5");
+    assert_eq!(
+        links.len(),
+        if split { 2 } else { 1 },
+        "PDF {version}, tagged={tagged}"
+    );
+    let mut parents = std::collections::HashSet::new();
+    for link in &links {
+        assert_eq!(link.try_get_key(b"/Subtype")?.try_get_name()?, b"/Link");
+        let action = link.try_get_key(b"/A")?;
+        assert_eq!(
+            action.try_get_key(b"/URI")?.try_get_utf8_value()?,
+            b"https://example.org/lines"
+        );
+        let parent = link.try_get_key(b"/StructParent")?;
+        if tagged {
+            assert!(parents.insert(parent.try_get_int_value()?));
+        } else {
+            assert!(parent.is_null());
+        }
+        let points = link.try_get_key(b"/QuadPoints")?;
+        if split {
+            assert!(points.is_null());
+        } else {
+            assert_eq!(points.try_get_array_as_vector()?.len(), 16);
+        }
+    }
+    if split {
+        let first = links[0]
+            .try_get_key(b"/Rect")?
+            .try_get_array_as_rectangle()?;
+        let second = links[1]
+            .try_get_key(b"/Rect")?
+            .try_get_array_as_rectangle()?;
+        assert!(
+            first.lly > second.lly && first.urx > second.urx,
+            "PDF {version}, tagged={tagged}"
+        );
+    }
+    assert!(!pdf.any_warnings());
+    Ok(())
 }
 
 #[test]
@@ -644,7 +715,12 @@ fn font_compression_is_opt_in_for_both_engines_and_streaming()
                     ..Default::default()
                 },
             )?;
-            assert_eq!(flpdf::pages::page_refs(&mut pdf)?.len(), 2);
+            assert_eq!(
+                flpdf::PageDocumentHelper::new(&mut pdf)
+                    .get_all_pages()?
+                    .len(),
+                2
+            );
             let mut decoded = [Vec::new(), Vec::new()];
             for (id, entry) in pdf.get_xref_table() {
                 if !matches!(entry, flpdf::XrefEntry::Uncompressed { .. }) {

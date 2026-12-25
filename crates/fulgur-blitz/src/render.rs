@@ -1014,17 +1014,27 @@ fn needs_run_tags(
     target: Option<usize>,
     p: &crate::drawables::ParagraphEntry,
 ) -> bool {
-    target.is_some_and(|id| d.inline_tags.runs.contains_key(&id)) || para_has_link_runs(p)
+    target.is_some_and(|id| d.inline_tags.runs.contains_key(&id)) || has_link_or_figure(p, d)
 }
 
 /// Use per-run tagging for linked text, images and inline boxes so a
-/// paragraph mark does not suppress nested linked figures.
-fn para_has_link_runs(entry: &crate::drawables::ParagraphEntry) -> bool {
+/// paragraph mark does not suppress a nested figure, even without a link.
+fn has_link_or_figure(entry: &crate::drawables::ParagraphEntry, d: &Drawables) -> bool {
     entry.lines.iter().any(|line| {
         line.items.iter().any(|item| match item {
             crate::paragraph::LineItem::Text(run) => run.link.is_some(),
             crate::paragraph::LineItem::Image(img) => img.link.is_some(),
-            crate::paragraph::LineItem::InlineBox(ib) => ib.link.is_some(),
+            crate::paragraph::LineItem::InlineBox(ib) => {
+                ib.link.is_some()
+                    || ib.node_id.is_some_and(|node| {
+                        match d.semantics.get(&node) {
+                            Some(entry) => matches!(entry.tag, crate::tagging::PdfTag::Figure),
+                            // Anonymous paragraphs can contain figures even
+                            // when there are no links in the outer paragraph.
+                            None => d.paragraphs.contains_key(&node),
+                        }
+                    })
+            }
         })
     })
 }
@@ -4674,7 +4684,7 @@ mod tests {
     #[test]
     fn para_has_link_runs_empty_paragraph_returns_false() {
         let para = make_para(vec![]);
-        assert!(!para_has_link_runs(&para));
+        assert!(!has_link_or_figure(&para, &Drawables::new()));
     }
 
     #[test]
@@ -4682,7 +4692,7 @@ mod tests {
         let run = make_glyph_run("hello", None);
         let line = make_shaped_line(vec![crate::paragraph::LineItem::Text(run)]);
         let para = make_para(vec![line]);
-        assert!(!para_has_link_runs(&para));
+        assert!(!has_link_or_figure(&para, &Drawables::new()));
     }
 
     #[test]
@@ -4696,7 +4706,7 @@ mod tests {
         let run = make_glyph_run("click me", Some(span));
         let line = make_shaped_line(vec![crate::paragraph::LineItem::Text(run)]);
         let para = make_para(vec![line]);
-        assert!(para_has_link_runs(&para));
+        assert!(has_link_or_figure(&para, &Drawables::new()));
     }
 
     #[test]
@@ -4713,7 +4723,7 @@ mod tests {
         };
         let line = make_shaped_line(vec![crate::paragraph::LineItem::InlineBox(item)]);
         let para = make_para(vec![line]);
-        assert!(!para_has_link_runs(&para));
+        assert!(!has_link_or_figure(&para, &Drawables::new()));
     }
 
     /// Build a paragraph carrying one inline box with the given node id.
@@ -4832,7 +4842,7 @@ mod tests {
         };
         let line = make_shaped_line(vec![crate::paragraph::LineItem::Image(img)]);
         let para = make_para(vec![line]);
-        assert!(para_has_link_runs(&para));
+        assert!(has_link_or_figure(&para, &Drawables::new()));
     }
 
     #[test]
@@ -4851,7 +4861,7 @@ mod tests {
         };
         let line = make_shaped_line(vec![crate::paragraph::LineItem::Image(img)]);
         let para = make_para(vec![line]);
-        assert!(!para_has_link_runs(&para));
+        assert!(!has_link_or_figure(&para, &Drawables::new()));
     }
 
     #[test]
@@ -4870,7 +4880,7 @@ mod tests {
             Some(span),
         ))]);
         let para = make_para(vec![plain_line, link_line]);
-        assert!(para_has_link_runs(&para));
+        assert!(has_link_or_figure(&para, &Drawables::new()));
     }
 
     // --- run_tag_target ---

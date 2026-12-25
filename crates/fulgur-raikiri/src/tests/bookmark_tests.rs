@@ -144,6 +144,7 @@ fn bookmark_author_level_label_and_none() {
         <h1 style='bookmark-level:-1'>Negative</h1>
         <h1 style='bookmark-label:""'>Empty</h1>
         <h1 style='display:none'>Display hidden</h1>
+        <section hidden><h1>Nested hidden</h1></section>
         <h1 style='visibility:hidden'>Invisible</h1>"#
     ));
     let bytes = render(&path, &Config::builder().bookmarks(true).build()).unwrap();
@@ -382,4 +383,22 @@ fn bookmark_open_state_keeps_cross_reference_offsets_valid() {
         items.iter().map(|item| count(item)).collect::<Vec<_>>(),
         [Some(3), Some(1)]
     );
+}
+
+#[test]
+fn hidden_heading_text_stays_out_of_batch_and_streamed_outlines() {
+    let (_dir, path) = input(&format!(
+        "{BOOK_CSS}<h1>Part<span hidden>Secret</span> One</h1><section hidden><h2>Omitted</h2></section>"
+    ));
+    let config = Config::builder().bookmarks(true).tagged(true).build();
+    for bytes in [
+        render(&path, &config).unwrap(),
+        render_streaming(&path, &config, &RenderOptions::default()).unwrap(),
+    ] {
+        let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+        let items = outline_children(&pdf, outline_root(&pdf));
+        assert_eq!(items.len(), 1);
+        assert_eq!(title(items[0]), "Part One");
+        assert!(!items[0].has(b"First"));
+    }
 }

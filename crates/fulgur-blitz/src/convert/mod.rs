@@ -517,14 +517,56 @@ fn walk_semantics(
     };
 
     let child_override = if let Some(elem) = node.element_data() {
+        // No descendant can restore a box under display:none. In particular,
+        // an unpainted heading must not affect the PDF/UA heading sequence.
+        if node
+            .primary_styles()
+            .is_some_and(|s| s.clone_display().is_none())
+        {
+            return;
+        }
+        // CaptionRestructurePass lifts the caption into a layout-only div.
+        // Restore the table as its semantic parent, even for bottom captions.
+        if elem.name.local.as_ref() == "div"
+            && let &[a, b] = node.children.as_slice()
+            && let Some(first) = doc.get_node(a).and_then(Node::element_data)
+            && let Some(second) = doc.get_node(b).and_then(Node::element_data)
+        {
+            let pair = match (first.name.local.as_ref(), second.name.local.as_ref()) {
+                ("caption", "table") => Some((a, b)),
+                ("table", "caption") => Some((b, a)),
+                _ => None,
+            };
+            if let Some((caption, table)) = pair {
+                walk_semantics(doc, table, depth + 1, parent_override, out, tables);
+                walk_semantics(doc, caption, depth + 1, Some(table), out, tables);
+                return;
+            }
+        }
+        // Hidden or additional captions left inside a table have no painted box.
+        if elem.name.local.as_ref() == "caption" && parent_override.is_none() {
+            return;
+        }
         // A body that is itself an inline formatting root owns the text
         // directly. Block children already carry their own structure.
         let tag = if Some(node_id) == out.body_id && out.paragraphs.contains_key(&node_id) {
             Some(crate::tagging::PdfTag::P)
         } else {
-            crate::tagging::classify_element(elem.name.local.as_ref())
+            let name = elem.name.local.as_ref();
+            // A flattened heading owns its marks in the paragraph's inline
+            // scopes. Keep the wrapper collapsible to avoid a second heading.
+            let heading = crate::tagging::heading_tag(name, |key| get_attr(elem, key));
+            if (name == "span" || heading.is_some()) && out.inline_tags.nodes.contains_key(&node_id)
+            {
+                Some(PdfTag::Span)
+            } else {
+                heading.or_else(|| crate::tagging::classify_element(name))
+            }
         };
-        if let Some(mut tag) = tag {
+        // Visibility can be restored on descendants, so keep walking them.
+        if let Some(mut tag) =
+            tag.filter(|kind| !matches!(kind, PdfTag::H { .. }) || extract_opacity_visible(node).1)
+        {
             // CSS list-style-type を読んで ListNumbering をオーバーライド
             if matches!(tag, crate::tagging::PdfTag::L { .. }) {
                 if let Some(styles) = node.primary_styles() {

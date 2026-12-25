@@ -43,5 +43,5 @@ percent-encoding = "2"
 tempfile = "3"
 
 [dev-dependencies]
-flpdf = "0.10"
+flpdf = "0.11"
 lopdf = { version = "0.45", default-features = false }

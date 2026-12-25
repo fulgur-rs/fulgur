@@ -921,7 +921,12 @@ fn stream_pdf(html: &str) -> Document {
         },
     )
     .unwrap();
-    assert!(!flpdf::pages::page_refs(&mut strict).unwrap().is_empty());
+    assert!(
+        !flpdf::PageDocumentHelper::new(&mut strict)
+            .get_all_pages()
+            .unwrap()
+            .is_empty()
+    );
     assert!(!strict.any_warnings());
     Document::load_mem(&bytes).unwrap()
 }
@@ -1437,6 +1442,16 @@ fn streamed_grouping_spans_pages() {
     assert_eq!(outline(&pdf), outline(&tagged_pdf(html, &tagged())));
 }
 
+#[test]
+fn streamed_figure_caption_spans_pages_without_repeating_the_image() {
+    let html = r#"<figure><img alt="Chart" src="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'><rect width='8' height='8'/></svg>"><figcaption style="break-before:page">Summary</figcaption></figure>"#;
+    let pdf = stream_pdf(html);
+    assert_eq!(pdf.get_pages().len(), 2);
+    assert_eq!(outline(&pdf), "Document[Div[Figure[#] Caption[#]]]");
+    assert_eq!(text(elements(&pdf, b"Figure")[0], b"Alt"), "Chart");
+    assert_eq!(outline(&pdf), outline(&tagged_pdf(html, &tagged())));
+}
+
 const INLINE_ROLES: &str = "<!doctype html><html lang=en><title>Terms</title>\
 <style>code{font-family:inherit}q::before,q::after{content:none}</style>\
 <p>Start <q lang=fr>voir <code lang=en>main</code></q> end</p>\
@@ -1521,4 +1536,35 @@ fn inline_roles_validate_language_in_streaming_mode() {
         .unwrap();
     assert!(rejection.0.iter().any(|d| d.rule == "yuba.tag-language"));
     assert!(!String::from_utf8_lossy(&invalid).contains("pdfuaid:part"));
+}
+
+#[test]
+fn implicit_names_skip_hidden_descendants_but_explicit_labels_can_be_hidden() {
+    let html = "<h1>Part<span hidden>Secret</span> One</h1>
+        <h2><span style='display:none'>Hidden</span>Title<span hidden style='display:inline'>!</span></h2>
+        <h3><span style='visibility:hidden'>Hide<b style='visibility:visible'>Show</b></span></h3>
+        <h4 aria-labelledby='label'>Body</h4><div hidden id=label>Label</div>
+        <h5>Start<span aria-hidden='TRUE'>Decoration</span><br>End</h5>
+        <h6 title='Fallback'><img hidden alt='Secret' src='missing.png'></h6>
+        <p><a href='https://example.com/'>Open<span hidden>Secret</span></a></p>";
+    for pdf in [tagged_pdf(html, &tagged()), stream_pdf(html)] {
+        for (level, name) in [
+            (b"H1", "Part One"),
+            (b"H2", "Title!"),
+            (b"H3", "Show"),
+            (b"H4", "Label"),
+            (b"H5", "Start End"),
+            (b"H6", "Fallback"),
+        ] {
+            assert_eq!(text(elements(&pdf, level)[0], b"T"), name);
+        }
+        let page = pdf.get_dictionary(pdf.get_pages()[&1]).unwrap();
+        let annotation = resolve(
+            &pdf,
+            &page.get_deref(b"Annots", &pdf).unwrap().as_array().unwrap()[0],
+        )
+        .as_dict()
+        .unwrap();
+        assert_eq!(text(annotation, b"Contents"), "Open");
+    }
 }
