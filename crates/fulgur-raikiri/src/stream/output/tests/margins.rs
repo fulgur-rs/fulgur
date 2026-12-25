@@ -77,7 +77,7 @@ fn margin_failure(fault: Fault) -> Error {
     let config = Config::default();
     let url = url::Url::parse("file:///margins.html").unwrap();
     let mut output = Vec::new();
-    let failure = Rc::new(RefCell::new(None));
+    let delivery = Rc::default();
     let sink = Sink::new(
         &resources,
         &url,
@@ -85,7 +85,7 @@ fn margin_failure(fault: Fault) -> Error {
         Default::default(),
         None,
         &mut output as &mut dyn Write,
-        failure.clone(),
+        Rc::clone(&delivery),
     )
     .unwrap();
     let renderer = crate::Renderer::new(Default::default()).unwrap();
@@ -94,7 +94,7 @@ fn margin_failure(fault: Fault) -> Error {
         fault,
         callbacks: 0,
     };
-    let error = drive(&resources, &config, &renderer, sink, failure, |w| {
+    let error = drive(&resources, &config, &renderer, sink, delivery, |w| {
         w.write_all(
             b"<style>@page{size:300px 200px;margin:40px;@top-left{content:element(hdr)}@top-right{content:counter(pages)}}
         header{position:running(hdr)} p{break-after:page}</style>
