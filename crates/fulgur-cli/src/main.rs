@@ -118,8 +118,6 @@ fn checked_render(
         validation::{Mode, VeraPdf},
     };
 
-    #[cfg(not(feature = "raikiri"))]
-    let _ = (stream, limits);
     let mut files = Vec::new();
     let mut names = std::collections::HashSet::new();
     for path in paths {
@@ -141,6 +139,8 @@ fn checked_render(
             .map(|(file, input)| (*file, input as &mut dyn std::io::Read))
             .collect(),
     };
+    #[cfg(not(feature = "raikiri"))]
+    let _ = (stream, limits);
     match backend {
         EngineChoice::Blitz => {
             engine.render_html_checked_to(&source.blitz_html(engine)?, out, check)?;
