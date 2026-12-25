@@ -133,15 +133,63 @@ mod tests {
         }
     }
 
-    // ── empty occurrences ──────────────────────────────────────────────────
-
-    // ── external links ─────────────────────────────────────────────────────
-
-    // ── internal links ─────────────────────────────────────────────────────
-
-    // ── empty-quads guard ──────────────────────────────────────────────────
-
-    // ── tagging mode ──────────────────────────────────────────────────────
+    #[test]
+    fn native_multiline_links_use_per_line_bounds_before_pdf_16() -> std::io::Result<()> {
+        use crate::PdfVersion::{V1_4, V1_5, V1_6};
+        for version in [V1_4, V1_5, V1_6] {
+            let mut doc = yuba::Document::with_version(Vec::new(), version)?;
+            let mut page = doc.start_page(100., 100.)?;
+            // A skewed line and a reflected line. The first line cannot use the first
+            // and third vertices alone to compute the clickable extent.
+            let lines = vec![
+                Quad {
+                    points: [[12., 20.], [52., 20.], [50., 10.], [10., 10.]],
+                },
+                Quad {
+                    points: [[42., 40.], [12., 40.], [10., 30.], [40., 30.]],
+                },
+            ];
+            let mut missing = ext_occ(
+                "",
+                vec![Quad {
+                    points: [[1., 1.], [8., 1.], [8., 4.], [1., 4.]],
+                }],
+            );
+            missing.target = LinkTarget::Internal(Arc::new("missing".into()));
+            let links = [
+                ext_occ("https://example.com/empty", Vec::new()),
+                missing,
+                ext_occ("https://example.com/body", lines),
+            ];
+            super::emit_native(
+                &mut page,
+                100.,
+                version,
+                links.into_iter(),
+                &super::DestinationRegistry::new(),
+                None,
+            )?;
+            page.finish()?;
+            let bytes = doc.finish()?;
+            let pdf = String::from_utf8_lossy(&bytes);
+            assert!(!pdf.contains("/empty"));
+            let annotations = pdf.matches("/Subtype /Link").count();
+            if version < V1_6 {
+                assert_eq!(annotations, 2);
+                assert_eq!(pdf.matches("https://example.com/body").count(), 2);
+                assert!(pdf.contains("/Rect [10 80 52 90]"));
+                assert!(pdf.contains("/Rect [10 60 42 70]"));
+                assert!(!pdf.contains("/QuadPoints"));
+            } else {
+                assert_eq!(annotations, 1);
+                assert!(pdf.contains("/Rect [10 60 52 90]"));
+                assert!(
+                    pdf.contains("/QuadPoints [12 80 52 80 50 90 10 90 12 60 42 60 40 70 10 70]")
+                );
+            }
+        }
+        Ok(())
+    }
 
     // ── content-area clipping (body annotations) ──────────────────────────
     //
