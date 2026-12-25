@@ -438,7 +438,7 @@ fn parse_inner(
             source_cache: parley::fontique::SourceCache::new(Default::default()),
         };
         for data in font_data {
-            let blob: parley::fontique::Blob<u8> = (**data).clone().into();
+            let blob = parley::fontique::Blob::new(data.clone());
             ctx.collection.register_fonts(blob, None);
         }
         Some(ctx)
@@ -4585,6 +4585,26 @@ mod tests {
     use super::*;
     use crate::gcpm::TargetTextKind;
     use crate::units::F32Units;
+
+    #[test]
+    fn layout_borrows_bundled_font_storage_until_document_drop() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/.fonts/NotoSans-Regular.ttf");
+        let font = Arc::new(std::fs::read(path).unwrap());
+        let mut doc = parse_inner(
+            "<p style='font-family: Noto Sans'>Hello</p>",
+            400.,
+            300,
+            std::slice::from_ref(&font),
+            false,
+            None,
+            None,
+        );
+        resolve(&mut doc);
+        assert!(Arc::strong_count(&font) > 1);
+        drop(doc);
+        assert_eq!(Arc::strong_count(&font), 1);
+    }
 
     #[test]
     fn resolve_strips_inline_svg_file_image_refs() {
