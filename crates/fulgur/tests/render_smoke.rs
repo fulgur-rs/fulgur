@@ -15,7 +15,7 @@ use fulgur::{AssetBundle, Engine};
 use tempfile::tempdir;
 
 mod support;
-use support::page_count;
+use support::{outline_titles, page_count};
 
 /// Concatenate every `ShapedGlyphRun` string across a paragraph's shaped
 /// lines — enough to identify a paragraph by its text content in the flat
@@ -3622,70 +3622,6 @@ fn content_url_resolves_image_when_base_path_set() {
     );
 }
 
-fn outline_titles(pdf_bytes: &[u8]) -> Vec<String> {
-    let doc = lopdf::Document::load_mem(pdf_bytes).expect("load_mem");
-    let catalog_id = doc
-        .trailer
-        .get(b"Root")
-        .expect("Root")
-        .as_reference()
-        .expect("Root ref");
-    let catalog = doc
-        .get_object(catalog_id)
-        .expect("catalog")
-        .as_dict()
-        .expect("catalog dict");
-    let outlines_id = match catalog.get(b"Outlines") {
-        Ok(v) => v.as_reference().expect("Outlines ref"),
-        Err(_) => return Vec::new(),
-    };
-    let outlines = doc
-        .get_object(outlines_id)
-        .expect("outlines")
-        .as_dict()
-        .expect("outlines dict");
-
-    fn decode_title(s: &[u8]) -> String {
-        // PDF text strings: UTF-16BE with BOM, or fall back to UTF-8 lossy.
-        // (krilla always emits BOM-prefixed UTF-16BE for outline titles, so
-        // the else branch is defensive — never hit in practice.)
-        // Mirrors `crates/fulgur/src/inspect.rs::decode_pdf_string`; kept
-        // local because that helper is crate-private and not visible from
-        // an integration test crate.
-        if s.starts_with(&[0xFE, 0xFF]) {
-            let chars: Vec<u16> = s[2..]
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|&c| u16::from_be_bytes(c))
-                .collect();
-            String::from_utf16_lossy(&chars)
-        } else {
-            String::from_utf8_lossy(s).into_owned()
-        }
-    }
-
-    let mut out = Vec::new();
-    let mut cur = outlines
-        .get(b"First")
-        .ok()
-        .and_then(|v| v.as_reference().ok());
-    while let Some(id) = cur {
-        let dict = doc
-            .get_object(id)
-            .expect("outline node")
-            .as_dict()
-            .expect("outline dict");
-        if let Ok(title) = dict.get(b"Title")
-            && let Ok(s) = title.as_str()
-        {
-            out.push(decode_title(s));
-        }
-        cur = dict.get(b"Next").ok().and_then(|v| v.as_reference().ok());
-    }
-    out
-}
-
 #[test]
 fn bookmark_label_counter_appears_in_outline() {
     let html = r#"<!doctype html><html><head><style>
@@ -3698,7 +3634,7 @@ fn bookmark_label_counter_appears_in_outline() {
         .build()
         .render(html)
         .expect("render");
-    let titles = outline_titles(&pdf);
+    let titles = outline_titles(pdf);
     assert!(
         titles.iter().any(|t| t == "1. Intro"),
         "outline should contain '1. Intro', got: {titles:?}"
@@ -3721,7 +3657,7 @@ fn bookmark_label_string_appears_in_outline() {
         .build()
         .render(html)
         .expect("render");
-    let titles = outline_titles(&pdf);
+    let titles = outline_titles(pdf);
     assert_eq!(titles, vec!["Alpha".to_string(), "Beta".to_string()]);
 }
 
@@ -3769,7 +3705,7 @@ fn bookmark_specificity_wins_across_assetbundle_and_link_sources() {
         .expect("render");
     assert!(!pdf.is_empty(), "PDF must be non-empty");
 
-    let titles = outline_titles(&pdf);
+    let titles = outline_titles(pdf);
     assert_eq!(
         titles,
         vec!["FROM_LINK_ID".to_string()],
@@ -3882,7 +3818,7 @@ fn string_set_snapshot_bounded_render_does_not_blow_up() {
         !pdf.is_empty(),
         "adversarial string-set doc should still render"
     );
-    let titles = outline_titles(&pdf);
+    let titles = outline_titles(pdf);
     assert!(
         titles.iter().any(|t| t == &big),
         "the heading's string(title) label must still resolve"

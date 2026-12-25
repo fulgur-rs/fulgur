@@ -4,15 +4,11 @@
 
 use fulgur::Engine;
 
-/// Returns true if the PDF bytes contain a landscape A4 MediaBox.
-///
-/// Krilla emits `/MediaBox [0 0 841.89 595.28]` for landscape A4; portrait
-/// is `/MediaBox [0 0 595.28 841.89]`. PDF bodies contain binary streams
-/// that invalidate `std::str::from_utf8`, so scan the raw byte slice for
-/// the ASCII landscape-width signature.
-fn has_landscape_a4_mediabox(pdf: &[u8]) -> bool {
-    let needle: &[u8] = b"/MediaBox [0 0 841";
-    pdf.windows(needle.len()).any(|w| w == needle)
+mod support;
+
+fn has_landscape_a4_mediabox(pdf: Vec<u8>) -> bool {
+    let (width, height) = media_box(pdf);
+    (width - 841.89).abs() < 0.05 && (height - 595.28).abs() < 0.05
 }
 
 #[test]
@@ -24,7 +20,7 @@ fn page_size_landscape_from_inline_style_block() {
     let engine = Engine::builder().build();
     let pdf = engine.render(html).expect("render");
     assert!(
-        has_landscape_a4_mediabox(&pdf),
+        has_landscape_a4_mediabox(pdf),
         "expected A4 landscape (841 × 595) from inline <style>"
     );
 }
@@ -52,25 +48,25 @@ fn page_size_landscape_from_link_stylesheet() {
     let engine = Engine::builder().base_path(dir.path()).build();
     let pdf = engine.render(&html).expect("render");
     assert!(
-        has_landscape_a4_mediabox(&pdf),
+        has_landscape_a4_mediabox(pdf),
         "expected A4 landscape from <link> stylesheet"
     );
 }
 
-/// Extract the `/MediaBox [0 0 W H]` numbers from the PDF bytes.
-///
-/// The body carries binary streams, so scan the raw slice rather than
-/// going through `str::from_utf8`.
-fn media_box(pdf: &[u8]) -> Option<(f32, f32)> {
-    let needle: &[u8] = b"/MediaBox [0 0 ";
-    let start = pdf.windows(needle.len()).position(|w| w == needle)? + needle.len();
-    let rest = &pdf[start..];
-    let end = rest.iter().position(|&b| b == b']')?;
-    let text = std::str::from_utf8(&rest[..end]).ok()?;
-    let mut parts = text.split_whitespace();
-    let w: f32 = parts.next()?.parse().ok()?;
-    let h: f32 = parts.next()?.parse().ok()?;
-    Some((w, h))
+/// Read the first reachable page, including an inherited MediaBox.
+fn media_box(bytes: Vec<u8>) -> (f32, f32) {
+    let mut pdf = support::open_pdf(bytes);
+    let pages = flpdf::pages::page_refs(&mut pdf).expect("walk PDF page tree");
+    let page = *pages.first().expect("at least one page");
+    let bounds = flpdf::PageObjectHelper::new(page, &mut pdf)
+        .media_box()
+        .expect("read MediaBox")
+        .expect("page must have a MediaBox");
+    assert!(!pdf.any_warnings(), "unexpected PDF reader warnings");
+    (
+        (bounds.urx - bounds.llx) as f32,
+        (bounds.ury - bounds.lly) as f32,
+    )
 }
 
 fn render_with_page_size(keyword: &str) -> (f32, f32) {
@@ -80,7 +76,7 @@ fn render_with_page_size(keyword: &str) -> (f32, f32) {
         </head><body>test</body></html>"#
     );
     let pdf = Engine::builder().build().render(&html).expect("render");
-    media_box(&pdf).expect("MediaBox in output")
+    media_box(pdf)
 }
 
 /// fulgur-5oav: every keyword in CSS Paged Media Level 3 §4.1.1 must resolve
@@ -139,4 +135,13 @@ fn css_page_size_keyword_is_case_insensitive_and_takes_orientation() {
 #[test]
 fn css_page_size_unknown_keyword_still_falls_back_to_a4() {
     assert_eq!(render_with_page_size("banana"), render_with_page_size("A4"));
+}
+
+#[test]
+fn a3_portrait_does_not_match_landscape_a4() {
+    let pdf = Engine::builder()
+        .build()
+        .render("<!doctype html><style>@page {size: A3}</style><body>test</body>")
+        .unwrap();
+    assert!(!has_landscape_a4_mediabox(pdf));
 }

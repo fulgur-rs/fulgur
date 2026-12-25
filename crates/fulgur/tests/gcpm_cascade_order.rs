@@ -16,71 +16,8 @@ use std::fs;
 use fulgur::{AssetBundle, Engine};
 use tempfile::tempdir;
 
-/// Read the PDF outline's top-level entry titles, in document order.
-///
-/// Mirrors `crates/fulgur/tests/render_smoke.rs::outline_titles`; kept as a
-/// separate local copy because it reads krilla's `/Title` text-string
-/// encoding directly via `lopdf` and the equivalent decoder in
-/// `crates/fulgur/src/inspect.rs` is crate-private (not visible from an
-/// integration test crate — same reasoning `render_smoke.rs`'s copy notes).
-fn outline_titles(pdf_bytes: &[u8]) -> Vec<String> {
-    let doc = lopdf::Document::load_mem(pdf_bytes).expect("load_mem");
-    let catalog_id = doc
-        .trailer
-        .get(b"Root")
-        .expect("Root")
-        .as_reference()
-        .expect("Root ref");
-    let catalog = doc
-        .get_object(catalog_id)
-        .expect("catalog")
-        .as_dict()
-        .expect("catalog dict");
-    let outlines_id = match catalog.get(b"Outlines") {
-        Ok(v) => v.as_reference().expect("Outlines ref"),
-        Err(_) => return Vec::new(),
-    };
-    let outlines = doc
-        .get_object(outlines_id)
-        .expect("outlines")
-        .as_dict()
-        .expect("outlines dict");
-
-    fn decode_title(s: &[u8]) -> String {
-        // PDF text strings: UTF-16BE with BOM, or fall back to UTF-8 lossy.
-        if s.starts_with(&[0xFE, 0xFF]) {
-            let chars: Vec<u16> = s[2..]
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|&c| u16::from_be_bytes(c))
-                .collect();
-            String::from_utf16_lossy(&chars)
-        } else {
-            String::from_utf8_lossy(s).into_owned()
-        }
-    }
-
-    let mut out = Vec::new();
-    let mut cur = outlines
-        .get(b"First")
-        .ok()
-        .and_then(|v| v.as_reference().ok());
-    while let Some(id) = cur {
-        let dict = doc
-            .get_object(id)
-            .expect("outline node")
-            .as_dict()
-            .expect("outline dict");
-        if let Ok(title) = dict.get(b"Title")
-            && let Ok(s) = title.as_str()
-        {
-            out.push(decode_title(s));
-        }
-        cur = dict.get(b"Next").ok().and_then(|v| v.as_reference().ok());
-    }
-    out
-}
+mod support;
+use support::outline_titles;
 
 /// Scenario 1: `<style>` appears before `<link>` in markup, both declaring
 /// `bookmark-label` for the same element via the SAME selector kind (equal
@@ -106,7 +43,7 @@ fn style_before_link_equal_specificity_link_wins() {
         .build()
         .render(html)
         .expect("render");
-    let titles = outline_titles(&pdf);
+    let titles = outline_titles(pdf);
     assert_eq!(
         titles,
         vec!["FROM_LINK".to_string()],
@@ -136,7 +73,7 @@ fn link_before_style_equal_specificity_style_wins() {
         .build()
         .render(html)
         .expect("render");
-    let titles = outline_titles(&pdf);
+    let titles = outline_titles(pdf);
     assert_eq!(
         titles,
         vec!["FROM_STYLE".to_string()],
@@ -179,7 +116,7 @@ fn assetbundle_vs_link_equal_specificity_assetbundle_wins() {
         .build()
         .render(html)
         .expect("render");
-    let titles = outline_titles(&pdf);
+    let titles = outline_titles(pdf);
     assert_eq!(
         titles,
         vec!["FROM_ASSETBUNDLE".to_string()],
@@ -233,7 +170,7 @@ fn two_media_restricted_links_both_survive_the_node_id_remap() {
         .build()
         .render(html)
         .expect("render");
-    let titles = outline_titles(&pdf);
+    let titles = outline_titles(pdf);
     assert_eq!(
         titles,
         vec!["One".to_string(), "Two".to_string()],
@@ -281,7 +218,7 @@ fn style_tag_top_level_import_content_survives() {
         .build()
         .render(html)
         .expect("render");
-    let titles = outline_titles(&pdf);
+    let titles = outline_titles(pdf);
     assert_eq!(
         titles,
         vec!["FromStyleImport".to_string()],
@@ -317,7 +254,7 @@ fn assetbundle_css_top_level_import_content_survives() {
         .build()
         .render(html)
         .expect("render");
-    let titles = outline_titles(&pdf);
+    let titles = outline_titles(pdf);
     assert_eq!(
         titles,
         vec!["FromAssetBundleImport".to_string()],
@@ -372,7 +309,7 @@ fn style_tag_nested_import_recursion_reaches_both_files() {
         .build()
         .render(html)
         .expect("render");
-    let titles = outline_titles(&pdf);
+    let titles = outline_titles(pdf);
     assert_eq!(
         titles,
         vec!["Child".to_string(), "Parent".to_string()],
@@ -419,7 +356,7 @@ fn style_tag_nested_import_fold_order_parent_wins_tie_over_child() {
         .build()
         .render(html)
         .expect("render");
-    let titles = outline_titles(&pdf);
+    let titles = outline_titles(pdf);
     assert_eq!(
         titles,
         vec!["Parent".to_string()],
@@ -461,7 +398,7 @@ fn style_tag_own_declaration_wins_tie_over_its_own_import() {
         .build()
         .render(html)
         .expect("render");
-    let titles = outline_titles(&pdf);
+    let titles = outline_titles(pdf);
     assert_eq!(
         titles,
         vec!["Own".to_string()],
