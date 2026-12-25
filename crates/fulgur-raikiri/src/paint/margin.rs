@@ -13,18 +13,20 @@ use raikiri_html::computed::ComputedVisualBox;
 use raikiri_html::{MarginBox, Page, PaintInsets, PaintRect, PlacedRunningElement};
 use yuba::geom::Transform;
 
+pub(super) struct Running<'a> {
+    pub layout: &'a raikiri_html::RunningElementLayout,
+    pub origin: (f32, f32),
+}
+
 /// Draw `margin_boxes` in Raikiri's order, below the page body. Margin boxes
 /// hold running headers and footers, which tagged output marks as pagination
 /// artifacts.
-///
-/// The running elements the boxes show come from `page`; without a page the
-/// boxes draw their text instead, untagged.
 ///
 /// Returns the running elements drawn, with the border box each is clipped
 /// to, so their links can be placed on the page.
 pub(super) fn paint<'a>(
     surface: &mut Surface<'_>,
-    page: Option<&Page<'a>>,
+    page: &Page<'a>,
     margin_boxes: &[MarginBox],
     fonts: &mut FontCache,
     svg: &mut svg::SvgCache,
@@ -34,20 +36,27 @@ pub(super) fn paint<'a>(
     let mut drawn = Vec::new();
     // A margin box is no element, so the root element decides how the SVG
     // images in its background are drawn.
-    let choice = page
-        .and_then(|page| root(page).map(|root| SvgChoice::of(page, root)))
+    let choice = root(page)
+        .map(|root| SvgChoice::of(page, root))
         .unwrap_or_default();
     for margin_box in margin_boxes {
-        let Some(page) = page else {
-            paint_box(surface, margin_box, None, fonts, svg, raster, choice)?;
-            continue;
-        };
         let running = page
             .margin_box_running_element(margin_box)
             .map_err(|error| Error::Layout(error.to_string()))?;
         let artifact = Target::Artifact(margin_box_artifact(margin_box.slot));
         tags.mark(surface, page, artifact, |surface| {
-            paint_box(surface, margin_box, running, fonts, svg, raster, choice)
+            paint_box(
+                surface,
+                margin_box,
+                running.map(|r| Running {
+                    layout: r.layout,
+                    origin: r.origin,
+                }),
+                fonts,
+                svg,
+                raster,
+                choice,
+            )
         })?;
         if let Some(running) = running {
             drawn.push((running, margin_box.rect));
@@ -59,10 +68,10 @@ pub(super) fn paint<'a>(
 /// The background color and image, the solid borders, then the content
 /// clipped to the border box: the running element the box shows (CSS GCPM 3
 /// §1.2.2), drawn like a page body, or else the box text.
-fn paint_box(
+pub(super) fn paint_box(
     surface: &mut Surface<'_>,
     margin_box: &MarginBox,
-    running: Option<PlacedRunningElement<'_>>,
+    running: Option<Running<'_>>,
     fonts: &mut FontCache,
     svg: &mut svg::SvgCache,
     raster: &mut raster::RasterCache<'_>,

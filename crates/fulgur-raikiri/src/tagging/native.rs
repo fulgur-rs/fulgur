@@ -273,6 +273,41 @@ impl Native {
         deferred: bool,
     ) -> Option<std::num::NonZeroUsize> {
         let index = self.container(page, owner);
+        self.link_index(index, deferred)
+    }
+
+    // Keep the structure identity while the source DOM is live. No
+    // placeholder geometry is retained for the rebuilt margin box.
+    pub(crate) fn prepare_running_links(
+        &mut self,
+        page: &Page<'_>,
+        boxes: &[raikiri_html::MarginBox],
+    ) -> fulgur_core::Result<()> {
+        for b in boxes {
+            if let Some(running) = page
+                .margin_box_running_element(b)
+                .map_err(|e| fulgur_core::Error::Layout(e.to_string()))?
+            {
+                for link in running.layout.page().links() {
+                    if let Some(owner) = running.layout.source_node(link.owner) {
+                        self.container(page, owner);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn running_link(
+        &mut self,
+        owner: NodeId,
+        deferred: bool,
+    ) -> Option<std::num::NonZeroUsize> {
+        let index = *self.containers.get(&owner)?;
+        self.link_index(index, deferred)
+    }
+
+    fn link_index(&mut self, index: usize, deferred: bool) -> Option<std::num::NonZeroUsize> {
         let element = &mut self.elements[index];
         if element.role != Role::Link {
             return None;

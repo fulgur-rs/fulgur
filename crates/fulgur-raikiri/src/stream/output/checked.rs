@@ -178,7 +178,7 @@ impl crate::Renderer<'_> {
                 let layout = crate::completed(status)?;
                 let mut checked = Checked::new(resources, url, config, self, settings, out, check)?;
                 checked.sink.paint_layout(&layout, &mut collector)?;
-                checked.complete(layout.anchors(), Vec::new())
+                checked.complete(layout.anchors(), FinalMargins::default())
             },
         )
     }
@@ -254,7 +254,7 @@ impl<'a, 'u, 'w, 'f, V: Verifier> Checked<'a, 'u, 'w, 'f, V> {
     fn complete(
         self,
         anchors: &raikiri_html::AnchorIndex,
-        margins: Vec<PageMargins>,
+        margins: FinalMargins,
     ) -> Result<Vec<Diagnostic>> {
         self.sink.finalize(anchors, margins, |mut doc, m| {
             for (file, reader) in self.attachments {
@@ -278,6 +278,7 @@ impl<V: Verifier> PageSink for Checked<'_, '_, '_, '_, V> {
         if let Err(error) = crate::images::check_limits(&summary.warnings) {
             return Ok(Err(error));
         }
-        Ok(self.complete(&summary.anchors, summary.page_count_margin_boxes))
+        let (anchors, margins) = split_summary(summary);
+        Ok(self.complete(&anchors, margins))
     }
 }
