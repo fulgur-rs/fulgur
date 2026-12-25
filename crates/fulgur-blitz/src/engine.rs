@@ -132,7 +132,7 @@ impl Engine {
     }
 
     /// Render HTML string to PDF bytes.
-    /// If an AssetBundle is set, its CSS will be injected as a <style> block.
+    /// If an AssetBundle is set, its CSS will be injected as a `<style>` block.
     /// When GCPM constructs (margin boxes, running elements) are detected in the CSS,
     /// a 2-pass rendering pipeline is used: pass 1 paginates body content, pass 2
     /// renders each page with resolved margin boxes.
@@ -978,7 +978,7 @@ impl Engine {
     ///
     /// With the `parallel` feature enabled the items are processed concurrently
     /// via rayon's global thread pool. Callers managing many concurrent batches
-    /// should consider [`rayon::ThreadPoolBuilder`] to bound concurrency.
+    /// should consider `rayon::ThreadPoolBuilder` to bound concurrency.
     /// Without the feature items run sequentially.
     pub fn render_batch<S: AsRef<str> + Sync>(&self, htmls: &[S]) -> Vec<Result<Vec<u8>>> {
         #[cfg(feature = "parallel")]
