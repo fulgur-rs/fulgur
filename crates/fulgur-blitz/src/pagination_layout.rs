@@ -10560,4 +10560,145 @@ h2 { string-set: chapter-title content(text); }
             "store-only node (not in geom) must not produce a state entry"
         );
     }
+
+    // --- PaginationLayoutTree trait-delegation smoke tests ---
+    //
+    // `PaginationLayoutTree` wraps `BaseDocument` and delegates
+    // `TraversePartialTree`, `CacheTree`, and `RoundTree` to it.
+    // Production only calls these through `taffy::compute_root_layout`
+    // on the wrapper's root node (body), which skips `child_ids` /
+    // `child_count` / `get_child_id` for the root itself and delegates
+    // body's children entirely through `BaseDocument`.  The tests below
+    // exercise those thin delegations directly so LLVM records each
+    // method body as covered.
+
+    #[test]
+    fn pagination_tree_traverse_partial_tree_delegates_to_base_doc() {
+        // After resolve() body has at least the two div children below.
+        let html = r#"<html><body>
+            <div id="a" style="height:10px"></div>
+            <div id="b" style="height:10px"></div>
+        </body></html>"#;
+        let mut doc = parse(html, 600.0);
+        let body_id = find_body_id(&doc).expect("html5ever synthesises body");
+        let nid = NodeId::from(body_id);
+        let tree = PaginationLayoutTree::new(doc.deref_mut(), 800.0);
+
+        let count = TraversePartialTree::child_count(&tree, nid);
+        assert!(
+            count >= 2,
+            "body should have at least 2 children, got {count}"
+        );
+
+        let first = TraversePartialTree::get_child_id(&tree, nid, 0);
+        let ids: Vec<NodeId> = TraversePartialTree::child_ids(&tree, nid).collect();
+        assert!(
+            !ids.is_empty(),
+            "child_ids should yield at least one child, got {ids:?}"
+        );
+        assert_eq!(ids[0], first, "child_ids[0] must match get_child_id(0)");
+    }
+
+    #[test]
+    fn pagination_tree_round_tree_get_unrounded_layout_returns_resolved_size() {
+        let html = r#"<html><body>
+            <div style="height:50px"></div>
+        </body></html>"#;
+        let mut doc = parse(html, 600.0);
+        let body_id = find_body_id(&doc).expect("body must exist");
+        let nid = NodeId::from(body_id);
+        let tree = PaginationLayoutTree::new(doc.deref_mut(), 800.0);
+
+        let layout = RoundTree::get_unrounded_layout(&tree, nid);
+        // After resolve() body must have a positive height.
+        assert!(
+            layout.size.height > 0.0,
+            "body unrounded height should be positive after resolve, got {}",
+            layout.size.height,
+        );
+    }
+
+    #[test]
+    fn pagination_tree_round_tree_set_final_layout_does_not_panic() {
+        let html = r#"<html><body><div style="height:30px"></div></body></html>"#;
+        let mut doc = parse(html, 600.0);
+        let body_id = find_body_id(&doc).expect("body must exist");
+        let nid = NodeId::from(body_id);
+        let mut tree = PaginationLayoutTree::new(doc.deref_mut(), 800.0);
+
+        let layout = RoundTree::get_unrounded_layout(&tree, nid);
+        // Write the same layout back — verifies the delegation compiles and runs.
+        RoundTree::set_final_layout(&mut tree, nid, &layout);
+    }
+
+    #[test]
+    fn pagination_tree_cache_tree_get_after_clear_returns_none() {
+        let html = r#"<html><body><div style="height:20px"></div></body></html>"#;
+        let mut doc = parse(html, 600.0);
+        let body_id = find_body_id(&doc).expect("body must exist");
+        let nid = NodeId::from(body_id);
+        let mut tree = PaginationLayoutTree::new(doc.deref_mut(), 800.0);
+
+        let known = taffy::Size {
+            width: None,
+            height: None,
+        };
+        let avail = taffy::Size {
+            width: AvailableSpace::MaxContent,
+            height: AvailableSpace::MaxContent,
+        };
+        // cache_clear must not panic and must invalidate any entry.
+        CacheTree::cache_clear(&mut tree, nid);
+        let result = CacheTree::cache_get(&tree, nid, known, avail, taffy::RunMode::PerformLayout);
+        assert!(
+            result.is_none(),
+            "cache_get should return None after cache_clear"
+        );
+    }
+
+    #[test]
+    fn pagination_tree_cache_tree_store_and_retrieve() {
+        let html = r#"<html><body><div style="height:20px"></div></body></html>"#;
+        let mut doc = parse(html, 600.0);
+        let body_id = find_body_id(&doc).expect("body must exist");
+        let nid = NodeId::from(body_id);
+        let mut tree = PaginationLayoutTree::new(doc.deref_mut(), 800.0);
+
+        let known = taffy::Size {
+            width: Some(600.0),
+            height: None,
+        };
+        let avail = taffy::Size {
+            width: AvailableSpace::Definite(600.0),
+            height: AvailableSpace::MaxContent,
+        };
+        let run_mode = taffy::RunMode::PerformLayout;
+
+        // Clear first so a stale entry from resolve() does not interfere.
+        CacheTree::cache_clear(&mut tree, nid);
+
+        let stored = taffy::LayoutOutput::from_sizes_and_baselines(
+            taffy::Size {
+                width: 600.0,
+                height: 42.0,
+            },
+            taffy::Size {
+                width: 600.0,
+                height: 42.0,
+            },
+            taffy::Point::NONE,
+        );
+        CacheTree::cache_store(&mut tree, nid, known, avail, run_mode, stored);
+
+        let retrieved = CacheTree::cache_get(&tree, nid, known, avail, run_mode);
+        assert!(
+            retrieved.is_some(),
+            "cache_get should return the stored output after cache_store"
+        );
+        assert_eq!(
+            retrieved.unwrap().size.height,
+            42.0,
+            "retrieved height must match stored value"
+        );
+    }
 }
