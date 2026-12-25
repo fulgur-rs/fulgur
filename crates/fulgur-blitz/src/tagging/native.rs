@@ -216,15 +216,26 @@ impl NativeTags {
         drawables: &Drawables,
         children: &mut BTreeMap<Option<NodeId>, Vec<NodeId>>,
     ) {
-        // Collapse a flattened span only after all its structural children
-        // have moved into runs. A span can also contain independent blocks.
+        // Text-only scopes already belong to runs. Count them alongside
+        // images so their common wrapper folds once, in reading order.
+        self.inline_children
+            .extend(self.inline.nodes.keys().copied().filter(|id| {
+                !self.nodes.contains_key(id)
+                    && !children.contains_key(&Some(*id))
+                    && drawables
+                        .semantics
+                        .get(id)
+                        .is_some_and(|entry| self.inline.is_wrapper(*id, &entry.tag))
+            }));
+
+        // Never fold a wrapper that still owns independent blocks.
         let mut moved = BTreeMap::<NodeId, usize>::new();
         let mut folded = Vec::new();
         for &child in &self.inline_children {
             let mut parent = drawables.semantics[&child].parent;
             while let Some(id) = parent {
                 let wrapper = &drawables.semantics[&id];
-                if !matches!(wrapper.tag, super::PdfTag::Span) || self.nodes.contains_key(&id) {
+                if !self.inline.is_wrapper(id, &wrapper.tag) || self.nodes.contains_key(&id) {
                     break;
                 }
                 let count = moved.entry(id).or_default();
@@ -288,14 +299,6 @@ impl NativeTags {
                 continue;
             }
             let semantic = &drawables.semantics[&node];
-            // Flattened spans already own their marks within the paragraph.
-            if matches!(semantic.tag, super::PdfTag::Span)
-                && self.inline.nodes.contains_key(&node)
-                && !self.nodes.contains_key(&node)
-                && !children.contains_key(&Some(node))
-            {
-                continue;
-            }
             let (mut tag, list_note) = structure_tag(
                 drawables,
                 node,

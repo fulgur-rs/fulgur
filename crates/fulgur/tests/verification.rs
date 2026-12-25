@@ -1108,10 +1108,11 @@ fn native_inline_roles_keep_their_content() -> Result<(), Box<dyn std::error::Er
 }
 
 const FIGURE_HTML: &str = "<!doctype html><html lang=en><title>Figures</title><style>
-figure, figcaption, img.block { display:block } img { width:40px;height:40px }
+figure, figcaption, img.block { display:block } .inline, .inline figcaption { display:inline } img { width:40px;height:40px }
 </style><body><figure><img class=block src='figure.png' alt='黒い正方形'><figcaption lang=fr>Figure un</figcaption></figure>
 <figure><figcaption>Listing</figcaption><p style='break-before:page'>Source text</p></figure>
-<figure><img src='figure.png' alt='Inline'><figcaption>Diagram</figcaption></figure></body></html>";
+<figure><img src='figure.png' alt='Inline'><figcaption>Diagram</figcaption></figure>
+<div>Before<figure class=inline><img src='figure.png' alt='square'><figcaption lang=fr>Noir</figcaption></figure>After</div></body></html>";
 
 #[test]
 fn figure_caption_preserves_reading_order_and_image_alt() -> Result<(), Box<dyn std::error::Error>>
@@ -1147,6 +1148,17 @@ fn figure_caption_preserves_reading_order_and_image_alt() -> Result<(), Box<dyn 
             };
             assert_eq!(image.try_get_key(b"/Alt")?.try_get_utf8_value()?, b"Inline");
             child(&inline, 1, b"/Caption")?;
+
+            let outer = child(doc, 3, b"/Div")?;
+            assert_eq!(outer.try_get_key(b"/K")?.try_get_array_n_items()?, 3);
+            let group = child(&outer, 1, b"/Div")?;
+            assert_eq!(group.try_get_key(b"/K")?.try_get_array_n_items()?, 2);
+            let image = child(&group, 0, b"/Figure")?;
+            assert_eq!(image.try_get_key(b"/Alt")?.try_get_utf8_value()?, b"square");
+            let caption = child(&group, 1, b"/Caption")?;
+            assert_eq!(caption.try_get_key(b"/Lang")?.try_get_utf8_value()?, b"fr");
+            let mark = caption.try_get_key(b"/K")?.try_get_array_item(0)?;
+            assert!(mark.try_is_integer()? || mark.try_get_key(b"/MCID")?.try_is_integer()?);
             Ok(())
         });
     }

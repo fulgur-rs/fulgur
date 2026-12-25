@@ -3,6 +3,7 @@
 use crate::blitz_adapter::{BaseDocument, get_attr};
 use crate::drawables::NodeId;
 use std::collections::BTreeMap;
+use style::values::specified::box_::{DisplayInside, DisplayOutside};
 use yuba::Role;
 
 #[derive(Debug, Clone, Default)]
@@ -26,6 +27,16 @@ fn anonymous(doc: &BaseDocument, node: NodeId) -> bool {
 }
 
 impl InlineTags {
+    /// A block division keeps its own structure. Only a figure or caption
+    /// captured on a run path can move with the surrounding text.
+    pub fn is_wrapper(&self, id: NodeId, tag: &super::PdfTag) -> bool {
+        matches!(tag, super::PdfTag::Span)
+            || (matches!(tag, super::PdfTag::Div)
+                && self.nodes.get(&id).is_some_and(|node| {
+                    matches!(node.role, Role::Div | Role::Caption | Role::Note)
+                }))
+    }
+
     pub fn capture(&mut self, doc: &BaseDocument, owner: NodeId, brush: NodeId, start: usize) {
         if let Some(leaf) = self.capture_path(doc, owner, brush) {
             self.runs.entry(owner).or_default().insert(start, leaf);
@@ -85,6 +96,26 @@ impl InlineTags {
                     Role::Note
                 }
                 "code" => Role::Code,
+                name @ ("figure" | "figcaption") => {
+                    // An anonymous paragraph can have a block figure as a DOM
+                    // ancestor. Only capture groups flattened into this run.
+                    let Some(style) = node.primary_styles() else {
+                        continue;
+                    };
+                    let display = style.clone_display();
+                    if display.outside() != DisplayOutside::Inline
+                        || display.inside() != DisplayInside::Flow
+                    {
+                        continue;
+                    }
+                    if fulgur_pdf::is_document_note(&super::PdfTag::Div, get_attr(elem, "role")) {
+                        Role::Note
+                    } else if name == "figcaption" {
+                        Role::Caption
+                    } else {
+                        Role::Div
+                    }
+                }
                 "q" => Role::Quote,
                 "a" if get_attr(elem, "href").is_some_and(|s| !s.trim().is_empty()) => Role::Link,
                 _ if lang.is_some() => Role::Span,
