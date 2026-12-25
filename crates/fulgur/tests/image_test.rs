@@ -1,6 +1,8 @@
+mod support;
 use fulgur::asset::AssetBundle;
 use fulgur::config::{Margin, PageSize};
 use fulgur::engine::Engine;
+use support::content_stream::page_ops;
 
 // Minimal 1x1 red PNG (69 bytes) with valid CRCs
 const MINIMAL_PNG: &[u8] = &[
@@ -32,16 +34,10 @@ fn build_engine_no_assets() -> Engine {
 fn test_img_renders_to_pdf() {
     let engine = build_engine_with_image("logo.png");
     let html = r#"<html><body><div><img src="logo.png" style="display:block;width:100px;height:100px"></div></body></html>"#;
-    let pdf = engine.render(html).unwrap();
-    assert!(pdf.starts_with(b"%PDF"));
-
-    // Verify image data is embedded: PDF with image should be larger than without
-    let pdf_no_img = build_engine_no_assets().render(html).unwrap();
-    assert!(
-        pdf.len() > pdf_no_img.len(),
-        "PDF with image ({} bytes) should be larger than without ({} bytes)",
-        pdf.len(),
-        pdf_no_img.len()
+    assert_eq!(page_ops(engine.render(html).unwrap()).page_images, [1]);
+    assert_eq!(
+        page_ops(build_engine_no_assets().render(html).unwrap()).page_images,
+        [0]
     );
 }
 
@@ -49,15 +45,10 @@ fn test_img_renders_to_pdf() {
 fn test_img_with_dot_slash_prefix() {
     let engine = build_engine_with_image("logo.png");
     let html = r#"<html><body><div><img src="./logo.png" style="display:block;width:50px;height:50px"></div></body></html>"#;
-    let pdf = engine.render(html).unwrap();
-
-    // Verify ./logo.png resolves to same image as logo.png
-    let pdf_no_img = build_engine_no_assets().render(html).unwrap();
-    assert!(
-        pdf.len() > pdf_no_img.len(),
-        "PDF with ./logo.png ({} bytes) should be larger than without ({} bytes)",
-        pdf.len(),
-        pdf_no_img.len()
+    assert_eq!(page_ops(engine.render(html).unwrap()).page_images, [1]);
+    assert_eq!(
+        page_ops(build_engine_no_assets().render(html).unwrap()).page_images,
+        [0]
     );
 }
 
@@ -75,7 +66,7 @@ fn test_img_missing_image_no_error() {
     let html =
         r#"<html><body><img src="missing.png" style="width:50px;height:50px"></body></html>"#;
     let pdf = engine.render(html).unwrap();
-    assert!(pdf.starts_with(b"%PDF"));
+    assert_eq!(page_ops(pdf).page_images, [0]);
 }
 
 #[test]
@@ -83,5 +74,55 @@ fn test_img_no_assets_no_error() {
     let engine = build_engine_no_assets();
     let html = r#"<html><body><img src="logo.png" style="width:50px;height:50px"></body></html>"#;
     let pdf = engine.render(html).unwrap();
-    assert!(pdf.starts_with(b"%PDF"));
+    assert_eq!(page_ops(pdf).page_images, [0]);
+}
+
+#[test]
+fn bundled_intrinsic_size_obeys_css_and_html_constraints() {
+    let mut assets = AssetBundle::new();
+    assets.add_image("wide.jpg", include_bytes!("data/inks.jpg").to_vec());
+    let engine = Engine::builder().assets(assets).build();
+    for (attrs, width, height) in [
+        ("", 192., 12.),
+        ("width=128", 96., 6.),
+        ("style='height:32px'", 384., 24.),
+        ("style='width:80px;height:40px'", 60., 30.),
+    ] {
+        let html = format!("<!doctype html><img src='./wide.jpg' {attrs}>");
+        let layout = engine.layout(&html).unwrap();
+        let image = layout.drawables.images.values().next().unwrap();
+        assert_eq!(
+            (image.width.to_f32(), image.height.to_f32()),
+            (width, height),
+            "{attrs}"
+        );
+        let ops = page_ops(engine.render(&html).unwrap());
+        assert_eq!(ops.page_images, [1]);
+        let matrix = ops.first_placement.unwrap();
+        assert_eq!(
+            (matrix[0], matrix[3]),
+            (f64::from(width), f64::from(height)),
+            "{attrs}"
+        );
+    }
+}
+
+#[test]
+fn explicitly_collapsed_image_is_not_embedded() {
+    let engine = build_engine_with_image("logo.png");
+    let mut pdf = support::open_pdf(
+        engine
+            .render("<!doctype html><img src='logo.png' style='width:0;height:20px'>")
+            .unwrap(),
+    );
+    let ops = support::content_stream::inspect_pdf(&mut pdf);
+    assert!(ops.images.is_empty());
+    assert!(
+        !pdf.get_all_objects()
+            .unwrap()
+            .iter()
+            .any(|object| object.is_image(false).unwrap()),
+        "unreferenced image payload"
+    );
+    assert!(!pdf.any_warnings());
 }

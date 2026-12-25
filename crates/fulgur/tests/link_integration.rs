@@ -179,6 +179,48 @@ fn one_link_owns_text_and_multiple_inline_images() {
     assert_eq!(links[0].figures, ["A", "B"]);
 }
 
+#[cfg(feature = "raikiri")]
+#[test]
+fn reused_images_keep_each_link_destination_and_figure_name() {
+    use fulgur::{Backend, EngineExt};
+    let html = r##"<!doctype html>
+        <p style="writing-mode:vertical-rl;height:200px"><a href="#end">See<img
+          src="https://example.org/pixel.png" alt="Map" width="24" height="24"></a></p>
+        <p style="transform:rotate(10deg)"><a href="https://example.org/key"><img
+          src="https://example.org/pixel.png" alt="Legend" width="24" height="24">Key</a></p>
+        <p id="end" style="break-before:page">End</p>"##;
+    let mut assets = AssetBundle::new();
+    assets.add_image("https://example.org/pixel.png", MINIMAL_PNG.to_vec());
+    let engine = Engine::builder()
+        .assets(assets)
+        .tagged(true)
+        .template("links", html)
+        .build();
+    for bytes in [
+        engine.render_html_with(Backend::Raikiri, html).unwrap(),
+        engine
+            .render_template_streaming_with(Backend::Raikiri)
+            .unwrap(),
+    ] {
+        let mut pdf = support::open_pdf(bytes);
+        let ops = support::content_stream::inspect_pdf(&mut pdf);
+        assert_eq!(ops.images.len(), 1);
+        assert_eq!(ops.images.values().next(), Some(&2));
+        let links = support::links::collect(&mut pdf).unwrap();
+        assert!(!pdf.any_warnings());
+        assert_eq!(links.len(), 2, "{links:?}");
+        assert_eq!(links[0].target, Target::Page(2));
+        assert_eq!(links[0].figures, ["Map"]);
+        assert_eq!(
+            links[1].target,
+            Target::Uri("https://example.org/key".into())
+        );
+        assert_eq!(links[1].figures, ["Legend"]);
+        assert!(links.iter().all(|l| l.tag.is_some() && l.page == 1));
+        assert_ne!(links[0].tag, links[1].tag);
+    }
+}
+
 #[test]
 fn metadata_cannot_supply_a_second_clickable_page() {
     let bytes = Engine::builder()
@@ -293,5 +335,200 @@ fn inline_link_includes_padding_and_border_but_not_adjacent_text() {
     for (link, extra) in links[1..].iter().zip([36., 9.]) {
         assert!((link.rect.llx - plain.llx).abs() < 0.01, "{link:?}");
         assert!((link.rect.urx - plain.urx - extra).abs() < 0.01, "{link:?}");
+    }
+}
+
+#[cfg(feature = "raikiri")]
+#[test]
+fn decorated_link_fragments() {
+    use fulgur::{Backend, EngineExt, PdfSettings, PdfVersion};
+    let html = r##"<!doctype html><style>p{width:320px;margin:0}a{background:yellow}</style>
+    <p><a href="#end">Alpha</a> text</p>
+    <p><a href="#end" style="padding:0 10%">Alpha</a> text</p>
+    <p><a href="#end" style="padding:0 32px">Alpha</a> text</p>
+    <p>See <a href="#end">Alpha<br>I</a> text</p>
+    <p>See <a href="#end" style="padding:0 16px">Alpha<br>I</a> text</p>
+    <p>See <a href="#end" style="padding:0 16px">Alpha<br>I<br>Last</a> text</p>
+    <p>See <a href="https://example.org/percent" style="padding:0 5%">Alpha<br>I</a> text</p>
+    <p><a href="https://example.org/mixed">word אבג end</a> here</p>
+    <p><a href="#absent">Not found</a> <a href="#end">Jump</a></p>
+    <p id="end" style="break-before:page">End</p>"##;
+    use PdfVersion::*;
+    for version in [V1_4, V1_5, V1_6, V1_7, V2_0] {
+        let split = matches!(version, V1_4 | V1_5);
+        let e = Engine::builder()
+            .template("links", html)
+            .pdf_settings(PdfSettings {
+                version,
+                ..Default::default()
+            })
+            .build();
+        for bytes in [
+            e.render_html_with(Backend::Raikiri, html).unwrap(),
+            e.render_template_streaming_with(Backend::Raikiri).unwrap(),
+        ] {
+            let links = read(bytes);
+            assert_eq!(links.len(), if split { 14 } else { 9 }, "{links:?}");
+            let width = |i: usize| links[i].rect.urx - links[i].rect.llx;
+            let close = |a: f64, b: f64| assert!((a - b).abs() < 0.02, "{a} vs {b}: {links:?}");
+            close(width(1), width(0) + 48.);
+            close(width(2), width(1));
+            if !split {
+                for (link, count) in links[3..7].iter().zip([2, 2, 3, 2]) {
+                    assert_eq!(link.quads, count);
+                }
+                close(width(4), width(6));
+                assert!(width(4) < 240.);
+                assert_eq!(links[8].target, Target::Page(2));
+                continue;
+            }
+            for first in [5, 7, 10] {
+                close(width(first), width(3) + 12.);
+            }
+            for last in [6, 11] {
+                close(width(last), width(4) + 12.);
+            }
+            close(width(8), width(4));
+            assert!(width(9) < 240.);
+            assert!(width(12) > 0. && width(12) < 240.);
+            assert!(
+                links[..10]
+                    .iter()
+                    .all(|link| link.target == Target::Page(2))
+            );
+            assert_eq!(
+                links[10].target,
+                Target::Uri("https://example.org/percent".into())
+            );
+            assert_eq!(links[11].target, links[10].target);
+            assert_eq!(
+                links[12].target,
+                Target::Uri("https://example.org/mixed".into())
+            );
+            assert_eq!(links[13].target, Target::Page(2));
+        }
+    }
+}
+
+#[cfg(feature = "raikiri")]
+#[test]
+fn inline_links_preserve_layout_when_the_text_axis_changes() {
+    use fulgur::{Backend, EngineExt};
+    let html = r##"<!doctype html><style>p{width:320px;margin:0}</style>
+    <p><a href="#end">Alpha</a> text</p>
+    <p><span><a href="#end" style="padding:0 10%">Alpha</a> text</span></p>
+    <p style="transform:rotate(15deg)"><a href="#end">Alpha</a> text</p>
+    <p style="writing-mode:vertical-rl;height:200px"><a href="#end">Alpha</a> text</p>
+    <p id="end" style="break-before:page">End</p>"##;
+    let e = Engine::builder()
+        .tagged(true)
+        .template("links", html)
+        .build();
+    for bytes in [
+        e.render_html_with(Backend::Raikiri, html).unwrap(),
+        e.render_template_streaming_with(Backend::Raikiri).unwrap(),
+    ] {
+        let links = read(bytes);
+        assert_eq!(links.len(), 4, "{links:?}");
+        assert!(
+            links
+                .iter()
+                .all(|l| l.tag.is_some() && l.target == Target::Page(2)),
+            "{links:?}"
+        );
+        let width = |i: usize| links[i].rect.urx - links[i].rect.llx;
+        assert!((width(1) - width(0) - 48.).abs() < 0.02, "{links:?}");
+        assert_eq!(links[2].quads, 1, "{links:?}");
+        assert!(
+            links[3].rect.ury - links[3].rect.lly > width(3),
+            "{links:?}"
+        );
+    }
+}
+
+#[test]
+fn linked_images_keep_language_and_order() -> Result<(), Box<dyn std::error::Error>> {
+    let html = r#"<!doctype html><html lang="en"><p>
+      <a href="https://example.org/map"><span lang="fr"><img
+        src="https://example.org/pixel.png" alt="Carte" width="20" height="20"><img
+        src="https://example.org/pixel.png" alt="Nord" width="20" height="20"></span></a>
+      <a href="https://example.org/key"><span lang="de"><img
+        src="https://example.org/pixel.png" alt="Legende" width="20" height="20"></span></a>
+    </p></html>"#;
+    let mut assets = AssetBundle::new();
+    assets.add_image("https://example.org/pixel.png", MINIMAL_PNG.to_vec());
+    let engine = Engine::builder()
+        .assets(assets)
+        .tagged(true)
+        .template("links", html)
+        .build();
+    let check = |bytes| -> Result<(), Box<dyn std::error::Error>> {
+        let mut pdf = support::open_pdf(bytes);
+        let links = support::links::collect(&mut pdf)?;
+        assert_eq!(links.len(), 2, "{links:?}");
+        assert_ne!(links[0].tag, links[1].tag);
+        for (link, uri, lang, names) in [
+            (
+                &links[0],
+                "https://example.org/map",
+                "fr",
+                &["Carte", "Nord"][..],
+            ),
+            (&links[1], "https://example.org/key", "de", &["Legende"][..]),
+        ] {
+            assert_eq!(link.target, Target::Uri(uri.into()));
+            let owner = pdf.get_object_handle(link.tag.expect("tagged link"));
+            let mut span = None;
+            for kid in owner.try_get_key(b"/K")?.try_get_array_as_vector()? {
+                let role = kid.try_get_key(b"/S")?;
+                if role.try_is_name()? && role.try_get_name()? == b"/Span" {
+                    assert!(span.replace(kid).is_none());
+                }
+            }
+            let span = &span.expect("language span");
+            assert!(span.try_get_key(b"/P")?.is_same_object_as(&owner));
+            assert_eq!(
+                span.try_get_key(b"/Lang")?.try_get_utf8_value()?,
+                lang.as_bytes()
+            );
+            let figures = span.try_get_key(b"/K")?.try_get_array_as_vector()?;
+            assert_eq!(figures.len(), names.len());
+            for (figure, name) in figures.iter().zip(names) {
+                assert!(figure.try_get_key(b"/P")?.is_same_object_as(span));
+                assert_eq!(figure.try_get_key(b"/S")?.try_get_name()?, b"/Figure");
+                assert_eq!(
+                    figure.try_get_key(b"/Alt")?.try_get_utf8_value()?,
+                    name.as_bytes()
+                );
+                assert!(!figure.try_get_key(b"/K")?.is_null());
+            }
+        }
+        assert!(!pdf.any_warnings());
+        Ok(())
+    };
+    check(engine.render(html)?)?;
+    check(engine.render_template()?)?;
+    #[cfg(feature = "raikiri")]
+    {
+        use fulgur::{Backend, EngineExt};
+        check(engine.render_html_with(Backend::Raikiri, html)?)?;
+        check(engine.render_template_streaming_with(Backend::Raikiri)?)?;
+    }
+    Ok(())
+}
+
+#[cfg(feature = "raikiri")]
+#[test]
+fn zero_width_link_does_not_cover_adjacent_text() {
+    use fulgur::{Backend, EngineExt};
+    let html = r#"<!doctype html><p>Before <a href="https://example.org/hidden">&#8203;</a>After <a href="https://example.org/visible">Next</a></p>"#;
+    let engine = Engine::builder().template("links", html).build();
+    for bytes in [
+        engine.render_html_with(Backend::Raikiri, html).unwrap(),
+        engine
+            .render_template_streaming_with(Backend::Raikiri)
+            .unwrap(),
+    ] {
+        check_uri(bytes, "https://example.org/visible");
     }
 }

@@ -364,3 +364,41 @@ impl NativeTags {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tagging::{PdfTag, SemanticEntry};
+
+    #[test]
+    fn folding_an_inline_figure_preserves_its_independent_block_sibling() {
+        let mut d = Drawables::new();
+        let mut tags = NativeTags::default();
+        // A flattened inner span holds the figure. The outer span still
+        // owns a separate block and must remain in the structure tree.
+        let (paragraph, outer, inner, figure, block) = (1, 2, 3, 4, 5);
+        for (id, tag, parent) in [
+            (paragraph, PdfTag::P, None),
+            (outer, PdfTag::Span, Some(paragraph)),
+            (inner, PdfTag::Span, Some(outer)),
+            (figure, PdfTag::Figure, Some(inner)),
+            (block, PdfTag::Div, Some(outer)),
+        ] {
+            d.semantics.insert(
+                id,
+                SemanticEntry {
+                    tag,
+                    parent,
+                    alt_text: None,
+                },
+            );
+        }
+        tags.inline_child(paragraph, figure, None);
+        let mut children = d.semantic_children();
+        tags.fold_inline_children(&d, &mut children);
+        assert_eq!(tags.inline_children, BTreeSet::from([inner]));
+        assert!(!children.contains_key(&Some(inner)));
+        assert_eq!(children[&Some(outer)], [inner, block]);
+        assert_eq!(children[&Some(paragraph)], [outer]);
+    }
+}

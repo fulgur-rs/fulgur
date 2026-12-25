@@ -668,7 +668,7 @@ impl Engine {
                 HashMap::new()
             };
 
-        crate::blitz_adapter::resolve(&mut doc);
+        crate::blitz_adapter::resolve_with_assets(&mut doc, self.assets.as_ref());
 
         // The `@page` size / margin and resolved content box were computed
         // earlier (right after `extract_gcpm_from_inline_styles`) so the
@@ -1190,7 +1190,7 @@ impl Engine {
         let passes: Vec<Box<dyn crate::blitz_adapter::DomPass>> = Vec::new();
         crate::blitz_adapter::apply_passes(&mut doc, &passes, &ctx);
 
-        crate::blitz_adapter::resolve(&mut doc);
+        crate::blitz_adapter::resolve_with_assets(&mut doc, self.assets.as_ref());
         crate::blitz_adapter::relayout_position_fixed(
             &mut doc,
             self.config.content_width().as_pt().in_px().to_f32(),
@@ -1258,7 +1258,7 @@ impl Engine {
         let passes: Vec<Box<dyn crate::blitz_adapter::DomPass>> = Vec::new();
         crate::blitz_adapter::apply_passes(&mut doc, &passes, &ctx);
 
-        crate::blitz_adapter::resolve(&mut doc);
+        crate::blitz_adapter::resolve_with_assets(&mut doc, self.assets.as_ref());
         crate::blitz_adapter::relayout_position_fixed(
             &mut doc,
             self.config.content_width().as_pt().in_px().to_f32(),

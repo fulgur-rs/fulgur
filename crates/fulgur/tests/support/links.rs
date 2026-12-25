@@ -27,7 +27,7 @@ pub fn read(bytes: Vec<u8>) -> Vec<Link> {
     links
 }
 
-fn collect(
+pub(crate) fn collect(
     pdf: &mut flpdf::Pdf<std::io::Cursor<Vec<u8>>>,
 ) -> Result<Vec<Link>, Box<dyn std::error::Error>> {
     let pages = flpdf::pages::page_refs(pdf)?;
