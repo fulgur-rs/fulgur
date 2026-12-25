@@ -95,6 +95,8 @@ run = '''
 #!/usr/bin/env bash
 set -euo pipefail
 args=(-p fulgur-raikiri --features verapdf)
+# Check the registry manifest even before pinned dependencies are released.
+cargo package -p fulgur-raikiri --allow-dirty --no-verify --exclude-lockfile --offline
 deps=$(cargo tree "${args[@]}" --edges normal,build,dev --prefix none)
 if grep -E '^krilla(-svg)? v' <<< "$deps"; then
   echo "Unexpected dependency in native PDF output" >&2
