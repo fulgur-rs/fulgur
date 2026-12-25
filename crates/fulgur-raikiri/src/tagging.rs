@@ -298,7 +298,7 @@ fn classify(
     name: &str,
     ids: &Ids,
     version: (u8, u8),
-    parent: StructureRole,
+    (parent, mode_change): (StructureRole, bool),
 ) -> Option<(PdfTag, Option<StructureRole>)> {
     if is_decorative_image(dom, node, ids) {
         return None;
@@ -363,9 +363,10 @@ fn classify(
         },
         Some(kind) => kind,
         None if abbreviation(dom, node, name, version).is_some() => PdfTag::Span,
-        None if dom
-            .attr(node, "lang")
-            .is_some_and(|lang| !lang.trim().is_empty()) =>
+        None if mode_change
+            || dom
+                .attr(node, "lang")
+                .is_some_and(|lang| !lang.trim().is_empty()) =>
         {
             if page
                 .computed(node)

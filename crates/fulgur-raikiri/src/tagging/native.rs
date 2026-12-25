@@ -6,7 +6,23 @@ use super::{
 };
 use crate::paint::surface::Op;
 use std::io::{self, Write};
+use yuba::layout::{Layout, WritingMode};
 use yuba::{Document, Role, Tag, TagId};
+
+fn writing_mode(page: &Page<'_>, node: NodeId, inherited: WritingMode) -> WritingMode {
+    use raikiri_style::property::{Direction, WritingMode as Css};
+    let Some(style) = page.computed(node) else {
+        return inherited;
+    };
+    // The renderer-facing field can normalize orthogonal flows to horizontal.
+    match (style.cssom_writing_mode, style.direction) {
+        (Css::HorizontalTb, Direction::Ltr) => WritingMode::LtrTtb,
+        (Css::HorizontalTb, Direction::Rtl) => WritingMode::RtlTtb,
+        (Css::VerticalRl | Css::SidewaysRl, Direction::Ltr) => WritingMode::TtbRtl,
+        // PDF has no matching mode for left-to-right columns or bottom-up lines.
+        _ => inherited,
+    }
+}
 
 pub(crate) type Links = HashMap<usize, (TagId, Option<String>)>;
 
@@ -76,11 +92,13 @@ impl Items {
     }
 }
 struct Element {
+    mode: WritingMode,
     role: StructureRole,
     items: Items,
     properties: Option<Box<Properties>>,
 }
 struct Properties {
+    mode_change: Option<WritingMode>,
     tag: Tag,
     link_name: Option<String>,
     reserved: Option<Box<yuba::AnnotationTag>>,
@@ -89,6 +107,7 @@ struct Properties {
 impl Element {
     fn new(role: impl Into<StructureRole>) -> Self {
         Self {
+            mode: WritingMode::default(),
             role: role.into(),
             items: Items::default(),
             properties: None,
@@ -97,6 +116,7 @@ impl Element {
     fn properties(&mut self) -> &mut Properties {
         self.properties.get_or_insert_with(|| {
             Box::new(Properties {
+                mode_change: None,
                 tag: self.role.tag(),
                 link_name: None,
                 reserved: None,
@@ -171,7 +191,13 @@ impl Native {
         self.seen.extend(self.repeats.drain());
         self.ids = Ids::new();
     }
-    fn push(&mut self, parent: usize, order: Order, element: Element) -> usize {
+    fn push(&mut self, parent: usize, order: Order, mut element: Element) -> usize {
+        let inherited = self.elements[parent].mode;
+        element.mode = element
+            .properties
+            .as_ref()
+            .and_then(|p| p.mode_change)
+            .unwrap_or(inherited);
         let index = self.elements.len();
         self.elements.push(element);
         self.elements[parent]
@@ -199,6 +225,8 @@ impl Native {
             cursor = dom.parent(node);
         }
         for node in path.into_iter().rev() {
+            let inherited = self.elements[parent].mode;
+            let mode = writing_mode(page, node, inherited);
             if let Some(name) = dom.local_name(node)
                 && let Some((kind, role)) = classify(
                     page,
@@ -207,7 +235,7 @@ impl Native {
                     name,
                     &self.ids,
                     self.version,
-                    self.elements[parent].role,
+                    (self.elements[parent].role, mode != inherited),
                 )
                 && (!matches!(kind, PdfTag::Figure | PdfTag::H { .. }) || visible(page, node))
             {
@@ -219,6 +247,9 @@ impl Native {
                 } else {
                     convert(&kind)
                 };
+                if mode != inherited {
+                    element.properties().mode_change = Some(mode);
+                }
                 if let Some(language) = dom.attr(node, "lang").filter(|s| !s.trim().is_empty()) {
                     element.properties().tag.language = Some(language.to_owned());
                 }
@@ -435,6 +466,8 @@ impl Native {
     pub(crate) fn finish(self, doc: &mut Document<impl Write>) -> io::Result<Links> {
         let (root, mut elements, headers) = self.into_tree();
         let mut links = Links::new();
+        // At most one indirect dictionary per representable writing mode.
+        let mut layouts = [None, None, None];
         // Emit depth-first so wide sibling lists do not require a second
         // set of live Yuba elements. Only unresolved links stay open.
         let mut stack = vec![(
@@ -455,6 +488,7 @@ impl Native {
                     }
                     let element = &mut elements[child];
                     let Properties {
+                        mode_change,
                         mut tag,
                         link_name,
                         reserved,
@@ -462,6 +496,7 @@ impl Native {
                     } = match element.properties.take() {
                         Some(p) => *p,
                         None => Properties {
+                            mode_change: None,
                             tag: element.role.tag(),
                             link_name: None,
                             reserved: None,
@@ -476,6 +511,24 @@ impl Native {
                     } else {
                         doc.tag(Some(parent), tag)?
                     };
+                    if let Some(mode) = mode_change {
+                        let index = match mode {
+                            WritingMode::LtrTtb => 0,
+                            WritingMode::RtlTtb => 1,
+                            WritingMode::TtbRtl => 2,
+                        };
+                        if let Some(layout) = &layouts[index] {
+                            doc.reuse_tag_layout(&id, layout)?;
+                        } else {
+                            layouts[index] = Some(doc.set_tag_layout(
+                                &id,
+                                &Layout {
+                                    writing_mode: Some(mode),
+                                    ..Default::default()
+                                },
+                            )?);
+                        }
+                    }
                     stack.push((
                         link,
                         id,
