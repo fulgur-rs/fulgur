@@ -80,13 +80,7 @@ fn render_example(example_dir: &Path, out_path: &Path) {
         cmd.arg("--css").arg(css);
     }
 
-    // Match mise/update-examples.yml behavior for images: register
-    // every local image as an asset keyed by its filename. Keep the
-    // extension set in sync with the shell scripts in mise.toml,
-    // update-examples.yml, and release-prepare.yml — drift here would
-    // cause the committed-PDF match check to fail spuriously when a
-    // new image format is introduced in one place but not the other.
-    //
+    // Register images by filename, matching mise.toml and update-examples.yml.
     // `std::fs::read_dir()` does not guarantee any particular
     // enumeration order (per the stdlib docs), so we collect and
     // sort by path before passing `--image` flags. This keeps the
@@ -98,7 +92,10 @@ fn render_example(example_dir: &Path, out_path: &Path) {
         .filter_map(|entry| {
             let path = entry.ok()?.path();
             let ext = path.extension().and_then(|e| e.to_str())?;
-            if matches!(ext.to_ascii_lowercase().as_str(), "png" | "jpg" | "gif") {
+            if matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "png" | "jpg" | "gif" | "svg"
+            ) {
                 Some(path)
             } else {
                 None
@@ -235,8 +232,19 @@ fn pseudo_content_url_example_is_deterministic() {
 #[cfg(target_os = "linux")]
 #[test]
 fn committed_svg_matches_rendered() {
-    let root = repo_root();
-    let committed = root.join("examples/svg/index.pdf");
+    assert_committed_example("svg");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn committed_list_style_image_matches_rendered() {
+    assert_committed_example("list-style-image");
+}
+
+#[cfg(target_os = "linux")]
+fn assert_committed_example(name: &str) {
+    let dir = repo_root().join("examples").join(name);
+    let committed = dir.join("index.pdf");
     assert!(
         committed.exists(),
         "committed PDF missing: {}",
@@ -244,22 +252,22 @@ fn committed_svg_matches_rendered() {
     );
 
     let tmp = tempfile::tempdir().unwrap();
-    let out = tmp.path().join("svg-rendered.pdf");
-    render_example(&root.join("examples/svg"), &out);
+    let out = tmp.path().join("rendered.pdf");
+    render_example(&dir, &out);
 
     let rendered = std::fs::read(&out).expect("read rendered");
     let on_disk = std::fs::read(&committed).expect("read committed");
     assert_eq!(
         rendered.len(),
         on_disk.len(),
-        "examples/svg/index.pdf is stale — run `mise run update-examples` \
+        "examples/{name}/index.pdf is stale — run `mise run update-examples` \
          to regenerate ({} bytes expected, {} bytes committed)",
         rendered.len(),
         on_disk.len()
     );
     assert!(
         rendered == on_disk,
-        "examples/svg/index.pdf is stale — run `mise run update-examples`"
+        "examples/{name}/index.pdf is stale — run `mise run update-examples`"
     );
 }
 
