@@ -18,6 +18,7 @@ pub type Mark = yuba::ContentId;
 pub trait Surface<'doc> {
     fn start_margins(&mut self) {}
     fn begin_span(&mut self) -> Option<Mark>;
+    fn begin_layout_artifact(&mut self);
     fn end_span(&mut self);
 
     fn conic(
@@ -142,6 +143,13 @@ impl<'a, 'doc, W: Write> Native<'a, 'doc, W> {
 impl<'doc, W: Write> Surface<'doc> for Native<'_, '_, W> {
     fn start_margins(&mut self) {
         self.artifact = self.artifact.map(|_| yuba::ArtifactType::Pagination);
+    }
+    fn begin_layout_artifact(&mut self) {
+        self.apply(|s| {
+            s.page.begin_artifact(yuba::ArtifactType::Layout)?;
+            s.marked = true;
+            Ok(())
+        });
     }
     fn begin_span(&mut self) -> Option<Mark> {
         let mut mark = None;

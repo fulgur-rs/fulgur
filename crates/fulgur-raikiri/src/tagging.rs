@@ -123,16 +123,25 @@ impl Tags {
     }
 }
 
+fn decorative_svg(dom: DomView<'_>, node: NodeId) -> bool {
+    dom.local_name(node) == Some("svg")
+        && fulgur_core::tagging::decorative_svg(|key| dom.attr(node, key))
+}
+
 /// An explicit accessible name overrides an otherwise decorative empty alt.
 fn is_decorative_image(dom: DomView<'_>, node: NodeId, ids: &Ids) -> bool {
-    dom.local_name(node) == Some("img")
-        && dom
-            .attr(node, "alt")
-            .is_some_and(|alt| alt.trim().is_empty())
-        && image_name(dom, node, ids).is_none()
+    decorative_svg(dom, node)
+        || dom.local_name(node) == Some("img")
+            && dom
+                .attr(node, "alt")
+                .is_some_and(|alt| alt.trim().is_empty())
+            && image_name(dom, node, ids).is_none()
 }
 
 fn image_name(dom: DomView<'_>, node: NodeId, ids: &Ids) -> Option<String> {
+    if decorative_svg(dom, node) {
+        return None;
+    }
     dom.attr(node, "aria-labelledby")
         .and_then(|list| labelled_by(dom, ids, list))
         .or_else(|| {
@@ -142,6 +151,13 @@ fn image_name(dom: DomView<'_>, node: NodeId, ids: &Ids) -> Option<String> {
                 .map(str::to_owned)
         })
         .or_else(|| {
+            if dom.local_name(node) == Some("svg") {
+                return fulgur_core::tagging::svg_alternative(
+                    dom.children(node)
+                        .filter_map(|id| Some((dom.local_name(id)?, id))),
+                    |id| dom.text_content(id),
+                );
+            }
             dom.attr(node, "alt")
                 .filter(|s| !s.trim().is_empty())
                 .map(str::to_owned)
@@ -194,6 +210,14 @@ fn accessible_name(page: &Page<'_>, node: NodeId, ids: &Ids) -> Option<String> {
         }
         // A descendant can restore visibility even if its parent is hidden.
         let shown = style.map_or(*visible, |s| s.visibility == ComputedVisibility::Visible);
+        // Inline SVG is a single figure. Its internal titles and drawing
+        // labels must not leak into the enclosing heading or link name.
+        if tag == "svg" {
+            if shown && let Some(label) = image_name(dom, child, ids) {
+                text.push_str(&label);
+            }
+            continue;
+        }
         if shown {
             if tag == "img" && image.is_none() {
                 image = image_name(dom, child, ids);

@@ -1525,6 +1525,26 @@ fn inline_roles_validate_language_in_streaming_mode() {
 }
 
 #[test]
+fn inline_svg_names_respect_visibility_and_replace_descendant_text() {
+    let html = "<h1>Map <span hidden>Secret</span>\
+        <svg width='15' height='15' aria-label='East'><title>Old</title><desc>Legend</desc>\
+        <rect width='15' height='15'><title>Bar</title></rect></svg> today</h1>\
+        <h2>Only<svg width='15' height='15' role='presentation'><title>Decoration</title></svg>\
+        <svg width='15' height='15' style='visibility:hidden'><title>Hidden</title></svg></h2>\
+        <h3>See <svg width='15' height='15' aria-labelledby='name'><title>Old</title></svg></h3>\
+        <span id='name' hidden>West</span>";
+    for pdf in [tagged_pdf(html, &tagged()), stream_pdf(html)] {
+        for (level, name) in [
+            (b"H1", "Map East today"),
+            (b"H2", "Only"),
+            (b"H3", "See West"),
+        ] {
+            assert_eq!(text(elements(&pdf, level)[0], b"T"), name);
+        }
+    }
+}
+
+#[test]
 fn implicit_names_skip_hidden_descendants_but_explicit_labels_can_be_hidden() {
     let html = "<h1>Part<span hidden>Secret</span> One</h1>
         <h2><span style='display:none'>Hidden</span>Title<span hidden style='display:inline'>!</span></h2>

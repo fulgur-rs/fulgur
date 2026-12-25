@@ -525,6 +525,10 @@ fn walk_semantics(
         {
             return;
         }
+        if elem.name.local.as_ref() == "svg" && crate::blitz_adapter::decorative_svg(elem) {
+            out.decorative_svgs.insert(node_id);
+            return;
+        }
         // CaptionRestructurePass lifts the caption into a layout-only div.
         // Restore the table as its semantic parent, even for bottom captions.
         if elem.name.local.as_ref() == "div"
@@ -609,7 +613,9 @@ fn walk_semantics(
             // `SemanticEntry.alt_text` directly.
             let alt_text = if matches!(tag, crate::tagging::PdfTag::Figure) {
                 let (_opacity, visible) = extract_opacity_visible(node);
-                if visible {
+                if visible && elem.name.local.as_ref() == "svg" {
+                    crate::blitz_adapter::svg_name(doc, node)
+                } else if visible {
                     crate::blitz_adapter::explicit_name(doc, elem)
                         .or_else(|| get_attr(elem, "alt").map(str::to_owned))
                 } else {
@@ -666,6 +672,11 @@ fn walk_semantics(
                     alt_text,
                 },
             );
+
+            // An inline SVG is painted as one replaced object.
+            if elem.name.local.as_ref() == "svg" {
+                return;
+            }
 
             if is_li {
                 // Lbl / LBody 合成エントリを作成。

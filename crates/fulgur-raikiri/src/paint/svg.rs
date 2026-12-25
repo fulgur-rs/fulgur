@@ -4,7 +4,7 @@ use super::surface::Surface;
 use fulgur_core::{Error, Result};
 use yuba::geom::{NormalizedF32, Rect, Size, Transform};
 
-use raikiri_html::{Fragment, ImageContent, Page};
+use raikiri_html::{Fragment, ImageContent, InlineSvg, Page};
 
 pub(super) mod scene;
 
@@ -29,14 +29,9 @@ impl SvgCache {
         surface: &mut Surface<'_>,
         page: &Page<'_>,
         fragment: &Fragment<'_>,
+        svg: InlineSvg,
         host_group: bool,
     ) -> Result<()> {
-        let Some(svg) = page
-            .inline_svg(fragment)
-            .map_err(|error| Error::Layout(format!("inline SVG: {error}")))?
-        else {
-            return Ok(());
-        };
         let area = fragment.paint_rect();
         let size = Size::from_wh(svg.viewport.width, svg.viewport.height)
             .ok_or_else(|| Error::PdfGeneration("invalid SVG viewport".into()))?;

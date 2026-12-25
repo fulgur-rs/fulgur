@@ -2094,6 +2094,60 @@ pub(crate) fn explicit_name(
         })
 }
 
+pub(crate) fn decorative_svg(elem: &blitz_dom::node::ElementData) -> bool {
+    fulgur_core::tagging::decorative_svg(|key| get_attr(elem, key))
+}
+
+pub(crate) fn svg_name(doc: &BaseDocument, node: &Node) -> Option<String> {
+    let elem = node.element_data()?;
+    if decorative_svg(elem) {
+        return None;
+    }
+    explicit_name(doc, elem).or_else(|| {
+        fulgur_core::tagging::svg_alternative(
+            node.children.iter().filter_map(|&id| {
+                Some((doc.get_node(id)?.element_data()?.name.local.as_ref(), id))
+            }),
+            |id| element_text(doc, id),
+        )
+    })
+}
+
+pub(crate) fn link_text(doc: &BaseDocument, node: usize) -> Option<String> {
+    fulgur_core::tagging::content_label(
+        node,
+        |id| {
+            doc.get_node(id)
+                .into_iter()
+                .flat_map(|n| n.children.iter().copied())
+        },
+        |id| Some(doc.get_node(id)?.element_data()?.name.local.as_ref()),
+        |id| match &doc.get_node(id)?.data {
+            NodeData::Text(t) => Some(t.content.as_ref()),
+            _ => None,
+        },
+        |id| {
+            let child = doc.get_node(id)?;
+            let elem = child.element_data()?;
+            if display_is_none(doc, id) || visibility_is_hidden(doc, id) {
+                return None;
+            }
+            if elem.name.local.as_ref() == "svg" {
+                return svg_name(doc, child);
+            }
+            if get_attr(elem, "aria-hidden").is_some_and(|v| v.trim().eq_ignore_ascii_case("true"))
+            {
+                return None;
+            }
+            explicit_name(doc, elem).or_else(|| {
+                get_attr(elem, "alt")
+                    .filter(|s| !s.trim().is_empty())
+                    .map(str::to_owned)
+            })
+        },
+    )
+}
+
 /// Extract the parsed `usvg::Tree` from an inline `<svg>` element, if present.
 ///
 /// Blitz parses inline `<svg>` elements during DOM construction (default `svg`
@@ -2480,7 +2534,7 @@ fn caption_side_is_bottom(doc: &HtmlDocument, caption_id: usize) -> bool {
 /// True when the cascade computed `display: none` for `node_id`. A node with
 /// no resolved styles is treated as not-hidden — the caption restructure pass
 /// only *skips* on an explicit hidden cascade, never on missing styles.
-fn display_is_none(doc: &HtmlDocument, node_id: usize) -> bool {
+fn display_is_none(doc: &BaseDocument, node_id: usize) -> bool {
     doc.get_node(node_id)
         .and_then(|n| n.primary_styles())
         .is_some_and(|s| s.clone_display().is_none())
@@ -2491,7 +2545,7 @@ fn display_is_none(doc: &HtmlDocument, node_id: usize) -> bool {
 /// from leaking its caption: fulgur already suppresses such a table's cells,
 /// so restructuring would otherwise move the caption into a visible wrapper
 /// where it re-inherits `visible` and renders alone (fulgur-uoao).
-fn visibility_is_hidden(doc: &HtmlDocument, node_id: usize) -> bool {
+pub(crate) fn visibility_is_hidden(doc: &BaseDocument, node_id: usize) -> bool {
     use style::properties::longhands::visibility::computed_value::T as Visibility;
     doc.get_node(node_id)
         .and_then(|n| n.primary_styles())
