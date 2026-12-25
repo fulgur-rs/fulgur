@@ -22,6 +22,7 @@ pub fn live_stdin(binary: &str, checked: bool) {
     run(binary, true, checked, None, None, None, Some(0));
     if !checked {
         run(binary, true, false, None, None, None, Some(32 * 1024));
+        run(binary, true, false, None, None, None, Some(256 * 1024));
     }
 }
 
@@ -39,8 +40,13 @@ fn run(
     let input = dir.path().join("live.html");
     let mut cmd = Command::new(binary);
     cmd.arg("render");
-    if stdin_padding.is_some() {
+    let (lang, font, first, last) = if stdin_padding.is_some() {
         cmd.arg("--stdin").stdin(Stdio::piped());
+        cmd.arg("--font").arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../examples/.fonts/NotoSansJP-Regular.otf"
+        ));
+        ("ja", "font-family:'Noto Sans JP';", "日本", "語末")
     } else {
         assert!(
             Command::new("mkfifo")
@@ -50,7 +56,8 @@ fn run(
                 .success()
         );
         cmd.arg(&input);
-    }
+        ("en", "", "live", "tail")
+    };
     let image = if let Some(profile) = icc {
         cmd.args(["--cmyk-profile", profile]);
         fs::write(dir.path().join("inks.jpg"), INKS).unwrap();
@@ -92,8 +99,8 @@ fn run(
             None => Box::new(fs::OpenOptions::new().write(true).open(input).unwrap()),
         };
         let head = format!(
-            "<html lang=en><title>Report</title><style>@page{{margin:40px;@bottom-center{{content:counter(pages)}}}}p{{break-after:page;border:2px dotted blue;background:linear-gradient(red,blue);box-shadow:1px 2px 3px gray}}</style><body>{image}{}<!--",
-            "<p>live</p>".repeat(8),
+            "<html lang={lang}><meta charset=utf-8><title>Report</title><style>@page{{margin:40px;@bottom-center{{content:counter(pages)}}}}p{{{font}break-after:page;border:2px dotted blue;background:linear-gradient(red,blue);box-shadow:1px 2px 3px gray}}</style><body>{image}{}<!--",
+            format!("<p>{first}</p>").repeat(8),
         );
         // The shadow uses transparency, which is forbidden in PDF/A-1.
         let head = if opaque_only {
@@ -109,9 +116,20 @@ fn run(
             write!(file, "<!--{}-->", "x".repeat(padding)).unwrap();
         }
         assert!(head.len() < 1024);
-        file.write_all(head.as_bytes()).unwrap();
+        // Pause inside the first UTF-8 character of the final paragraph on
+        // stdin. The previous pages must not wait for the remaining bytes.
+        let ending = format!("--><p>{last}</p></body>");
+        let split = if stdin_padding.is_some() {
+            "--><p>".len() + 1
+        } else {
+            0
+        };
+        let (lead, tail) = ending.as_bytes().split_at(split);
+        let mut prefix = head.into_bytes();
+        prefix.extend_from_slice(lead);
+        file.write_all(&prefix).unwrap();
         wait.recv_timeout(Duration::from_secs(30)).unwrap();
-        file.write_all(b"--><p>tail</p></body>").unwrap();
+        file.write_all(tail).unwrap();
     });
     let mut reader = child.stdout.take().unwrap();
     let consumer = thread::spawn(move || {
@@ -159,13 +177,9 @@ fn run(
     assert!(pdf.ends_with(b"%%EOF\n"));
     // Keep the independent text extraction check. Use the original xref
     // without recovery to locate the exact encoded streams in the prefix.
-    assert!(
-        lopdf::Document::load_mem(&pdf)
-            .unwrap()
-            .extract_text(&[1])
-            .unwrap()
-            .contains("live")
-    );
+    let text = lopdf::Document::load_mem(&pdf).unwrap();
+    assert!(text.extract_text(&[1]).unwrap().contains(first));
+    assert!(text.extract_text(&[9]).unwrap().contains(last));
     let mut document = flpdf::Pdf::open_with_options(
         std::io::Cursor::new(pdf),
         flpdf::PdfOpenOptions {

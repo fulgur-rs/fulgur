@@ -5974,7 +5974,8 @@ fn reader_stream_preserves_late_read_failure_after_delivery() {
     }
     let html = long_input(PAGE_CSS, 8, |i| format!("<p>page {i}</p>"));
     let prefixed = format!("<!--{}-->{}", "x".repeat(1024), &html[..1024]);
-    for head in [&html[..1024], &prefixed] {
+    let delayed = format!("<!--{}-->{}", "x".repeat(256 * 1024), &html[..1024]);
+    for head in [&html[..1024], &prefixed, &delayed] {
         let mut bytes = Vec::new();
         let reader = head.as_bytes().chain(Disconnect);
         let err = Renderer::new(RenderOptions::default())
@@ -6010,12 +6011,13 @@ fn reader_bounds_extra_layout_requests_for_fragmented_input() {
     struct Fragments {
         left: usize,
         step: usize,
+        byte: u8,
     }
     impl Read for Fragments {
         fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
             let n = self.left.min(self.step).min(buf.len());
             self.left -= n;
-            buf[..n].fill(b'x');
+            buf[..n].fill(self.byte);
             Ok(n)
         }
     }
@@ -6041,6 +6043,7 @@ fn reader_bounds_extra_layout_requests_for_fragmented_input() {
         let reader = Fragments {
             left: 2 * 65536,
             step,
+            byte: b'x',
         };
         crate::stream::feed_reader(reader, &mut requests).unwrap();
         assert_eq!(requests.bytes, 2 * 65536);
@@ -6051,6 +6054,25 @@ fn reader_bounds_extra_layout_requests_for_fragmented_input() {
         };
         assert_eq!(requests.pauses, expected);
     }
+
+    // Preserve the prompt when a short text read crosses the initial boundary.
+    let mut crossing = Requests::default();
+    let reader = io::repeat(b'x').take(65535).chain(&b"xy"[..]);
+    crate::stream::feed_reader(reader, &mut crossing).unwrap();
+    assert_eq!(crossing.pauses, [65535, 65537]);
+
+    let mut requests = Requests::default();
+    let reader = Fragments {
+        left: 4 * 65536 - 1,
+        step: 1,
+        byte: b'>',
+    };
+    crate::stream::feed_reader(reader, &mut requests).unwrap();
+    let late: Vec<_> = requests.pauses.into_iter().filter(|&n| n > 65536).collect();
+    assert_eq!(
+        late,
+        (65537..65553).chain(131072..131088).collect::<Vec<_>>()
+    );
 }
 
 #[test]
