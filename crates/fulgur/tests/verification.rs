@@ -1327,15 +1327,43 @@ fn mixed_inline_svg_link_names_preserve_boundaries() {
     let engine = Engine::builder()
         .assets(support::structure::figure_assets())
         .tagged(true)
+        .template("mixed", html)
         .build();
-    let links = support::links::read(engine.render_html_with(Backend::Blitz, html).unwrap());
-    assert_eq!(links.len(), 3, "{links:?}");
-    for (link, expected) in links
-        .iter()
-        .zip(["Annual report PDF", "Read report now", "AB"])
-    {
-        assert_eq!(link.contents.as_deref(), Some(expected), "{links:?}");
+    let check = |bytes, backend| {
+        let links = support::links::read(bytes);
+        let mut seen = [false; 3];
+        for link in &links {
+            let support::links::Target::Uri(uri) = &link.target else {
+                panic!("unexpected link {link:?}");
+            };
+            let (index, expected) = match uri.as_str() {
+                "https://example.com/a" => (0, "Annual report PDF"),
+                "https://example.com/b" => (1, "Read report now"),
+                "https://example.com/c" => (2, "AB"),
+                _ => panic!("unexpected URI {uri}"),
+            };
+            seen[index] = true;
+            assert_eq!(
+                link.contents.as_deref(),
+                Some(expected),
+                "{backend:?} {link:?}"
+            );
+        }
+        assert!(
+            seen.into_iter().all(|present| present),
+            "{backend:?} {links:?}"
+        );
+    };
+    for &backend in BACKENDS {
+        check(engine.render_html_with(backend, html).unwrap(), backend);
     }
+    #[cfg(feature = "raikiri")]
+    check(
+        engine
+            .render_template_streaming_with(Backend::Raikiri)
+            .unwrap(),
+        Backend::Raikiri,
+    );
 }
 
 #[test]
