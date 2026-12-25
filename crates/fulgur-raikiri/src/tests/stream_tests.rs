@@ -2475,15 +2475,27 @@ fn writer_stream_arabic_order() {
     let (dir, _) = input(html);
     let path = dir.path().join("ar.pdf");
     std::fs::write(&path, &pdf).unwrap();
-    let o = std::process::Command::new("pdftotext")
-        .arg("-raw")
-        .arg(&path)
-        .arg("-")
-        .output()
-        .unwrap();
-    assert!(o.status.success());
-    let text = String::from_utf8(o.stdout).unwrap();
-    assert_eq!(text.trim().trim_matches(['\u{202b}', '\u{202c}']), "سلام");
+    let extract = |flags: &[&str]| {
+        let output = std::process::Command::new("pdftotext")
+            .args(flags)
+            .arg(&path)
+            .arg("-")
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        String::from_utf8(output.stdout).unwrap()
+    };
+    for flags in [&[][..], &["-layout"]] {
+        let text = extract(flags);
+        assert_eq!(text.trim().trim_matches(['\u{202b}', '\u{202c}']), "سلام");
+    }
+    // Some Noto Naskh Arabic versions give alef zero advance in lam-alef.
+    // Poppler -raw then emits separate RTL embeddings in paint order.
+    // Read those runs right to left, keeping the letters within each intact.
+    let raw = extract(&["-raw"]);
+    let runs = raw.trim().trim_matches(['\u{202b}', '\u{202c}']);
+    let logical: String = runs.rsplit("\u{202c}\u{202b}").collect();
+    assert_eq!(logical, "سلام", "{raw:?}");
 }
 
 const SPLIT_LINE: &str = "<style>@page{size:420px 60px;margin:0}body,p{margin:0;font:120px/140px sans-serif}</style><p>Split</p>";
