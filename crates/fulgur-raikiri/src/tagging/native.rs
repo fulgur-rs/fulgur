@@ -266,8 +266,11 @@ impl Native {
             tables: (doc.version() >= (1, 6)).then(TableLinks::default),
         })
     }
-    pub(super) fn begin_page(&mut self, page: &Page<'_>) {
+    pub(crate) fn clear_label_index(&mut self) {
         self.ids = Ids::new();
+    }
+
+    pub(super) fn begin_page(&mut self, page: &Page<'_>) {
         let dom = page.dom();
         for fragment in page.fragments() {
             let node = fragment.node();
@@ -300,7 +303,6 @@ impl Native {
     }
     pub(super) fn end_page(&mut self) {
         self.seen.extend(self.repeats.drain());
-        self.ids = Ids::new();
     }
     fn push(&mut self, parent: usize, order: Order, mut element: Element) -> usize {
         let inherited = self.elements[parent].mode;
