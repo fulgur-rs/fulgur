@@ -831,3 +831,36 @@ fn layout_limits_reach_files_and_templates() {
         }
     }
 }
+
+#[test]
+fn schema_infers_boolean_from_stdin_data() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("template.html");
+    std::fs::write(&path, "<p>{{ active }}</p>").unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_fulgur"))
+        .args(["template", "schema"])
+        .arg(path)
+        .args(["--data", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(br#"{"active":true}"#)
+        .unwrap();
+    let result = child.wait_with_output().unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let schema: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(schema["properties"]["active"]["type"], "boolean");
+}

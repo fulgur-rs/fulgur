@@ -150,19 +150,7 @@ fn checked_render(
     };
     match backend {
         EngineChoice::Blitz => {
-            let expanded;
-            let html = match source {
-                RenderInput::Html(html) => html,
-                RenderInput::Template => {
-                    expanded = engine.expand_template()?;
-                    &expanded
-                }
-                RenderInput::StreamingStdin => unreachable!("stdin streaming requires Raikiri"),
-                RenderInput::File(path) => {
-                    unreachable!("Blitz received a direct input path {path:?}")
-                }
-            };
-            engine.render_html_checked_to(html, out, check)?;
+            engine.render_html_checked_to(&source.blitz_html(engine)?, out, check)?;
         }
         #[cfg(feature = "raikiri")]
         EngineChoice::Raikiri => {
@@ -217,6 +205,22 @@ enum RenderInput<'a> {
     StreamingStdin,
     Template,
     File(&'a Path),
+}
+
+impl RenderInput<'_> {
+    fn blitz_html(&self, engine: &Engine) -> fulgur::Result<std::borrow::Cow<'_, str>> {
+        use std::borrow::Cow;
+        match self {
+            Self::Html(html) => Ok(Cow::Borrowed(html)),
+            Self::Template => engine.expand_template().map(Cow::Owned),
+            Self::File(path) => Err(fulgur::Error::Other(format!(
+                "direct file input {path:?} requires Raikiri"
+            ))),
+            Self::StreamingStdin => Err(fulgur::Error::Other(
+                "stdin streaming requires Raikiri".into(),
+            )),
+        }
+    }
 }
 
 /// Forwards `log::warn!` / `log::error!` from `fulgur` (e.g. the unknown
@@ -990,14 +994,7 @@ fn main() {
                         }
                     };
                 }
-                match &source {
-                    RenderInput::Html(html) => engine.render_to(html, out),
-                    RenderInput::Template => engine.render_to(&engine.expand_template()?, out),
-                    RenderInput::StreamingStdin => unreachable!("stdin streaming requires Raikiri"),
-                    RenderInput::File(path) => {
-                        unreachable!("Blitz received a direct input path {path:?}")
-                    }
-                }
+                engine.render_to(&source.blitz_html(&engine)?, out)
             };
             let result = if to_stdout {
                 #[cfg(any(unix, windows))]
@@ -1137,6 +1134,20 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blitz_rejects_direct_sources_before_opening_them() {
+        let engine = Engine::builder().build();
+        for input in [
+            RenderInput::StreamingStdin,
+            RenderInput::File(Path::new("missing.html")),
+        ] {
+            assert!(matches!(
+                input.blitz_html(&engine),
+                Err(fulgur::Error::Other(_))
+            ));
+        }
+    }
 
     #[test]
     fn ordinary_output_preserves_existing_file_on_late_failure() {
