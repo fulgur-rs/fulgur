@@ -778,6 +778,29 @@ mod storage_tests {
         }
     }
 
+    fn assert_element_order(element: &mut Element, expected: impl IntoIterator<Item = usize>) {
+        let mut items = ordered(element);
+        for index in expected {
+            assert!(matches!(items.next(), Some(Item::Element(i)) if i == index));
+        }
+        assert!(items.next().is_none());
+    }
+
+    #[test]
+    fn compact_table_order_counts_only_unconsumed_rows() {
+        let children = [Role::TR, Role::Caption, Role::TR].map(Element::new);
+        let mut table = Element::new(Role::Table);
+        for i in [2, 0, 1] {
+            table.items.push(((i as u64, 0, 0, 0), Item::Element(i)));
+        }
+        let mut items = ordered(&mut table);
+        assert_eq!(items.remaining_rows(&children), 2);
+        for (index, count) in [1, 1, 0].into_iter().enumerate() {
+            assert!(matches!(items.next(), Some(Item::Element(i)) if i == index));
+            assert_eq!(items.remaining_rows(&children), count);
+        }
+    }
+
     #[test]
     fn ordinary_nodes_keep_only_the_source_id_and_sort_stably() {
         let mut e = Element::new(Role::P);
@@ -785,15 +808,8 @@ mod storage_tests {
             let node = u64::MAX - (i % 4) as u64;
             e.items.push(((node, 0, 0, 0), Item::Element(i)));
         }
-        let Items::ByNode(entries) = &e.items else {
-            panic!("ordinary nodes must not retain generated text positions");
-        };
-        assert_eq!(entries.len(), 1024);
-        let actual = ordered(&mut e).map(|item| match item {
-            Item::Element(i) => i,
-            Item::Content(_) => unreachable!(),
-        });
-        assert!(actual.eq((0..4).rev().flat_map(|i| (i..1024).step_by(4))));
+        assert!(matches!(&e.items, Items::ByNode(entries) if entries.len() == 1024));
+        assert_element_order(&mut e, (0..4).rev().flat_map(|i| (i..1024).step_by(4)));
     }
 
     #[test]
@@ -812,11 +828,7 @@ mod storage_tests {
         for (i, key) in keys.into_iter().enumerate() {
             e.items.push((key, Item::Element(i)));
         }
-        let actual = ordered(&mut e).map(|item| match item {
-            Item::Element(i) => i,
-            Item::Content(_) => unreachable!(),
-        });
-        assert!(actual.eq([2, 7, 5, 6, 4, 0, 1, 3]));
+        assert_element_order(&mut e, [2, 7, 5, 6, 4, 0, 1, 3]);
     }
 
     #[test]
@@ -833,10 +845,9 @@ mod storage_tests {
         e.items.push(((7, 1, 2, 5), Item::Element(1024)));
         e.items.push(((6, 0, 0, 0), Item::Element(1025)));
         e.items.push(((7, 0, 0, 0), Item::Element(1026)));
-        let actual = ordered(&mut e).map(|item| match item {
-            Item::Element(i) => i,
-            Item::Content(_) => unreachable!(),
-        });
-        assert!(actual.eq([1025].into_iter().chain(0..1024).chain([1026, 1024])));
+        assert_element_order(
+            &mut e,
+            [1025].into_iter().chain(0..1024).chain([1026, 1024]),
+        );
     }
 }
