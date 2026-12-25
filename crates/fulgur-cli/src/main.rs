@@ -127,6 +127,8 @@ fn checked_render(
         validation::{Mode, VeraPdf},
     };
 
+    #[cfg(not(feature = "raikiri"))]
+    let _ = (stream, limits);
     let mut files = Vec::new();
     let mut names = std::collections::HashSet::new();
     for path in paths {
@@ -195,8 +197,6 @@ fn checked_render(
         #[cfg(not(feature = "raikiri"))]
         EngineChoice::Raikiri => unreachable!("feature checked before rendering"),
     }
-    #[cfg(not(feature = "raikiri"))]
-    let _ = (stream, limits);
     Ok(())
 }
 
@@ -1144,7 +1144,7 @@ mod tests {
         ] {
             assert!(matches!(
                 input.blitz_html(&engine),
-                Err(fulgur::Error::Other(_))
+                Err(fulgur::Error::Other(message)) if message.contains("Raikiri")
             ));
         }
     }
