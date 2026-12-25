@@ -8,6 +8,13 @@ use std::path::{Path, PathBuf};
 
 mod plugin;
 
+fn read_stdin_text() -> String {
+    std::io::read_to_string(std::io::stdin().lock()).unwrap_or_else(|error| {
+        eprintln!("Error reading stdin: {error}");
+        std::process::exit(1);
+    })
+}
+
 /// Layout engine selectable with `fulgur render --engine`.
 ///
 /// Both values exist in every build so the flag always parses; selecting
@@ -491,12 +498,7 @@ fn main() {
 
             let source = match (stream_file, stdin, input.as_deref()) {
                 (true, _, Some(path)) => RenderInput::Stream(path),
-                (false, true, _) => {
-                    let mut buf = String::new();
-                    std::io::Read::read_to_string(&mut std::io::stdin(), &mut buf)
-                        .expect("Failed to read stdin");
-                    RenderInput::Html(buf)
-                }
+                (false, true, _) => RenderInput::Html(read_stdin_text()),
                 (false, false, Some(path)) => {
                     RenderInput::Html(std::fs::read_to_string(path).unwrap_or_else(|e| {
                         eprintln!("Error reading {}: {e}", path.display());
@@ -595,10 +597,7 @@ fn main() {
             let source = match (data, source) {
                 (Some(data_path), RenderInput::Html(html)) => {
                     let json_str = if data_path.as_os_str() == "-" {
-                        let mut buf = String::new();
-                        std::io::Read::read_to_string(&mut std::io::stdin(), &mut buf)
-                            .expect("Failed to read JSON from stdin");
-                        buf
+                        read_stdin_text()
                     } else {
                         std::fs::read_to_string(&data_path).unwrap_or_else(|e| {
                             eprintln!("Error reading data file {}: {e}", data_path.display());
@@ -734,10 +733,7 @@ fn main() {
 
                 let schema = if let Some(ref data_path) = data {
                     let json_str = if data_path.as_os_str() == "-" {
-                        let mut buf = String::new();
-                        std::io::Read::read_to_string(&mut std::io::stdin(), &mut buf)
-                            .expect("Failed to read JSON from stdin");
-                        buf
+                        read_stdin_text()
                     } else {
                         std::fs::read_to_string(data_path).unwrap_or_else(|e| {
                             eprintln!("Error reading {}: {e}", data_path.display());
