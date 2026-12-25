@@ -640,6 +640,50 @@ fn streaming_image_index_deduplicates_across_source_paths() {
 }
 
 #[test]
+fn original_image_ids_respect_the_pdf_cache_limit_across_pages() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("images.html");
+    fs::write(
+        dir.path().join("inks.jpg"),
+        include_bytes!("../../fulgur/tests/data/inks.jpg"),
+    )
+    .unwrap();
+    // Two different interpolation settings create two PDF resources for
+    // the same source. The fourth page revisits the first setting.
+    fs::write(
+        &input,
+        "<style>p{break-after:page}</style>
+        <p><img src='inks.jpg'></p><p><img src='inks.jpg'></p>
+        <p><img style='image-rendering:pixelated' src='inks.jpg'></p>
+        <p><img src='inks.jpg'></p>",
+    )
+    .unwrap();
+    for (limit, expected) in [("0", 4), ("1", 3), ("2", 2)] {
+        let out = Command::new(env!("CARGO_BIN_EXE_fulgur"))
+            .arg("render")
+            .arg(&input)
+            .args([
+                "--engine",
+                "raikiri",
+                "--stream",
+                "--pdf-image-cache-limit",
+                limit,
+                "-o",
+                "-",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let pdf = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(pdf.matches("/DCTDecode").count(), expected, "limit {limit}");
+    }
+}
+
+#[test]
 fn stdin_page_before_eof() {
     live::live_stdin(env!("CARGO_BIN_EXE_fulgur"), false);
 }

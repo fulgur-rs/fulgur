@@ -541,7 +541,15 @@ impl<'a, W: Write> Sink<'a, '_, W> {
                                 return Err(std::io::Error::other("inconsistent image dimensions"));
                             }
                             let id = NativeImage { id, orientation };
-                            self.original_ids.insert(key, id);
+                            // This shortcut bypasses the writer's content index.
+                            // Give it the same per-index bound and reset policy.
+                            let limit = self.settings.image_cache_limit;
+                            if limit != Some(0) {
+                                if limit == Some(self.original_ids.len()) {
+                                    self.original_ids.clear();
+                                }
+                                self.original_ids.insert(key, id);
+                            }
                             return Ok(*e.insert(id));
                         }
                     }
