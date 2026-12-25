@@ -875,6 +875,12 @@ fn blitz_rejects_reader_without_consuming_it() {
 #[test]
 fn reader_delivers_first_page_before_requesting_the_tail() -> Result<(), Box<dyn std::error::Error>>
 {
+    check_reader_prefix(false)?;
+    check_reader_prefix(true)
+}
+
+#[cfg(feature = "raikiri")]
+fn check_reader_prefix(padded: bool) -> Result<(), Box<dyn std::error::Error>> {
     use flpdf::content_stream::{ParseControl, parse_content_operations};
     use fulgur::{PdfSettings, PdfVersion};
     use std::{
@@ -894,6 +900,18 @@ fn reader_delivers_first_page_before_requesting_the_tail() -> Result<(), Box<dyn
         fn flush(&mut self) -> io::Result<()> {
             self.flushed.set(self.bytes.len());
             Ok(())
+        }
+    }
+    // Split a multibyte character across two reads and interrupt the
+    // next one. No bytes may be skipped or fed twice on retry.
+    struct InterruptOnce(bool);
+    impl Read for InterruptOnce {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            if std::mem::take(&mut self.0) {
+                Err(io::ErrorKind::Interrupted.into())
+            } else {
+                Ok(0)
+            }
         }
     }
     struct Tail<'a> {
@@ -922,8 +940,12 @@ fn reader_delivers_first_page_before_requesting_the_tail() -> Result<(), Box<dyn
     ));
     head.push_str(&"<p>Body</p>".repeat(7));
     head.push_str("<!--");
+    let split = head.find('先').unwrap() + 1;
     let mut head = head.into_bytes();
-    head.resize(1024, b'x');
+    assert!(head.len() < 1024);
+    if padded {
+        head.resize(1024, b'x');
+    }
     let tail = "--><p id='last'>最終</p></body></html>".as_bytes();
     let complete = [head.as_slice(), tail].concat();
     for (version, ascii) in [
@@ -958,7 +980,10 @@ fn reader_delivers_first_page_before_requesting_the_tail() -> Result<(), Box<dyn
         };
         engine.render_reader_streaming_to_with(
             Backend::Raikiri,
-            head.as_slice().chain(&mut end),
+            head[..split]
+                .chain(InterruptOnce(true))
+                .chain(&head[split..])
+                .chain(&mut end),
             &mut sink,
         )?;
         let early = &sink.bytes[..end.arrived.unwrap()];
@@ -966,10 +991,14 @@ fn reader_delivers_first_page_before_requesting_the_tail() -> Result<(), Box<dyn
         assert!(early.starts_with(format!("%PDF-{major}.{minor}").as_bytes()));
         assert!(!early.windows(5).any(|w| w == b"%%EOF"));
         assert!(!ascii || sink.bytes.is_ascii());
-        assert!(
-            sink.bytes
-                == engine.render_reader_streaming_with(Backend::Raikiri, complete.as_slice())?
-        );
+        // Match layout pauses for the Vec comparison. With a padded
+        // prefix the normal first checkpoint already falls at the pause.
+        let full = if padded {
+            engine.render_reader_streaming_with(Backend::Raikiri, complete.as_slice())?
+        } else {
+            engine.render_reader_streaming_with(Backend::Raikiri, head.as_slice().chain(tail))?
+        };
+        assert!(sink.bytes == full);
         let mut pdf = support::open_pdf(sink.bytes.clone());
         let pages = flpdf::PageDocumentHelper::new(&mut pdf).get_all_pages()?;
         assert_eq!(pages.len(), 9);

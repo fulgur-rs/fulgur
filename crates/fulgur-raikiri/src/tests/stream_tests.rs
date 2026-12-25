@@ -1002,17 +1002,22 @@ fn native_pdf_settings_deliver_complete_page_content_before_eof() {
 }
 
 fn check_early_settings(tagged: bool, settings: PdfSettings) {
-    check_early_input(tagged, settings, false);
+    check_early_input(tagged, settings, false, false);
 }
 
 #[test]
 fn running_count_body_arrives_before_end_of_input() {
     for tagged in [false, true] {
-        check_early_input(tagged, PdfSettings::default(), true);
+        check_early_input(tagged, PdfSettings::default(), true, false);
     }
 }
 
-fn check_early_input(tagged: bool, settings: PdfSettings, running: bool) {
+#[test]
+fn generated_input_flush_delivers_pages_between_automatic_checkpoints() {
+    check_early_input(true, PdfSettings::default(), false, true);
+}
+
+fn check_early_input(tagged: bool, settings: PdfSettings, running: bool, flush: bool) {
     use std::io::Read;
     let (mut reader, mut pipe) = std::io::pipe().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
@@ -1043,6 +1048,10 @@ fn check_early_input(tagged: bool, settings: PdfSettings, running: bool) {
     );
     let mut arrived = 0;
     let mut html = long_input(&css, 8, |i| format!("<p>page {i}</p>"));
+    if flush {
+        // The automatic 1 KiB checkpoint sees only a comment.
+        html.insert_str(0, &format!("<!--{}-->", "x".repeat(1024)));
+    }
     if running {
         html = html.replace(
             "</head><body>",
@@ -1060,12 +1069,15 @@ fn check_early_input(tagged: bool, settings: PdfSettings, running: bool) {
             &Config::builder().tagged(tagged).build(),
             &mut pipe,
             |input| {
-                // A producer can block after the first KiB, without flushing.
-                input.write_all(&html.as_bytes()[..1024])?;
+                let pause = if flush { 2048 } else { 1024 };
+                input.write_all(&html.as_bytes()[..pause])?;
+                if flush {
+                    input.flush()?;
+                }
                 arrived = rx
                     .recv_timeout(std::time::Duration::from_secs(10))
                     .expect("page body before EOF");
-                input.write_all(&html.as_bytes()[1024..])?;
+                input.write_all(&html.as_bytes()[pause..])?;
                 Ok(())
             },
         )
@@ -5961,14 +5973,32 @@ fn reader_stream_preserves_late_read_failure_after_delivery() {
         }
     }
     let html = long_input(PAGE_CSS, 8, |i| format!("<p>page {i}</p>"));
-    let mut bytes = Vec::new();
-    let reader = html.as_bytes()[..1024].chain(Disconnect);
+    let prefixed = format!("<!--{}-->{}", "x".repeat(1024), &html[..1024]);
+    for head in [&html[..1024], &prefixed] {
+        let mut bytes = Vec::new();
+        let reader = head.as_bytes().chain(Disconnect);
+        let err = Renderer::new(RenderOptions::default())
+            .unwrap()
+            .render_reader_streaming_to(reader, None, &Config::default(), &mut bytes)
+            .unwrap_err();
+        assert!(err.to_string().contains("source disconnected"), "{err}");
+        assert!(bytes.windows(9).any(|w| w == b"endstream"));
+        assert!(bytes.windows(11).any(|w| w == b"/Type /Page"));
+        assert!(!bytes.windows(9).any(|w| w == b"startxref"));
+    }
+}
+
+#[test]
+fn invalid_html_reader_count_is_an_input_error() {
+    struct Invalid;
+    impl std::io::Read for Invalid {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            Ok(buf.len() + 1)
+        }
+    }
     let err = Renderer::new(RenderOptions::default())
         .unwrap()
-        .render_reader_streaming_to(reader, None, &Config::default(), &mut bytes)
+        .render_reader_streaming_to(Invalid, None, &Config::default(), &mut Vec::new())
         .unwrap_err();
-    assert!(err.to_string().contains("source disconnected"), "{err}");
-    assert!(bytes.windows(9).any(|w| w == b"endstream"));
-    assert!(bytes.windows(11).any(|w| w == b"/Type /Page"));
-    assert!(!bytes.windows(9).any(|w| w == b"startxref"));
+    assert!(err.to_string().contains("invalid HTML read count"), "{err}");
 }

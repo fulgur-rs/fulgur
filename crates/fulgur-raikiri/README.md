@@ -64,10 +64,14 @@ let pdf = fulgur_raikiri::render_html(
 
 `render_streaming` takes the same arguments and paints each page as soon as
 Raikiri finalizes it, while the input file is still being read.
-Short writes reach the parser at 1 KiB, then at each multiple of 64 KiB,
-even if the producer pauses without flushing. Explicit flushes deliver
-partial chunks without shifting these boundaries. Page delivery still
-depends on Raikiri's layout schedule and whether a page is final.
+Readers and named pipes request the first page after each short read that
+starts in the first 1 KiB, including reads crossing that boundary.
+Further reads use the regular 64 KiB input boundaries and adaptive
+layout schedule. A generated HTML producer can call
+`flush()` before waiting for the first page at any input position. Avoid flushing
+after every small write because each request can trigger layout. Open
+elements and table selection can still prevent delivery until more
+input arrives.
 Without validation, both Vec and writer output defer final page counts and
 link destinations through forward references. Delivered pages never change, so
 `<style>` elements inside `<body>` are ignored, as is a `position: fixed`

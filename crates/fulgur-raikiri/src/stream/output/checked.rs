@@ -67,10 +67,9 @@ impl crate::Renderer<'_> {
         mut check: Validation<'_, impl Verifier>,
     ) -> Result<Vec<Diagnostic>> {
         let settings = self.checked_settings(config, &mut check.archive)?;
-        let mut file = std::fs::File::open(input)?;
+        let file = std::fs::File::open(input)?;
         self.checked(Source::File(input), config, settings, out, check, |dest| {
-            std::io::copy(&mut file, dest)?;
-            Ok(())
+            crate::stream::feed_reader(file, dest)
         })
     }
 
@@ -81,15 +80,14 @@ impl crate::Renderer<'_> {
     /// Discard partial output on input, rendering, verifier or output errors.
     pub fn render_reader_checked_streaming_to(
         &self,
-        mut input: impl std::io::Read,
+        input: impl std::io::Read,
         base_dir: Option<&Path>,
         config: &Config,
         out: &mut dyn Write,
         check: Validation<'_, impl Verifier>,
     ) -> Result<Vec<Diagnostic>> {
         self.render_generated_checked_streaming_to(base_dir, config, out, check, |dest| {
-            std::io::copy(&mut input, dest)?;
-            Ok(())
+            crate::stream::feed_reader(input, dest)
         })
     }
 
@@ -214,8 +212,8 @@ impl crate::Renderer<'_> {
         with_resources(source, config, self, |resources, document_url| {
             let checked =
                 Checked::new(resources, document_url, config, self, settings, out, check)?;
-            let failure = checked.sink.failure.clone();
-            drive(resources, config, self, checked, failure, produce)
+            let delivery = checked.sink.delivery.clone();
+            drive(resources, config, self, checked, delivery, produce)
         })
     }
 
