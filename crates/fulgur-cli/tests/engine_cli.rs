@@ -22,6 +22,17 @@ fn run_cli(args: &[&str]) -> std::process::Output {
     Command::new(bin).args(args).output().expect("spawn fulgur")
 }
 
+#[cfg(feature = "raikiri")]
+#[path = "support/template_output.rs"]
+mod template_output;
+
+#[cfg(feature = "raikiri")]
+#[test]
+fn streaming_template_delivers_page_content_before_late_expansion_failure()
+-> Result<(), Box<dyn std::error::Error>> {
+    template_output::check(env!("CARGO_BIN_EXE_fulgur"))
+}
+
 #[test]
 fn template_fuel_requires_data() {
     let out = run_cli(&["render", "--stdin", "-o", "-", "--template-fuel", "10"]);

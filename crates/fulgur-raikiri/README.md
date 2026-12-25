@@ -203,16 +203,21 @@ conformance declarations and returns diagnostics. Verifier failures are
 errors in both modes. Discard all partial output on error. Authors still
 need to check reading order and the accuracy of text alternatives.
 
-The path dependency expects Yuba alongside the fulgur checkout.
-
 Use `fulgur render input.html --engine raikiri --stream -o output.pdf` in a
 Raikiri-enabled CLI or `EngineExt::render_streaming_with` in the Rust facade.
-Add `--data data.json` or use `EngineExt::render_template_streaming_with`
-to send MiniJinja output directly to layout. Other HTML producers can use
+Add `--data data.json` to send MiniJinja output directly to layout.
+In Rust, use `engine.render_template_streaming_to_with(Backend::Raikiri, &mut output)?`
+to write to a sink or `EngineExt::render_template_streaming_with` to collect
+the PDF in a byte vector. Other HTML producers can use
 `Renderer::render_generated_streaming` with a writer callback.
 Add `--tagged` to include the structure tree. Use `--stdin` in place of
 the input path to read from a pipe and resolve assets from the working directory.
 With `--data`, the CLI first reads the full template and JSON into memory.
+A template read from stdin has the name `template.html`, so a link such as
+`template.html#end` targets the current document.
+Page content can reach stdout while MiniJinja is still expanding the template.
+A later template error can leave a partial PDF on the pipe. Check the exit
+status before using the result.
 To validate the stream against PDF/UA-1,
 add `--pdf-ua --verapdf /path/to/verapdf`. To validate against PDF/A,
 use `--pdf-a 2u --verapdf /path/to/verapdf` or another supported profile.

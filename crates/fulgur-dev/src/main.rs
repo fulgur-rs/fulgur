@@ -106,6 +106,8 @@ fn base_dir(input: Option<&Path>) -> Result<PathBuf> {
     Ok(base)
 }
 
+const DEFAULT_TEMPLATE_NAME: &str = "template.html";
+
 fn load_template(
     input: Option<&Path>,
     data: &Path,
@@ -118,7 +120,7 @@ fn load_template(
     let name = input
         .and_then(Path::file_name)
         .and_then(|n| n.to_str())
-        .unwrap_or("template.html");
+        .unwrap_or(DEFAULT_TEMPLATE_NAME);
     let mut builder = fulgur_blitz::Engine::builder()
         .template(name, source)
         .data(values);
@@ -223,6 +225,9 @@ fn run(cli: Cli) -> Result<()> {
                 }
                 if let Some(name) = input.and_then(Path::file_name) {
                     renderer = renderer.with_document_name(Path::new(name));
+                } else if data.is_some() {
+                    // Use the same virtual filename as MiniJinja for stdin templates.
+                    renderer = renderer.with_document_name(Path::new(DEFAULT_TEMPLATE_NAME));
                 }
                 if stream && data.is_none() {
                     let base = base_dir(input)?;
