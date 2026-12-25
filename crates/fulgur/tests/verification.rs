@@ -1176,3 +1176,180 @@ fn checked_ua_figure_caption() {
         .render_template_streaming_to_with(Backend::Raikiri, &mut io::sink())
         .unwrap();
 }
+
+const ARIA_HEADINGS: &str = "<!doctype html><html lang=en><title>Report</title><body>
+<div role='heading' aria-level='1'>Report</div>
+<p role='HEADING' aria-level='2' lang='fr' style='break-before:page'>Suite</p>
+<div role='heading'>Details</div>
+<p aria-level='3'>Body</p>
+<h4 aria-level='3' hidden style='display:block'>Native</h4>
+<div role='heading' aria-level='6' style='display:none'>Hidden</div>
+<h6 style='visibility:hidden'>Invisible</h6>
+<div style='display:none'><h6>Nested</h6></div></body></html>";
+
+#[test]
+fn aria_headings_keep_level_language_and_content_across_pages()
+-> Result<(), Box<dyn std::error::Error>> {
+    let engine = Engine::builder()
+        .tagged(true)
+        .template("report", ARIA_HEADINGS)
+        .build();
+    for &backend in BACKENDS {
+        let check = |bytes| {
+            support::structure::check_document(bytes, |doc| {
+                for (i, level, title) in [
+                    (0, b"/H1", "Report"),
+                    (1, b"/H2", "Suite"),
+                    (2, b"/H2", "Details"),
+                ] {
+                    let heading = child(doc, i, level)?;
+                    assert_eq!(
+                        heading.try_get_key(b"/T")?.try_get_utf8_value()?,
+                        title.as_bytes()
+                    );
+                    assert!(!heading.try_get_key(b"/K")?.try_get_array_item(0)?.is_null());
+                    if i == 1 {
+                        assert_eq!(heading.try_get_key(b"/Lang")?.try_get_utf8_value()?, b"fr");
+                    }
+                }
+                child(doc, 3, b"/P")?;
+                child(doc, 4, b"/H3")?;
+                assert_eq!(doc.try_get_key(b"/K")?.try_get_array_n_items()?, 5);
+                Ok(())
+            });
+        };
+        check(engine.render_html_with(backend, ARIA_HEADINGS)?);
+        #[cfg(feature = "raikiri")]
+        if matches!(backend, Backend::Raikiri) {
+            check(engine.render_template_streaming_with(backend)?);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "raikiri")]
+#[test]
+fn named_aria_headings_without_marks_survive_layout_windows()
+-> Result<(), Box<dyn std::error::Error>> {
+    let html = "<div role='heading' aria-level='1' aria-label='Overview'></div>\
+        <p id='name'>Summary</p><p role='heading' aria-labelledby='name'></p>\
+        <span style='display:block;break-before:page' role='heading' aria-level='3' title='Details'></span>\
+        <div role='heading' aria-label='Hidden' style='visibility:hidden'></div>\
+        <div aria-label='Not a heading'></div>";
+    let engine = Engine::builder()
+        .tagged(true)
+        .template("report", html)
+        .build();
+    for bytes in [
+        engine.render_html_with(Backend::Raikiri, html)?,
+        engine.render_template_streaming_with(Backend::Raikiri)?,
+    ] {
+        support::structure::check_document(bytes, |doc| {
+            assert_eq!(doc.try_get_key(b"/K")?.try_get_array_n_items()?, 4);
+            for (index, role, title) in [
+                (0, b"/H1", "Overview"),
+                (2, b"/H2", "Summary"),
+                (3, b"/H3", "Details"),
+            ] {
+                let heading = child(doc, index, role)?;
+                assert_eq!(
+                    heading.try_get_key(b"/T")?.try_get_utf8_value()?,
+                    title.as_bytes()
+                );
+            }
+            Ok(())
+        });
+    }
+    Ok(())
+}
+
+#[test]
+fn hidden_inline_aria_heading_does_not_claim_visible_descendants()
+-> Result<(), Box<dyn std::error::Error>> {
+    let engine = Engine::builder().tagged(true).build();
+    for &backend in BACKENDS {
+        let bytes = engine.render_html_with(backend,
+            "<p>Start <span role='heading' aria-level='6' style='visibility:hidden'><span style='visibility:visible'>Topic</span></span> end</p>")?;
+        let pdf = lopdf::Document::load_mem(&bytes)?;
+        assert!(pdf.extract_text(&[1])?.contains("Topic"), "{backend:?}");
+        let mut structure = support::open_pdf(bytes);
+        for object in structure.get_all_objects()? {
+            if object.try_is_dictionary()? && object.try_has_key(b"/S")? {
+                assert_ne!(
+                    object.try_get_key(b"/S")?.try_get_name()?,
+                    b"/H6",
+                    "{backend:?}"
+                );
+            }
+        }
+        assert!(!structure.any_warnings());
+    }
+    Ok(())
+}
+
+#[test]
+fn inline_aria_heading_containers_own_their_text_once() -> Result<(), Box<dyn std::error::Error>> {
+    let engine = Engine::builder().tagged(true).build();
+    for &backend in BACKENDS {
+        for tag in ["div", "p", "h1"] {
+            let html = format!(
+                "<div>Start <{tag} role='heading' aria-level='1' style='display:inline'>Topic</{tag}> end</div>"
+            );
+            let bytes = engine.render_html_with(backend, &html)?;
+            support::structure::check_document(bytes, |doc| {
+                let parent = child(doc, 0, b"/Div")?;
+                assert_eq!(
+                    parent.try_get_key(b"/K")?.try_get_array_n_items()?,
+                    3,
+                    "{backend:?} {tag}"
+                );
+                let h = child(&parent, 1, b"/H1")?;
+                assert_eq!(h.try_get_key(b"/K")?.try_get_array_n_items()?, 1);
+                Ok(())
+            });
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn inline_aria_heading_owns_its_text_once() -> Result<(), Box<dyn std::error::Error>> {
+    let engine = Engine::builder().tagged(true).build();
+    for &backend in BACKENDS {
+        let bytes = engine.render_html_with(
+            backend,
+            "<p>Start <span role='heading' aria-level='1'>Topic</span> end</p>",
+        )?;
+        support::structure::check_document(bytes, |doc| {
+            let p = child(doc, 0, b"/P")?;
+            assert_eq!(p.try_get_key(b"/K")?.try_get_array_n_items()?, 3);
+            let h = child(&p, 1, b"/H1")?;
+            assert_eq!(h.try_get_key(b"/K")?.try_get_array_n_items()?, 1);
+            Ok(())
+        });
+    }
+    Ok(())
+}
+
+#[cfg(feature = "blitz-verapdf")]
+#[test]
+#[ignore = "requires veraPDF"]
+fn checked_ua_aria_headings() {
+    let engine = Engine::builder()
+        .template("headings", ARIA_HEADINGS)
+        .pdf_ua(true)
+        .verapdf(
+            std::env::var_os("VERAPDF").unwrap_or_else(|| "verapdf".into()),
+            None,
+        )
+        .build();
+    for &backend in BACKENDS {
+        engine
+            .render_html_to_with(backend, ARIA_HEADINGS, &mut io::sink())
+            .unwrap();
+    }
+    #[cfg(feature = "raikiri")]
+    engine
+        .render_template_streaming_to_with(Backend::Raikiri, &mut io::sink())
+        .unwrap();
+}
