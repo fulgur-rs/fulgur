@@ -205,6 +205,9 @@ can cause excessive resource use:
 
 **Mitigations:**
 
+- The CLI loads the explicit `--cmyk-profile` file into memory. Set
+  `--max-cmyk-profile-bytes` to reject oversized files before reading the
+  profile or HTML. Profiles embedded in images have a separate resource cost.
 - **[Recommendation]** SaaS operators should enforce:
   - HTML input size limit
   - Maximum page count per render

@@ -106,7 +106,9 @@ use the same name in HTML and the bundle, for example
 `<img src="logo.png">` with `--image logo.png=logo.png`.
 
 For Adobe CMYK or YCCK JPEGs, use `--cmyk-profile print.icc` to associate
-the retained samples with a CMYK ICC profile. In Rust, set
+the retained samples with a CMYK ICC profile. Use
+`--max-cmyk-profile-bytes 4194304` to accept profile files up to 4 MiB.
+This limit applies only to the explicit profile file. In Rust, set
 `assets.cmyk_profile = Some(std::sync::Arc::new(icc_bytes))` on the
 `AssetBundle`. This does not convert RGB artwork or set the output intent.
 Raikiri can reuse the original JPEG, PNG or WebP with its embedded ICC
@@ -306,6 +308,7 @@ fulgur render --pdf-ua --verapdf /path/to/verapdf --language en -o report.pdf re
 | `--bookmarks` | Generate PDF bookmarks (outline) from `h1`-`h6` headings | false |
 | `--tagged` | Enable Tagged PDF output (structure tree for accessibility) | false |
 | `--cmyk-profile` | CMYK ICC profile for retained ink samples | unset |
+| `--max-cmyk-profile-bytes <N>` | Maximum size in bytes of the explicit CMYK profile file | unset |
 | `--pdf-compress-fonts` | Compress embedded outline font subsets and Unicode maps. | off |
 | `--pdf-image-cache-limit N` | Limit image deduplication entries in the PDF writer. | unlimited |
 | `--pdf-paint-cache-limit N` | Limit entries in each PDF gradient, pattern and graphics state index. | unlimited |

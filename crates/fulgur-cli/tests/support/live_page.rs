@@ -53,7 +53,8 @@ fn run(
         cmd.arg(&input);
     }
     let image = if let Some(profile) = icc {
-        cmd.args(["--cmyk-profile", profile]);
+        cmd.args(["--cmyk-profile", profile, "--max-cmyk-profile-bytes"])
+            .arg(fs::metadata(profile).unwrap().len().to_string());
         fs::write(dir.path().join("inks.jpg"), INKS).unwrap();
         "<img src='inks.jpg' alt='Swatches'>"
     } else {

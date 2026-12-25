@@ -542,6 +542,39 @@ fn full_layout_stdout_template_and_existing_file_agree() {
 }
 
 #[test]
+fn cmyk_budget_is_checked_before_reading_html_or_replacing_output() {
+    let dir = TempDir::new().unwrap();
+    let profile = dir.path().join("print.icc");
+    let input = dir.path().join("missing.html");
+    let output = dir.path().join("doc.pdf");
+    std::fs::write(&output, b"previous").unwrap();
+    std::fs::write(&profile, [0; 132]).unwrap();
+    for mode in RENDER_MODES {
+        for (cap, message) in [
+            ("0", "exceeds --max-cmyk-profile-bytes"),
+            ("131", "exceeds --max-cmyk-profile-bytes"),
+            ("132", "invalid CMYK ICC header"),
+        ] {
+            let out = Command::new(env!("CARGO_BIN_EXE_fulgur"))
+                .arg("render")
+                .arg(&input)
+                .args(*mode)
+                .arg("--cmyk-profile")
+                .arg(&profile)
+                .args(["--max-cmyk-profile-bytes", cap, "-o"])
+                .arg(&output)
+                .output()
+                .unwrap();
+            let error = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(1), "{mode:?} {error}");
+            assert!(error.contains(message), "{mode:?} {error}");
+            assert!(out.stdout.is_empty());
+            assert_eq!(std::fs::read(&output).unwrap(), b"previous");
+        }
+    }
+}
+
+#[test]
 fn invalid_cmyk_profile_preserves_destination() {
     let dir = TempDir::new().unwrap();
     let html = dir.path().join("doc.html");
