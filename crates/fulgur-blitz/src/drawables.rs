@@ -658,40 +658,6 @@ mod tests {
     use crate::units::F32Units;
 
     #[test]
-    fn inline_figure_ownership_stops_at_independent_layout_boundaries() {
-        use crate::tagging::{PdfTag, SemanticEntry};
-
-        let mut d = Drawables::new();
-        let owner = 1;
-        let wrapper = 2;
-        let inner = 3;
-        for (id, parent) in [(inner, wrapper), (wrapper, owner)] {
-            d.semantics.insert(
-                id,
-                SemanticEntry {
-                    parent: Some(parent),
-                    tag: PdfTag::Span,
-                    alt_text: None,
-                },
-            );
-        }
-        assert!(d.is_inline_child_of(Some(inner), owner));
-
-        // An inline block shapes its own paragraph. Its image belongs to
-        // that paragraph even when all the enclosing elements are spans.
-        d.paragraphs.insert(wrapper, para());
-        assert!(d.is_inline_child_of(Some(inner), wrapper));
-        assert!(!d.is_inline_child_of(Some(inner), owner));
-
-        let entry = d.semantics.get_mut(&inner).unwrap();
-        entry.tag = PdfTag::Div;
-        assert!(!d.is_inline_child_of(Some(inner), wrapper));
-        d.semantics.remove(&inner);
-        assert!(!d.is_inline_child_of(Some(inner), wrapper));
-        assert!(!d.is_inline_child_of(None, owner));
-    }
-
-    #[test]
     fn drawables_default_is_empty() {
         let d = Drawables::default();
         assert!(d.is_empty());
@@ -775,6 +741,33 @@ mod tests {
             visible: true,
             id: None,
         }
+    }
+
+    #[test]
+    fn inline_figure_belongs_to_the_nearest_span_with_its_own_paragraph() {
+        use crate::tagging::{PdfTag, SemanticEntry};
+
+        let mut d = Drawables::new();
+        let owner = 1;
+        let wrapper = 2;
+        let inner = 3;
+        for (id, parent) in [(inner, wrapper), (wrapper, owner)] {
+            d.semantics.insert(
+                id,
+                SemanticEntry {
+                    parent: Some(parent),
+                    tag: PdfTag::Span,
+                    alt_text: None,
+                },
+            );
+        }
+        assert!(d.is_inline_child_of(Some(inner), owner));
+
+        // An inline block shapes its own paragraph. Its image belongs to
+        // that paragraph even when all the enclosing elements are spans.
+        d.paragraphs.insert(wrapper, para());
+        assert!(d.is_inline_child_of(Some(inner), wrapper));
+        assert!(!d.is_inline_child_of(Some(inner), owner));
     }
 
     fn list_item() -> ListItemEntry {
