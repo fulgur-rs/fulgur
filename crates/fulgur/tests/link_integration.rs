@@ -445,3 +445,87 @@ fn inline_links_preserve_layout_when_the_text_axis_changes() {
         );
     }
 }
+
+#[cfg(feature = "raikiri")]
+#[test]
+fn linked_images_keep_language_and_order() -> Result<(), Box<dyn std::error::Error>> {
+    use fulgur::{Backend, EngineExt};
+    let html = r#"<!doctype html><html lang="en"><p>
+      <a href="https://example.org/map"><span lang="fr"><img
+        src="https://example.org/pixel.png" alt="Carte" width="20" height="20"><img
+        src="https://example.org/pixel.png" alt="Nord" width="20" height="20"></span></a>
+      <a href="https://example.org/key"><span lang="de"><img
+        src="https://example.org/pixel.png" alt="Legende" width="20" height="20"></span></a>
+    </p></html>"#;
+    let mut assets = AssetBundle::new();
+    assets.add_image("https://example.org/pixel.png", MINIMAL_PNG.to_vec());
+    let engine = Engine::builder()
+        .assets(assets)
+        .tagged(true)
+        .template("links", html)
+        .build();
+    for bytes in [
+        engine.render(html)?,
+        engine.render_html_with(Backend::Raikiri, html)?,
+        engine.render_template_streaming_with(Backend::Raikiri)?,
+    ] {
+        let mut pdf = support::open_pdf(bytes);
+        let links = support::links::collect(&mut pdf)?;
+        assert_eq!(links.len(), 2, "{links:?}");
+        assert_ne!(links[0].tag, links[1].tag);
+        for (link, uri, lang, names) in [
+            (
+                &links[0],
+                "https://example.org/map",
+                "fr",
+                &["Carte", "Nord"][..],
+            ),
+            (&links[1], "https://example.org/key", "de", &["Legende"][..]),
+        ] {
+            assert_eq!(link.target, Target::Uri(uri.into()));
+            let owner = pdf.get_object_handle(link.tag.expect("tagged link"));
+            let mut span = None;
+            for kid in owner.try_get_key(b"/K")?.try_get_array_as_vector()? {
+                let role = kid.try_get_key(b"/S")?;
+                if role.try_is_name()? && role.try_get_name()? == b"/Span" {
+                    assert!(span.replace(kid).is_none());
+                }
+            }
+            let span = &span.expect("language span");
+            assert!(span.try_get_key(b"/P")?.is_same_object_as(&owner));
+            assert_eq!(
+                span.try_get_key(b"/Lang")?.try_get_utf8_value()?,
+                lang.as_bytes()
+            );
+            let figures = span.try_get_key(b"/K")?.try_get_array_as_vector()?;
+            assert_eq!(figures.len(), names.len());
+            for (figure, name) in figures.iter().zip(names) {
+                assert!(figure.try_get_key(b"/P")?.is_same_object_as(span));
+                assert_eq!(figure.try_get_key(b"/S")?.try_get_name()?, b"/Figure");
+                assert_eq!(
+                    figure.try_get_key(b"/Alt")?.try_get_utf8_value()?,
+                    name.as_bytes()
+                );
+                assert!(!figure.try_get_key(b"/K")?.is_null());
+            }
+        }
+        assert!(!pdf.any_warnings());
+    }
+    Ok(())
+}
+
+#[cfg(feature = "raikiri")]
+#[test]
+fn zero_width_link_does_not_cover_adjacent_text() {
+    use fulgur::{Backend, EngineExt};
+    let html = r#"<!doctype html><p>Before <a href="https://example.org/hidden">&#8203;</a>After <a href="https://example.org/visible">Next</a></p>"#;
+    let engine = Engine::builder().template("links", html).build();
+    for bytes in [
+        engine.render_html_with(Backend::Raikiri, html).unwrap(),
+        engine
+            .render_template_streaming_with(Backend::Raikiri)
+            .unwrap(),
+    ] {
+        check_uri(bytes, "https://example.org/visible");
+    }
+}
