@@ -981,9 +981,11 @@ fn native_stream_opacity() {
     );
 }
 
+const INLINE_IMAGE_SRC: &str = "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'><rect width='8' height='8'/></svg>";
+
 #[test]
 fn native_stream_image_order_and_alt() {
-    let image = "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'><rect width='8' height='8'/></svg>";
+    let image = INLINE_IMAGE_SRC;
     let pdf = stream_pdf(&format!(
         "<style>p::before{{content:'Start ' url(\"{image}\") ' end '}}</style><p>Body</p>"
     ));
@@ -1095,7 +1097,7 @@ fn native_stream_preserves_attributes_on_sparse_elements() {
 
 #[test]
 fn image_accessible_names_follow_explicit_labelling() {
-    let image = "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'><rect width='8' height='8'/></svg>";
+    let image = INLINE_IMAGE_SRC;
     let html = format!(
         r#"<html lang="en"><title>Report</title><p id="a">Chart</p><p id="b">one</p>
         <p><img src="{image}" alt="Other" aria-label="Label" aria-labelledby="a missing b">
@@ -1122,7 +1124,7 @@ fn image_accessible_names_follow_explicit_labelling() {
 #[test]
 #[ignore = "requires veraPDF"]
 fn checked_ua_image_label_in_streamed_link() {
-    let image = "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'><rect width='8' height='8'/></svg>";
+    let image = INLINE_IMAGE_SRC;
     let html = format!(
         r#"<html lang="en"><title>Report</title><p id="caption">Chart</p>
         <p><a href="https://example.com/"><img src="{image}" aria-labelledby="caption"></a></p></html>"#
@@ -1894,4 +1896,71 @@ fn writing_modes_preserve_direction_changes_on_transparent_wrappers() {
         b"RlTb"
     );
     assert!(!elements(&pdf, b"Div")[0].has(b"A"));
+}
+
+fn inline_images() -> String {
+    format!(
+        r#"<!doctype html><html lang="en"><title>Report</title>
+    <span hidden id="region">East</span>
+    <h1>Map <span lang="fr"><img alt="Nord" src="{INLINE_IMAGE_SRC}" width="8" height="8"></span> today</h1>
+    <h2 title="Fallback"><img alt="Logo" src="{INLINE_IMAGE_SRC}" width="8" height="8"></h2>
+    <p>Note <span role="doc-footnote" lang="de"><a href="https://example.com/">Read <img
+    alt="Old" aria-labelledby="region" src="{INLINE_IMAGE_SRC}" width="8" height="8"> and <img
+    aria-label="West" alt="Other" src="{INLINE_IMAGE_SRC}" width="8" height="8"></a></span></p>
+    </html>"#
+    )
+}
+
+#[test]
+fn inline_image_names_follow_text_order_and_preserve_note_language() {
+    let html = inline_images();
+    for pdf in [tagged_pdf(&html, &tagged()), stream_pdf(&html)] {
+        assert_eq!(elements(&pdf, b"Figure").len(), 4, "{}", outline(&pdf));
+        assert_eq!(text(elements(&pdf, b"Span")[0], b"Lang"), "fr");
+        assert_eq!(text(elements(&pdf, b"H1")[0], b"T"), "Map Nord today");
+        assert_eq!(text(elements(&pdf, b"H2")[0], b"T"), "Logo");
+        assert_eq!(text(elements(&pdf, b"Note")[0], b"Lang"), "de");
+        let page = pdf.get_dictionary(pdf.get_pages()[&1]).unwrap();
+        let annotations = page.get_deref(b"Annots", &pdf).unwrap().as_array().unwrap();
+        assert!(!annotations.is_empty());
+        for item in annotations {
+            let annotation = resolve(&pdf, item).as_dict().unwrap();
+            assert_eq!(text(annotation, b"Contents"), "Read East and West");
+        }
+    }
+}
+
+#[test]
+fn inline_image_names_exclude_hidden_artwork() {
+    let image = INLINE_IMAGE_SRC;
+    let html = format!(
+        r#"<h1>Report<img src="{image}" aria-hidden="true" alt="Hidden"><img src="{image}" alt=""></h1>
+        <h2 aria-label="Explicit">Old <img src="{image}" alt="Visible"></h2>"#
+    );
+    for pdf in [tagged_pdf(&html, &tagged()), stream_pdf(&html)] {
+        let figures = elements(&pdf, b"Figure");
+        assert_eq!(figures.len(), 1, "{}", outline(&pdf));
+        assert_eq!(text(figures[0], b"Alt"), "Visible");
+        assert_eq!(text(elements(&pdf, b"H1")[0], b"T"), "Report");
+        assert_eq!(text(elements(&pdf, b"H2")[0], b"T"), "Explicit");
+        // All three rectangles still paint, only the visible label gets a figure.
+        let content = pdf.get_page_content(pdf.get_pages()[&1]);
+        let ops = lopdf::content::Content::decode(&content)
+            .unwrap()
+            .operations;
+        assert_eq!(
+            ops.iter()
+                .filter(|op| matches!(op.operator.as_str(), "f" | "f*" | "Do"))
+                .count(),
+            3
+        );
+    }
+}
+
+#[cfg(feature = "verapdf")]
+#[test]
+#[ignore = "requires veraPDF"]
+fn inline_image_names_pass_pdf_ua() {
+    let pdf = tagged_pdf(&inline_images(), &pdf_ua());
+    assert_eq!(text(elements(&pdf, b"H1")[0], b"T"), "Map Nord today");
 }

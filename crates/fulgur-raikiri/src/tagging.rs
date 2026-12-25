@@ -131,14 +131,21 @@ fn decorative_svg(dom: DomView<'_>, node: NodeId) -> bool {
         )
 }
 
+fn aria_hidden(dom: DomView<'_>, node: NodeId) -> bool {
+    dom.attr(node, "aria-hidden")
+        .is_some_and(|value| value.trim().eq_ignore_ascii_case("true"))
+}
+
 /// An explicit accessible name overrides an otherwise decorative empty alt.
 fn is_decorative_image(dom: DomView<'_>, node: NodeId, ids: &Ids) -> bool {
-    decorative_svg(dom, node)
-        || dom.local_name(node) == Some("img")
-            && dom
-                .attr(node, "alt")
-                .is_some_and(|alt| alt.trim().is_empty())
-            && image_name(dom, node, ids).is_none()
+    if dom.local_name(node) != Some("img") {
+        return decorative_svg(dom, node);
+    }
+    aria_hidden(dom, node)
+        || (dom
+            .attr(node, "alt")
+            .is_some_and(|alt| alt.trim().is_empty())
+            && image_name(dom, node, ids).is_none())
 }
 
 fn image_name(dom: DomView<'_>, node: NodeId, ids: &Ids) -> Option<String> {
@@ -169,7 +176,7 @@ fn image_name(dom: DomView<'_>, node: NodeId, ids: &Ids) -> Option<String> {
 
 /// The accessible name of the link or heading `node`: the text of the
 /// elements its `aria-labelledby` refers to, then its `aria-label`,
-/// text, title or the accessible name of a descendant image.
+/// visible content (including image names in DOM order), then title.
 fn accessible_name(page: &Page<'_>, node: NodeId, ids: &Ids) -> Option<String> {
     use raikiri_html::computed::{ComputedDisplay, ComputedVisibility};
     let dom = page.dom();
@@ -183,7 +190,6 @@ fn accessible_name(page: &Page<'_>, node: NodeId, ids: &Ids) -> Option<String> {
         return Some(label);
     }
     let mut text = String::new();
-    let mut image = None;
     let mut stack = smallvec::SmallVec::<[(_, bool); 4]>::new();
     let root_visible = page
         .computed(node)
@@ -204,45 +210,35 @@ fn accessible_name(page: &Page<'_>, node: NodeId, ids: &Ids) -> Option<String> {
             continue;
         };
         let style = page.computed(child);
-        if style.is_some_and(|s| s.display == ComputedDisplay::None)
-            || dom
-                .attr(child, "aria-hidden")
-                .is_some_and(|v| v.eq_ignore_ascii_case("true"))
-        {
+        if style.is_some_and(|s| s.display == ComputedDisplay::None) || aria_hidden(dom, child) {
             continue;
         }
         // A descendant can restore visibility even if its parent is hidden.
         let shown = style.map_or(*visible, |s| s.visibility == ComputedVisibility::Visible);
-        // Inline SVG is a single figure. Its internal titles and drawing
-        // labels must not leak into the enclosing heading or link name.
-        if tag == "svg" {
+        // Each image contributes its name in place. Skip SVG descendants
+        // so titles and drawing labels cannot duplicate the figure name.
+        if matches!(tag, "svg" | "img") {
             if shown && let Some(label) = image_name(dom, child, ids) {
                 text.push_str(&label);
             }
             continue;
         }
-        if shown {
-            if tag == "img" && image.is_none() {
-                image = image_name(dom, child, ids);
-            }
-            if !text.is_empty()
-                && !text.ends_with(char::is_whitespace)
-                && (tag == "br"
-                    || style.is_some_and(|s| {
-                        !s.display.is_inline_level() && s.display != ComputedDisplay::Contents
-                    }))
-            {
-                text.push(' ');
-            }
+        if shown
+            && !text.is_empty()
+            && !text.ends_with(char::is_whitespace)
+            && (tag == "br"
+                || style.is_some_and(|s| {
+                    !s.display.is_inline_level() && s.display != ComputedDisplay::Contents
+                }))
+        {
+            text.push(' ');
         }
         stack.push((dom.children(child), shown));
     }
     if !text.is_empty() && text.trim().len() == text.len() {
         return Some(text);
     }
-    nonempty(&text)
-        .or_else(|| dom.attr(node, "title").and_then(nonempty))
-        .or_else(|| image.as_deref().and_then(nonempty))
+    nonempty(&text).or_else(|| dom.attr(node, "title").and_then(nonempty))
 }
 
 /// The text of the elements named by the space-separated ID list `ids`,
