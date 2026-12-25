@@ -4687,6 +4687,26 @@ mod tests {
     use crate::units::F32Units;
 
     #[test]
+    fn layout_borrows_bundled_font_storage_until_document_drop() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/.fonts/NotoSans-Regular.ttf");
+        let font = Arc::new(std::fs::read(path).unwrap());
+        let mut doc = parse_inner(
+            "<p style='font-family: Noto Sans'>Hello</p>",
+            400.,
+            300,
+            std::slice::from_ref(&font),
+            false,
+            None,
+            None,
+        );
+        resolve(&mut doc);
+        assert!(Arc::strong_count(&font) > 1);
+        drop(doc);
+        assert_eq!(Arc::strong_count(&font), 1);
+    }
+
+    #[test]
     fn resolve_strips_inline_svg_file_image_refs() {
         let dir = tempfile::tempdir().unwrap();
         let png = dir.path().join("secret.png");
