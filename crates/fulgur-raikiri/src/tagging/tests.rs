@@ -1964,3 +1964,32 @@ fn inline_image_names_pass_pdf_ua() {
     let pdf = tagged_pdf(&inline_images(), &pdf_ua());
     assert_eq!(text(elements(&pdf, b"H1")[0], b"T"), "Map Nord today");
 }
+
+#[test]
+fn block_image_names_preserve_word_boundaries() {
+    let image = INLINE_IMAGE_SRC;
+    let html = format!(
+        r#"<style>img {{ display:block }}</style>
+        <h1>First<img src="{image}" alt="">Second</h1>
+        <h2>Map<img src="{image}" alt="North"><img src="{image}" alt="South">today</h2>
+        <h3>A<img style="display:inline" src="{image}" alt="B">C</h3>
+        <h4>See <img src="{image}" alt="Map"> now</h4>
+        <p><a href="https://example.com/">Read<img src="{image}" alt="Map">now</a></p>"#
+    );
+    for pdf in [tagged_pdf(&html, &tagged()), stream_pdf(&html)] {
+        assert_eq!(text(elements(&pdf, b"H1")[0], b"T"), "First Second");
+        assert_eq!(
+            text(elements(&pdf, b"H2")[0], b"T"),
+            "Map North South today"
+        );
+        assert_eq!(text(elements(&pdf, b"H3")[0], b"T"), "ABC");
+        assert_eq!(text(elements(&pdf, b"H4")[0], b"T"), "See Map now");
+        let page = pdf.get_dictionary(pdf.get_pages()[&1]).unwrap();
+        let annotations = page.get_deref(b"Annots", &pdf).unwrap().as_array().unwrap();
+        assert!(!annotations.is_empty());
+        for item in annotations {
+            let annotation = resolve(&pdf, item).as_dict().unwrap();
+            assert_eq!(text(annotation, b"Contents"), "Read Map now");
+        }
+    }
+}
