@@ -71,10 +71,28 @@ fn init_logging() {
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
+#[cfg_attr(windows, path = "stdout_windows.rs")]
 mod stdout;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use stdout::StdoutIsolator;
+
+/// A missing redirect can corrupt a PDF pipe. With file output it only
+/// affects where parser diagnostics appear.
+#[cfg(any(unix, windows))]
+fn check_stdout_isolation(to_stdout: bool, isolated: bool) -> bool {
+    if to_stdout && !isolated {
+        eprintln!(
+            "Error: failed to isolate stdout for `-o -` output. \
+             Refusing to write PDF bytes without protection — \
+             dependency output could corrupt the stream. \
+             Retry with `-o <file>` or investigate the environment \
+             (check standard handles and open file limits)."
+        );
+        return false;
+    }
+    true
+}
 
 #[derive(Parser)]
 #[command(name = "fulgur", version, about = "HTML to PDF converter")]
@@ -630,7 +648,7 @@ fn main() {
             // parse-error recovery, and we want those on stderr where they
             // belong (a) so they don't corrupt the PDF stream in `-o -` mode,
             // and (b) so they don't pollute the user's terminal stdout in
-            // file-output mode. The isolator redirects fd 1 -> fd 2 for the
+            // file-output mode. The isolator redirects stdout to stderr for the
             // duration of the render.
             //
             // Install failure handling depends on the output mode:
@@ -641,17 +659,10 @@ fn main() {
             //   is blitz parse-error lines leaking to the user's terminal,
             //   which is UX noise but not a correctness bug.
             let to_stdout = output.as_os_str() == "-";
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             let stdout_isolator = {
                 let iso = StdoutIsolator::install();
-                if to_stdout && iso.is_none() {
-                    eprintln!(
-                        "Error: failed to isolate stdout for `-o -` output. \
-                         Refusing to write PDF bytes without protection — \
-                         dependency output could corrupt the stream. \
-                         Retry with `-o <file>` or investigate the environment \
-                         (fd 1 closed? per-process fd limit reached?)."
-                    );
+                if !check_stdout_isolation(to_stdout, iso.is_some()) {
                     std::process::exit(1);
                 }
                 iso
@@ -669,23 +680,24 @@ fn main() {
             });
 
             if to_stdout {
-                #[cfg(unix)]
+                #[cfg(any(unix, windows))]
                 {
                     // Install is verified above for `-o -` mode, so the
                     // isolator is guaranteed to be Some here.
                     let iso = stdout_isolator
                         .as_ref()
                         .expect("isolator install verified non-None for -o -");
+                    #[cfg(windows)]
+                    use std::io::Write;
+                    #[cfg(windows)]
+                    let mut iso = iso;
                     iso.write_all(&pdf).unwrap_or_else(|e| {
                         eprintln!("Error writing to stdout: {e}");
                         std::process::exit(1);
                     });
                 }
-                #[cfg(not(unix))]
+                #[cfg(not(any(unix, windows)))]
                 {
-                    // Non-unix build: no StdoutIsolator available. Dependency
-                    // output may interleave with the PDF bytes; the Unix path
-                    // is the supported configuration for `-o -`.
                     use std::io::Write;
                     std::io::stdout().write_all(&pdf).unwrap_or_else(|e| {
                         eprintln!("Error writing to stdout: {e}");
@@ -807,6 +819,15 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn only_pdf_pipes_require_stdout_isolation() {
+        assert!(!check_stdout_isolation(true, false));
+        assert!(check_stdout_isolation(true, true));
+        assert!(check_stdout_isolation(false, false));
+        assert!(check_stdout_isolation(false, true));
+    }
 
     fn approx(a: f32, b: f32) -> bool {
         (a - b).abs() < 0.01
