@@ -84,7 +84,8 @@ fn original_candidate(data: &[u8]) -> bool {
         || (data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WEBP"))
 }
 
-// GIF uses the first frame in both layout and output. Other formats must be still.
+// GIF and WebP use the first frame in both layout and output. Keep APNG
+// on the layout path since its default image can differ from frame one.
 // Check actual chunks, since their compressed bodies can contain marker
 // strings. Leave ordinary untagged PNG/WebP pixels in the layout cache.
 fn original_orientation(data: &[u8], oversized: bool) -> Option<ImageOrientation> {
@@ -126,7 +127,8 @@ fn original_orientation(data: &[u8], oversized: bool) -> Option<ImageOrientation
         match kind {
             b"EXIF" if !png => has_exif = true,
             b"eXIf" if png => {}
-            b"eXIf" | b"EXIF" | b"ANIM" | b"ANMF" | b"acTL" | b"fcTL" => return None,
+            b"ANIM" | b"ANMF" if png => return None,
+            b"eXIf" | b"EXIF" | b"acTL" | b"fcTL" => return None,
             b"IHDR" if rest.get(16) != Some(&8) => return None,
             b"iCCP" if png => tagged = true,
             b"ICCP" if !png => tagged = true,
@@ -365,6 +367,22 @@ pub(crate) fn check_limits(warnings: &[raikiri_html::RenderWarning]) -> fulgur_c
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profiled_animation_chunks_are_eligible_only_in_webp() {
+        // The original-data filter only inspects chunk framing, not pixels or CRCs.
+        let png = b"\x89PNG\r\n\x1a\n\0\0\0\0iCCP\0\0\0\0";
+        assert!(original_orientation(png, false).is_some());
+        for kind in [b"acTL", b"fcTL", b"ANIM", b"ANMF"] {
+            let mut bytes = png.to_vec();
+            bytes.extend_from_slice(&[0; 4]);
+            bytes.extend_from_slice(kind);
+            bytes.extend_from_slice(&[0; 4]);
+            assert!(original_orientation(&bytes, false).is_none());
+        }
+        let webp = b"RIFF\x1c\0\0\0WEBPICCP\0\0\0\0ANIM\0\0\0\0ANMF\0\0\0\0";
+        assert!(original_orientation(webp, false).is_some());
+    }
 
     #[test]
     fn stored_originals_survive_out_of_order_replay_and_report_io_errors() -> io::Result<()> {

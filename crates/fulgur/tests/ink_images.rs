@@ -276,12 +276,14 @@ fn rgb_profiles_survive_raikiri_layout_and_streaming() {
     let samples: Vec<u8> = (0..32u8)
         .flat_map(|i| [i * 8, 255 - i * 8, (i % 4) * 64])
         .collect();
-    for (format, exif) in [
-        ("png", false),
-        ("webp", false),
-        ("webp", true),
-        ("png", true),
-        ("gif", false),
+    for (format, exif, animated) in [
+        ("png", false, false),
+        ("webp", false, false),
+        ("webp", true, false),
+        ("webp", false, true),
+        ("webp", true, true),
+        ("png", true, false),
+        ("gif", false, false),
     ] {
         let webp = format == "webp";
         let mut bytes = Vec::new();
@@ -311,6 +313,27 @@ fn rgb_profiles_survive_raikiri_layout_and_streaming() {
             enc.set_icc_profile(icc.clone()).unwrap();
             enc.write_image(&samples, 8, 4, ExtendedColorType::Rgb8)
                 .unwrap();
+        }
+        if animated {
+            // Keep the global profile. A different second frame makes
+            // selecting the wrong image observable in the decoded samples.
+            let start = 38 + icc.len().next_multiple_of(2);
+            assert_eq!(&bytes[start..start + 4], b"VP8L");
+            let first = bytes.split_off(start);
+            let mut second = Vec::new();
+            WebPEncoder::new_lossless(&mut second)
+                .write_image(&[0; 8 * 4 * 3], 8, 4, ExtendedColorType::Rgb8)
+                .unwrap();
+            bytes[20] |= 2;
+            bytes.extend(b"ANIM\x06\0\0\0\0\0\0\0\0\0");
+            for frame in [&first[..], &second[12..]] {
+                bytes.extend(b"ANMF");
+                bytes.extend((16 + frame.len() as u32).to_le_bytes());
+                bytes.extend([0, 0, 0, 0, 0, 0, 7, 0, 0, 3, 0, 0, 100, 0, 0, 2]);
+                bytes.extend(frame);
+            }
+            let n = (bytes.len() - 8) as u32;
+            bytes[4..8].copy_from_slice(&n.to_le_bytes());
         }
         if exif {
             // Primary TIFF orientation 6 (90 degrees clockwise).
@@ -371,7 +394,11 @@ fn rgb_profiles_survive_raikiri_layout_and_streaming() {
                 let pixels = image
                     .get_stream_data(flpdf::DecodeLevel::Generalized)
                     .unwrap();
-                assert_eq!(pixels.as_slice(), samples, "source pixels, format={format}");
+                assert_eq!(
+                    pixels.as_slice(),
+                    samples,
+                    "source pixels, format={format} animated={animated}"
+                );
             });
         }
     }
