@@ -18,7 +18,7 @@ use raikiri_html::{
     StreamSummary, StreamingLayout,
 };
 use raikiri_traits::ConsumerPropertyEvent;
-use std::cell::RefCell;
+use std::cell::Cell;
 use std::io::Write;
 use std::path::Path;
 use std::rc::Rc;
@@ -26,6 +26,34 @@ use std::rc::Rc;
 /// Input bytes handed to the layout at a time.
 const READ_CHUNK: usize = 64 * 1024;
 const FIRST_CHUNK: usize = 1024;
+
+/// A pipe producer may wait for a page after its first write. Preserve
+/// the full read even if it crosses the first parser boundary. Request
+/// extra layout only for reads starting in the first KiB, so fragmented
+/// input cannot force full cascades throughout a growing document.
+pub(super) fn feed_reader(mut input: impl std::io::Read, dest: &mut dyn Write) -> Result<()> {
+    let mut buf = vec![0; READ_CHUNK];
+    let mut initial = FIRST_CHUNK;
+    loop {
+        match input.read(&mut buf) {
+            Ok(0) => return Ok(()),
+            Ok(n) => {
+                let bytes = buf.get(..n).ok_or_else(|| {
+                    std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid HTML read count")
+                })?;
+                dest.write_all(bytes)?;
+                if initial != 0 {
+                    if n != initial && n != buf.len() {
+                        dest.flush()?;
+                    }
+                    initial = initial.saturating_sub(n);
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e.into()),
+        }
+    }
+}
 
 #[cfg(test)]
 thread_local! {
@@ -71,8 +99,7 @@ pub(super) fn render_prepared(
     renderer: &crate::Renderer<'_>,
 ) -> Result<Vec<u8>> {
     render_generated(Source::File(input), config, renderer, |out| {
-        std::io::copy(&mut std::fs::File::open(input)?, out)?;
-        Ok(())
+        feed_reader(std::fs::File::open(input)?, out)
     })
 }
 
@@ -99,12 +126,18 @@ pub(super) fn render_generated(
     output::render(source, config, renderer, settings, Vec::new(), produce)
 }
 
+#[derive(Default)]
+struct Delivery {
+    first_page: Cell<bool>,
+    failure: Cell<Option<Error>>,
+}
+
 fn drive<T>(
     resources: &RenderResources<'_>,
     config: &Config,
     renderer: &crate::Renderer<'_>,
     sink: impl PageSink<Output = Result<T>>,
-    failure: Rc<RefCell<Option<Error>>>,
+    delivery: Rc<Delivery>,
     produce: impl FnOnce(&mut dyn Write) -> Result<()>,
 ) -> Result<T> {
     let registrations = if config.effective_bookmarks() {
@@ -122,15 +155,19 @@ fn drive<T>(
         .svg_raster_scale(options.svg_raster_scale);
     let mut feed = Feed {
         stream: &mut stream,
+        delivery: &delivery,
         error: None,
         pending: Vec::new(),
         forwarded: 0,
         remaining,
     };
     // On failure discard any partial chunk without a second write on drop.
-    let result = produce(&mut feed).and_then(|()| feed.flush().map_err(Error::from));
+    let result = produce(&mut feed).and_then(|()| feed.forward_pending().map_err(Error::from));
     if let Some(error) = feed.error.take() {
-        return Err(failure.take().unwrap_or_else(|| layout_error(error)));
+        return Err(delivery
+            .failure
+            .take()
+            .unwrap_or_else(|| layout_error(error)));
     }
     result?;
     match stream.finish() {
@@ -138,7 +175,10 @@ fn drive<T>(
         Ok(_) => Err(Error::Layout(
             "Raikiri layout was aborted or did not complete".into(),
         )),
-        Err(error) => Err(failure.take().unwrap_or_else(|| layout_error(error))),
+        Err(error) => Err(delivery
+            .failure
+            .take()
+            .unwrap_or_else(|| layout_error(error))),
     }
 }
 
@@ -146,6 +186,7 @@ fn drive<T>(
 /// immediately. Waiting for the next write can deadlock a pipe producer
 /// that needs the first page before supplying more input.
 struct Feed<'s, 'r, 'a, S: PageSink> {
+    delivery: &'s Delivery,
     stream: &'s mut StreamingLayout<'r, 'a, S>,
     pending: Vec<u8>,
     forwarded: u64,
@@ -203,6 +244,19 @@ impl<S: PageSink> Write for Feed<'_, '_, '_, S> {
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
+        self.forward_pending()?;
+        // Only prompt the first page. If the normal checkpoint already
+        // delivered it, keep later pages on the usual layout schedule.
+        if self.delivery.first_page.get() {
+            return Ok(());
+        }
+        let result = self.stream.flush_pages();
+        self.record(result)
+    }
+}
+
+impl<S: PageSink> Feed<'_, '_, '_, S> {
+    fn forward_pending(&mut self) -> std::io::Result<()> {
         if let Some(error) = &self.error {
             return Err(std::io::Error::other(error.to_string()));
         }
@@ -214,9 +268,7 @@ impl<S: PageSink> Write for Feed<'_, '_, '_, S> {
         self.pending.clear();
         self.record(result)
     }
-}
 
-impl<S: PageSink> Feed<'_, '_, '_, S> {
     fn record(
         &mut self,
         result: std::result::Result<(), raikiri_traits::RenderError>,
