@@ -161,6 +161,23 @@ fn a_late_split_table_row_discards_tentative_pdf_pages() {
 }
 
 #[test]
+fn a_hidden_row_after_the_table_sample_leaves_no_text_or_link() {
+    let row = "<tr><td>Visible row</td><td>Table content</td></tr>";
+    let prefix = format!(
+        "<!doctype html><style>table{{width:600px;table-layout:fixed;border-spacing:0}}td{{height:24px}}tr{{break-inside:avoid}}</style><table>{}",
+        row.repeat(1400)
+    );
+    let suffix = "<tr><td>Last</td><td>End</td></tr></table>";
+    let hidden = "<tr hidden><td>Omitted</td><td><a href='https://example.org'>Link</a></td></tr>";
+    let config = Config::default();
+    let (_dir, path) = input(&format!("{prefix}{suffix}"));
+    let reference = render(&path, &config).unwrap();
+    let (batch, streamed) = both(&format!("{prefix}{hidden}{suffix}"), &config);
+    compare_pages(&reference, &batch);
+    compare_pages(&reference, &streamed);
+}
+
+#[test]
 fn uniform_table_streaming_preserves_every_row_and_replays_wrapped_cells() {
     let mut assets = fulgur_core::AssetBundle::new();
     assets
