@@ -984,4 +984,140 @@ mod tests {
         let m = parse_margin("10 10 10 -10");
         assert_eq!(m, Margin::default());
     }
+
+    // unit_to_pt: "cm" arm and unknown-unit arm are distinct branches from the
+    // already-tested mm/in/pt/px cases.
+    #[test]
+    fn unit_to_pt_cm_arm() {
+        // 2.54 cm = 1 in = 72 pt; exact integer result makes the approx check trivial.
+        assert!(approx(unit_to_pt(2.54, "cm").unwrap(), 72.0));
+        // Case-insensitive
+        assert!(approx(unit_to_pt(1.0, "CM").unwrap(), 72.0 / 2.54));
+    }
+
+    #[test]
+    fn unit_to_pt_unknown_unit_returns_none() {
+        assert!(unit_to_pt(1.0, "em").is_none());
+        assert!(unit_to_pt(1.0, "").is_none());
+        assert!(unit_to_pt(1.0, "pct").is_none());
+    }
+
+    // take_number: the `num.parse::<f32>().ok()?` failure path (line 382) is never
+    // triggered by existing parse_page_size tests because those inputs always
+    // contain well-formed decimal floats.
+    #[test]
+    fn take_number_invalid_float_returns_none() {
+        // "1.2.3" contains only digits and dots but is not a valid f32.
+        assert_eq!(take_number("1.2.3rest"), None);
+    }
+
+    // parse_custom_size / parse_page_size: the second `take_number?` failure path
+    // (no digit after the separator) and the trailing-garbage early return.
+    #[test]
+    fn custom_size_no_second_number_falls_back_to_a4() {
+        // "100mmxabc": valid first dimension, separator 'x', then no number.
+        let s = parse_page_size("100mmxabc");
+        assert!(approx(s.width, PageSize::A4.width));
+    }
+
+    #[test]
+    fn custom_size_trailing_garbage_falls_back_to_a4() {
+        // "100mmx200mm#": valid both dimensions but trailing '#' after units.
+        let s = parse_page_size("100mmx200mm#");
+        assert!(approx(s.width, PageSize::A4.width));
+    }
+
+    // parse_margin: the first validation branch (non-numeric tokens) is distinct
+    // from the second (non-finite / negative values) and has no existing test.
+    #[test]
+    fn margin_non_numeric_falls_back_to_default() {
+        // "abc" produces zero valid f32 values → values.len() != tokens.len()
+        let m = parse_margin("abc");
+        assert_eq!(m, Margin::default());
+        // Mixed valid/invalid: same branch, ensures no partial parse is accepted.
+        let m = parse_margin("10 abc 30");
+        assert_eq!(m, Margin::default());
+    }
+
+    // parse_margin: 2-, 3-, 4-value and 5+-value arms in the match are all uncovered.
+    #[test]
+    fn margin_two_values_symmetric() {
+        // CSS shorthand: vertical / horizontal
+        let m = parse_margin("10 20");
+        let to_pt = |mm: f32| mm * 72.0 / 25.4;
+        assert!(approx(m.top, to_pt(10.0)));
+        assert!(approx(m.right, to_pt(20.0)));
+        assert!(approx(m.bottom, to_pt(10.0)));
+        assert!(approx(m.left, to_pt(20.0)));
+    }
+
+    #[test]
+    fn margin_three_values() {
+        // CSS shorthand: top / horizontal / bottom
+        let m = parse_margin("10 20 30");
+        let to_pt = |mm: f32| mm * 72.0 / 25.4;
+        assert!(approx(m.top, to_pt(10.0)));
+        assert!(approx(m.right, to_pt(20.0)));
+        assert!(approx(m.bottom, to_pt(30.0)));
+        assert!(approx(m.left, to_pt(20.0)));
+    }
+
+    #[test]
+    fn margin_four_values() {
+        // CSS shorthand: top / right / bottom / left
+        let m = parse_margin("10 20 30 40");
+        let to_pt = |mm: f32| mm * 72.0 / 25.4;
+        assert!(approx(m.top, to_pt(10.0)));
+        assert!(approx(m.right, to_pt(20.0)));
+        assert!(approx(m.bottom, to_pt(30.0)));
+        assert!(approx(m.left, to_pt(40.0)));
+    }
+
+    #[test]
+    fn margin_too_many_values_falls_back_to_default() {
+        // 5 values: no matching arm → `_` arm → default with error message.
+        let m = parse_margin("10 20 30 40 50");
+        assert_eq!(m, Margin::default());
+    }
+
+    // CliLogger::enabled: verifies the warn-level cutoff explicitly.
+    #[test]
+    fn logger_enabled_respects_warn_level_cutoff() {
+        use log::Log as _;
+        let logger = CliLogger;
+        // Error and Warn are <= Level::Warn in log's ordering → enabled.
+        assert!(
+            logger.enabled(
+                &log::Metadata::builder()
+                    .level(log::Level::Error)
+                    .target("t")
+                    .build()
+            )
+        );
+        assert!(
+            logger.enabled(
+                &log::Metadata::builder()
+                    .level(log::Level::Warn)
+                    .target("t")
+                    .build()
+            )
+        );
+        // Info, Debug, Trace are > Level::Warn → disabled.
+        assert!(
+            !logger.enabled(
+                &log::Metadata::builder()
+                    .level(log::Level::Info)
+                    .target("t")
+                    .build()
+            )
+        );
+        assert!(
+            !logger.enabled(
+                &log::Metadata::builder()
+                    .level(log::Level::Debug)
+                    .target("t")
+                    .build()
+            )
+        );
+    }
 }
