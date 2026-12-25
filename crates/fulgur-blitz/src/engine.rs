@@ -1575,15 +1575,23 @@ mod tests {
         let html = r#"<!doctype html><body>
             <img src="https://example.org/logo.png" width="128">
             <img src="https://example.org/logo.png" style="height:16px">"#;
-        let layout = engine.layout(html).unwrap();
-        let mut sizes: Vec<_> = layout
-            .drawables
-            .images
-            .values()
-            .map(|image| (image.width.to_f32(), image.height.to_f32()))
-            .collect();
-        sizes.sort_by(|a, b| a.0.total_cmp(&b.0));
-        assert_eq!(sizes, [(48., 12.), (96., 24.)]);
+        // This fixture uses no generated content. Both geometry helpers
+        // must measure the same placements as the production layout.
+        for drawables in [
+            engine.layout(html).unwrap().drawables,
+            engine.build_drawables_for_testing_no_gcpm(html),
+            engine
+                .build_drawables_and_geometry_for_testing_no_gcpm(html)
+                .0,
+        ] {
+            let mut sizes: Vec<_> = drawables
+                .images
+                .values()
+                .map(|image| (image.width.to_f32(), image.height.to_f32()))
+                .collect();
+            sizes.sort_by(|a, b| a.0.total_cmp(&b.0));
+            assert_eq!(sizes, [(48., 12.), (96., 24.)]);
+        }
         engine.render(html).unwrap();
     }
 
