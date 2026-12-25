@@ -1284,6 +1284,61 @@ const INLINE_SVG: &str = r#"<!doctype html><html lang="en"><title>Charts</title>
 </body></html>"#;
 
 #[test]
+fn explicit_aria_names_restore_presentational_inline_svg() {
+    let html = r#"<!doctype html><html lang="en"><title>Labels</title><body>
+        <p id="label">Report</p>
+        <p><a href="https://example.com/a"><svg role="presentation" aria-label="Sales" width="20" height="20"><title>Old</title><rect width="20" height="20"/></svg></a></p>
+        <p><a href="https://example.com/b"><svg role="none" aria-labelledby="label" width="20" height="20"><rect width="20" height="20"/></svg></a></p>
+        <p><a href="https://example.com/c">A<svg aria-hidden="true" role="none" aria-label="Hidden" width="20" height="20"><rect width="20" height="20"/></svg>B</a></p>
+        </body></html>"#;
+    let engine = Engine::builder()
+        .tagged(true)
+        .template("labels", html)
+        .build();
+    let check = |bytes, backend| {
+        let links = support::links::read(bytes);
+        assert_eq!(links.len(), 3, "{backend:?} {links:?}");
+        assert_eq!(links[2].contents.as_deref(), Some("AB"));
+        assert!(links[2].figures.is_empty());
+        for (link, label) in links.iter().zip(["Sales", "Report"]) {
+            assert_eq!(link.contents.as_deref(), Some(label), "{backend:?}");
+            assert_eq!(link.figures, [label], "{backend:?}");
+        }
+    };
+    for &backend in BACKENDS {
+        check(engine.render_html_with(backend, html).unwrap(), backend);
+    }
+    #[cfg(feature = "raikiri")]
+    check(
+        engine
+            .render_template_streaming_with(Backend::Raikiri)
+            .unwrap(),
+        Backend::Raikiri,
+    );
+}
+
+#[test]
+fn mixed_inline_svg_link_names_preserve_boundaries() {
+    let html = r#"<!doctype html><html lang="en"><title>Links</title><body>
+        <p><a href="https://example.com/a"><img src="figure.png" alt="Annual report" width="20" height="20"><svg aria-label="PDF" width="20" height="20"><rect width="20" height="20"/></svg></a></p>
+        <p><a href="https://example.com/b">Re<span>ad</span><svg width="20" height="20"><title> report </title><rect width="20" height="20"/></svg>now</a></p>
+        <p><a href="https://example.com/c">A<svg role="none" width="20" height="20"><title>Skip</title><rect width="20" height="20"/></svg>B</a></p>
+        </body></html>"#;
+    let engine = Engine::builder()
+        .assets(support::structure::figure_assets())
+        .tagged(true)
+        .build();
+    let links = support::links::read(engine.render_html_with(Backend::Blitz, html).unwrap());
+    assert_eq!(links.len(), 3, "{links:?}");
+    for (link, expected) in links
+        .iter()
+        .zip(["Annual report PDF", "Read report now", "AB"])
+    {
+        assert_eq!(link.contents.as_deref(), Some(expected), "{links:?}");
+    }
+}
+
+#[test]
 fn linked_inline_svg_names() {
     let engine = Engine::builder()
         .tagged(true)

@@ -275,28 +275,6 @@ pub(super) fn recalculate_paragraph_line_boxes(lines: &mut [ShapedLine]) {
     }
 }
 
-fn linked_image_name(doc: &BaseDocument, node: &Node, depth: usize) -> Option<String> {
-    if depth >= MAX_DOM_DEPTH {
-        return None;
-    }
-    node.children.iter().find_map(|&id| {
-        let child = doc.get_node(id)?;
-        let elem = child.element_data()?;
-        if elem.name.local.as_ref() == "img" {
-            if !super::style::extract_opacity_visible(child).1 {
-                return None;
-            }
-            return crate::blitz_adapter::explicit_name(doc, elem).or_else(|| {
-                get_attr(elem, "alt")
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned)
-            });
-        }
-        linked_image_name(doc, child, depth + 1)
-    })
-}
-
 /// Walk up from `start_id` to find the closest `<a href>` ancestor and
 /// build a `LinkSpan`.
 pub(super) fn resolve_enclosing_anchor(
@@ -328,8 +306,7 @@ pub(super) fn resolve_enclosing_anchor(
                             .map(str::trim)
                             .filter(|s| !s.is_empty())
                             .map(str::to_owned)
-                    })
-                    .or_else(|| linked_image_name(doc, node, 0));
+                    });
                 return Some((id, LinkSpan { target, alt_text }));
             }
         }
