@@ -1121,6 +1121,21 @@ fn gradient_stops_resolve_currentcolor() {
 }
 
 #[test]
+fn wide_repeating_gradients_keep_shading_geometry_inside_the_tile() {
+    let (_, _, coords) = gradient_box(
+        "background-image: repeating-linear-gradient(red -100000000000%, blue 100000000000%)",
+    );
+    assert_close(&coords.unwrap(), &[150., 20., 150., 50.]);
+    let (_, _, coords) = gradient_box(
+        "background-image: repeating-radial-gradient(circle, red -100000000000%, blue 100000000000%)",
+    );
+    assert_close(
+        &coords.unwrap(),
+        &[150., 35., 0., 150., 35., 130f32.hypot(15.)],
+    );
+}
+
+#[test]
 fn zero_length_repeating_gradient_draws_its_last_color() {
     let (pdf, operations, _) =
         gradient_box("background-image: repeating-linear-gradient(red 10px, blue 10px)");

@@ -657,6 +657,9 @@ impl ColorLine {
         if stops.len() < 2 {
             return None;
         }
+        // Only the covered part of an expanded cycle is visible. Clip it
+        // before normalizing offsets or scaling them to physical coordinates.
+        let visible = repeat.unwrap_or(visible);
         let (mut fixed, mut colors) = fixed_stops(stops, repeat, limit);
         if let Some((from, to)) = repeat {
             let (first, last) = (f64::from(fixed[0]), f64::from(*fixed.last()?));
@@ -1096,6 +1099,61 @@ mod tests {
         };
         let line = ColorLine::new(&solid_stops([-0.5, 1.5], red), None, ALL).unwrap();
         assert_eq!((line.start, line.end), (-0.5, 1.5));
+    }
+
+    #[test]
+    fn distant_repeats_cover_partial_cycles_at_both_edges() {
+        let red = CssColor {
+            r: 255,
+            g: 0,
+            b: 0,
+            a: 255,
+        };
+        let stops = solid_stops([-16777216., -16777215.], red);
+        let visible = (0.5, 3.5);
+        let line = ColorLine::new(&stops, Some(visible), visible).unwrap();
+        assert_eq!((line.start, line.end), visible);
+        assert_eq!(line.stops.len(), 8);
+        for (edge, pair) in line.stops[1..7].as_chunks::<2>().0.iter().enumerate() {
+            let expected = (edge as f32 + 0.5) / 3.;
+            assert!(
+                pair.iter()
+                    .all(|s| (s.offset.get() - expected).abs() < 0.0001)
+            );
+        }
+    }
+
+    #[test]
+    fn repeating_gradient_keeps_visible_colors_across_wide_intervals() {
+        let black = CssColor {
+            r: 0,
+            g: 0,
+            b: 0,
+            a: 255,
+        };
+        let visible = (0., 1.);
+        let ramp = |positions| {
+            let mut stops = solid_stops(positions, black);
+            stops[1].color.r = 255;
+            ColorLine::new(&stops, Some(visible), visible).unwrap()
+        };
+        let midpoint = stop(0., CssColor { r: 128, ..black });
+        let line = ramp([-f32::MAX, f32::MAX]);
+        assert_eq!((line.start, line.end), visible);
+        for sample in &line.stops {
+            assert_eq!(sample.color, midpoint.color);
+        }
+        for positions in [[0.25, f32::MAX], [-f32::MAX, 0.25]] {
+            let line = ramp(positions);
+            let seam: Vec<_> = line
+                .stops
+                .iter()
+                .filter(|s| (s.offset.get() - 0.25).abs() < 0.0001)
+                .collect();
+            assert_eq!(seam.len(), 2);
+            assert_eq!(seam[0].color, stop(0., CssColor { r: 255, ..black }).color);
+            assert_eq!(seam[1].color, stop(0., black).color);
+        }
     }
 
     #[test]
