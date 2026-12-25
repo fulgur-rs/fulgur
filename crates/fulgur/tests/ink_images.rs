@@ -14,6 +14,56 @@ fn engine() -> Engine {
     Engine::builder().assets(assets).build()
 }
 
+#[test]
+fn only_visible_image_placement_gets_a_link() {
+    let mut assets = AssetBundle::new();
+    assets.add_image("https://example.org/inks.jpg", JPEG.to_vec());
+    let engine = Engine::builder().assets(assets).tagged(true).build();
+    for style in ["width:0;height:20px", "width:20px;height:0"] {
+        // Collapse the anchor too. An ordinary inline anchor can retain
+        // a nonempty line box even when the image has zero height.
+        let html = format!(
+            r#"<!doctype html><html lang="en"><title>Inks</title>
+            <p>First <a style="display:inline-block;{style}" href="https://hidden.test/">
+              <img src="https://example.org/inks.jpg" alt="Hidden" style="display:block;{style}"></a></p>
+            <p style="break-before:page">Second <a href="https://visible.test/"><img
+              src="https://example.org/inks.jpg" alt="Swatches" width="40" height="20"></a></p>"#
+        );
+        let check = |bytes: Vec<u8>| {
+            let mut pdf = support::open_pdf(bytes);
+            let ops = support::content_stream::inspect_pdf(&mut pdf);
+            assert_eq!(ops.page_images, [0, 1], "{style}");
+            assert_eq!(ops.images.len(), 1);
+            let id = *ops.images.keys().next().unwrap();
+            check_jpeg(&pdf.get_object_handle(id), JPEG);
+            let links = support::links::collect(&mut pdf).unwrap();
+            assert!(!pdf.any_warnings());
+            assert_eq!(links.len(), 1, "{style} {links:?}");
+            let link = &links[0];
+            assert_eq!(link.page, 2);
+            assert_eq!(
+                link.target,
+                support::links::Target::Uri("https://visible.test/".into())
+            );
+            assert_eq!(link.figures, ["Swatches"]);
+        };
+        check(engine.render_html_with(Backend::Blitz, &html).unwrap());
+        #[cfg(feature = "raikiri")]
+        {
+            check(engine.render_html_with(Backend::Raikiri, &html).unwrap());
+            let mut output = Vec::new();
+            fulgur::raikiri_renderer(&engine)
+                .unwrap()
+                .render_generated_streaming_to(None, engine.config(), &mut output, |out| {
+                    out.write_all(html.as_bytes())?;
+                    Ok(())
+                })
+                .unwrap();
+            check(output);
+        }
+    }
+}
+
 fn with_image(
     bytes: Vec<u8>,
     expected_draws: usize,
