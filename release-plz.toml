@@ -132,8 +132,8 @@ name = "fulgur-wpt"
 release = false
 publish = false
 
-# The Raikiri backend is published with the core group. It depends on the
-# crates.io releases of the raikiri-* crates only.
+# The Raikiri backend ships with the core group. Release the pinned
+# raikiri-* versions on crates.io before publishing this group.
 [[package]]
 name = "fulgur-raikiri"
 version_group = "core"
