@@ -62,7 +62,7 @@ impl SvgCache {
                     pixels,
                     drawn,
                     page.computed(fragment.node())
-                        .is_none_or(super::raster::smooth_image),
+                        .is_none_or(|style| super::raster::smooth_image(style.image_rendering)),
                 )
             }
             _ => Err(Error::PdfGeneration("unknown inline SVG content".into())),

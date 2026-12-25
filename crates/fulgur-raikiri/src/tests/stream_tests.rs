@@ -6057,8 +6057,24 @@ fn reader_bounds_extra_layout_requests_for_fragmented_input() {
 fn image_rendering_controls_raster_interpolation() {
     for (html, expected) in [
         (
-            "<div style='image-rendering:pixelated'><img src='dot.png'></div>",
+            "<style>p::before{content:url(dot.png);image-rendering:pixelated}</style><p>B</p>",
             &[false][..],
+        ),
+        (
+            "<style>p{image-rendering:pixelated}p::after{content:url(dot.png)}</style><p>B</p>",
+            &[false],
+        ),
+        (
+            "<style>p{image-rendering:pixelated}p::after{content:url(dot.png);image-rendering:auto}</style><p>B</p>",
+            &[true],
+        ),
+        (
+            "<style>p::before,p::after{content:url(dot.png)}p::after{image-rendering:crisp-edges}</style><p>B</p>",
+            &[false, true],
+        ),
+        (
+            "<div style='image-rendering:pixelated'><img src='dot.png'></div>",
+            &[false],
         ),
         (
             "<div style='width:24px;height:24px;background:url(dot.png);image-rendering:crisp-edges'></div>",

@@ -62,16 +62,16 @@ impl ImageChoice {
         Self {
             rendering: page.svg_rendering(owner),
             scale: page.svg_raster_scale(),
-            smooth: smooth_image(style),
+            smooth: smooth_image(style.image_rendering),
         }
     }
 }
 
 // PDF has a single interpolation hint. Keep auto smooth and let
 // viewers preserve hard edges for both pixel-oriented CSS values.
-pub(super) fn smooth_image(style: &ComputedValues) -> bool {
+pub(super) fn smooth_image(rendering: ComputedImageRendering) -> bool {
     !matches!(
-        style.image_rendering,
+        rendering,
         ComputedImageRendering::CrispEdges | ComputedImageRendering::Pixelated
     )
 }
@@ -184,11 +184,9 @@ impl<'a> RasterCache<'a> {
             placement.rect.y,
         ));
         let result = match &placement.content {
-            ImageContent::Raster(pixels) => surface.picture(
-                pixels,
-                size,
-                page.computed(placement.node).is_none_or(smooth_image),
-            ),
+            ImageContent::Raster(pixels) => {
+                surface.picture(pixels, size, smooth_image(placement.image_rendering))
+            }
             ImageContent::Vector(scene) => self.draw_tile(surface, scene, size),
             _ => Ok(()),
         };
