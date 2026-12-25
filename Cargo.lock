@@ -5247,9 +5247,10 @@ dependencies = [
 [[package]]
 name = "yuba"
 version = "0.1.0"
-source = "git+https://github.com/fulgur-rs/yuba.git?rev=ed59547788c305024ed86906d370894df8f4bbe6#ed59547788c305024ed86906d370894df8f4bbe6"
+source = "git+https://github.com/fulgur-rs/yuba.git?rev=920af499c4f6bad7f407e376bc3c228bb9e32468#920af499c4f6bad7f407e376bc3c228bb9e32468"
 dependencies = [
  "blake3",
+ "cssparser 0.37.0",
  "flate2",
  "gif 0.14.2",
  "hashbrown 0.17.1",
