@@ -2116,17 +2116,59 @@ fn writer_stream_conic_ranges_tagged_pixels() {
 }
 
 #[test]
-fn writer_stream_dense_conic_keeps_the_period() {
+fn writer_stream_dense_conic_keeps_the_period()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
     let html = CONIC_RANGES.replace("90deg", "0.1deg");
-    let bytes = via_writer(&html, &Config::default(), Default::default());
-    let raw = String::from_utf8_lossy(&bytes);
-    assert!(raw.contains("/ShadingType 1"));
-    assert!(raw.contains("atan"));
-    assert!(bytes.len() < 20000);
-    assert_eq!(
-        lopdf::Document::load_mem(&bytes).unwrap().get_pages().len(),
-        1
-    );
+    for compress_content_streams in [false, true] {
+        let settings = PdfSettings {
+            compress_content_streams,
+            ..Default::default()
+        };
+        let bytes = via_writer(&html, &Config::default(), settings);
+        assert!(bytes.len() < 20000);
+        let mut pdf = flpdf::Pdf::open_with_options(
+            std::io::Cursor::new(bytes),
+            flpdf::PdfOpenOptions {
+                repair: false,
+                ..Default::default()
+            },
+        )?;
+        assert_eq!(
+            flpdf::PageDocumentHelper::new(&mut pdf)
+                .get_all_pages()?
+                .len(),
+            1
+        );
+        let mut found = false;
+        for (id, entry) in pdf.get_xref_table() {
+            if !matches!(entry, flpdf::XrefEntry::Uncompressed { .. }) {
+                continue;
+            }
+            let shading = pdf.get_object_handle(id);
+            if shading.type_name()? != "dictionary"
+                || shading.try_get_key(b"/ShadingType")?.as_integer() != Some(1)
+            {
+                continue;
+            }
+            let function = shading.try_get_key(b"/Function")?;
+            assert_eq!(
+                function
+                    .try_get_stream_dict()?
+                    .try_get_key(b"/FunctionType")?
+                    .as_integer(),
+                Some(4)
+            );
+            let data = function.get_stream_data(flpdf::DecodeLevel::Generalized)?;
+            let code = std::str::from_utf8(&data)?;
+            if code.split_ascii_whitespace().any(|op| op == "atan") {
+                assert!(code.split_ascii_whitespace().any(|op| op == "floor"));
+                found = true;
+            }
+        }
+        assert!(found, "missing repeating conic function");
+        assert!(!pdf.any_warnings());
+    }
+    Ok(())
 }
 
 #[test]
