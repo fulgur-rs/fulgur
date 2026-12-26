@@ -159,14 +159,14 @@ fn discarding_staged_pages_invalidates_image_ids() {
 fn transient_images_do_not_accumulate_or_evict_live_instances() {
     with_sink(None, |sink| {
         page(sink, vec![raster(dot(), false, 12.)]).unwrap();
-        assert!(sink.image_ids.entries.is_empty());
+        assert!(sink.image_ids.decoded.is_empty());
 
         let live = dot();
         paint(sink, &live, true);
         for _ in 0..128 {
             paint(sink, &dot(), true);
         }
-        assert!(sink.image_ids.entries.len() < 16);
+        assert!(sink.image_ids.decoded.len() < 16);
         paint(sink, &live, true);
         assert_eq!(sink.doc.stats().images, 130);
     });
@@ -194,7 +194,7 @@ fn failed_registration_neither_installs_an_id_nor_evicts_a_live_one() {
         paint(sink, &a, true);
         let bad = Arc::new(DecodedImage::new(1, 1, vec![]));
         assert!(page(sink, vec![raster(bad.clone(), true, 12.)]).is_err());
-        let mut entries = sink.image_ids.entries.values();
+        let mut entries = sink.image_ids.decoded.values();
         let (source, _) = entries.next().unwrap();
         assert!(Arc::ptr_eq(&source.upgrade().unwrap(), &a));
         assert!(entries.next().is_none());
@@ -216,13 +216,16 @@ fn partial_image_write_propagates_the_error_without_caching_a_handle() {
         let mut page = doc.start_page(64., 64.).unwrap();
         let originals = Default::default();
         let mut images = ids.page(&originals, Some(1));
+        // Keep the resolver's owner alive alongside the placement so a
+        // successful registration would populate both indexes.
+        let placement = Arc::clone(&pixels);
         let error = images
-            .register(&mut page, &pixels, true)
+            .register(&mut page, &placement, true)
             .err()
             .expect("the output must fill during registration");
         assert_eq!(error.kind(), std::io::ErrorKind::WriteZero);
         assert!(images.local.is_empty());
     }
     assert!(String::from_utf8_lossy(&out).contains("/Subtype /Image"));
-    assert!(ids.entries.is_empty());
+    assert!(ids.decoded.is_empty());
 }

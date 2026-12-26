@@ -14,8 +14,10 @@ type Key = (usize, bool);
 
 #[derive(Default)]
 pub(super) struct ImageIds {
+    // The Originals store already pins these addresses for the document.
+    direct: HashMap<Key, NativeImage>,
     // The weak reference prevents address reuse without keeping the RGBA Vec alive.
-    entries: HashMap<Key, (Weak<DecodedImage>, NativeImage)>,
+    decoded: HashMap<Key, (Weak<DecodedImage>, NativeImage)>,
     sweep_at: usize,
 }
 
@@ -33,7 +35,26 @@ impl ImageIds {
         }
     }
 
-    fn remember(
+    fn len(&self) -> usize {
+        self.direct.len() + self.decoded.len()
+    }
+
+    fn remember_original(&mut self, key: Key, id: NativeImage, limit: Option<usize>) {
+        if limit == Some(0) {
+            return;
+        }
+        // Keep the previous budget for originals, which may need a spill
+        // file read on a miss. Decoded images share the remaining slots.
+        if limit == Some(self.direct.len()) {
+            self.direct.clear();
+        } else if limit == Some(self.len()) {
+            self.decoded = HashMap::new();
+            self.sweep_at = 0;
+        }
+        self.direct.insert(key, id);
+    }
+
+    fn remember_pixels(
         &mut self,
         key: Key,
         pixels: &Arc<DecodedImage>,
@@ -41,19 +62,19 @@ impl ImageIds {
         limit: Option<usize>,
     ) {
         // A single remaining owner is the operation being consumed (e.g. a shadow).
-        if limit == Some(0) || Arc::strong_count(pixels) == 1 {
+        if limit == Some(self.direct.len()) || Arc::strong_count(pixels) == 1 {
             return;
         }
-        if limit == Some(self.entries.len()) {
-            self.entries.clear();
-        } else if self.entries.len() >= self.sweep_at {
+        if limit == Some(self.len()) {
+            self.decoded.clear();
+        } else if self.decoded.len() >= self.sweep_at {
             // Scanning costs O(capacity). Leave room to reclaim dead entries
             // before the table grows even when a few images stay live.
-            self.entries
+            self.decoded
                 .retain(|_, (pixels, _)| pixels.strong_count() != 0);
-            self.sweep_at = self.entries.len() + (self.entries.capacity() / 2).max(1);
+            self.sweep_at = self.decoded.len() + (self.decoded.capacity() / 2).max(1);
         }
-        self.entries.insert(key, (Arc::downgrade(pixels), id));
+        self.decoded.insert(key, (Arc::downgrade(pixels), id));
     }
 }
 
@@ -79,24 +100,25 @@ impl PageImages<'_> {
         {
             return Ok(*id);
         }
-        let id = if let Some((_, id)) = self.document.entries.get(&key) {
+        let id = if let Some((_, id)) = self.document.decoded.get(&key) {
+            *id
+        } else if let Some(id) = self.document.direct.get(&key) {
             *id
         } else {
-            let id = self.embed(page, pixels, interpolate)?;
-            self.document.remember(key, pixels, id, self.limit);
-            id
+            self.embed(page, pixels, key)?
         };
-        if self.limit.is_some() {
+        if let Some(limit) = self.limit {
+            debug_assert!(self.document.len() <= limit);
             self.local.insert(key, id);
         }
         Ok(id)
     }
 
     fn embed(
-        &self,
+        &mut self,
         page: &mut yuba::Page<'_, impl Write>,
         pixels: &Arc<DecodedImage>,
-        interpolate: bool,
+        key @ (_, interpolate): Key,
     ) -> io::Result<NativeImage> {
         let options = yuba::ImageOptions {
             interpolate,
@@ -119,10 +141,12 @@ impl PageImages<'_> {
                 if size != (pixels.width, pixels.height) {
                     return Err(io::Error::other("inconsistent image dimensions"));
                 }
-                return Ok(NativeImage { id, orientation });
+                let image = NativeImage { id, orientation };
+                self.document.remember_original(key, image, self.limit);
+                return Ok(image);
             }
         }
-        Ok(NativeImage {
+        let image = NativeImage {
             orientation: yuba::ImageOrientation::NoTransforms,
             id: page.register_pixels_with_options(
                 pixels.width,
@@ -131,6 +155,9 @@ impl PageImages<'_> {
                 &pixels.rgba,
                 options,
             )?,
-        })
+        };
+        self.document
+            .remember_pixels(key, pixels, image, self.limit);
+        Ok(image)
     }
 }
