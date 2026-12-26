@@ -42,7 +42,7 @@ impl StringSetStore {
     /// *count* as well as payload bytes (empty / tiny values such as
     /// `p { string-set: x "" }` would otherwise admit millions of near-zero-byte
     /// records). Once a new entry would push the aggregate past
-    /// [`crate::MAX_STRING_SET_STORE_BYTES`], it is dropped (its `string()`
+    /// `crate::MAX_STRING_SET_STORE_BYTES`, it is dropped (its `string()`
     /// degrades to the last recorded value — acceptable under adversarial input).
     /// Capping at this source point bounds the downstream clones dependently.
     /// Smaller later entries can still fit, so the aggregate is a hard ceiling

@@ -328,3 +328,36 @@ fn legacy_decorations_stay_below_later_overlapping_text() {
         "earlier line-through covers later glyphs in legacy rendering"
     );
 }
+
+#[test]
+fn margin_lines_stay_in_their_bands_and_leave_body_pixels_unchanged() {
+    let render = |header: &str, footer: &str| {
+        raster(
+            "<p>Body</p>",
+            &format!(
+                "@page {{ size:250px 180px; margin:50px;
+                 @top-center {{ content:'Report'; font-size:22px; text-decoration:{header} }}
+                 @bottom-center {{ content:counter(page); font-size:22px; text-decoration:{footer} }} }}"
+            ),
+        )
+    };
+    let (plain, text) = render("none", "none");
+    let (lines, decorated) = render("underline red", "line-through blue");
+    assert_eq!(text, decorated);
+    assert!(text.contains("Report") && text.contains('1'));
+    assert_eq!(plain.dimensions(), lines.dimensions());
+    let blue = |p: &image::Rgba<u8>| p[2] > 240 && p[0] < 180 && p[1] < 180;
+    assert!(!plain.pixels().any(|p| red(p) || blue(p)));
+    let mut header = 0;
+    let mut footer = 0;
+    for (x, y, pixel) in lines.enumerate_pixels() {
+        if y < 50 {
+            header += usize::from(red(pixel));
+        } else if y >= 130 {
+            footer += usize::from(blue(pixel));
+        } else {
+            assert_eq!(pixel, plain.get_pixel(x, y));
+        }
+    }
+    assert!(header > 30 && footer > 4, "header={header} footer={footer}");
+}

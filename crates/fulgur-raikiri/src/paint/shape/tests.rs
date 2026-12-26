@@ -165,3 +165,94 @@ fn disjoint_diagonal_inner_ellipses_have_no_common_path() {
     assert!(inner.path().is_none());
     assert!(ring(&outer, &inner).is_some());
 }
+
+/// One box fragment: its slice, how it repeats, and whether it is the first
+/// and the last fragment of its node.
+type FragmentSlice = (Slice, Option<raikiri_html::RepeatKind>, bool, bool);
+
+/// Fragments of a three-page document with a repeated table header and
+/// footer, a fixed box, and a block taller than two pages, laid out with
+/// `border-collapse: {collapse}`.
+fn repeated_and_split_fragments(collapse: &str) -> Vec<FragmentSlice> {
+    use raikiri_html::{LayoutOptions, LayoutStatus, RenderResources};
+    let fonts = raikiri_html::FontCollectionBuilder::new()
+        .font_bytes(
+            "Probe",
+            include_bytes!("../../../../../examples/.fonts/NotoSans-Regular.ttf").as_slice(),
+        )
+        .build()
+        .unwrap();
+    let resources = RenderResources::new().fonts(fonts);
+    let html = format!(
+        "<!doctype html><style>@page{{size:200px 150px;margin:10px}}\
+         body{{margin:0;font:10px/20px Probe}}\
+         table{{border-collapse:{collapse};border-spacing:0;width:100%}}\
+         th{{border:4px solid red}}td{{border:1px solid}}\
+         .fixed{{position:fixed;top:0;right:0;width:30px;height:20px;border:2px solid}}\
+         .tall{{height:300px;border:2px solid blue}}</style>\
+         <div class=fixed></div>\
+         <table><thead><tr><th>Head</th></tr></thead><tfoot><tr><th>Foot</th></tr></tfoot>\
+         <tbody>{}</tbody></table><div class=tall></div>",
+        "<tr><td>Row</td></tr>".repeat(8)
+    );
+    let doc = raikiri_html::parse_html_with_resources(html.as_bytes(), &resources).unwrap();
+    let LayoutStatus::Completed(layout) = raikiri_html::layout(
+        &doc,
+        Default::default(),
+        Default::default(),
+        LayoutOptions::new().resources(&resources),
+    )
+    .unwrap() else {
+        panic!("expected layout")
+    };
+    assert!(layout.pages().count() >= 3);
+    layout
+        .pages()
+        .flat_map(|page| {
+            page.fragments()
+                .filter(|fragment| fragment.kind() == raikiri_html::FragmentKind::Box)
+                .map(|fragment| {
+                    (
+                        Slice::of(&fragment),
+                        fragment.repeat(),
+                        fragment.is_first_fragment() == Some(true),
+                        fragment.is_last_fragment() == Some(true),
+                    )
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+#[test]
+fn repeated_fragments_are_whole_boxes_and_broken_ones_are_sliced() {
+    use raikiri_html::RepeatKind;
+    for collapse in ["separate", "collapse"] {
+        let fragments = repeated_and_split_fragments(collapse);
+        // A repeated header, footer or fixed box is a whole copy of the box
+        // on every page, so none of its edges is a break, even on a middle
+        // page.
+        for kind in [
+            RepeatKind::TableHeader,
+            RepeatKind::TableFooter,
+            RepeatKind::EveryPage,
+        ] {
+            assert!(
+                fragments.iter().any(|f| f.1 == Some(kind) && !f.2 && !f.3),
+                "{collapse}: expected a {kind:?} copy on a middle page: {fragments:?}"
+            );
+        }
+        for f in fragments.iter().filter(|f| f.1.is_some()) {
+            assert_eq!(f.0, Slice::default(), "{collapse}: {f:?}");
+        }
+        // A box cut by page breaks still loses the edges at the breaks.
+        let sliced = |top, bottom| {
+            fragments
+                .iter()
+                .any(|f| f.1.is_none() && f.0.top == top && f.0.bottom == bottom)
+        };
+        assert!(sliced(true, true), "{collapse}: {fragments:?}");
+        assert!(sliced(false, true), "{collapse}: {fragments:?}");
+        assert!(sliced(true, false), "{collapse}: {fragments:?}");
+    }
+}

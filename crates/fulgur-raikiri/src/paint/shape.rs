@@ -49,8 +49,13 @@ pub(super) struct Slice {
 
 impl Slice {
     /// The broken edges of `fragment`: every edge but the start of the
-    /// first fragment and the end of the last one.
+    /// first fragment and the end of the last one. A repeated fragment (a
+    /// table header or footer copy, or a fixed box painted on every page)
+    /// is a whole copy of the box on its page and has no broken edge.
     pub(super) fn of(fragment: &raikiri_html::Fragment<'_>) -> Self {
+        if fragment.repeat().is_some() {
+            return Self::default();
+        }
         Self {
             top: !fragment.is_first_fragment().unwrap_or(true),
             bottom: !fragment.is_last_fragment().unwrap_or(true),

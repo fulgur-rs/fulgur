@@ -84,23 +84,29 @@ publish = true
 # git_only: without this, release-plz checks crates.io for these publish=false
 # crates, finds nothing, and they silently drop out of the "core" version_group
 # lockstep (only fulgur/fulgur-cli would get bumped). See fulgur-7b3l notes.
+# Read the shared tag for the previous version. Without this, release-plz
+# looks for package-specific tags and treats every binding as unreleased.
+# Only fulgur creates the tag and GitHub release.
 [[package]]
 name = "fulgur-wasm"
 version_group = "core"
 publish = false
 git_only = true
+git_tag_name = "v{{ version }}"
 
 [[package]]
 name = "pyfulgur"
 version_group = "core"
 publish = false
 git_only = true
+git_tag_name = "v{{ version }}"
 
 [[package]]
 name = "fulgur-ruby"
 version_group = "core"
 publish = false
 git_only = true
+git_tag_name = "v{{ version }}"
 
 # release = false fully excludes these test/fixture crates (version 0.0.0) from
 # release-plz entirely — different from publish = false above, which still

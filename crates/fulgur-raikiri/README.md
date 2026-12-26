@@ -21,8 +21,9 @@ links resolve.
 Bundle CSS is registered as user stylesheets in order. Fonts use core asset
 loading (including WOFF2 decoding), then their family names are extracted
 and registered with Raikiri. Parsing, layout, and painting retain the same
-resources and local-file provider. Disabling system fonts requires a bundled
-font. Invalid fonts return an asset error. Every face of a TTC/OTC collection
+resources and local-file provider. With system fonts disabled, graphics-only
+documents need no fonts. Supply a matching font for text. Unpaintable
+HTML text with no usable face returns an asset error during PDF rendering. Invalid fonts return an asset error. Every face of a TTC/OTC collection
 is registered under the family name it records. Each bundle image is a file at
 the URL its name resolves to against the base directory (`img/logo.png`), or at
 its name when that is an absolute URL; HTML without a base directory is
@@ -53,12 +54,23 @@ to anchors that come later, so their margin boxes and internal links are
 drawn on an extra page once the layout ends; the extra page is then merged
 under the original page and removed. Delivered pages never change, so
 `<style>` elements inside `<body>` are ignored, as is a `position: fixed`
-element that starts after the first page was painted. The development CLI
-selects it with `--engine raikiri --stream`.
+element that starts after the first page was painted. A heading without its
+own fragment gets no bookmark. Running elements in margin boxes on pages
+that show the page count are rendered as text. The full PDF is returned in
+memory once rendering finishes.
+
+Use `fulgur render input.html --engine raikiri --stream -o output.pdf` in a
+Raikiri-enabled CLI or `EngineExt::render_streaming_with` in the Rust facade.
+Add `--data data.json` or use `EngineExt::render_template_streaming_with`
+to send MiniJinja output directly to layout. Other HTML producers can use
+`Renderer::render_generated_streaming` with a writer callback.
+The CLI requires a file and rejects `--stdin`, `--tagged` and
+`--pdf-ua` in this mode.
 
 Raikiri comes from its crates.io releases (`raikiri-html`, `raikiri-net`,
-`raikiri-traits`). This crate is published, but Fulgur's facade, CLI, and
-bindings do not use it yet.
+`raikiri-traits`). The `raikiri` feature of `fulgur` and
+`fulgur-cli` exposes this backend through `Backend::Raikiri` and
+`fulgur render --engine raikiri`. Language bindings still use Blitz.
 
 PDF metadata supports title, repeated authors and keywords, description,
 language, creator, producer, and creation date. The development CLI exposes
@@ -229,3 +241,19 @@ When cropped diagonal inner arcs intersect, their common outline is computed
 with adaptive vector segments (0.05px control-hull tolerance, bounded to 1024
 segments per corner for extreme coordinates). Single-corner crops and ordinary
 rounded rectangles retain cubic curves.
+
+### Reproducing the streaming table PDF comparison
+
+Build the release driver once. Run the resulting binary directly so the
+elapsed time and peak RSS cover HTML input through the final PDF write.
+Both modes use the supplied font with system fonts disabled.
+
+```sh
+cargo build --release --locked -p fulgur-raikiri --example table_probe
+/usr/bin/time -f '%e s, %M KiB' target/release/examples/table_probe rows.html streaming.pdf Ahem.ttf streaming
+/usr/bin/time -f '%e s, %M KiB' target/release/examples/table_probe rows.html batch.pdf Ahem.ttf batch
+```
+
+With a custom Cargo target directory, use the binary in its
+`release/examples` directory. The large-table fixture and measurements are
+described in the Raikiri checkout under `crates/raikiri-bench/README.md`.

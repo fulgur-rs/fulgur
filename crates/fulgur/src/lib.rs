@@ -4,5 +4,12 @@
 //! and the backend-independent `fulgur-core`. Its public paths
 //! (`fulgur::Engine`, `fulgur::asset::AssetBundle`, ...) are kept stable
 //! while the implementation lives in those crates.
+//!
+//! With the `raikiri` feature the facade can also render through the Raikiri
+//! backend. See [`Backend`], [`EngineExt::render_html_with`] and
+//! [`EngineExt::render_streaming_with`].
 
+mod backend;
+
+pub use backend::{Backend, EngineExt};
 pub use fulgur_blitz::*;

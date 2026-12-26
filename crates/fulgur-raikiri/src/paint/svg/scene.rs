@@ -20,7 +20,7 @@ use krilla::paint::{
     Fill, FillRule, LineCap, LineJoin, LinearGradient, Paint, RadialGradient, SpreadMethod, Stop,
     Stroke, StrokeDash,
 };
-use krilla::text::{Font, GlyphId, KrillaGlyph, Tag};
+use krilla::text::{Font, GlyphId, KrillaGlyph};
 use raikiri_traits::vector as scene;
 use raikiri_traits::{DecodedImage, PaintColor, PaintTransform};
 use skrifa::MetadataProvider;
@@ -34,16 +34,11 @@ const LINEAR_EPSILON: f32 = 1e-4;
 /// so that a face or a picture is converted once there.
 #[derive(Default)]
 pub(in crate::paint) struct SceneAssets {
-    /// The face is kept with its font, or with `None` for a face Krilla cannot
-    /// parse: the key is the address of the face's shared bytes, which must
-    /// stay unique while the entry exists.
-    fonts: HashMap<FontKey, (scene::FontFace, Option<Font>)>,
+    pub(in crate::paint) fonts: crate::paint::PdfFonts,
     /// Converted pictures by the address of their pixels, which the weak
     /// reference keeps unique.
     images: HashMap<usize, Vec<ConvertedImage>>,
 }
-
-type FontKey = (usize, u32, Vec<([u8; 4], u32)>);
 
 struct ConvertedImage {
     _pixels: Weak<DecodedImage>,
@@ -58,29 +53,8 @@ impl SceneAssets {
         variations: &[scene::FontVariation],
     ) -> Option<Font> {
         let coords = instance_coords(face, variations);
-        let key = (
-            Arc::as_ptr(face.data()).cast::<()>() as usize,
-            face.index(),
-            coords
-                .iter()
-                .map(|(tag, value)| (*tag, value.to_bits()))
-                .collect(),
-        );
         self.fonts
-            .entry(key)
-            .or_insert_with(|| {
-                let coords: Vec<(Tag, f32)> = coords
-                    .iter()
-                    .map(|(tag, value)| (Tag::new(tag), *value))
-                    .collect();
-                // An instance with no coordinates is the font's default; a
-                // face Krilla cannot parse is skipped rather than failing
-                // the page.
-                let font = Font::new_variable(face.data().clone().into(), face.index(), &coords);
-                (face.clone(), font)
-            })
-            .1
-            .clone()
+            .resolve(face.data().clone(), face.index(), coords.into_iter())
     }
 
     fn image(&mut self, picture: &scene::RasterImage) -> Result<Image> {

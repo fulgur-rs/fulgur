@@ -1,6 +1,6 @@
 [package]
 name = "fulgur-blitz"
-version = "0.41.0"
+version = "0.45.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -16,7 +16,7 @@ categories = ["text-processing"]
 parallel = ["dep:rayon"]
 
 [dependencies]
-fulgur-core = { version = "0.41.0", path = "../fulgur-core" }
+fulgur-core = { version = "0.45.0", path = "../fulgur-core" }
 rayon = { version = "1", optional = true }
 cssparser = "0.37"
 krilla = "0.7.0"
@@ -32,10 +32,10 @@ blitz-dom = "0.2"
 blitz-traits = "0.2"
 taffy = "0.9"
 parley = "0.6"
-skrifa = "0.47"
+skrifa.workspace = true
 stylo = "0.8.0"
 thiserror = "2"
-minijinja = { version = "=2.24.0", features = ["unstable_machinery"] }
+minijinja = { version = "=3.1.0", features = ["unstable_machinery", "fuel", "serde"] }
 serde_json = "1"
 log = "0.4"
 lopdf = "0.45"

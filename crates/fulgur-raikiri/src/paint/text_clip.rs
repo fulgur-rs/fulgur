@@ -82,19 +82,28 @@ pub(super) fn append_run<B: PathSink>(
         .skew
         .filter(|_| oblique)
         .map_or(0.0, |degrees| degrees.to_radians().tan());
-    let mut x = run.origin.0;
+    // A vertical run's pen moves down the page, and its sideways glyphs
+    // are turned about their own origins.
+    pen.glyph = run.glyph_transform.filter(|_| run.vertical);
+    let mut advance = 0.0;
     for glyph in &run.glyphs {
         if let Some(outline) = glyphs.get(GlyphId::new(glyph.id)) {
-            pen.x = x + glyph.x_offset;
-            pen.y = run.origin.1 + glyph.y_offset;
+            let (dx, dy) = if run.vertical {
+                (0.0, advance)
+            } else {
+                (advance, 0.0)
+            };
+            pen.x = run.origin.0 + dx + glyph.x_offset;
+            pen.y = run.origin.1 + dy + glyph.y_offset;
             // An outline that fails to draw leaves at most a partial glyph.
             let _ = outline.draw(
                 DrawSettings::unhinted(Size::new(run.font_size), location),
                 pen,
             );
         }
-        x += glyph.advance;
+        advance += glyph.advance;
     }
+    pen.glyph = None;
 }
 
 /// A path builder the outlines are collected into.
@@ -129,12 +138,16 @@ impl PathSink for PathBuilder {
 }
 
 /// Collects outlines in px: the font's y-up coordinates are flipped and
-/// offset to the glyph origin `(x, y)`, then slanted by `skew`.
+/// offset to the glyph origin `(x, y)`, slanted by `skew` and turned by
+/// `glyph` about that origin.
 pub(super) struct Pen<B> {
     pub(super) builder: B,
     x: f32,
     y: f32,
     skew: f32,
+    /// Turns each outline about its glyph origin, for glyphs set sideways
+    /// in vertical text.
+    glyph: Option<PaintTransform>,
     /// Moves the outlines from the run's coordinates, if they differ.
     transform: Option<PaintTransform>,
 }
@@ -146,12 +159,20 @@ impl<B> Pen<B> {
             x: 0.0,
             y: 0.0,
             skew: 0.0,
+            glyph: None,
             transform: None,
         }
     }
 
     fn point(&self, x: f32, y: f32) -> (f32, f32) {
-        let point = (self.x + x + y * self.skew, self.y - y);
+        let local = (x + y * self.skew, -y);
+        let (dx, dy) = self.glyph.map_or(local, |glyph| {
+            (
+                glyph.a * local.0 + glyph.c * local.1,
+                glyph.b * local.0 + glyph.d * local.1,
+            )
+        });
+        let point = (self.x + dx, self.y + dy);
         self.transform
             .map_or(point, |transform| transform.apply(point))
     }

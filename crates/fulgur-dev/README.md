@@ -7,10 +7,21 @@ cargo run -p fulgur-dev -- render input.html --engine blitz -o output.pdf
 cargo run -p fulgur-dev -- render input.html --engine raikiri -o output.pdf
 ```
 
-The default engine is `blitz`. Both the input file and `-o` output file are
-required. The CLI selects an independent backend entry point with the contract
-**input file path → PDF bytes**, then writes the bytes to the output file only
-after the backend succeeds.
+The default engine is `blitz`. Supply an input file or `--stdin`. Use
+`-o -` for PDF bytes on standard output or `-o PATH` to write a file after
+a successful render. Standard input resolves resources from the current
+directory. Use `--data FILE` (`-d FILE`) to expand an HTML template using
+JSON data. Only one of HTML and JSON can come from standard input.
+
+```sh
+fulgur-dev render invoice.html --engine raikiri -d data.json -o invoice.pdf
+fulgur-dev render invoice.html --engine raikiri -d - -o - < data.json > invoice.pdf
+fulgur-dev render --stdin --engine raikiri -o - < report.html > report.pdf
+```
+
+Streaming still requires a file and does not accept template data.
+On Unix the two CLIs share the same stdout guard to keep diagnostics
+out of PDF streams.
 
 Blitz uses the existing Fulgur PDF renderer. Relative resources are resolved
 against the input file's parent directory.
@@ -33,8 +44,10 @@ cargo run -p fulgur-dev -- render input.html --engine raikiri --size 200x300pt -
 units. `--margin` accepts one to four non-negative millimetre values in CSS
 shorthand order. Explicit settings override author page rules; omitted
 settings preserve CSS priority. Invalid geometry fails before writing output.
-`--landscape` requires `--size`; orientation-only CSS and landscape-only
-overrides remain outside the current Raikiri API support.
+
+`--landscape` (`-l`) alone orients CSS paper sizes before pagination.
+Both engines keep already wide sheets in landscape. With `--size` (`-s`),
+`-l` swaps the explicitly configured dimensions.
 
 Additional CSS and fonts can be supplied in registration order:
 
@@ -46,12 +59,14 @@ cargo run -p fulgur-dev -- render input.html --engine raikiri --css print.css --
 and decodes WOFF2; the development CLI rejects invalid font files before
 rendering. Font family names come from the font, not the file name. Raikiri
 registers every face of a TTC/OTC collection under the family name it records.
-`--no-system-fonts` requires a bundled font. Raikiri registers bundle CSS as
+With `--no-system-fonts`, Raikiri can draw images and shapes without fonts.
+Use `--font` to provide a matching face for text. Raikiri registers bundle CSS as
 user stylesheets based on the input document URL; a CSS argument's file path
 is not retained as stylesheet provenance. Linked stylesheets resolve imports
 from their own URLs.
 
-`--image NAME=PATH` (repeatable) bundles an image. With Raikiri the image is a
+`--image NAME=PATH` (`-i`, repeatable) bundles an image. A bare path
+uses its filename as the name. Use `-f` for `--font`. With Raikiri the image is a
 file at the URL NAME resolves to against the input file's directory, and
 documents reach it with browser URL resolution: `--image img/logo.png=...`
 serves `<img src="img/logo.png">` and a `url(img/logo.png)` in an inline
@@ -142,3 +157,15 @@ engine/run. Compare the same build profile and revision; the debug command
 above is a development baseline, not a release performance claim. The bundled
 TTF's family name is `Noto Sans Mono`, as used by these fixtures. Record any
 measurement conclusions before removing the temporary output directory.
+
+## Comparing the two CLIs
+
+Run `scripts/check-render-parity.sh` from the repository root on Linux.
+It builds both CLIs, fixes the creation date, and compares the PDF bytes
+for every VRT HTML fixture with Raikiri selected on both sides. A mismatch
+or render failure returns a nonzero exit status. The script writes no PDFs.
+To compare the two layout engines instead, use `scripts/compare-raikiri-dev.py`.
+
+The development CLI rejects missing or invalid assets and invalid geometry.
+The regular CLI can warn and continue with defaults. Use valid inputs when
+comparing their output.

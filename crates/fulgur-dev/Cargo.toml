@@ -16,10 +16,14 @@ path = "src/main.rs"
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
-skrifa = "0.47"
+skrifa.workspace = true
 fulgur-core = { path = "../fulgur-core" }
 fulgur-blitz = { path = "../fulgur-blitz" }
 fulgur-raikiri = { path = "../fulgur-raikiri" }
+serde_json = "1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [dev-dependencies]
 tempfile = "3"

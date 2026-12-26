@@ -24,7 +24,7 @@ jobs:
     name: Regenerate Chromium goldens
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
 
       - name: Read the pinned Chrome version
         id: pin
@@ -35,7 +35,7 @@ jobs:
 
       - name: Install Chrome for Testing
         id: chrome
-        uses: browser-actions/setup-chrome@39ce663831f86d2ea36cbda0a8143709cdfcc410 # v2.2.0
+        uses: browser-actions/setup-chrome@v2.2.0
         with:
           chrome-version: ${{ steps.pin.outputs.version }}
           install-dependencies: true
@@ -46,8 +46,10 @@ jobs:
         # instead of running Chrome with --no-sandbox.
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
@@ -62,7 +64,7 @@ jobs:
           cargo test -p fulgur-vrt --features chrome-golden --test chrome_golden -- --ignored --nocapture
 
       - name: Upload regenerated goldens
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: chrome-goldens
           path: crates/fulgur-vrt/goldens/chrome/

@@ -173,14 +173,7 @@ fn paint(
     space: RootSpace,
     svg: SvgChoice,
 ) -> Result<()> {
-    let geometry = page.geometry();
-    let (page_box, margins) = (geometry.page_box, geometry.margins);
-    let area = RoundedRect::rect(
-        page_box.x + margins.left,
-        page_box.y + margins.top,
-        (page_box.width - margins.left - margins.right).max(0.0),
-        (page_box.height - margins.top - margins.bottom).max(0.0),
-    );
+    let area = super::page_area(page);
     // The page area has no borders or padding of its own: every edge is
     // treated as broken so the owner's are not subtracted.
     let open = Slice {

@@ -1,11 +1,35 @@
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 use fulgur::asset::AssetBundle;
 use fulgur::config::{Margin, PageSize};
 use fulgur::engine::Engine;
+use fulgur::{Backend, EngineExt};
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 mod plugin;
+
+fn read_stdin_text() -> String {
+    std::io::read_to_string(std::io::stdin().lock()).unwrap_or_else(|error| {
+        eprintln!("Error reading stdin: {error}");
+        std::process::exit(1);
+    })
+}
+
+/// Layout engine selectable with `fulgur render --engine`.
+///
+/// Both values exist in every build so the flag always parses; selecting
+/// `raikiri` in a build without the feature is rejected at run time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+enum EngineChoice {
+    Blitz,
+    Raikiri,
+}
+
+enum RenderInput<'a> {
+    Html(String),
+    Template,
+    Stream(&'a Path),
+}
 
 /// Forwards `log::warn!` / `log::error!` from `fulgur` (e.g. the unknown
 /// CSS page-size keyword diagnostic in `gcpm::page_settings`) to stderr.
@@ -47,110 +71,27 @@ fn init_logging() {
     }
 }
 
-/// Isolate the real stdout from noise emitted by the render pipeline so that
-/// PDF bytes written to stdout (`-o -`) cannot be corrupted by incidental
-/// output from dependencies.
-///
-/// `blitz-html` prints `println!("ERROR: {msg}")` for every non-fatal
-/// html5ever parse error in its `TreeSink::finish` implementation. When fulgur
-/// renders to stdout, those messages would be written before the PDF bytes,
-/// producing a file that does not start with `%PDF-` and is therefore invalid.
-///
-/// The isolator duplicates fd 1 (real stdout), remaps fd 1 to fd 2 (stderr)
-/// so any stray `println!` goes to stderr where the user can see it, and
-/// writes PDF bytes directly to the saved fd via `libc::write`. On Drop the
-/// real stdout is restored.
-///
-/// This is safe because the CLI is strictly single-threaded during the render
-/// phase — unlike the previous `suppress_stdout` helper inside `blitz_adapter`
-/// which was shared by multi-threaded library callers and had a race in its
-/// `dup2` manipulation (see
-/// `docs/plans/2026-04-11-blitz-thread-safety-investigation.md`).
-#[cfg(unix)]
-struct StdoutIsolator {
-    saved_fd: libc::c_int,
-}
+#[cfg(any(unix, windows))]
+#[cfg_attr(windows, path = "stdout_windows.rs")]
+mod stdout;
+#[cfg(any(unix, windows))]
+use stdout::StdoutIsolator;
 
-#[cfg(unix)]
-impl StdoutIsolator {
-    /// Install the isolator. Returns `None` if either `dup(1)` or `dup2(2, 1)`
-    /// fails, in which case the caller should fall back to an unisolated
-    /// write.
-    fn install() -> Option<Self> {
-        use std::io::Write;
-        // Flush any pending stdout buffers before redirecting so nothing is
-        // left in std's userland buffer pointing at the old fd.
-        let _ = std::io::stdout().flush();
-
-        let saved = unsafe { libc::dup(1) };
-        if saved < 0 {
-            return None;
-        }
-        if unsafe { libc::dup2(2, 1) } < 0 {
-            unsafe { libc::close(saved) };
-            return None;
-        }
-        Some(Self { saved_fd: saved })
+/// A missing redirect can corrupt a PDF pipe. With file output it only
+/// affects where parser diagnostics appear.
+#[cfg(any(unix, windows))]
+fn check_stdout_isolation(to_stdout: bool, isolated: bool) -> bool {
+    if to_stdout && !isolated {
+        eprintln!(
+            "Error: failed to isolate stdout for `-o -` output. \
+             Refusing to write PDF bytes without protection — \
+             dependency output could corrupt the stream. \
+             Retry with `-o <file>` or investigate the environment \
+             (check standard handles and open file limits)."
+        );
+        return false;
     }
-
-    /// Write the given bytes to the saved real stdout fd, bypassing the
-    /// process-wide fd 1 (which is currently pointing at stderr).
-    ///
-    /// Retries on `EINTR` to match the semantics of
-    /// `std::io::Write::write_all`, which we are replacing at the syscall
-    /// level. Without this, a signal delivered mid-write (e.g. `SIGWINCH`
-    /// on terminal resize, `SIGCHLD` from a child process, or a timer
-    /// signal) would surface as a spurious `Interrupted system call`
-    /// failure. A `0`-byte return on a non-empty buffer is treated as
-    /// `WriteZero` to prevent an infinite loop.
-    fn write_all(&self, mut data: &[u8]) -> std::io::Result<()> {
-        while !data.is_empty() {
-            let written = unsafe {
-                libc::write(
-                    self.saved_fd,
-                    data.as_ptr() as *const libc::c_void,
-                    data.len(),
-                )
-            };
-            if written < 0 {
-                let err = std::io::Error::last_os_error();
-                if err.kind() == std::io::ErrorKind::Interrupted {
-                    continue;
-                }
-                return Err(err);
-            }
-            if written == 0 {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::WriteZero,
-                    "libc::write returned 0 bytes for a non-empty buffer",
-                ));
-            }
-            data = &data[written as usize..];
-        }
-        Ok(())
-    }
-}
-
-#[cfg(unix)]
-impl Drop for StdoutIsolator {
-    fn drop(&mut self) {
-        // Flush any bytes still sitting in Rust's `io::Stdout` buffer while
-        // fd 1 is still pointing at stderr. `io::Stdout` is a LineWriter that
-        // flushes on newline, so the common case of `println!("ERROR: ...")`
-        // from dependencies is already flushed inline. This flush is
-        // defense-in-depth for writes without a trailing newline (e.g. a
-        // future dependency using `print!`, or blitz changing its error
-        // sink), and keeps the Drop symmetric with `install()` which also
-        // flushes before manipulating fd 1.
-        use std::io::Write;
-        let _ = std::io::stdout().flush();
-        // Restore fd 1 to the real stdout so any final messages the process
-        // prints (e.g. panic output on failure paths) land in the right place.
-        unsafe {
-            libc::dup2(self.saved_fd, 1);
-            libc::close(self.saved_fd);
-        }
-    }
+    true
 }
 
 #[derive(Parser)]
@@ -267,6 +208,19 @@ enum Commands {
         /// MiniJinja JSON data file for template rendering ("-" for stdin, see `fulgur template`)
         #[arg(long = "data", short = 'd')]
         data: Option<PathBuf>,
+
+        /// MiniJinja fuel budget per template expansion (default: unlimited)
+        #[arg(long, requires = "data")]
+        template_fuel: Option<u64>,
+
+        /// Layout engine (raikiri requires a build with the raikiri feature)
+        #[arg(long, value_enum, default_value = "blitz")]
+        engine: EngineChoice,
+
+        /// Stream HTML or MiniJinja output and paint finalized pages (Raikiri only).
+        /// The complete PDF is written after rendering finishes.
+        #[arg(long, requires = "input", conflicts_with_all = ["stdin", "tagged", "pdf_ua"])]
+        stream: bool,
 
         /// Generate PDF bookmarks (outline) from h1-h6 headings.
         #[arg(long)]
@@ -508,17 +462,43 @@ fn main() {
             css_files,
             images,
             data,
+            template_fuel,
+            engine: engine_choice,
+            stream,
             bookmarks,
             tagged,
             pdf_ua,
         } => {
+            // Validate the engine choice before reading input or rendering.
+            if engine_choice == EngineChoice::Raikiri && cfg!(not(feature = "raikiri")) {
+                eprintln!(
+                    "Error: --engine raikiri is not available in this build; install with `cargo install fulgur-cli --features raikiri`"
+                );
+                std::process::exit(1);
+            }
+            let backend = match engine_choice {
+                EngineChoice::Blitz => Backend::Blitz,
+                #[cfg(feature = "raikiri")]
+                EngineChoice::Raikiri => Backend::Raikiri,
+                #[cfg(not(feature = "raikiri"))]
+                EngineChoice::Raikiri => unreachable!("rejected above"),
+            };
+
+            if stream && engine_choice != EngineChoice::Raikiri {
+                eprintln!("Error: --stream requires --engine raikiri");
+                std::process::exit(1);
+            }
+
             if stdin && data.as_ref().is_some_and(|p| p.as_os_str() == "-") {
                 eprintln!("Error: cannot use --stdin and --data - together (both read stdin)");
                 std::process::exit(1);
             }
 
-            // Compute base_path before consuming input
-            let base_path = if stdin {
+            // Only plain HTML streams resolve resources directly from the file path.
+            let stream_file = stream && data.is_none();
+            let base_path = if stream_file {
+                None
+            } else if stdin {
                 std::env::current_dir().ok()
             } else {
                 input.as_ref().and_then(|p| {
@@ -534,19 +514,22 @@ fn main() {
                 })
             };
 
-            let input_content = if stdin {
-                let mut buf = String::new();
-                std::io::Read::read_to_string(&mut std::io::stdin(), &mut buf)
-                    .expect("Failed to read stdin");
-                buf
-            } else if let Some(ref input) = input {
-                std::fs::read_to_string(input).unwrap_or_else(|e| {
-                    eprintln!("Error reading {}: {e}", input.display());
+            let source = match (stream_file, stdin, input.as_deref()) {
+                (true, _, Some(path)) => RenderInput::Stream(path),
+                (false, true, _) => {
+                    let html = read_stdin_text();
+                    RenderInput::Html(html)
+                }
+                (false, false, Some(path)) => {
+                    RenderInput::Html(std::fs::read_to_string(path).unwrap_or_else(|e| {
+                        eprintln!("Error reading {}: {e}", path.display());
+                        std::process::exit(1);
+                    }))
+                }
+                _ => {
+                    eprintln!("Error: provide an input HTML file or use --stdin");
                     std::process::exit(1);
-                })
-            } else {
-                eprintln!("Error: provide an input HTML file or use --stdin");
-                std::process::exit(1);
+                }
             };
 
             // Build assets if fonts, CSS, or images provided
@@ -622,6 +605,9 @@ fn main() {
             builder = builder.bookmarks(bookmarks);
             builder = builder.tagged(tagged);
             builder = builder.pdf_ua(pdf_ua);
+            if let Some(fuel) = template_fuel {
+                builder = builder.template_fuel(fuel);
+            }
             if let Some(ref base_path) = base_path {
                 builder = builder.base_path(base_path);
             }
@@ -629,33 +615,31 @@ fn main() {
                 builder = builder.assets(assets);
             }
 
-            // Template mode: add template and data to builder
-            if let Some(ref data_path) = data {
-                let json_str = if data_path.as_os_str() == "-" {
-                    let mut buf = String::new();
-                    std::io::Read::read_to_string(&mut std::io::stdin(), &mut buf)
-                        .expect("Failed to read JSON from stdin");
-                    buf
-                } else {
-                    std::fs::read_to_string(data_path).unwrap_or_else(|e| {
-                        eprintln!("Error reading data file {}: {e}", data_path.display());
-                        std::process::exit(1);
-                    })
-                };
-                let json_data: serde_json::Value =
-                    serde_json::from_str(&json_str).unwrap_or_else(|e| {
-                        eprintln!("Error parsing JSON: {e}");
-                        std::process::exit(1);
-                    });
-                let template_name = input
-                    .as_ref()
-                    .and_then(|p| p.file_name())
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("template.html");
-                builder = builder
-                    .template(template_name, &input_content)
-                    .data(json_data);
-            }
+            let source = match (data, source) {
+                (Some(data_path), RenderInput::Html(html)) => {
+                    let json_str = if data_path.as_os_str() == "-" {
+                        read_stdin_text()
+                    } else {
+                        std::fs::read_to_string(&data_path).unwrap_or_else(|e| {
+                            eprintln!("Error reading data file {}: {e}", data_path.display());
+                            std::process::exit(1);
+                        })
+                    };
+                    let json_data: serde_json::Value = serde_json::from_str(&json_str)
+                        .unwrap_or_else(|e| {
+                            eprintln!("Error parsing JSON: {e}");
+                            std::process::exit(1);
+                        });
+                    let template_name = input
+                        .as_ref()
+                        .and_then(|p| p.file_name())
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("template.html");
+                    builder = builder.template(template_name, html).data(json_data);
+                    RenderInput::Template
+                }
+                (_, source) => source,
+            };
 
             let engine = builder.build();
 
@@ -664,7 +648,7 @@ fn main() {
             // parse-error recovery, and we want those on stderr where they
             // belong (a) so they don't corrupt the PDF stream in `-o -` mode,
             // and (b) so they don't pollute the user's terminal stdout in
-            // file-output mode. The isolator redirects fd 1 -> fd 2 for the
+            // file-output mode. The isolator redirects stdout to stderr for the
             // duration of the render.
             //
             // Install failure handling depends on the output mode:
@@ -675,26 +659,20 @@ fn main() {
             //   is blitz parse-error lines leaking to the user's terminal,
             //   which is UX noise but not a correctness bug.
             let to_stdout = output.as_os_str() == "-";
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             let stdout_isolator = {
                 let iso = StdoutIsolator::install();
-                if to_stdout && iso.is_none() {
-                    eprintln!(
-                        "Error: failed to isolate stdout for `-o -` output. \
-                         Refusing to write PDF bytes without protection — \
-                         dependency output could corrupt the stream. \
-                         Retry with `-o <file>` or investigate the environment \
-                         (fd 1 closed? per-process fd limit reached?)."
-                    );
+                if !check_stdout_isolation(to_stdout, iso.is_some()) {
                     std::process::exit(1);
                 }
                 iso
             };
 
-            let pdf = if data.is_some() {
-                engine.render_template()
-            } else {
-                engine.render(&input_content)
+            let pdf = match source {
+                RenderInput::Stream(path) => engine.render_streaming_with(backend, path),
+                RenderInput::Template if stream => engine.render_template_streaming_with(backend),
+                RenderInput::Template => engine.render_template_with(backend),
+                RenderInput::Html(html) => engine.render_html_with(backend, &html),
             }
             .unwrap_or_else(|e| {
                 eprintln!("Error: {e}");
@@ -702,23 +680,24 @@ fn main() {
             });
 
             if to_stdout {
-                #[cfg(unix)]
+                #[cfg(any(unix, windows))]
                 {
                     // Install is verified above for `-o -` mode, so the
                     // isolator is guaranteed to be Some here.
                     let iso = stdout_isolator
                         .as_ref()
                         .expect("isolator install verified non-None for -o -");
+                    #[cfg(windows)]
+                    use std::io::Write;
+                    #[cfg(windows)]
+                    let mut iso = iso;
                     iso.write_all(&pdf).unwrap_or_else(|e| {
                         eprintln!("Error writing to stdout: {e}");
                         std::process::exit(1);
                     });
                 }
-                #[cfg(not(unix))]
+                #[cfg(not(any(unix, windows)))]
                 {
-                    // Non-unix build: no StdoutIsolator available. Dependency
-                    // output may interleave with the PDF bytes; the Unix path
-                    // is the supported configuration for `-o -`.
                     use std::io::Write;
                     std::io::stdout().write_all(&pdf).unwrap_or_else(|e| {
                         eprintln!("Error writing to stdout: {e}");
@@ -769,10 +748,7 @@ fn main() {
 
                 let schema = if let Some(ref data_path) = data {
                     let json_str = if data_path.as_os_str() == "-" {
-                        let mut buf = String::new();
-                        std::io::Read::read_to_string(&mut std::io::stdin(), &mut buf)
-                            .expect("Failed to read JSON from stdin");
-                        buf
+                        read_stdin_text()
                     } else {
                         std::fs::read_to_string(data_path).unwrap_or_else(|e| {
                             eprintln!("Error reading {}: {e}", data_path.display());
@@ -843,6 +819,15 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn only_pdf_pipes_require_stdout_isolation() {
+        assert!(!check_stdout_isolation(true, false));
+        assert!(check_stdout_isolation(true, true));
+        assert!(check_stdout_isolation(false, false));
+        assert!(check_stdout_isolation(false, true));
+    }
 
     fn approx(a: f32, b: f32) -> bool {
         (a - b).abs() < 0.01

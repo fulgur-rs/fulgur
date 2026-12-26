@@ -281,3 +281,13 @@ margin_pt = 36.0
 [[fixture]]
 path = "layout/table-caption-top.html"
 margin_pt = 0.0
+
+# Vertical text in the Raikiri backend: upright glyphs advance down the
+# page and sideways Latin turns a quarter turn. Blitz ignores writing-mode
+# and sets the text horizontally, so the Raikiri comparison reports this
+# fixture as differing from the Blitz golden; compare the Raikiri render
+# with the Chromium golden column instead. The explicit line-height keeps
+# the fixture about glyph placement rather than `line-height: normal`.
+[[fixture]]
+path = "paint/vertical-rl-text.html"
+margin_pt = 0.0

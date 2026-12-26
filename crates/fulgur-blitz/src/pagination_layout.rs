@@ -10,18 +10,18 @@
 //! [`run_pass_with_break_styles`] is invoked once per render from
 //! `engine.rs` after `multicol_layout::run_pass`. The production path
 //! skips `taffy::compute_root_layout` and calls
-//! [`fragment_pagination_root`] directly: it walks the body's direct
+//! [`PaginationLayoutTree::fragment_pagination_root`] directly: it walks the body's direct
 //! block children's existing `final_layout` — descending into Parley
 //! line metrics for inline roots — and records the would-be page
 //! geometry in a `PaginationGeometryTable`. Re-driving Taffy on body
 //! re-stores every descendant's layout fields and introduces sub-pixel
 //! floating-point drift that breaks `examples_determinism`'s byte-wise
-//! PDF comparison; see [`PaginationLayoutTree::drive_taffy_root_layout`]
+//! PDF comparison; see `PaginationLayoutTree::drive_taffy_root_layout`
 //! for the full root cause.
 //!
 //! The wrapper's `LayoutPartialTree` / `RoundTree` / `CacheTree` /
 //! `TraversePartialTree` impls (which dispatch body's layout into
-//! [`compute_pagination_layout`] via `taffy::compute_root_layout`) are
+//! `compute_pagination_layout` via `taffy::compute_root_layout`) are
 //! kept compile-time live as scaffolding for a future per-strip
 //! constrained variant; the `taffy_driven_dispatch_matches_direct_walk`
 //! test exercises them at runtime and asserts geometry parity with the
@@ -46,12 +46,12 @@
 //! # Features wired today
 //!
 //! - Block-level fragmentation against `page_height_px`
-//!   ([`fragment_pagination_root`]).
+//!   ([`PaginationLayoutTree::fragment_pagination_root`]).
 //! - Inline-aware split at Parley line boundaries
-//!   ([`fragment_inline_root`], reads `inline_layout_data` populated by
+//!   (`fragment_inline_root`, reads `inline_layout_data` populated by
 //!   `resolve()`).
 //! - `break-before` / `break-after` / `break-inside: avoid` from the
-//!   shared [`crate::column_css::ColumnStyleTable`] side-table.
+//!   shared `crate::column_css::ColumnStyleTable` side-table.
 //!
 //! # Production extension points
 //!
@@ -210,7 +210,7 @@ pub fn run_pass(doc: &mut BaseDocument, page_height_px: f32) -> PaginationGeomet
 
 /// fulgur-k0g0 variant: thread the document's `break-before` /
 /// `break-after` / `break-inside` side-table (harvested by
-/// [`crate::blitz_adapter::extract_column_style_table`]) into the
+/// `crate::blitz_adapter::extract_column_style_table`) into the
 /// fragmenter. `break-before: page` and `break-after: page` force
 /// page boundaries; `break-inside: avoid` defers a child that does not
 /// fit the remaining strip rather than splitting it.

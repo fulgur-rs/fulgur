@@ -17,7 +17,7 @@ mod tests;
 pub(super) struct SvgCache {
     /// Fonts and pictures converted for Krilla, so that a face or a picture
     /// that several SVGs draw is converted once.
-    assets: scene::SceneAssets,
+    pub(super) assets: scene::SceneAssets,
 }
 
 impl SvgCache {

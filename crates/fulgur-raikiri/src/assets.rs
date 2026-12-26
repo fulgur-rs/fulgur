@@ -5,32 +5,29 @@ use skrifa::{
     MetadataProvider,
     raw::{FileRef, types::NameId},
 };
-use std::sync::Arc;
 
 pub(super) fn fonts(options: &RenderOptions<'_>) -> Result<Option<RenderFonts>> {
     let Some(bundle) = options.assets.filter(|bundle| !bundle.fonts.is_empty()) else {
         return if options.system_fonts {
             Ok(None)
         } else {
-            Err(Error::Asset(
-                "disabling system fonts requires a bundled font".into(),
-            ))
+            Ok(Some(RenderFonts::without_fonts()))
         };
     };
     let mut builder = FontCollectionBuilder::new().system_fonts(options.system_fonts);
     for data in &bundle.fonts {
-        let bytes: Arc<[u8]> = Arc::from(data.as_slice());
+        let bytes = data.clone();
         let file = FileRef::new(&bytes)
             .map_err(|error| Error::Asset(format!("invalid bundled font: {error}")))?;
         if matches!(file, FileRef::Collection(_)) {
             // Every face of a TTC/OTC is registered under the family name it
             // records, so the faces are selected by family name in CSS. A face
             // that records none stays available as a fallback.
-            builder = builder.ttc_bytes(bytes);
+            builder = builder.shared_font(None, bytes);
             continue;
         }
         for family in family_names(&file)? {
-            builder = builder.font_bytes(family, bytes.clone());
+            builder = builder.shared_font(Some(family), bytes.clone());
         }
     }
     builder

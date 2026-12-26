@@ -5,7 +5,7 @@
 **エンドユーザーが WYSIWYG エディタで HTML テンプレートを設計し、ドキュメント
 ごとに JSON データを供給し、サーバーがバッチで PDF をレンダリングする**ものです。
 
-本分析は HTML サニタイザ (fulgur-me2) と MiniJinja サンドボックス (fulgur-q1z)
+本分析は HTML サニタイザ (fulgur-me2) と MiniJinja サンドボックス (fulgur-m5ia)
 の設計を駆動します。
 
 English version: [threat-model.md](threat-model.md)
@@ -134,12 +134,14 @@ URL が含まれ、fulgur が JS ランタイムを獲得した場合や、生�
 - ループ内で展開される非常に大きな JSON 値 (数 MB の文字列)
 - 再帰的な `{% include %}` / `{% import %}` (有効な場合)
 
-**現状:** MiniJinja `Environment::new()` はデフォルトでリソース制限なし
-(`crates/fulgur-blitz/src/template.rs:89`)。
+**現状:** MiniJinja の fuel はデフォルトで無制限。
+`EngineBuilder::template_fuel` または `--template-fuel` で、ストリーミングを含む
+テンプレート展開ごとに命令とデータ処理の予算を設定できる。
+レンダリング全体の実行時間とメモリには別途制限が必要。
 
 **緩和策:**
 
-- **[計画中: fulgur-q1z]** MiniJinja サンドボックスモード:
+- **[計画中: fulgur-m5ia]** MiniJinja サンドボックスモード:
   - ループ反復上限 (例: 10,000 回)
   - レンダリングタイムアウト (実時間)
   - テンプレートソースサイズ上限
@@ -213,7 +215,7 @@ URL が含まれ、fulgur が JS ランタイムを獲得した場合や、生�
 | V1 | スクリプトインジェクション | 高 | 部分的に緩和 (自動エスケープ); サニタイザ計画中 | fulgur-me2 |
 | V2 | SSRF | 高 | **緩和済み** (オフライン専用 NetProvider) | — |
 | V3 | パストラバーサル | 高 | **緩和済み** (正規化 + base_path チェック) | — |
-| V4 | テンプレート DoS | 中 | 未緩和; サンドボックス計画中 | fulgur-q1z |
+| V4 | テンプレート DoS | 中 | 任意の fuel 制限あり、サンドボックス計画中 | fulgur-m5ia |
 | V5 | テナント間漏洩 | 高 | **設計上緩和済み** (共有状態なし) | — |
 | V6 | PDF ビューアエクスプロイト | 低 | **設計上緩和済み** (制約付き PDF 出力) | — |
 | V7 | レンダリングリソース枯渇 | 中 | 運用者の責任 (制限) | — |

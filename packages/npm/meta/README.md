@@ -17,8 +17,8 @@ a browser engine. Single binary, instant cold start, deterministic output.
 - **Template + JSON data.** Feed an HTML template and a JSON file to generate
   PDFs at scale. Built-in [MiniJinja](https://github.com/mitsuhiko/minijinja)
   engine.
-- **Offline by design.** No network access. Fonts, images, and CSS must be
-  explicitly bundled.
+- **Offline by design.** No network access. Bundle assets explicitly or
+  use local files with Raikiri.
 
 ## Install
 
@@ -35,6 +35,29 @@ npx @fulgur-rs/cli render input.html -o output.pdf
 ```bash
 fulgur render input.html -o output.pdf
 ```
+
+Blitz is the default. To try the experimental Raikiri engine, run
+
+```bash
+npx @fulgur-rs/cli render input.html --engine raikiri -o output.pdf
+```
+
+Raikiri resolves relative assets under the input file's directory or the
+current directory for `--stdin`. Use `--font` to supply fonts on minimal
+systems. Page breaks can differ between engines. Omit `--engine` or pass
+`--engine blitz` to use Blitz. Rendering errors do not switch engines.
+
+To read a large HTML file incrementally, use the experimental streaming mode.
+
+```bash
+npx @fulgur-rs/cli render rows.html --engine raikiri --stream -o rows.pdf
+```
+
+Add `--data rows.json` to stream MiniJinja output directly to layout. The
+template and JSON stay in memory. Streaming requires a file and rejects `--stdin`,
+`--tagged` or `--pdf-ua`. Put styles in the document head. Streaming ignores
+body style elements and fixed elements introduced after the first page is
+delivered. The complete PDF is written at the end, including with `-o -`.
 
 ## Commands
 
@@ -77,6 +100,8 @@ fulgur render template.html -o invoice.pdf -d data.json
 |---|---|
 | `-o, --output <PATH>` | Output PDF path (required; use `-` for stdout) |
 | `--stdin` | Read HTML from stdin |
+| `--stream` | Read and lay out an HTML file incrementally (Raikiri only) |
+| `--engine <ENGINE>` | Layout engine (`blitz` by default or experimental `raikiri`) |
 | `-s, --size <SIZE>` | Page size: `A4`, `Letter`, `A3` (default: `A4`) |
 | `-l, --landscape` | Landscape orientation |
 | `--margin <SPEC>` | Margins in mm (CSS shorthand: `"20"`, `"20 30"`, `"10 20 30"`, `"10 20 30 40"`) |

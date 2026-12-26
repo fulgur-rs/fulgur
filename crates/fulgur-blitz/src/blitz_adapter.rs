@@ -110,7 +110,7 @@ use parley::FontContext;
 use std::path::Path;
 use std::sync::Arc;
 
-/// Re-exports of the Blitz network trait surface used by [`crate::net`].
+/// Re-exports of the Blitz network trait surface used by `crate::net`.
 ///
 /// All `blitz_traits::net::*` and `blitz_dom::net::*` references in fulgur
 /// flow through this module so that upstream Blitz API churn (e.g. the
@@ -177,7 +177,7 @@ pub trait DomPass {
 /// Uses Blitz's built-in `DummyNetProvider`, so `<link rel="stylesheet">`
 /// and `@import` are silently ignored. For real-world rendering call
 /// [`parse_html_with_local_resources`] instead, which wires fulgur's
-/// own [`crate::net::FulgurNetProvider`] into Blitz.
+/// own `crate::net::FulgurNetProvider` into Blitz.
 pub fn parse(html: &str, viewport_width: f32, font_data: &[Arc<Vec<u8>>]) -> HtmlDocument {
     parse_inner(html, viewport_width, 10000, font_data, true, None, None)
 }
@@ -192,7 +192,7 @@ pub fn parse(html: &str, viewport_width: f32, font_data: &[Arc<Vec<u8>>]) -> Htm
 ///
 /// This is the **only** entry point engine code should use for
 /// production rendering: it owns construction of
-/// [`crate::net::FulgurNetProvider`], the trait-object cast,
+/// `crate::net::FulgurNetProvider`, the trait-object cast,
 /// `base_path → file://` URL derivation, and resource draining,
 /// keeping the Blitz API surface fully encapsulated in
 /// `blitz_adapter.rs` (CLAUDE.md adapter-isolation rule).
@@ -244,7 +244,7 @@ pub(crate) type ParsedWithLocalResources = (
 /// Public, stable-shape entry point: parse `html` and return the document,
 /// merged flat GCPM context, and column-CSS side-table texts — the
 /// original 3-tuple contract predating fulgur-smlr. Thin wrapper over
-/// [`parse_html_with_local_resources_with_link_nodes`] that drops the 4th,
+/// `parse_html_with_local_resources_with_link_nodes` that drops the 4th,
 /// crate-internal element (see that function's doc comment for what it
 /// carries and why it isn't part of this public signature).
 pub fn parse_html_with_local_resources(
@@ -438,7 +438,7 @@ fn parse_inner(
             source_cache: parley::fontique::SourceCache::new(Default::default()),
         };
         for data in font_data {
-            let blob: parley::fontique::Blob<u8> = (**data).clone().into();
+            let blob = parley::fontique::Blob::new(data.clone());
             ctx.collection.register_fonts(blob, None);
         }
         Some(ctx)
@@ -476,6 +476,48 @@ pub fn apply_single_pass<P: DomPass + ?Sized>(
     ctx: &PassContext<'_>,
 ) {
     pass.apply(doc, ctx);
+}
+
+/// Supply intrinsic dimensions before layout for bundled images that
+/// Blitz's file loader did not load (including offline HTTP asset keys).
+pub(crate) fn resolve_with_assets(doc: &mut HtmlDocument, assets: Option<&crate::AssetBundle>) {
+    use crate::image::ImageRender;
+    use blitz_dom::{node::ImageData, util::ImageType};
+
+    if let Some(assets) = assets.filter(|a| !a.images.is_empty()) {
+        let mut dimensions = std::collections::HashMap::new();
+        let images: Vec<_> = doc
+            .tree()
+            .iter()
+            .filter_map(|(id, node)| {
+                let elem = node.element_data()?;
+                if elem.name.local.as_ref() != "img"
+                    || !matches!(elem.image_data(), None | Some(ImageData::None))
+                {
+                    return None;
+                }
+                let bytes = assets.get_image(get_attr(elem, "src")?)?;
+                let (width, height) =
+                    (*dimensions.entry(Arc::as_ptr(bytes)).or_insert_with(|| {
+                        ImageRender::decode_dimensions(bytes, ImageRender::detect_format(bytes)?)
+                    }))?;
+                (width > 0 && height > 0).then_some((id, width, height))
+            })
+            .collect();
+        // Blitz only measures these private layout nodes. PDF painting
+        // reads the original encoded bytes directly from the asset bundle.
+        let empty = Arc::new(Vec::new());
+        for (id, width, height) in images {
+            doc.load_resource(Resource::Image(
+                id,
+                ImageType::Image,
+                width,
+                height,
+                empty.clone(),
+            ));
+        }
+    }
+    resolve(doc);
 }
 
 /// Resolve styles (Stylo) and compute layout (Taffy).
@@ -806,7 +848,7 @@ pub fn relayout_position_fixed(doc: &mut HtmlDocument, viewport_w_px: f32, viewp
 /// and counter rules placed directly in an inline `<style>` are lost
 /// (fulgur-mq5).
 ///
-/// Synthetic `<style>` elements injected by [`apply_link_media_rewrites`]
+/// Synthetic `<style>` elements injected by `apply_link_media_rewrites`
 /// contain `@import url(...) media;` only, so `parse_gcpm` returns an empty
 /// context for them — harmless and intentionally not filtered.
 pub fn extract_gcpm_from_inline_styles(doc: &HtmlDocument) -> crate::gcpm::GcpmContext {
@@ -3179,7 +3221,7 @@ impl CounterPass {
     /// the same timing CSS GCPM specifies for `counter()` inside
     /// `bookmark-label`. Empty if `apply` was never called, if there were
     /// no counter / content mappings (the early-return path), or if
-    /// snapshot recording was not enabled via [`with_snapshot_recording`].
+    /// snapshot recording was not enabled via [`Self::with_snapshot_recording`].
     /// Subsequent calls return an empty map (the snapshot is moved out).
     pub fn take_node_snapshots(&self) -> BTreeMap<usize, BTreeMap<String, Vec<i32>>> {
         std::mem::take(&mut *self.node_snapshots.borrow_mut())
@@ -4585,6 +4627,26 @@ mod tests {
     use super::*;
     use crate::gcpm::TargetTextKind;
     use crate::units::F32Units;
+
+    #[test]
+    fn layout_borrows_bundled_font_storage_until_document_drop() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/.fonts/NotoSans-Regular.ttf");
+        let font = Arc::new(std::fs::read(path).unwrap());
+        let mut doc = parse_inner(
+            "<p style='font-family: Noto Sans'>Hello</p>",
+            400.,
+            300,
+            std::slice::from_ref(&font),
+            false,
+            None,
+            None,
+        );
+        resolve(&mut doc);
+        assert!(Arc::strong_count(&font) > 1);
+        drop(doc);
+        assert_eq!(Arc::strong_count(&font), 1);
+    }
 
     #[test]
     fn resolve_strips_inline_svg_file_image_refs() {

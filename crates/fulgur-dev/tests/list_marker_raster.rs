@@ -78,17 +78,23 @@ fn outside_numbers_are_embedded_once_and_painted_in_the_gutter() {
 }
 
 #[test]
-fn item_overflow_does_not_clip_outside_markers_and_opacity_includes_them() {
+fn item_overflow_clips_outside_marker_ink_but_preserves_text() {
     let (image, text) = raster(
         "<ol><li>Alpha</li><li>Beta</li></ol>",
         "li{overflow:hidden;opacity:.5}",
     );
     assert!(text.contains("1.") && text.contains("2."), "{text:?}");
-    let ink = gutter_ink(&image);
     assert!(
-        ink.len() > 30,
-        "outside markers were clipped by their own item"
+        gutter_ink(&image).is_empty(),
+        "marker escaped item overflow"
     );
+}
+
+#[test]
+fn visible_outside_markers_share_the_item_opacity() {
+    let (image, _) = raster("<ol><li>Alpha</li><li>Beta</li></ol>", "li{opacity:.5}");
+    let ink = gutter_ink(&image);
+    assert!(ink.len() > 30, "missing visible marker ink");
     assert!(
         ink.iter()
             .all(|p| p[0] >= 126 && p[1] >= 126 && p[2] >= 126),

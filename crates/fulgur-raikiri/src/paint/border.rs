@@ -12,7 +12,10 @@ use krilla::color::rgb;
 use krilla::geom::{Path, PathBuilder};
 use krilla::num::NormalizedF32;
 use krilla::paint::{FillRule, LineCap, Stroke, StrokeDash};
-use raikiri_html::computed::{BorderColor, BorderStyle, ComputedValues, CssColor};
+use raikiri_dom::paint_rules::{CollapsedCorners, CornerOwner};
+use raikiri_html::computed::{
+    BorderColor, BorderStyle, ComputedBorder, ComputedValues, CssColor, Sides,
+};
 
 /// The used width, style and color of one border side.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -46,7 +49,11 @@ impl Position {
 
 /// The used border widths of `style`: zero for `none` and `hidden`.
 pub(super) fn widths(style: &ComputedValues) -> Edges {
-    let width = |border: &raikiri_html::computed::ComputedBorder| {
+    used_widths(&style.border)
+}
+
+fn used_widths(borders: &Sides<ComputedBorder>) -> Edges {
+    let width = |border: &ComputedBorder| {
         if matches!(border.style(), BorderStyle::None | BorderStyle::Hidden) {
             0.0
         } else {
@@ -54,10 +61,129 @@ pub(super) fn widths(style: &ComputedValues) -> Edges {
         }
     };
     Edges {
-        top: width(&style.border.top),
-        right: width(&style.border.right),
-        bottom: width(&style.border.bottom),
-        left: width(&style.border.left),
+        top: width(&borders.top),
+        right: width(&borders.right),
+        bottom: width(&borders.bottom),
+        left: width(&borders.left),
+    }
+}
+
+// Conflict resolution assigns each junction to a single line. Stop the
+// other strips at the edge of that line, even for asymmetric borders.
+fn paint_collapsed(
+    surface: &mut Surface<'_>,
+    outer: &RoundedRect,
+    widths: Edges,
+    sides: [(Position, Side); 4],
+    corners: CollapsedCorners,
+    color: CssColor,
+) {
+    let x = outer.x;
+    let y = outer.y;
+    let right = x + outer.width;
+    let bottom = y + outer.height;
+    let mut corner = |index: usize, owner, left, top, width, height: f32| {
+        let extra = (corners.junction_heights[index] - height).max(0.0) * 0.5;
+        if let CornerOwner::Neither(line) = owner
+            && line.style() == BorderStyle::Solid
+            && height > 0.0
+            && width > 0.0
+        {
+            let square = RoundedRect::rect(left, top - extra, width, height + extra * 2.0);
+            fill_ring(
+                surface,
+                &square,
+                &RoundedRect::rect(0.0, 0.0, 0.0, 0.0),
+                resolve_border_color(line.color, color),
+            );
+        }
+        (
+            if owner == CornerOwner::Horizontal {
+                0.0
+            } else {
+                width
+            },
+            if owner == CornerOwner::Vertical {
+                0.0
+            } else {
+                height + extra
+            },
+        )
+    };
+    let tl = corner(0, corners.top_left, x, y, widths.left, widths.top);
+    let tr = corner(
+        1,
+        corners.top_right,
+        right - widths.right,
+        y,
+        widths.right,
+        widths.top,
+    );
+    let br = corner(
+        2,
+        corners.bottom_right,
+        right - widths.right,
+        bottom - widths.bottom,
+        widths.right,
+        widths.bottom,
+    );
+    let bl = corner(
+        3,
+        corners.bottom_left,
+        x,
+        bottom - widths.bottom,
+        widths.left,
+        widths.bottom,
+    );
+    for (position, side) in sides {
+        if !side.is_visible() {
+            continue;
+        }
+        let mut edges = Edges::default();
+        let strip = match position {
+            Position::Top => {
+                edges.top = widths.top;
+                RoundedRect::rect(x + tl.0, y, outer.width - tl.0 - tr.0, widths.top)
+            }
+            Position::Right => {
+                edges.right = widths.right;
+                RoundedRect::rect(
+                    right - widths.right,
+                    y + tr.1,
+                    widths.right,
+                    outer.height - tr.1 - br.1,
+                )
+            }
+            Position::Bottom => {
+                edges.bottom = widths.bottom;
+                RoundedRect::rect(
+                    x + bl.0,
+                    bottom - widths.bottom,
+                    outer.width - bl.0 - br.0,
+                    widths.bottom,
+                )
+            }
+            Position::Left => {
+                edges.left = widths.left;
+                RoundedRect::rect(x, y + tl.1, widths.left, outer.height - tl.1 - bl.1)
+            }
+        };
+        if strip.is_empty() {
+            continue;
+        }
+        // Dots are centered on the strip endpoints, and the stroke extends
+        // past the last one. Keep both round caps out of adjacent cells.
+        let dotted = side.style == BorderStyle::Dotted;
+        if dotted {
+            let Some(clip) = strip.path() else {
+                continue;
+            };
+            surface.push_clip_path(&clip, &FillRule::NonZero);
+        }
+        paint_side(surface, &strip, &strip.inset(edges), edges, position, side);
+        if dotted {
+            surface.pop();
+        }
     }
 }
 
@@ -68,21 +194,50 @@ pub(super) fn paint_borders(
     outer: &RoundedRect,
     style: &ComputedValues,
     slice: Slice,
+    node: Option<&raikiri_dom::Node>,
 ) {
-    let widths = slice.edges(widths(style));
-    let side = |border: &raikiri_html::computed::ComputedBorder, width: f32| Side {
+    let (borders, cell) = if let Some(node) = node
+        && let Some(resolved) = node.collapsed_border()
+    {
+        (resolved, Some(node))
+    } else {
+        (&style.border, None)
+    };
+    let widths = slice.edges(used_widths(borders));
+    let side = |border: &ComputedBorder, width: f32| Side {
         width,
         style: border.style(),
         color: resolve_border_color(border.color, style.color),
     };
     let sides = [
-        (Position::Top, side(&style.border.top, widths.top)),
-        (Position::Right, side(&style.border.right, widths.right)),
-        (Position::Bottom, side(&style.border.bottom, widths.bottom)),
-        (Position::Left, side(&style.border.left, widths.left)),
+        (Position::Top, side(&borders.top, widths.top)),
+        (Position::Right, side(&borders.right, widths.right)),
+        (Position::Bottom, side(&borders.bottom, widths.bottom)),
+        (Position::Left, side(&borders.left, widths.left)),
     ];
     if sides.iter().all(|(_, side)| !side.is_visible()) || outer.is_empty() {
         return;
+    }
+    if let Some(node) = cell {
+        // Centered cell fragments end on the grid lines. Expand the border
+        // geometry only, leaving the background at its layout bounds.
+        let mut bounds = *outer;
+        if node.centered_collapsed_borders() {
+            bounds = RoundedRect::rect(
+                outer.x - widths.left * 0.5,
+                outer.y - widths.top * 0.5,
+                outer.width + (widths.left + widths.right) * 0.5,
+                outer.height + (widths.top + widths.bottom) * 0.5,
+            );
+        }
+        return paint_collapsed(
+            surface,
+            &bounds,
+            widths,
+            sides,
+            node.collapsed_corners().unwrap_or_default(),
+            style.color,
+        );
     }
     let inner = outer.inset(widths);
 

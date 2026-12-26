@@ -1,4 +1,4 @@
-//! SvgRender — renders inline <svg> elements to PDF as vector graphics
+//! SvgRender — renders inline `<svg>` elements to PDF as vector graphics
 //! via krilla-svg's SurfaceExt::draw_svg.
 
 use std::sync::Arc;

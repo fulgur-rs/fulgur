@@ -1953,6 +1953,27 @@ fn render_v2_smoke_margin_box_renderer() {
     assert!(!pdf.is_empty());
 }
 
+#[test]
+fn render_v2_smoke_margin_box_caches_past_entry_cap() {
+    // More pages than `MAX_MARGIN_BOX_CACHE_ENTRIES` (32) with per-page
+    // and fixed margin boxes on every edge kind, so the bounded measure /
+    // height / render caches fill and clear mid-render.
+    let pages = "<div class=\"p\">body</div>".repeat(48);
+    let html = format!(
+        r##"<!DOCTYPE html><html><head><style>
+        @page {{
+            size: A6; margin: 15mm;
+            @top-center {{ content: "Page " counter(page) " of " counter(pages); }}
+            @bottom-center {{ content: "Fixed footer"; }}
+            @left-middle {{ content: counter(page); }}
+        }}
+        .p {{ break-after: page; }}
+    </style></head><body>{pages}</body></html>"##
+    );
+    let pdf = Engine::builder().build().render(&html).expect("v2 render");
+    assert!(pdf.starts_with(b"%PDF"));
+}
+
 // ── PR #290 codecov patch coverage uplift ─────────────────────────────────
 
 #[test]

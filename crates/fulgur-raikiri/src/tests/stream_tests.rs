@@ -74,6 +74,73 @@ fn pages_delivered_early_match_the_batch_pdf() {
 }
 
 #[test]
+fn a_late_split_table_row_discards_tentative_pdf_pages() {
+    let html = format!(
+        "<!doctype html><style>@page{{size:300px 240px;margin:10px}}body{{margin:0}}table{{width:100%}}tr{{break-inside:avoid}}</style><!--{}--><table>{}<tr><td>{}</td></tr></table>",
+        " ".repeat(54 * 1024),
+        "<tr><td>short row</td></tr>".repeat(600),
+        "long row ".repeat(500)
+    );
+    let (batch, streamed) = both(&html, &Config::default());
+    assert!(batch == streamed, "replay produced a different PDF");
+}
+
+#[test]
+fn uniform_table_streaming_preserves_every_row_and_replays_wrapped_cells() {
+    let mut assets = fulgur_core::AssetBundle::new();
+    assets
+        .add_font_file(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../examples/.fonts/NotoSans-Regular.ttf"),
+        )
+        .unwrap();
+    let options = RenderOptions {
+        assets: Some(&assets),
+        system_fonts: false,
+        ..Default::default()
+    };
+    for (wrap, spacing) in [
+        (false, "letter-spacing:1px"),
+        (false, "word-spacing:2px"),
+        (false, ""),
+        (true, ""),
+    ] {
+        let mut html = String::from(
+            "<!doctype html><style>body{font-family:'Noto Sans';font-size:10px}table{width:100%;border-collapse:collapse}td,th{border:1px solid;padding:2px}</style><table><thead><tr><th>Id</th><th>Item</th></tr></thead><tbody>",
+        );
+        html.insert_str(html.find("</style>").unwrap(), &format!("td{{{spacing}}}"));
+        for i in 0..1800 {
+            let extra = if wrap && i == 1600 {
+                "long description ".repeat(16)
+            } else {
+                String::new()
+            };
+            html.push_str(&format!(
+                "<tr><td>{i}</td><td>Item {i} {extra}end</td></tr>"
+            ));
+        }
+        html.push_str("</tbody></table>");
+        let (_dir, path) = input(&html);
+        let expected = render_with_options(&path, &Default::default(), &options).unwrap();
+        let before = crate::stream::COMPLETED_TABLE_SAMPLES.get();
+        let actual = render_streaming(&path, &Default::default(), &options).unwrap();
+        assert_eq!(
+            crate::stream::COMPLETED_TABLE_SAMPLES.get() - before,
+            usize::from(!wrap && spacing.is_empty()),
+            "wrap={wrap}, spacing={spacing}"
+        );
+        let text_by_page = |bytes: &[u8]| {
+            let pdf = lopdf::Document::load_mem(bytes).unwrap();
+            pdf.get_pages()
+                .keys()
+                .map(|page| pdf.extract_text(&[*page]).unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(text_by_page(&actual), text_by_page(&expected));
+    }
+}
+
+#[test]
 fn early_pages_show_the_real_page_count() {
     let css = "<style>@page { size: 300px 200px; margin: 40px; \
         @bottom-center { content: counter(page) ' of ' counter(pages) } } \
@@ -409,5 +476,328 @@ fn a_root_without_a_box_prints_blank_pages_without_margin_boxes() {
             })
         });
         assert_eq!(forms.count(), 0);
+    }
+}
+
+#[test]
+fn validated_fixed_ranges_preserve_every_row_and_replay_wrapped_cells() {
+    let mut assets = fulgur_core::AssetBundle::new();
+    assets
+        .add_font_file(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../examples/.fonts/NotoSans-Regular.ttf"),
+        )
+        .unwrap();
+    let options = RenderOptions {
+        assets: Some(&assets),
+        system_fonts: false,
+        ..Default::default()
+    };
+    for wrap in [false, true] {
+        let mut html = String::from(
+            "<!doctype html><style>body{font-family:'Noto Sans';font-size:10px}table{width:600px;table-layout:fixed;border-spacing:0}td{height:20px}tr{break-inside:avoid}</style><table><thead><tr><th>Id</th><th>Item</th></tr></thead><tbody>",
+        );
+        for i in 0..1800 {
+            let extra = if wrap && i == 1600 {
+                "long description ".repeat(16)
+            } else {
+                String::new()
+            };
+            html.push_str(&format!(
+                "<tr><td>{i}</td><td>Item {i} {extra}end</td></tr>"
+            ));
+        }
+        html.push_str("</tbody></table>");
+        let (_dir, path) = input(&html);
+        let expected = render_with_options(&path, &Default::default(), &options).unwrap();
+
+        // Joined shaping splits "Item 1 end" before the digit.
+        let direct = crate::stream::DIRECT_TABLES.get();
+        let before = crate::stream::COMPLETED_TABLE_SAMPLES.get();
+        let actual = render_streaming(&path, &Default::default(), &options).unwrap();
+        assert_eq!(crate::stream::DIRECT_TABLES.get(), direct);
+        if !wrap {
+            assert!(crate::stream::COMPLETED_TABLE_SAMPLES.get() > before);
+        }
+
+        let text_by_page = |bytes: &[u8]| {
+            let pdf = lopdf::Document::load_mem(bytes).unwrap();
+            pdf.get_pages()
+                .keys()
+                .map(|page| pdf.extract_text(&[*page]).unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(text_by_page(&actual), text_by_page(&expected));
+    }
+}
+
+#[test]
+fn fixed_table_reuses_single_lines_across_script_changes() {
+    let mut assets = fulgur_core::AssetBundle::new();
+    assets
+        .add_font_file(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../examples/.fonts/NotoSansJP-Regular.otf"),
+        )
+        .unwrap();
+    let options = RenderOptions {
+        assets: Some(&assets),
+        system_fonts: false,
+        ..Default::default()
+    };
+    let mut html = String::from(
+        "<!doctype html><meta charset=utf-8><style>body{font-family:'Noto Sans JP';font-size:10px}table{width:600px;table-layout:fixed;border-spacing:0}td{height:20px}tr{break-inside:avoid}</style><table><thead><tr><th>Id</th><th>Item</th></tr></thead><tbody>",
+    );
+    for i in 0..1500 {
+        let label = match i % 3 {
+            0 => "かなカナ",
+            1 => "商品番号",
+            _ => "iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii",
+        };
+        html.push_str(&format!("<tr><td>{i}</td><td>{label} {i}</td></tr>"));
+    }
+    html.push_str("</tbody></table>");
+    let (_dir, path) = input(&html);
+    let expected = render_with_options(&path, &Default::default(), &options).unwrap();
+    let before = crate::stream::COMPLETED_TABLE_SAMPLES.get();
+    let actual = render_streaming(&path, &Default::default(), &options).unwrap();
+    assert!(crate::stream::COMPLETED_TABLE_SAMPLES.get() > before);
+    let pages = |bytes: &[u8]| {
+        let pdf = lopdf::Document::load_mem(bytes).unwrap();
+        pdf.get_pages()
+            .keys()
+            .map(|page| pdf.extract_text(&[*page]).unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(pages(&actual), pages(&expected));
+}
+
+#[test]
+fn fixed_table_validates_wrapping_and_replays_a_late_change() {
+    let mut assets = fulgur_core::AssetBundle::new();
+    assets
+        .add_font_file(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../examples/.fonts/NotoSansJP-Regular.otf"),
+        )
+        .unwrap();
+    let options = RenderOptions {
+        assets: Some(&assets),
+        system_fonts: false,
+        ..Default::default()
+    };
+    let html = String::from(
+        "<!doctype html><meta charset=utf-8><style>body{font-family:'Noto Sans JP';font-size:10px}table{width:600px;table-layout:fixed;border-spacing:0}td{height:30px}tr{break-inside:avoid}</style><table><thead><tr><th>Id</th><th>Item</th></tr></thead><tbody>",
+    );
+    // Unseen wide letters fool the advance estimate. The actual shape must
+    // reject the range even after earlier pages have been painted.
+    for (replacement, expected_ranges) in [
+        (None, 1),
+        (Some("short".to_string()), 2),
+        (Some("WWWWWWWWWW ".repeat(8)), 0),
+    ] {
+        let mut html = html.clone();
+        for i in 0..1500 {
+            let label = if let Some(label) = replacement.as_ref().filter(|_| i == 1201) {
+                label.clone()
+            } else if i % 2 == 0 {
+                "item description ".repeat(5)
+            } else {
+                "日本語の商品説明を折り返します。".repeat(3)
+            };
+            let label = label.trim_end();
+            html.push_str(&format!("<tr><td>{i}</td><td>{label} {i}</td></tr>"));
+        }
+        html.push_str("</tbody></table>");
+        check_fixed_table(&html, &options, expected_ranges);
+    }
+}
+
+fn check_fixed_table(html: &str, options: &RenderOptions<'_>, expected_ranges: usize) {
+    let (_dir, path) = input(html);
+    let expected = render_with_options(&path, &Default::default(), options).unwrap();
+    let before = crate::stream::COMPLETED_TABLE_SAMPLES.get();
+    let actual = render_streaming(&path, &Default::default(), options).unwrap();
+    assert_eq!(
+        crate::stream::COMPLETED_TABLE_SAMPLES.get() - before,
+        expected_ranges
+    );
+    let pages = |bytes: &[u8]| {
+        let pdf = lopdf::Document::load_mem(bytes).unwrap();
+        pdf.get_pages()
+            .keys()
+            .map(|page| pdf.extract_text(&[*page]).unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(pages(&actual), pages(&expected));
+}
+
+#[test]
+fn direct_pagination_accepts_a_late_swap_of_repeated_row_heights() {
+    let mut assets = fulgur_core::AssetBundle::new();
+    assets
+        .add_font_file(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../examples/.fonts/NotoSansJP-Regular.otf"),
+        )
+        .unwrap();
+    let options = RenderOptions {
+        assets: Some(&assets),
+        system_fonts: false,
+        ..Default::default()
+    };
+    for mismatch in [false, true] {
+        let mut html = String::from(
+            "<!doctype html><meta charset=utf-8><style>body{font-family:'Noto Sans JP';font-size:10px}table{width:600px;table-layout:fixed;border-spacing:0}tr{break-inside:avoid}</style><table><thead><tr><th>Id</th><th>Item</th></tr></thead><tbody>",
+        );
+        for i in 0..1200 {
+            // Swap adjacent heights so the total number of lines stays the same.
+            let row = if mismatch && (990..=991).contains(&i) {
+                1981 - i
+            } else {
+                i
+            };
+            let label = "日本語の商品説明を折り返します。".repeat(1 + 2 * (row % 3));
+            html.push_str(&format!("<tr><td>{i}</td><td>{label}{i}</td></tr>"));
+        }
+        html.push_str("</tbody></table>");
+        if mismatch {
+            let direct = crate::stream::DIRECT_TABLES.get();
+            check_fixed_table(&html, &options, 1);
+            assert_eq!(crate::stream::DIRECT_TABLES.get(), direct + 1);
+        } else {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(1)
+                .build()
+                .unwrap()
+                .install(|| check_fixed_table(&html, &options, 1));
+        }
+    }
+}
+
+#[test]
+fn variable_fixed_rows_preserve_page_text_and_decline_unsupported_geometry() {
+    let mut assets = fulgur_core::AssetBundle::new();
+    assets
+        .add_font_file(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../examples/.fonts/NotoSansJP-Regular.otf"),
+        )
+        .unwrap();
+    let options = RenderOptions {
+        assets: Some(&assets),
+        system_fonts: false,
+        ..Default::default()
+    };
+    for (css, root, late, expected) in [
+        ("", "", None, 1),
+        ("th{color:transparent}", "", None, 1),
+        ("", "<html lang=zh-CN>", None, 0),
+        ("td{background:red}", "", None, 0),
+        ("td{border:1px solid}", "", None, 0),
+        // The sample has one- and three-line cells. An unseen taller cell
+        // should only trigger replay when it cannot fit a fresh page.
+        ("", "", Some(10), 1),
+        ("td{height:32px;padding:3px 2px 5px}", "", Some(10), 1),
+        ("", "", Some(120), 0),
+    ] {
+        let mut html = format!(
+            "<!doctype html>{root}<meta charset=utf-8><style>body{{font-family:'Noto Sans JP';font-size:10px}}table{{width:600px;table-layout:fixed;border-spacing:0}}tr{{break-inside:avoid}}{css}</style><table><thead><tr><th>Id</th><th>Item</th><th>Qty</th></tr></thead><tbody>"
+        );
+        for i in 0..1200 {
+            let repeat = if let Some(extra) = late
+                && i == 1137
+            {
+                extra
+            } else if i % 43 < 22 {
+                1
+            } else {
+                3
+            };
+            let label = "日本語の商品説明を折り返します。".repeat(repeat);
+            html.push_str(&format!(
+                "<tr><td>{i}</td><td>{label}{i}</td><td>1</td></tr>"
+            ));
+        }
+        html.push_str("</tbody></table>");
+        if late == Some(10) && css.is_empty() {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(1)
+                .build()
+                .unwrap()
+                .install(|| check_fixed_table(&html, &options, expected));
+        } else {
+            check_fixed_table(&html, &options, expected);
+        }
+    }
+}
+
+#[test]
+fn serialization_survives_rotation_and_streamed_margin_boxes() {
+    use krilla::configure::{Configuration, PdfVersion};
+    let css = "<style>@page { page-orientation: rotate-right;
+        @bottom-center { content: counter(pages) } }
+        p { break-after: page }</style>";
+    let html = long_input(css, 4, |index| format!("<p>page {index}</p>"));
+    let (_dir, path) = input(&html);
+    for compress_content_streams in [false, true] {
+        let renderer = Renderer::new(RenderOptions::default())
+            .unwrap()
+            .with_serialize_settings(krilla::SerializeSettings {
+                configuration: Configuration::new_with_version(PdfVersion::Pdf14),
+                compress_content_streams,
+                ..Default::default()
+            });
+        let config = Config::default();
+        for (streaming, bytes) in [
+            (false, renderer.render(&path, &config)),
+            (true, renderer.render_streaming(&path, &config)),
+        ] {
+            let bytes = bytes.unwrap();
+            assert!(bytes.starts_with(b"%PDF-1.4"), "{:?}", &bytes[..8]);
+            let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+            let page = pdf.get_pages()[&1];
+            assert!(pdf.get_dictionary(page).unwrap().has(b"Rotate"));
+            let contents = pdf.get_page_contents(page);
+            assert_eq!(contents.len(), if streaming { 2 } else { 1 });
+            for id in contents {
+                let stream = pdf.get_object(id).unwrap().as_stream().unwrap();
+                assert_eq!(stream.dict.has(b"Filter"), compress_content_streams);
+            }
+        }
+    }
+}
+
+#[test]
+fn ascii_output_rejects_only_documents_requiring_binary_rewrites() {
+    let renderer = Renderer::new(RenderOptions::default())
+        .unwrap()
+        .with_serialize_settings(krilla::SerializeSettings {
+            ascii_compatible: true,
+            xmp_metadata: false,
+            ..Default::default()
+        });
+    let config = Config::default();
+    let (_dir, path) = input("<p>Hello</p>");
+    assert!(renderer.render(&path, &config).unwrap().is_ascii());
+    assert!(
+        renderer
+            .render_streaming(&path, &config)
+            .unwrap()
+            .is_ascii()
+    );
+
+    let (_dir, rotated) =
+        input("<style>@page { page-orientation: rotate-right }</style><p>Hello</p>");
+    let css = "<style>@page { @bottom-center { content: counter(pages) } }
+        p { break-after: page }</style>";
+    let html = long_input(css, 4, |index| format!("<p>page {index}</p>"));
+    let (_dir, deferred) = input(&html);
+    for result in [
+        renderer.render(&rotated, &config),
+        renderer.render_streaming(&rotated, &config),
+        renderer.render_streaming(&deferred, &config),
+    ] {
+        assert!(result.is_err_and(|e| e.to_string().contains("ascii_compatible")));
     }
 }

@@ -15,7 +15,7 @@ Built in Rust for server-side workloads where memory footprint and startup time 
 - **Low memory footprint** — Designed for server-side batch processing without blowing up your container's memory limits.
 - **Deterministic output** — Same input always produces the same PDF, byte for byte. Safe for CI/CD and automated pipelines.
 - **Template + JSON data** — Feed an HTML template and a JSON file to generate PDFs at scale. Built-in [MiniJinja](https://github.com/mitsuhiko/minijinja) engine.
-- **Offline by design** — No network access. All assets (fonts, images, CSS) are explicitly bundled.
+- **Offline by design** — No network access. Bundle assets explicitly or use local files with Raikiri.
 
 ## Features
 
@@ -58,6 +58,84 @@ From source:
 ```bash
 cargo install --path crates/fulgur-cli
 ```
+
+## Choosing a layout engine
+
+Blitz is the default. Starting with 0.45, the GitHub Release binaries and
+npm packages also include the experimental Raikiri engine.
+
+```bash
+npx @fulgur-rs/cli render input.html --engine raikiri -o output.pdf
+fulgur render input.html --engine raikiri -o output.pdf
+```
+
+For a Cargo installation, enable the feature explicitly with
+`cargo install fulgur-cli --features raikiri` or
+`cargo install --path crates/fulgur-cli --features raikiri` from this checkout.
+
+Omit `--engine` or pass `--engine blitz` to switch back. A build without
+the feature rejects `--engine raikiri` before reading input. Rendering
+errors never trigger a retry with another engine.
+
+With Raikiri, relative resources resolve against the HTML file's directory
+or the current directory for `--stdin`. Keep local assets under that directory.
+Use `--font` to supply fonts on minimal systems. For portable image references,
+use the same name in HTML and the bundle, for example
+`<img src="logo.png">` with `--image logo.png=logo.png`.
+
+For large HTML files such as fixed-layout tables, try incremental layout.
+
+```bash
+fulgur render rows.html --engine raikiri --stream -o rows.pdf
+fulgur render report.html --engine raikiri --stream --data rows.json -o report.pdf
+```
+
+Streaming paints pages as they become final. Plain HTML is read in chunks.
+With `--data`, MiniJinja writes expanded HTML directly to layout. The
+template source and JSON data still need to fit in memory.
+The complete PDF is still buffered in memory and written at the end, even
+with `-o -`. This mode requires a file and cannot be combined with `--stdin`,
+`--tagged` or `--pdf-ua`. Put styles in the document head. Streaming
+ignores body style elements and fixed elements introduced after the first
+page is delivered. See the [streaming limitations](crates/fulgur-raikiri/README.md).
+Omit `--stream` for the default whole-document layout.
+
+For Rust, enable the `raikiri` feature on `fulgur` and import `EngineExt`.
+Use `engine.render_streaming_with(Backend::Raikiri, path)` with a `&Path`
+to stream a file. For a template configured with `.template(...).data(...)`,
+use `engine.render_template_streaming_with(Backend::Raikiri)`. Relative
+assets resolve under the engine's base path. For in-memory HTML, use the following API.
+
+```rust
+use fulgur::{Backend, Engine, EngineExt};
+
+fn main() -> fulgur::Result<()> {
+    let engine = Engine::builder().build();
+    let html = "<p>Invoice</p>";
+    let pages = engine.page_layout_with(Backend::Raikiri, html)?;
+    println!("{} pages", pages.page_count());
+    let pdf = engine.render_html_with(Backend::Raikiri, html)?;
+    std::fs::write("invoice.pdf", pdf)?;
+    Ok(())
+}
+```
+
+Use `render_template_with` for registered templates and `render_batch_with`
+for multiple HTML documents. Batch results follow input order. The existing
+`Engine::render` and `Engine::layout` methods continue to use Blitz.
+
+With `system_fonts(false)`, both backends can render graphics without bundled
+fonts. Blitz may omit unavailable text. Raikiri returns `Error::Asset` for HTML
+text with no usable face during PDF rendering, including individual batch
+items. Add a matching font with `AssetBundle::add_font_file` for these documents.
+
+Both backends honor `EngineBuilder::serialize_settings` for HTML, templates and
+batches. With Raikiri, keep tagging enabled in the settings for tagged output.
+PDF/UA-1 also requires XMP metadata and a compatible PDF version. Select
+`pdf_ua(true)` when using the UA1 validator. Raikiri rejects `ascii_compatible`
+when rotating pages or merging deferred content during streaming because
+these operations require a binary PDF rewrite. Page breaks can differ between engines.
+Check the [CSS comparison](docs/css-support.md) before migrating documents.
 
 ## CLI Usage
 
@@ -126,10 +204,13 @@ fulgur render --pdf-ua --language en -o report.pdf report.html
 | `--css` | CSS files to include (repeatable) | — |
 | `-i, --image` | Image files to bundle as name=path (repeatable) | — |
 | `-d, --data` | JSON data file for template mode (use `-` for stdin) | — |
+| `--template-fuel <N>` | MiniJinja work budget per expansion (requires `--data`) | unlimited |
 | `--bookmarks` | Generate PDF bookmarks (outline) from `h1`-`h6` headings | false |
 | `--tagged` | Enable Tagged PDF output (structure tree for accessibility) | false |
 | `--pdf-ua` | Enable PDF/UA-1 conformance (implies `--tagged` and `--bookmarks`) | false |
 | `--stdin` | Read HTML from stdin | false |
+| `--engine <ENGINE>` | Layout engine (`blitz` or experimental `raikiri`) | blitz |
+| `--stream` | Incrementally lay out HTML or MiniJinja output (Raikiri only) | false |
 
 ## Library Usage
 
@@ -347,6 +428,14 @@ tracked as a follow-up — once landed, library callers will be able to
 supply their own font database directly.
 
 ## Security
+
+To limit template expansion, use `Engine::builder().template_fuel(1_000_000)`
+or `fulgur render report.html --data rows.json --template-fuel 1000000 -o report.pdf`.
+The example budget resets on each expansion, including Raikiri streaming.
+MiniJinja 3.1 charges for instructions, output bytes and work in built-in
+filters. Exhaustion returns a template error. Writers may receive partial HTML.
+The default is unlimited. Choose a budget using representative templates
+and enforce memory and time limits separately for the entire PDF job.
 
 If you plan to accept untrusted HTML templates or JSON data (e.g. in a
 multi-tenant SaaS), see the

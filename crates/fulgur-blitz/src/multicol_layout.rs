@@ -119,7 +119,7 @@ pub struct MulticolGeometry {
 /// Side-table mapping multicol container `usize` NodeIds to their geometry.
 ///
 /// Keyed by raw `usize` (same convention as
-/// [`crate::column_css::ColumnStyleTable`]) so convert-side lookups can use
+/// `crate::column_css::ColumnStyleTable`) so convert-side lookups can use
 /// the DOM node id directly. `BTreeMap`, not `HashMap`, because iteration
 /// order may feed into PDF byte order downstream.
 pub type MulticolGeometryTable = BTreeMap<usize, MulticolGeometry>;
@@ -188,7 +188,7 @@ pub(crate) fn partition_children_into_segments(
 /// containers and routes them through fulgur's own layout.
 ///
 /// `column_styles` carries the Phase A `column-*` side-table harvested by
-/// [`crate::blitz_adapter::extract_column_style_table`] — the multicol
+/// `crate::blitz_adapter::extract_column_style_table` — the multicol
 /// layout branch will read `column-fill` from it to switch between balanced
 /// and greedy ("auto") column filling. It is borrowed (rather than owned)
 /// because the tree lives for a single layout pass; the engine keeps the
@@ -215,7 +215,7 @@ pub struct FulgurLayoutTree<'a> {
 /// can paint `column-rule` lines without re-walking layout.
 ///
 /// `column_styles` is the Phase A side-table harvested by
-/// [`crate::blitz_adapter::extract_column_style_table`]. Callers that do not
+/// `crate::blitz_adapter::extract_column_style_table`. Callers that do not
 /// need `column-fill` / `column-rule` resolution can pass an empty table
 /// (e.g. test helpers — see the `FulgurLayoutTree::new` call sites in the
 /// unit-test modules below) and simply drop the returned geometry.

@@ -243,18 +243,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "bitvec"
-version = "1.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1bc2832c24239b0141d5674bb9174f9d68a8b5b3f2753311927c172ca46f7e9c"
-dependencies = [
- "funty",
- "radium",
- "tap",
- "wyz",
-]
-
-[[package]]
 name = "blitz-dom"
 version = "0.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -358,27 +346,6 @@ checksum = "553c5d846a6ba5150c65e3b1b8ec073bcf1abc20f9b7220de384a4443ea4e20a"
 dependencies = [
  "bytes",
  "cfg_aliases",
-]
-
-[[package]]
-name = "brotli"
-version = "7.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cc97b8f16f944bba54f0433f07e30be199b6dc2bd25937444bbad560bcea29bd"
-dependencies = [
- "alloc-no-stdlib",
- "alloc-stdlib",
- "brotli-decompressor 4.0.3",
-]
-
-[[package]]
-name = "brotli-decompressor"
-version = "4.0.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a334ef7c9e23abf0ce748e8cd309037da93e606ad52eb372e4ce327a0dcfbdfd"
-dependencies = [
- "alloc-no-stdlib",
- "alloc-stdlib",
 ]
 
 [[package]]
@@ -514,7 +481,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
- "thiserror 2.0.21",
+ "thiserror",
  "tokio",
  "tracing",
  "url",
@@ -1057,7 +1024,7 @@ dependencies = [
  "same-file",
  "sha2",
  "stacker",
- "thiserror 2.0.21",
+ "thiserror",
  "windows-sys",
  "zlib-rs",
 ]
@@ -1091,9 +1058,9 @@ dependencies = [
 
 [[package]]
 name = "font-types"
-version = "0.12.6"
+version = "0.12.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6c92d9081c7ab3bd83ef1eecdfad090f3d966e3ce74106779664114cfe1a6274"
+checksum = "835ae9d781464a79026cde387f9cbc650c9a4909d7cf7e658b127e3c35d2f35d"
 dependencies = [
  "bytemuck",
 ]
@@ -1187,21 +1154,18 @@ dependencies = [
 ]
 
 [[package]]
-name = "four-cc"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "795cbfc56d419a7ce47ccbb7504dd9a5b7c484c083c356e797de08bd988d9629"
-
-[[package]]
 name = "fulgur"
-version = "0.41.0"
+version = "0.45.0"
 dependencies = [
+ "fontique 0.11.1",
  "fulgur-blitz",
  "fulgur-core",
+ "fulgur-raikiri",
  "image",
  "krilla",
  "lopdf",
  "parley",
+ "rayon",
  "serde_json",
  "tempfile",
  "toml",
@@ -1209,7 +1173,7 @@ dependencies = [
 
 [[package]]
 name = "fulgur-blitz"
-version = "0.41.0"
+version = "0.45.0"
 dependencies = [
  "blitz-dom",
  "blitz-html",
@@ -1228,11 +1192,11 @@ dependencies = [
  "rayon",
  "serde",
  "serde_json",
- "skrifa 0.47.0",
+ "skrifa 0.50.0",
  "stylo",
  "taffy 0.9.2",
  "tempfile",
- "thiserror 2.0.21",
+ "thiserror",
  "unicode-properties",
  "unicode-segmentation",
  "usvg 0.45.1",
@@ -1240,7 +1204,7 @@ dependencies = [
 
 [[package]]
 name = "fulgur-cli"
-version = "0.41.0"
+version = "0.45.0"
 dependencies = [
  "clap",
  "fulgur",
@@ -1249,11 +1213,12 @@ dependencies = [
  "serde_json",
  "tempfile",
  "which",
+ "windows-sys",
 ]
 
 [[package]]
 name = "fulgur-core"
-version = "0.41.0"
+version = "0.45.0"
 dependencies = [
  "getrandom 0.4.3",
  "image",
@@ -1264,8 +1229,8 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "thiserror 2.0.21",
- "woff2-patched",
+ "thiserror",
+ "wuff",
 ]
 
 [[package]]
@@ -1278,24 +1243,29 @@ dependencies = [
  "fulgur-core",
  "fulgur-raikiri",
  "image",
+ "libc",
  "lopdf",
- "skrifa 0.47.0",
+ "serde_json",
+ "skrifa 0.50.0",
  "tempfile",
 ]
 
 [[package]]
 name = "fulgur-raikiri"
-version = "0.41.0"
+version = "0.45.0"
 dependencies = [
  "flpdf",
  "fulgur-core",
  "krilla",
  "lopdf",
  "percent-encoding",
+ "raikiri-dom",
  "raikiri-html",
  "raikiri-net",
+ "raikiri-style",
  "raikiri-traits",
- "skrifa 0.47.0",
+ "rayon",
+ "skrifa 0.50.0",
  "tempfile",
  "tiny-skia 0.12.0",
  "url",
@@ -1303,7 +1273,7 @@ dependencies = [
 
 [[package]]
 name = "fulgur-ruby"
-version = "0.41.0"
+version = "0.45.0"
 dependencies = [
  "base64 0.23.1",
  "fulgur",
@@ -1332,7 +1302,7 @@ dependencies = [
 
 [[package]]
 name = "fulgur-wasm"
-version = "0.41.0"
+version = "0.45.0"
 dependencies = [
  "fulgur",
  "js-sys",
@@ -1359,12 +1329,6 @@ dependencies = [
  "serde_json",
  "tempfile",
 ]
-
-[[package]]
-name = "funty"
-version = "2.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e6d5a32815ae3f33302d95fdcb2ce17862f8c65363dcfd29360480ba1001fc9c"
 
 [[package]]
 name = "futf"
@@ -1564,14 +1528,15 @@ dependencies = [
 
 [[package]]
 name = "harfrust"
-version = "0.14.0"
+version = "0.16.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "86aa776d6d32b072119e1f1650f4db843ff4382a4aaa6a2c9c4e35703cd377cb"
+checksum = "d29463af2039b1bd7ccf60cb9f11fafbfe14b18ab6fb1790dab57aba456e155f"
 dependencies = [
  "bitflags 2.13.2",
  "bytemuck",
- "read-fonts 0.45.0",
+ "read-fonts 0.47.0",
  "smallvec",
+ "yoke",
 ]
 
 [[package]]
@@ -2101,6 +2066,7 @@ dependencies = [
  "once_cell",
  "pdf-writer",
  "png 0.17.16",
+ "rayon",
  "rustc-hash",
  "rustybuzz",
  "siphasher",
@@ -2179,7 +2145,7 @@ version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a0d8a1c652b51dbb85c3c3164b1da63b88dafcc3fc12ecceb52f7577738c21f1"
 dependencies = [
- "thiserror 2.0.21",
+ "thiserror",
 ]
 
 [[package]]
@@ -2239,7 +2205,7 @@ checksum = "bfffda0fe1ab0157e1a13c14bebd3f28671f2fccb7922f0722ec53926e6922d3"
 dependencies = [
  "aes",
  "bitflags 2.13.2",
- "brotli-decompressor 5.0.0",
+ "brotli-decompressor",
  "cbc",
  "chrono",
  "ecb",
@@ -2256,7 +2222,7 @@ dependencies = [
  "rayon",
  "sha2",
  "stringprep",
- "thiserror 2.0.21",
+ "thiserror",
  "weezl 0.2.1",
 ]
 
@@ -2376,12 +2342,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "memo-map"
-version = "0.3.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "38d1115007560874e373613744c6fba374c17688327a71c1476d1a5954cc857b"
-
-[[package]]
 name = "mime"
 version = "0.3.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2399,11 +2359,10 @@ dependencies = [
 
 [[package]]
 name = "minijinja"
-version = "2.24.0"
+version = "3.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "86886cf6dbf4e614b19c9a1eec9775f021869d7eadde0fc73921a81b90c9b4c9"
+checksum = "509eeb2603a84eccabb4d75f6ec8ba23b46bbf441aaeb863d6b83a5887fd51e4"
 dependencies = [
- "memo-map",
  "serde",
 ]
 
@@ -2631,12 +2590,6 @@ dependencies = [
  "skrifa 0.37.0",
  "swash",
 ]
-
-[[package]]
-name = "paste"
-version = "1.0.15"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "57c0d7b74b563b49d38dae00a0c37d4d6de9b432382b2892f0574ddcae73fd0a"
 
 [[package]]
 name = "pdf-writer"
@@ -2924,7 +2877,7 @@ checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
 
 [[package]]
 name = "pyfulgur"
-version = "0.41.0"
+version = "0.45.0"
 dependencies = [
  "fulgur",
  "pyo3",
@@ -3016,19 +2969,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 
 [[package]]
-name = "radium"
-version = "0.7.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dc33ff2d4973d518d823d61aa239014831e521c75da58e3df4840d3f47749d09"
-
-[[package]]
 name = "raikiri-dom"
-version = "0.0.6"
+version = "0.0.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "89f478f33026197839da058694aef46f1a58b1652d92f208b738911e8893b720"
+checksum = "42f1ecdd08358925c6c553e1e597bc02b3334578bb853f05fac8a4d488a9c9c7"
 dependencies = [
  "bitflags 2.13.2",
  "cssparser 0.37.0",
+ "icu_properties",
  "raikiri-layout-geometry",
  "raikiri-layout-style",
  "raikiri-style",
@@ -3036,19 +2984,19 @@ dependencies = [
  "rayon",
  "rustc-hash",
  "shodo",
- "skrifa 0.48.0",
+ "skrifa 0.50.0",
  "smol_str 0.3.6",
  "stacker",
- "taffy 0.15.0",
+ "taffy 0.15.1",
  "url",
  "wuff",
 ]
 
 [[package]]
 name = "raikiri-html"
-version = "0.0.6"
+version = "0.0.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3a9c871beef4c3c86236686c32ca8afc161f01332181318c8bff59738b282c6c"
+checksum = "68e9c41f63b81a4019e92c3e62fc0ec6bb8ce34124ef57bfd45efcbfc32c5c87"
 dependencies = [
  "cssparser 0.37.0",
  "data-url",
@@ -3062,6 +3010,7 @@ dependencies = [
  "rustc-hash",
  "shodo",
  "smol_str 0.3.6",
+ "tempfile",
  "unicode-script",
  "url",
  "xml5ever 0.40.0",
@@ -3069,27 +3018,28 @@ dependencies = [
 
 [[package]]
 name = "raikiri-layout-geometry"
-version = "0.0.6"
+version = "0.0.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3b56ec7ee923ce2a4b6f47db0ad86b8973f3e0bb2155520ed136dee11e08b868"
+checksum = "9982129d0a663aa8e0444d12f15f5367ba2ded1e96369c20085a4e1450498d27"
 
 [[package]]
 name = "raikiri-layout-style"
-version = "0.0.6"
+version = "0.0.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "baeb3afad2282ba44ee330c3a13397635e007f81df1f498bb7a8fdd8acc372db"
+checksum = "15ae1717e72e5664004d358a83dc891c73b41be7364d2b34c921e2c01b27761b"
 dependencies = [
  "raikiri-layout-geometry",
  "raikiri-style",
- "taffy 0.15.0",
+ "taffy 0.15.1",
 ]
 
 [[package]]
 name = "raikiri-net"
-version = "0.0.6"
+version = "0.0.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "daad756605e420a8c9a667950459a19cabedcdf7a0a7bf64ccad4d09e59b0855"
+checksum = "e10e0287af583254624c1f9aa794578845facac170c2f47d3fae3add4afeafee"
 dependencies = [
+ "bytes",
  "data-url",
  "image",
  "raikiri-svg",
@@ -3099,39 +3049,42 @@ dependencies = [
 
 [[package]]
 name = "raikiri-style"
-version = "0.0.6"
+version = "0.0.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "45318a861688e8b892e9ec31ab0dc8c6573f5643f55cf8e137ec7f44ef90f0a3"
+checksum = "91b9a769bf6825c7c258c6a862a7c6264ad54a31b5ba3e6062d802490337a657"
 dependencies = [
  "cssparser 0.37.0",
  "precomputed-hash",
  "rustc-hash",
  "selectors 0.40.0",
  "smol_str 0.3.6",
+ "svgtypes 0.16.1",
  "triomphe",
 ]
 
 [[package]]
 name = "raikiri-svg"
-version = "0.0.6"
+version = "0.0.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "15569d3c5b1facddc55272de0cf99b4c1df9a33a54626e15a4c67df76baf1edb"
+checksum = "cb4165ce761cb9c0fd2efef024e5ed9d4574b6fd7d8e68b6197b553a542c00a5"
 dependencies = [
  "cssparser 0.37.0",
+ "data-url",
+ "kurbo 0.13.1",
  "raikiri-traits",
  "resvg 0.48.1",
  "roxmltree 0.21.1",
  "simplecss",
- "skrifa 0.48.0",
+ "skrifa 0.50.0",
  "svgtypes 0.16.1",
  "usvg 0.48.1",
 ]
 
 [[package]]
 name = "raikiri-traits"
-version = "0.0.6"
+version = "0.0.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "57aa0959a592132d9d41bd7cc3f0143a17f636097f6b7d0548587f5c3dda0854"
+checksum = "73d220058e2437a095b24f5453d281923077d57eee503088dd93fed12d014082"
 dependencies = [
  "bytes",
  "libc",
@@ -3278,30 +3231,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "046a7d674daf459825b32f5062056d6882db0d2f5a479fbd76ccfc870ac18709"
 dependencies = [
  "bytemuck",
- "font-types 0.12.6",
+ "font-types 0.12.7",
  "once_cell",
 ]
 
 [[package]]
 name = "read-fonts"
-version = "0.44.0"
+version = "0.47.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d5a0cf4bb6cbce4c29756270d189a5e400ac05e91192161d83a0bcb6e68492e8"
+checksum = "a39d2f8f681030a7bcbbcf3e8568775ac2393afd51401a2e2133ee89e3953897"
 dependencies = [
  "bytemuck",
- "font-types 0.12.6",
+ "foldhash 0.2.0",
+ "font-types 0.12.7",
  "once_cell",
-]
-
-[[package]]
-name = "read-fonts"
-version = "0.45.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8a5b7bed3d16ab428d8fa533640ab805ff50e7ad8a4d00649de1259e70023282"
-dependencies = [
- "bytemuck",
- "font-types 0.12.6",
- "once_cell",
+ "smallvec",
  "yoke",
 ]
 
@@ -3485,17 +3429,6 @@ name = "ryu"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
-
-[[package]]
-name = "safer-bytes"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9814c78d534f27a438fcb57091d6deed0634b60e4e500fee28fe5990adf5ea54"
-dependencies = [
- "bytes",
- "paste",
- "thiserror 1.0.69",
-]
 
 [[package]]
 name = "same-file"
@@ -3696,20 +3629,20 @@ checksum = "0fda2ff0d084019ba4d7c6f371c95d8fd75ce3524c3cb8fb653a3023f6323e64"
 
 [[package]]
 name = "shodo"
-version = "0.0.38"
+version = "0.0.54"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0da71e49256890b608b6dbea90aa5be5e77c55c8faf37f683b96f0d1c28ef336"
+checksum = "12a5d65b8a133c8f294e5ce8ddb057966fed4b06fe0592f6e930127c6a141b8c"
 dependencies = [
  "foldhash 0.2.0",
  "fontique 0.11.1",
- "harfrust 0.14.0",
+ "harfrust 0.16.2",
  "icu_casemap",
  "icu_locale_core",
  "icu_normalizer",
  "icu_properties",
  "icu_segmenter",
  "peniko",
- "skrifa 0.48.0",
+ "skrifa 0.50.0",
  "unicode-bidi",
 ]
 
@@ -3766,22 +3699,15 @@ dependencies = [
 
 [[package]]
 name = "skrifa"
-version = "0.47.0"
+version = "0.50.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "526e654b303ff4ad73a5a40b25de2b3ce3d039c5e3b6da5f89ae6e57004cb40f"
+checksum = "e85ba678a6023a063d0a78c8770f1c166674ef46af13523d05eff67430f79dfe"
 dependencies = [
  "bytemuck",
- "read-fonts 0.44.0",
-]
-
-[[package]]
-name = "skrifa"
-version = "0.48.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a5213b4825bac3587046330052d61bfac7bd3bd0d203c758d7c2ef726fcea034"
-dependencies = [
- "bytemuck",
- "read-fonts 0.45.0",
+ "once_cell",
+ "read-fonts 0.47.0",
+ "smallvec",
+ "yoke",
 ]
 
 [[package]]
@@ -4217,20 +4143,14 @@ dependencies = [
 
 [[package]]
 name = "taffy"
-version = "0.15.0"
+version = "0.15.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3c8480887e8803986d96a7173729565520d4bbb721ad6b7ad6941a22897207aa"
+checksum = "31f7bd2d97198df05186f93a3a3c306845f40e8b3c22bf9279cdd7e5cf5fea7d"
 dependencies = [
  "serde",
  "slotmap",
  "smallvec",
 ]
-
-[[package]]
-name = "tap"
-version = "1.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "55937e1799185b12863d447f42597ed69d9928686b8d88a1df17376a097d8369"
 
 [[package]]
 name = "target-lexicon"
@@ -4280,31 +4200,11 @@ checksum = "259cdf8ed4e4aca6f1e9d011e10bd53f524a2d0637d7b28450f6c64ac298c4c6"
 
 [[package]]
 name = "thiserror"
-version = "1.0.69"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b6aaf5339b578ea85b50e080feb250a3e8ae8cfcdff9a461c9ec2904bc923f52"
-dependencies = [
- "thiserror-impl 1.0.69",
-]
-
-[[package]]
-name = "thiserror"
 version = "2.0.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "09e52cb86a36cede5cb101bf8908837b3e4c6e5e59fe7fd85c23fb56200d189e"
 dependencies = [
- "thiserror-impl 2.0.21",
-]
-
-[[package]]
-name = "thiserror-impl"
-version = "1.0.69"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4fee6c4efc90059e10f81e6d42c60a18f76588c3d74cb83a0b242a2b6c7504c1"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.117",
+ "thiserror-impl",
 ]
 
 [[package]]
@@ -4603,7 +4503,7 @@ dependencies = [
  "log",
  "rand 0.9.4",
  "sha1",
- "thiserror 2.0.21",
+ "thiserror",
  "utf-8",
 ]
 
@@ -5269,20 +5169,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d7249219f66ced02969388cf2bb044a09756a083d0fab1e566056b04d9fbcaa5"
 
 [[package]]
-name = "woff2-patched"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cb9e0d17aedee2afac15749407e107edce8485f57b7ad9fb929f0bbdf2c28f24"
-dependencies = [
- "bitvec",
- "brotli",
- "bytes",
- "four-cc",
- "safer-bytes",
- "thiserror 1.0.69",
-]
-
-[[package]]
 name = "write-fonts"
 version = "0.43.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5313,18 +5199,9 @@ version = "0.2.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "200a7b806377b65f1ff9a985874332f15357c87e5dd7855f35f06dade95b8b3d"
 dependencies = [
- "brotli-decompressor 5.0.0",
+ "brotli-decompressor",
  "bytes",
  "flate2",
-]
-
-[[package]]
-name = "wyz"
-version = "0.5.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "05f360fc0b24296329c78fda852a1e9ae82de9cf7b27dae4b7f62f118f77b9ed"
-dependencies = [
- "tap",
 ]
 
 [[package]]

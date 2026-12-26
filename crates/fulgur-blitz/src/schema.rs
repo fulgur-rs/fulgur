@@ -1,17 +1,12 @@
 use std::collections::BTreeMap;
 
-use minijinja::machinery::{WhitespaceConfig, ast, parse};
+use minijinja::machinery::{ast, parse};
 use minijinja::syntax::SyntaxConfig;
 use serde_json::{Value, json};
 
 /// MiniJinjaテンプレートを解析し、JSON Schemaを生成する。
 pub fn extract_schema(template_str: &str, template_name: &str) -> crate::error::Result<Value> {
-    let stmt = parse(
-        template_str,
-        template_name,
-        SyntaxConfig,
-        WhitespaceConfig::default(),
-    )?;
+    let stmt = parse(template_str, template_name, SyntaxConfig::default())?;
 
     let mut root = BTreeMap::new();
     let mut scope = BTreeMap::new();
@@ -36,12 +31,7 @@ pub fn extract_schema_with_data(
     template_name: &str,
     data: &Value,
 ) -> crate::error::Result<Value> {
-    let stmt = parse(
-        template_str,
-        template_name,
-        SyntaxConfig,
-        WhitespaceConfig::default(),
-    )?;
+    let stmt = parse(template_str, template_name, SyntaxConfig::default())?;
 
     // Collect used variables from template AST
     let mut root = BTreeMap::new();
@@ -1215,8 +1205,7 @@ mod tests {
         let stmt = parse(
             "{% if cond %}{% set user_var = user %}{% else %}{% set admin_var = admin %}{% endif %}",
             "test.html",
-            SyntaxConfig,
-            WhitespaceConfig::default(),
+            SyntaxConfig::default(),
         )
         .unwrap();
         let ast::Stmt::Template(t) = &stmt else { panic!("expected Template root") };
@@ -1251,13 +1240,7 @@ mod tests {
     #[test]
     fn collect_if_cond_scopes_non_ifcond_returns_cloned_scope() {
         // Parse any template; the root Stmt::Template is not IfCond.
-        let stmt = parse(
-            "{{ x }}",
-            "test.html",
-            SyntaxConfig,
-            WhitespaceConfig::default(),
-        )
-        .unwrap();
+        let stmt = parse("{{ x }}", "test.html", SyntaxConfig::default()).unwrap();
         let mut root: BTreeMap<String, InferredType> = BTreeMap::new();
         let mut scope: Scope = BTreeMap::new();
         scope.insert("existing".to_string(), vec!["some_path".to_string()]);
@@ -1351,8 +1334,7 @@ mod tests {
         let stmt = parse(
             "{{ x * 2 }}",
             "test.html",
-            SyntaxConfig,
-            WhitespaceConfig::default(),
+            SyntaxConfig::default(),
         )
         .unwrap();
         let ast::Stmt::Template(t) = &stmt else { panic!("expected Template root") };

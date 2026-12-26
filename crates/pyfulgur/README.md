@@ -2,21 +2,23 @@
 
 Python bindings for [fulgur](https://github.com/fulgur-rs/fulgur) — an offline, deterministic HTML/CSS to PDF conversion library written in Rust.
 
-## Status
-
-**Alpha (v0.0.2).** Core `Engine` / `AssetBundle` / `PageSize` / `Margin` / `render_html` API is available. Batch rendering, sandboxing, and template engine wiring are planned for later releases.
-
 ## Install
 
-> **Note:** v0.0.2 is an early alpha. Pre-built wheels are not yet published to PyPI; install from source for now.
+pyfulgur requires Python 3.11 or later. We follow the
+[CPython support schedule](https://devguide.python.org/versions/) and
+test source builds on the oldest supported and latest stable versions.
 
 ```bash
-# From a checkout of the fulgur repository
-pip install maturin
-maturin develop --release -m crates/pyfulgur/Cargo.toml
+python -m pip install pyfulgur
 ```
 
-Pre-built wheels for manylinux / macOS / Windows will be published in a later release.
+To build from a checkout, run these commands in a virtual environment
+at the repository root.
+
+```bash
+python -m pip install maturin
+maturin develop --release -m crates/pyfulgur/Cargo.toml
+```
 
 ## Quick start
 

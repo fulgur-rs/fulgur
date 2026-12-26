@@ -48,3 +48,28 @@ fn decoration_phases_surround_the_glyphs() {
     assert!(ops[..text].iter().any(|op| op.operator == "f"));
     assert!(ops[text + 1..].iter().any(|op| op.operator == "f"));
 }
+
+#[test]
+fn margin_decorations_follow_text_and_page_counters() {
+    for enabled in [false, true] {
+        let header = if enabled { "underline red" } else { "none" };
+        let footer = if enabled { "line-through blue" } else { "none" };
+        let (pdf, _) = operations(&format!(
+            "<style>@page {{ size:300px 200px; margin:40px;
+                @top-center {{ content:'Report'; text-decoration:{header} }}
+                @bottom-center {{ content:counter(page); text-decoration:{footer} }}
+            }} body {{ margin:0 }} div {{ height:120px }}</style>
+            <div>one</div><div>two</div>"
+        ));
+        assert_eq!(pdf.get_pages().len(), 2);
+        for page in 1..=2 {
+            let ops = page_operations(&pdf, page);
+            let colors = fill_colors(&ops);
+            assert_eq!(colors.contains(&[255, 0, 0]), enabled);
+            assert_eq!(colors.contains(&[0, 0, 255]), enabled);
+            let text = pdf.extract_text(&[page]).unwrap();
+            assert!(text.contains("Report"));
+            assert!(text.contains(&page.to_string()));
+        }
+    }
+}

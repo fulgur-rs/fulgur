@@ -2,6 +2,7 @@
 //! page: the painter only draws the resolved boxes.
 
 use super::canvas::root;
+use super::decoration::{self, Phase};
 use super::raster::{BackgroundLayer, SvgChoice};
 use super::shape::{self, Edges, RoundedRect};
 use super::surface::Surface;
@@ -156,6 +157,7 @@ fn paint_box(
             raster,
             &mut Tags::disabled(),
             None,
+            &running.layout.page().text_runs(),
         );
         surface.pop();
         surface.pop();
@@ -166,8 +168,14 @@ fn paint_box(
         return Ok(());
     }
     surface.push_clip_path(&border_box, &FillRule::NonZero);
+    for run in &runs {
+        decoration::paint(surface, &run.decorations, Phase::BeforeGlyphs);
+    }
     for run in runs.iter().filter(|run| paints_glyphs(run)) {
         paint_glyph_run(surface, run, fonts);
+    }
+    for run in &runs {
+        decoration::paint(surface, &run.decorations, Phase::AfterGlyphs);
     }
     surface.pop();
     Ok(())

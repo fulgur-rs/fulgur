@@ -94,7 +94,7 @@ impl AssetBundle {
     /// tenant-supplied stylesheets (WASM/binding callers in particular —
     /// see fulgur-wasm's `Engine.add_css`). A single call exceeding
     /// [`MAX_CSS_BYTES`], or one that would push the bundle's aggregate
-    /// registered CSS past [`MAX_TOTAL_CSS_BYTES`] (`combined_css`
+    /// registered CSS past `MAX_TOTAL_CSS_BYTES` (`combined_css`
     /// allocates a fresh `String` this large on every render), is dropped
     /// with a `log::warn!` rather than silently retained without bound.
     /// Realistic stylesheets are orders of magnitude below either cap.
@@ -183,26 +183,25 @@ impl AssetBundle {
     ///
     /// マジックバイトで形式を自動判定する:
     /// - TTF / OTF / TTC: そのまま登録
-    /// - WOFF2: `woff2_patched` で TTF にデコードしてから登録
+    /// - WOFF2: decode to TTF or OTF before registration.
     /// - WOFF1: `Error::UnsupportedFontFormat` を返す（未対応）
     /// - その他: 警告ログを出してそのまま登録（caller が正しい形式を渡している可能性）
     ///
     /// `data` は attacker-controlled（fulgur-wasm の `Engine.add_font` が
     /// JS 呼び出し元から渡された `Uint8Array` をそのまま転送する）。WOFF2 は
     /// 既存の `decode_woff2` が入力/デコード後サイズ双方を
-    /// [`MAX_WOFF2_INPUT_BYTES`]/[`MAX_DECODED_FONT_BYTES`] で bound するが、
+    /// `MAX_WOFF2_INPUT_BYTES`/`MAX_DECODED_FONT_BYTES` で bound するが、
     /// TTF/OTF/TTC/Unknown の生バイト列にはこの経路が通らず、以前は無制限に
-    /// 保持されていた。単一エントリが [`MAX_DECODED_FONT_BYTES`] を超える、
-    /// または bundle 全体の累積が [`MAX_TOTAL_FONT_BYTES`] を超える場合は
+    /// 保持されていた。単一エントリが `MAX_DECODED_FONT_BYTES` を超える、
+    /// または bundle 全体の累積が `MAX_TOTAL_FONT_BYTES` を超える場合は
     /// `Err` を返しフォントを登録しない（CSS/image の silent-drop とは異なり、
     /// 既存の WOFF2 系エラーと同じ `Result` 契約に揃える）。
     pub fn add_font_bytes(&mut self, data: Vec<u8>) -> Result<()> {
         let decoded = match detect_font_format(&data) {
             FontFormat::Woff2 => {
-                // Preflight the aggregate budget against the header's
-                // declared `totalSfntSize` *before* paying `decode_woff2`'s
-                // real cost (up to 64 MiB of brotli decompression). Without
-                // this, a bundle already at/near MAX_TOTAL_FONT_BYTES still
+                // Check the declared `totalSfntSize` against the aggregate
+                // budget before Brotli decompression. Otherwise a bundle
+                // already at or near MAX_TOTAL_FONT_BYTES still
                 // pays the full decode for every rejected request — the
                 // final size-accurate charge in `try_push_font` only runs
                 // *after* decoding (coderabbit review, PR #697).
@@ -326,9 +325,9 @@ impl AssetBundle {
     /// limit, gif: 50 MB memory limit, krilla's zune-jpeg: 16384×16384 max
     /// dimensions), but the *raw, undecoded* bytes handed to this method
     /// were retained with no bound at all. A single call with a `name`
-    /// exceeding [`MAX_IMAGE_KEY_BYTES`] or `data` exceeding
-    /// [`MAX_IMAGE_BYTES`], or one that would push the bundle's aggregate
-    /// registered image bytes past [`MAX_TOTAL_IMAGE_BYTES`], is dropped
+    /// exceeding `MAX_IMAGE_KEY_BYTES` or `data` exceeding
+    /// `MAX_IMAGE_BYTES`, or one that would push the bundle's aggregate
+    /// registered image bytes past `MAX_TOTAL_IMAGE_BYTES`, is dropped
     /// with a `log::warn!` instead. Realistic images (and their names) are
     /// orders of magnitude below any of these caps.
     pub fn add_image(&mut self, name: impl Into<String>, data: Vec<u8>) {
@@ -600,7 +599,7 @@ const MAX_TOTAL_IMAGE_BYTES: usize = 256 * 1024 * 1024;
 /// <https://www.w3.org/TR/WOFF2/#woff20Header>) without running the decoder.
 /// Shared by [`decode_woff2`] and [`AssetBundle::add_font_bytes`]'s
 /// pre-decode aggregate-budget preflight, so the cheap header check runs
-/// before `decode_woff2`'s real (up to 64 MiB brotli) decode cost.
+/// before invoking the Brotli decoder.
 fn woff2_declared_sfnt_size(data: &[u8]) -> Result<usize> {
     if data.len() > MAX_WOFF2_INPUT_BYTES {
         return Err(Error::WoffDecode(format!(
@@ -619,16 +618,8 @@ fn woff2_declared_sfnt_size(data: &[u8]) -> Result<usize> {
 
 /// Decode a WOFF2 byte stream into an uncompressed TTF/OTF font.
 ///
-/// Three layered defenses against decompression-bomb inputs, since
-/// `woff2_patched` itself caps neither input nor output:
-///
-/// 1. `MAX_WOFF2_INPUT_BYTES` rejects oversized compressed inputs up front
-///    (via [`woff2_declared_sfnt_size`]).
-/// 2. The WOFF2 header's declared `totalSfntSize` is checked *before*
-///    invoking brotli so an adversarial header declaring a huge output
-///    cannot drive the decoder into OOM.
-/// 3. `MAX_DECODED_FONT_BYTES` is re-checked after decode as a belt-and-
-///    suspenders guard against a liar header.
+/// Enforce the input and declared output limits before decompression.
+/// Check the reconstructed size again because the declared size is only a hint.
 fn decode_woff2(data: &[u8]) -> Result<Vec<u8>> {
     let total_sfnt_size = woff2_declared_sfnt_size(data)?;
     if total_sfnt_size > MAX_DECODED_FONT_BYTES {
@@ -636,8 +627,7 @@ fn decode_woff2(data: &[u8]) -> Result<Vec<u8>> {
             "WOFF2 header declares uncompressed size {total_sfnt_size} which exceeds {MAX_DECODED_FONT_BYTES} byte limit"
         )));
     }
-    let mut buf: &[u8] = data;
-    let decoded = woff2_patched::decode::convert_woff2_to_ttf(&mut buf)
+    let decoded = wuff::decompress_woff2(data)
         .map_err(|e| Error::WoffDecode(format!("WOFF2 decode failed: {e:?}")))?;
     if decoded.len() > MAX_DECODED_FONT_BYTES {
         return Err(Error::WoffDecode(format!(
@@ -1115,7 +1105,7 @@ mod tests {
         // To prove the preflight fires *before* decode_woff2 runs (rather
         // than just checking the end-to-end Err), the payload's post-header
         // bytes are garbage — not valid brotli. If decode_woff2 actually
-        // ran, `woff2_patched::decode::convert_woff2_to_ttf` would fail and
+        // ran, `wuff::decompress_woff2` would fail and
         // surface as `Error::WoffDecode("WOFF2 decode failed...")`. Getting
         // `Error::Asset` (the aggregate-budget message) instead is only
         // possible if the preflight rejected the request first.

@@ -223,7 +223,7 @@ fn constrained_wrapper_width_preserves_its_literal_pdf_lines() {
     compare(
         "<div class=mc><div style='width:80px'><p>A A A A A</p></div></div><p>E</p>",
         ".mc{height:40px}",
-        "<div style='position:absolute;left:0;top:0'>A A A<br>A A</div><div style='position:absolute;left:0;top:40px'>E</div>",
+        "<div style='position:absolute;left:0;top:0'>A A A</div><div style='position:absolute;left:60px;top:0'>A A</div><div style='position:absolute;left:0;top:40px'>E</div>",
         "E",
     );
 }
@@ -240,10 +240,12 @@ fn constrained_wrapper_margin_continues_into_visible_overflow_columns_in_pdf() {
 
 #[test]
 fn deep_wrapper_clips_wide_pdf_lines_at_each_column() {
+    // The paragraph continues past the first two fragments. Its inline
+    // edges clip each line; its block-end edge belongs to the last fragment.
     compare(
         "<p>@</p><div class=mc><div><div><p>ABCDEFGHIJKL<br>mnopqrstuvwx<br>0123456789<br>abcdefghijk<br>QRSTUVWXYZ<br>ABCDEFGHIJK</p></div></div></div><p>#</p>",
         ".mc{width:160px;height:40px;column-count:3;padding:4px 5px;border:1px solid black;background:lime}.mc p{white-space:pre;overflow:hidden}",
-        "<div style='position:absolute;left:0;top:0'>@</div><div style='position:absolute;left:0;top:20px;box-sizing:border-box;width:172px;height:50px;border:1px solid black;background:lime'></div><div style='position:absolute;left:6px;top:25px;width:40px;height:40px;white-space:pre;overflow:hidden'>ABCDEFGHIJKL<br>mnopqrstuvwx</div><div style='position:absolute;left:66px;top:25px;width:40px;height:40px;white-space:pre;overflow:hidden'>0123456789<br>abcdefghijk</div><div style='position:absolute;left:126px;top:25px;width:40px;height:40px;white-space:pre;overflow:hidden'>QRSTUVWXYZ<br>ABCDEFGHIJK</div><div style='position:absolute;left:0;top:70px'>#</div>",
+        "<div style='position:absolute;left:0;top:0'>@</div><div style='position:absolute;left:0;top:20px;box-sizing:border-box;width:172px;height:50px;border:1px solid black;background:lime'></div><div style='position:absolute;left:6px;top:25px;width:40px;height:120px;white-space:pre;overflow:hidden'>ABCDEFGHIJKL<br>mnopqrstuvwx</div><div style='position:absolute;left:66px;top:25px;width:40px;height:80px;white-space:pre;overflow:hidden'>0123456789<br>abcdefghijk</div><div style='position:absolute;left:126px;top:25px;width:40px;height:40px;white-space:pre;overflow:hidden'>QRSTUVWXYZ<br>ABCDEFGHIJK</div><div style='position:absolute;left:0;top:70px'>#</div>",
         "@#",
     );
 }
@@ -533,7 +535,7 @@ fn constrained_wrapper_retains_all_pdf_lines_when_minima_cannot_fit() {
     compare(
         "<div class=mc><div style='width:80px'><p style='orphans:4;widows:5'>A<br>B<br>C<br>D<br>E<br>F<br>G<br>H<br>I<br>J<br>K<br>L</p></div></div><p>M</p>",
         ".mc{height:100px;width:160px;column-count:3}",
-        "<div style='position:absolute;left:0;top:0'>A<br>B<br>C<br>D</div><div style='position:absolute;left:60px;top:0'>E<br>F<br>G</div><div style='position:absolute;left:120px;top:0'>H<br>I<br>J<br>K<br>L</div><div style='position:absolute;left:0;top:100px'>M</div>",
+        "<div style='position:absolute;left:0;top:0'>A<br>B<br>C<br>D<br>E</div><div style='position:absolute;left:60px;top:0'>F<br>G<br>H<br>I</div><div style='position:absolute;left:120px;top:0'>J<br>K<br>L</div><div style='position:absolute;left:0;top:100px'>M</div>",
         "ABCDEFGHIJKLM",
     );
 }
@@ -543,7 +545,7 @@ fn constrained_wrapper_variable_height_lines_keep_feasible_pdf_break_minima() {
     compare(
         "<div class=mc><div style='width:80px'><p style='orphans:1;widows:3'><span style='line-height:20px'>A</span><br><span style='line-height:5px'>B</span><br><span style='line-height:10px'>C</span><br><span style='line-height:15px'>D</span><br><span style='line-height:20px'>E</span><br><span style='line-height:10px'>F</span><br><span style='line-height:5px'>G</span><br><span style='line-height:5px'>H</span></p></div></div><p>I</p>",
         "body{font:5px/5px 'Noto Sans'}.mc{height:40px;width:160px;column-count:3}",
-        "<style>body{font:5px/5px 'Noto Sans'}</style><div style='position:absolute;left:0;top:0'><span style='line-height:20px'>A</span></div><div style='position:absolute;left:60px;top:0'><span style='line-height:5px'>B</span><br><span style='line-height:10px'>C</span><br><span style='line-height:15px'>D</span></div><div style='position:absolute;left:120px;top:0'><span style='line-height:20px'>E</span><br><span style='line-height:10px'>F</span><br><span style='line-height:5px'>G</span><br><span style='line-height:5px'>H</span></div><div style='position:absolute;left:0;top:40px'>I</div>",
+        "<style>body{font:5px/5px 'Noto Sans'}</style><div style='position:absolute;left:0px;top:0'><span style='line-height:20px'>A</span><br><span style='line-height:5px'>B</span><br><span style='line-height:10px'>C</span></div><div style='position:absolute;left:60px;top:0'><span style='line-height:15px'>D</span><br><span style='line-height:20px'>E</span></div><div style='position:absolute;left:120px;top:0'><span style='line-height:10px'>F</span><br><span style='line-height:5px'>G</span><br><span style='line-height:5px'>H</span></div><div style='position:absolute;left:0;top:40px'>I</div>",
         "ABCDEFGHI",
     );
 }
