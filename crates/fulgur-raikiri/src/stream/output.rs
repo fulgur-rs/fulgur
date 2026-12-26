@@ -1,11 +1,11 @@
 //! Append-only delivery. PageSink's default stage methods decline tentative
 //! table output; a pipe cannot retract bytes after a late row changes layout.
 use super::*;
-use crate::images::NativeImage;
 use crate::tagging::{ArtifactType, margin_group, native::Native};
 mod checked;
 pub use checked::Validation;
 pub(crate) use checked::Verification;
+mod images;
 mod navigation;
 use pdf_writer::{Rect, Ref};
 type Doc<W> = yuba::Document<W>;
@@ -191,7 +191,7 @@ impl<'a, 'u, W: Write> Sink<'a, 'u, W> {
             glyph_renderer,
             doc,
             delivery,
-            original_ids: Default::default(),
+            image_ids: Default::default(),
             pages: PageIndex::default(),
             targets: Default::default(),
             margin_base: None,
@@ -211,7 +211,7 @@ pub(crate) struct Sink<'a, 'u, W: Write> {
     glyph_renderer: Option<crate::SvgGlyphRenderer>,
     doc: Doc<W>,
     delivery: Rc<Delivery>,
-    original_ids: std::collections::HashMap<(usize, bool), NativeImage>,
+    image_ids: images::ImageIds,
     pages: PageIndex,
     targets: navigation::Targets,
     margin_base: Option<url::Url>,
@@ -511,70 +511,9 @@ impl<'a, W: Write> Sink<'a, '_, W> {
         attrs: Attributes<'_>,
         form: Option<yuba::DeferredForm>,
     ) -> Result<(Ref, Option<yuba::DeferredAnnotations>)> {
-        let mut images = std::collections::HashMap::new();
-        // All image Arcs come from the already recorded ops. No new allocation
-        // can enter this list and reuse an earlier image's address during replay.
-        let mut image = |page: &mut yuba::Page<'_, W>,
-                         pixels: &std::sync::Arc<raikiri_traits::DecodedImage>,
-                         interpolate: bool|
-         -> std::io::Result<NativeImage> {
-            let entry = images.entry((std::sync::Arc::as_ptr(pixels), interpolate));
-            Ok(match entry {
-                std::collections::hash_map::Entry::Occupied(e) => *e.get(),
-                std::collections::hash_map::Entry::Vacant(e) => {
-                    let options = yuba::ImageOptions {
-                        interpolate,
-                        ..Default::default()
-                    };
-                    // Only original images have allocation identities pinned
-                    // by the resolver for the entire document.
-                    let key = (std::sync::Arc::as_ptr(pixels) as usize, interpolate);
-                    if let Some(id) = self.original_ids.get(&key) {
-                        return Ok(*e.insert(*id));
-                    }
-                    if let Some((bytes, orientation)) = self.resources.originals.get(pixels)? {
-                        // Layout may have converted tagged pixels to sRGB. Pair
-                        // the source profile only with the original samples.
-                        let original = if bytes.starts_with(&[0xff, 0xd8]) {
-                            page.register_direct_jpeg(&bytes, Default::default(), options)?
-                        } else {
-                            Some(page.register_sized_image(&bytes, Default::default(), options)?)
-                        };
-                        if let Some((id, w, h)) = original {
-                            use yuba::ImageOrientation::*;
-                            let size = match orientation {
-                                Rotate90 | Rotate270 | Rotate90FlipH | Rotate270FlipH => (h, w),
-                                _ => (w, h),
-                            };
-                            if size != (pixels.width, pixels.height) {
-                                return Err(std::io::Error::other("inconsistent image dimensions"));
-                            }
-                            let id = NativeImage { id, orientation };
-                            // This shortcut bypasses the writer's content index.
-                            // Give it the same per-index bound and reset policy.
-                            let limit = self.settings.image_cache_limit;
-                            if limit != Some(0) {
-                                if limit == Some(self.original_ids.len()) {
-                                    self.original_ids.clear();
-                                }
-                                self.original_ids.insert(key, id);
-                            }
-                            return Ok(*e.insert(id));
-                        }
-                    }
-                    *e.insert(NativeImage {
-                        orientation: yuba::ImageOrientation::NoTransforms,
-                        id: page.register_pixels_with_options(
-                            pixels.width,
-                            pixels.height,
-                            yuba::PixelFormat::Rgba,
-                            &pixels.rgba,
-                            options,
-                        )?,
-                    })
-                }
-            })
-        };
+        let mut images = self
+            .image_ids
+            .page(self.resources.originals, self.settings.image_cache_limit);
         let height = bounds.height * PX_TO_PT;
         let settings = yuba::PageSettings::new(Rect::new(0., 0., bounds.width * PX_TO_PT, height))
             .with_rotation(attrs.rotation);
@@ -616,7 +555,7 @@ impl<'a, W: Write> Sink<'a, '_, W> {
                 Op::Artifact(kind) => begin_artifact(&mut page, kind, version)?,
                 Op::EndMark => page.end_mark()?,
                 Op::Border(border) => border.emit(&mut page, pattern_ctm, |page, pixels| {
-                    image(page, pixels, true)
+                    images.register(page, pixels, true)
                 })?,
                 Op::Gradient(layer) => layer.emit(&mut page, pattern_ctm)?,
                 Op::BeginTile(pattern) => {
@@ -720,7 +659,7 @@ impl<'a, W: Write> Sink<'a, '_, W> {
                     grid,
                     interpolate,
                 } => {
-                    let id = image(&mut page, &pixels, interpolate)?;
+                    let id = images.register(&mut page, &pixels, interpolate)?;
                     grid.emit(
                         &mut page,
                         id,

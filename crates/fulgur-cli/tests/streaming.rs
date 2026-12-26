@@ -778,12 +778,18 @@ fn original_image_ids_respect_the_pdf_cache_limit_across_pages() {
         include_bytes!("../../fulgur/tests/data/inks.jpg"),
     )
     .unwrap();
-    // Two different interpolation settings create two PDF resources for
-    // the same source. The fourth page revisits the first setting.
+    fs::write(
+        dir.path().join("dot.png"),
+        include_bytes!("../../../examples/list-style-image/bullet.png"),
+    )
+    .unwrap();
+    // Interleaving an ordinary PNG must not displace the direct JPEG handle.
+    // Changing interpolation creates another resource for the same JPEG.
     fs::write(
         &input,
         "<style>p{break-after:page}</style>
-        <p><img src='inks.jpg'></p><p><img src='inks.jpg'></p>
+        <p><img src='inks.jpg'></p><p><img src='dot.png'></p>
+        <p><img src='inks.jpg'></p>
         <p><img style='image-rendering:pixelated' src='inks.jpg'></p>
         <p><img src='inks.jpg'></p>",
     )
