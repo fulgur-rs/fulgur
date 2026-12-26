@@ -5246,7 +5246,8 @@ dependencies = [
 [[package]]
 name = "yuba"
 version = "0.1.0"
-source = "git+https://github.com/fulgur-rs/yuba.git?rev=6041f382b8e23f41afa07adc2cee0054044d5551#6041f382b8e23f41afa07adc2cee0054044d5551"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c3920f491d0ce47020170f2fc8d20d50fe199c4dbadb54747092ea7dfd93efb9"
 dependencies = [
  "blake3",
  "cssparser 0.37.0",
