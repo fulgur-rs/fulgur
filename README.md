@@ -85,19 +85,24 @@ adds CPU work when fonts are finalized. Pages can still be emitted
 before the input ends. Page content compression is configured separately.
 
 For long documents with many unique resources, try
-`--pdf-image-cache-limit 256 --pdf-paint-cache-limit 256`. Each full index
-resets when a new entry arrives. Zero disables that index. Raikiri applies
-the image limit separately to the PDF writer's image index and its own
-cross-page index of image handles. When the same decoded image appears
-again with the same interpolation setting, Raikiri can reuse the PDF
-handle without reading the source or hashing the pixels again. This also
-works across display sizes. Weak references let the pixel buffers go
-when their owners release them. Layout can still reuse images by URL
-when the PDF indexes are disabled. Smaller limits can increase output
-size when resources recur. These limits count entries, not bytes, and
-do not bound layout memory or decoded image sizes.
+`--pdf-image-cache-limit 256 --pdf-paint-cache-limit 256`.
 In Rust, set `PdfSettings::image_cache_limit` and
 `PdfSettings::paint_cache_limit` to `Some(256)` for the same behavior.
+
+Raikiri applies the image limit separately to the PDF writer's image
+index and the cross-page index of image handles. The latter prioritizes
+directly embedded originals and uses the remaining slots for handles
+registered from decoded pixels.
+When a cache fills, new entries can evict earlier ones. Smaller limits
+can increase output size when resources recur. Zero disables cross-page
+reuse in that index. These limits count entries, not bytes, and do not
+bound layout memory or decoded image sizes.
+
+When the same decoded image appears again with the same interpolation
+setting, Raikiri can reuse the PDF handle across display sizes without
+reading the source or hashing the pixels again. Weak references let the
+pixel buffers go when their owners release them. Layout can still reuse
+images by URL when the PDF indexes are disabled.
 
 Omit `--engine` or pass `--engine blitz` to switch back. A build without
 the feature rejects `--engine raikiri` before reading input. Rendering
