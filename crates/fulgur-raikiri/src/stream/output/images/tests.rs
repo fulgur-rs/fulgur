@@ -102,7 +102,14 @@ fn streaming_reuses_one_png_across_sizes_within_the_configured_limit() -> flpdf:
         html,
         base_dir: None,
     };
-    for (limit, expected) in [(Some(0), 4), (Some(1), 3), (Some(2), 2), (None, 2)] {
+    // Number the image objects by first appearance. The third page changes
+    // interpolation and the fourth page switches back.
+    for (limit, expected) in [
+        (Some(0), [0, 1, 2, 3]),
+        (Some(1), [0, 0, 1, 2]),
+        (Some(2), [0, 0, 1, 0]),
+        (None, [0, 0, 1, 0]),
+    ] {
         let pdf = with_resources(source, &config, &renderer, |resources, url| {
             let sink = sink(resources, url, &config, limit);
             let delivery = sink.delivery.clone();
@@ -121,16 +128,17 @@ fn streaming_reuses_one_png_across_sizes_within_the_configured_limit() -> flpdf:
         )?;
         let pages = flpdf::PageDocumentHelper::new(&mut doc).get_all_pages()?;
         assert_eq!(pages.len(), 4);
-        let mut ids = std::collections::HashSet::new();
-        for page in pages {
+        let mut ids = std::collections::HashMap::new();
+        for (page, expected) in pages.into_iter().zip(expected) {
             let images = page.try_get_key(b"/Resources")?.try_get_key(b"/XObject")?;
             let keys = images.try_get_keys()?;
             assert_eq!(keys.len(), 1);
             let image = images.try_get_key(keys.first().unwrap())?;
             assert!(image.try_is_stream()?);
-            ids.insert(image.get_obj_gen());
+            let next = ids.len();
+            let actual = *ids.entry(image.get_obj_gen()).or_insert(next);
+            assert_eq!(actual, expected, "limit {limit:?}");
         }
-        assert_eq!(ids.len(), expected, "limit {limit:?}");
     }
     Ok(())
 }
@@ -191,4 +199,30 @@ fn failed_registration_neither_installs_an_id_nor_evicts_a_live_one() {
         assert!(Arc::ptr_eq(&source.upgrade().unwrap(), &a));
         assert!(entries.next().is_none());
     });
+}
+
+#[test]
+fn partial_image_write_propagates_the_error_without_caching_a_handle() {
+    // A short non-seekable output accepts the header and part of the image.
+    let mut out = [0u8; 512];
+    // Exceed the writer's small-object batch so registration writes immediately.
+    let rgba = (0..256 * 256u32)
+        .flat_map(|i| [i as u8, (i >> 8) as u8, ((i * i) >> 6) as u8, 255])
+        .collect();
+    let pixels = Arc::new(DecodedImage::new(256, 256, rgba));
+    let mut ids = super::ImageIds::default();
+    {
+        let mut doc = PdfSettings::default().start(&mut out[..]).unwrap();
+        let mut page = doc.start_page(64., 64.).unwrap();
+        let originals = Default::default();
+        let mut images = ids.page(&originals, Some(1));
+        let error = images
+            .register(&mut page, &pixels, true)
+            .err()
+            .expect("the output must fill during registration");
+        assert_eq!(error.kind(), std::io::ErrorKind::WriteZero);
+        assert!(images.local.is_empty());
+    }
+    assert!(String::from_utf8_lossy(&out).contains("/Subtype /Image"));
+    assert!(ids.entries.is_empty());
 }
