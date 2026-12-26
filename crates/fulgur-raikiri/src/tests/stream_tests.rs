@@ -6158,6 +6158,29 @@ fn reader_bounds_extra_layout_requests_for_fragmented_input() {
         assert_eq!(requests.pauses, expected);
     }
 
+    // Split two tags across reads, starting on the last ordinary prompt.
+    // A stray closing bracket between them must not spend the reserve.
+    let mut requests = Requests::default();
+    let reader = Fragments {
+        left: 1039,
+        step: 1,
+        byte: b'x',
+    }
+    .chain(&b"<"[..])
+    .chain(&b">"[..])
+    .chain(&b"><"[..])
+    .chain(&b">"[..]);
+    crate::stream::feed_reader(reader, &mut requests).unwrap();
+    assert!(requests.pauses.ends_with(&[1040, 1041, 1044]));
+
+    let mut requests = Requests::default();
+    let reader = (0..40).fold(
+        Box::new(io::repeat(b'x').take(1024)) as Box<dyn Read>,
+        |input, _| Box::new(input.chain(&b"<p>"[..])),
+    );
+    crate::stream::feed_reader(reader, &mut requests).unwrap();
+    assert_eq!(requests.pauses.len(), 32);
+
     // Preserve the prompt when a short text read crosses the initial boundary.
     let mut crossing = Requests::default();
     let reader = io::repeat(b'x').take(65535).chain(&b"xy"[..]);
@@ -6171,6 +6194,14 @@ fn reader_bounds_extra_layout_requests_for_fragmented_input() {
         byte: b'>',
     };
     crate::stream::feed_reader(reader, &mut requests).unwrap();
+    assert_eq!(
+        requests
+            .pauses
+            .iter()
+            .filter(|&&n| (1025..65536).contains(&n))
+            .count(),
+        16
+    );
     let late: Vec<_> = requests.pauses.into_iter().filter(|&n| n > 65536).collect();
     assert_eq!(
         late,
@@ -6255,5 +6286,47 @@ fn image_rendering_controls_raster_interpolation() {
             images.sort();
             assert_eq!(images, expected, "{html}");
         }
+    }
+}
+
+#[test]
+fn fragmented_comment_does_not_delay_the_first_page_until_the_next_read() {
+    use std::{
+        cell::RefCell,
+        io::{self, Read},
+    };
+
+    struct Fragments<'a>(&'a [u8]);
+    impl Read for Fragments<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let n = buf.len().min(64);
+            self.0.read(&mut buf[..n])
+        }
+    }
+
+    let body = long_input(PAGE_CSS, 8, |i| format!("<p>page {i}</p>"));
+    for comment in ["x".repeat(4096), format!("{}>", "x".repeat(127)).repeat(32)] {
+        let html = format!("<!--{comment}-->{body}");
+        let (prefix, tail) = html.as_bytes().split_at(5120);
+        let out = RefCell::new(Vec::new());
+        let mut arrived = 0;
+        Renderer::new(RenderOptions::default())
+            .unwrap()
+            .render_generated_streaming_to(None, &Config::default(), &mut Capture(&out), |input| {
+                crate::stream::feed_reader(Fragments(prefix), input)?;
+                arrived = out.borrow().len();
+                input.write_all(tail)?;
+                Ok(())
+            })
+            .unwrap();
+        let bytes = out.into_inner();
+        let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+        assert_eq!(pdf.get_pages().len(), 9);
+        assert_eq!(pdf.extract_text(&[1]).unwrap().trim(), "page 0");
+        assert_streams_arrived(
+            &pdf,
+            pdf.get_page_contents(pdf.get_pages()[&1]),
+            &bytes[..arrived],
+        );
     }
 }

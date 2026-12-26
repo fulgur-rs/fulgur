@@ -33,14 +33,15 @@ const PREFIX_READS: usize = READ_CHUNK / 4096;
 
 /// A producer can pause after a long header and a separate body read.
 /// Prompt layout on short reads through the first KiB and for a bounded
-/// number of further reads within the initial layout chunk. After that,
-/// reserve prompts for possible markup boundaries, so a long comment or
-/// inline asset does not exhaust them before the first paragraph. Only
-/// Raikiri decides whether any pages are final.
+/// number of further reads within the initial layout chunk. Reserve extra
+/// prompts for possible tags after a fragmented comment or inline asset.
+/// Only Raikiri decides whether any pages are final.
 pub(super) fn feed_reader(mut input: impl std::io::Read, dest: &mut dyn Write) -> Result<()> {
     let mut buf = vec![0; READ_CHUNK];
     let mut received = 0u64;
     let mut prompts = PREFIX_READS;
+    let mut tag_prompts = PREFIX_READS;
+    let mut saw_open = false;
     loop {
         match input.read(&mut buf) {
             Ok(0) => return Ok(()),
@@ -67,7 +68,25 @@ pub(super) fn feed_reader(mut input: impl std::io::Read, dest: &mut dyn Write) -
                     dest.flush()?;
                 } else if prompts > 0 && (before < READ_CHUNK as u64 || bytes.contains(&b'>')) {
                     prompts -= 1;
+                    if prompts == 0 && received < READ_CHUNK as u64 {
+                        // A tag may start on the last ordinary prompt.
+                        saw_open =
+                            bytes.iter().rev().find(|&&b| b == b'<' || b == b'>') == Some(&b'<');
+                    }
                     dest.flush()?;
+                } else if before < READ_CHUNK as u64 && tag_prompts > 0 {
+                    // A lone '>' in a comment should not spend the reserve.
+                    // A tag may span reads, or the next one may already start
+                    // after the last '>'. This only schedules layout.
+                    if let Some(end) = bytes.iter().rposition(|&b| b == b'>') {
+                        if saw_open || bytes[..end].contains(&b'<') {
+                            tag_prompts -= 1;
+                            dest.flush()?;
+                        }
+                        saw_open = bytes[end + 1..].contains(&b'<');
+                    } else {
+                        saw_open |= bytes.contains(&b'<');
+                    }
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
