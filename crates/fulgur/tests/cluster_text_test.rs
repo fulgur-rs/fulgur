@@ -37,6 +37,7 @@ fn layout(html: &str) -> LayoutOutput {
 /// The letters of each paragraph that no glyph carries.
 fn letters_without_glyph(layout: &LayoutOutput) -> Vec<String> {
     let mut missing = Vec::new();
+    let mut saw_text = false;
     for paragraph in layout.drawables.paragraphs.values() {
         let mut text = None;
         let mut covered = Vec::new();
@@ -52,6 +53,7 @@ fn letters_without_glyph(layout: &LayoutOutput) -> Vec<String> {
             }
         }
         if let Some(text) = text {
+            saw_text |= !text.trim().is_empty();
             missing.extend(
                 text.char_indices()
                     .filter(|(i, c)| !c.is_whitespace() && !covered[*i])
@@ -59,6 +61,7 @@ fn letters_without_glyph(layout: &LayoutOutput) -> Vec<String> {
             );
         }
     }
+    assert!(saw_text, "layout produced no non-whitespace text runs");
     missing
 }
 
