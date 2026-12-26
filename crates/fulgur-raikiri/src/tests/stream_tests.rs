@@ -6171,6 +6171,14 @@ fn reader_bounds_extra_layout_requests_for_fragmented_input() {
         byte: b'>',
     };
     crate::stream::feed_reader(reader, &mut requests).unwrap();
+    assert_eq!(
+        requests
+            .pauses
+            .iter()
+            .filter(|&&n| (1025..65536).contains(&n))
+            .count(),
+        16
+    );
     let late: Vec<_> = requests.pauses.into_iter().filter(|&n| n > 65536).collect();
     assert_eq!(
         late,
@@ -6256,4 +6264,44 @@ fn image_rendering_controls_raster_interpolation() {
             assert_eq!(images, expected, "{html}");
         }
     }
+}
+
+#[test]
+fn fragmented_comment_does_not_delay_the_first_page_until_the_next_read() {
+    use std::{
+        cell::RefCell,
+        io::{self, Read},
+    };
+
+    struct Fragments<'a>(&'a [u8]);
+    impl Read for Fragments<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let n = buf.len().min(64);
+            self.0.read(&mut buf[..n])
+        }
+    }
+
+    let body = long_input(PAGE_CSS, 8, |i| format!("<p>page {i}</p>"));
+    let html = format!("<!--{}-->{body}", "x".repeat(4096));
+    let (prefix, tail) = html.as_bytes().split_at(5120);
+    let out = RefCell::new(Vec::new());
+    let mut arrived = 0;
+    Renderer::new(RenderOptions::default())
+        .unwrap()
+        .render_generated_streaming_to(None, &Config::default(), &mut Capture(&out), |input| {
+            crate::stream::feed_reader(Fragments(prefix), input)?;
+            arrived = out.borrow().len();
+            input.write_all(tail)?;
+            Ok(())
+        })
+        .unwrap();
+    let bytes = out.into_inner();
+    let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+    assert_eq!(pdf.get_pages().len(), 9);
+    assert_eq!(pdf.extract_text(&[1]).unwrap().trim(), "page 0");
+    assert_streams_arrived(
+        &pdf,
+        pdf.get_page_contents(pdf.get_pages()[&1]),
+        &bytes[..arrived],
+    );
 }
