@@ -149,6 +149,26 @@ fn pages_delivered_early_match_the_batch_pdf() {
 }
 
 #[test]
+fn streamed_margin_uses_the_complete_named_string() {
+    // The section spans a layout checkpoint. Its last paragraph contributes
+    // to the running title on the first page, too.
+    let css = "<style>@page { size:300px 200px; margin:40px;
+        @top-center { content:string(topic); font-size:10px } }
+        section { string-set:topic content(text) }
+        p { margin:0; break-after:page }</style>";
+    let html = long_input(css, 8, |index| match index {
+        0 => "<section><p>A</p>".into(),
+        8 => "<p>TAIL</p></section>".into(),
+        _ => "<p>x</p>".into(),
+    });
+    let (batch, streamed) = both(&html, &Config::default());
+    let pdf = lopdf::Document::load_mem(&streamed).unwrap();
+    assert_eq!(pdf.get_pages().len(), 9);
+    assert!(page_text(&pdf, 1).contains("TAIL"));
+    compare_pages(&batch, &streamed);
+}
+
+#[test]
 fn a_late_split_table_row_discards_tentative_pdf_pages() {
     let html = format!(
         "<!doctype html><style>@page{{size:300px 240px;margin:10px}}body{{margin:0}}table{{width:100%}}tr{{break-inside:avoid}}</style><!--{}--><table>{}<tr><td>{}</td></tr></table>",
