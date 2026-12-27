@@ -467,6 +467,38 @@ fn streaming_rejects_pdf_ua() {
 }
 
 #[test]
+fn streamed_titles_only_include_text_from_their_own_section() {
+    // Only the second section is still open at the layout checkpoint.
+    let css = "<style>@page { size: 300px 200px; margin: 40px; \
+        @top-center { content: string(topic); font-size: 10px } } \
+        section { string-set: topic content(text) } \
+        p { margin: 0; break-after: page }</style>";
+    let html = long_input(css, 8, |index| match index {
+        0 => "<section><p>First</p>".into(),
+        4 => "</section><section><p>Second</p>".into(),
+        8 => "<p>TAIL</p></section>".into(),
+        _ => "<p>x</p>".into(),
+    });
+    let (batch, streamed) = both(&html, &Config::default());
+    for bytes in [batch, streamed] {
+        let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+        assert_eq!(pdf.get_pages().len(), 9);
+        for page in 1..=9 {
+            let title = if page <= 4 {
+                "Firstxxx"
+            } else {
+                "SecondxxxTAIL"
+            };
+            let text = pdf.extract_text(&[page]).unwrap();
+            assert!(
+                text.lines().any(|line| line.trim() == title),
+                "page {page}: {text:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn links_in_running_elements_to_later_anchors_resolve_on_early_pages() {
     let css = "<style>@page { size: 300px 200px; margin: 40px; \
         @top-center { content: element(hdr) } } \
