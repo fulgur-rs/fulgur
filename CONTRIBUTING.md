@@ -67,7 +67,7 @@ for full details.
 
 ### Prerequisites
 
-- Rust toolchain (see `rust-toolchain.toml` if present)
+- Rust 1.101.0 (pinned in `rust-toolchain.toml`; the MSRV remains 1.89.0)
 - `cargo fmt`, `cargo clippy`
 - `npx markdownlint-cli2` for documentation changes
 - `poppler-utils` (`pdftocairo`) for visual regression tests

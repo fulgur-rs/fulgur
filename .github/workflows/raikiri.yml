@@ -16,6 +16,7 @@ on:
   push:
     branches: [main]
     paths:
+      - "rust-toolchain.toml"
       - ".github/workflows/raikiri.yml"
       - ".config/nextest.toml"
       - "Cargo.toml"
@@ -47,6 +48,7 @@ on:
       - "crates/fulgur-blitz/tests/fixtures/fonts/**"
   pull_request:
     paths:
+      - "rust-toolchain.toml"
       - ".github/workflows/raikiri.yml"
       - ".config/nextest.toml"
       - "Cargo.toml"
@@ -120,10 +122,7 @@ jobs:
           docker-images: true
           swap-storage: false
       - uses: actions/checkout@v7.0.1
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: stable
-          components: rustfmt, clippy
+      - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2.9.3
         with:
           shared-key: ubuntu-latest-fulgur-raikiri
@@ -216,9 +215,7 @@ jobs:
           docker-images: true
           swap-storage: false
       - uses: actions/checkout@v7.0.1
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: stable
+      - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2.9.3
         with:
           shared-key: ubuntu-latest-fulgur-raikiri-wpt-${{ matrix.phase }}
@@ -280,9 +277,7 @@ jobs:
           docker-images: true
           swap-storage: false
       - uses: actions/checkout@v7.0.1
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: stable
+      - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2.9.3
         with:
           shared-key: ubuntu-latest-fulgur-raikiri-vrt

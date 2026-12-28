@@ -19,10 +19,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
+      - name: Read the pinned Rust version
+        id: rust
+        run: |
+          python3 -c 'import tomllib; print("channel=" + tomllib.load(open("rust-toolchain.toml", "rb"))["toolchain"]["channel"])' >> "$GITHUB_OUTPUT"
       - uses: oxidize-rb/actions/setup-ruby-and-rust@v1.5.0
         with:
           ruby-version: "3.3"
-          rustup-toolchain: stable
+          rustup-toolchain: ${{ steps.rust.outputs.channel }}
           bundler-cache: true
           cargo-cache: true
           working-directory: crates/fulgur-ruby
