@@ -240,7 +240,9 @@ jobs:
     # cfg-gate it before merging. Tracking: fulgur-iym, fulgur-g5bn.
     steps:
       - uses: actions/checkout@v7.0.1
-      - run: rustup toolchain install --target wasm32-unknown-unknown
+      - run: |
+          rustup toolchain install
+          rustup target add wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2.9.3
         with:
           shared-key: ubuntu-latest-fulgur-wasm
