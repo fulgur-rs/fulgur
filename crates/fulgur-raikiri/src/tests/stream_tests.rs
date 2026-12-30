@@ -407,6 +407,38 @@ fn streamed_titles_only_include_text_from_their_own_section() {
 }
 
 #[test]
+fn paginates_alternating_page_sizes_across_a_stream_checkpoint() {
+    let css = "<style>@page { size: 400px 240px; margin: 0 } \
+        @page :left { size: 320px 200px } body { margin: 0 } \
+        section { height: 220px; overflow: clip } \
+        section + section { break-before: page }</style>";
+    let html = long_input(css, 5, |i| format!("<section>Card{i}</section>"));
+    let (batch, streamed) = both(&html, &Config::default());
+    // The first card fits. Each subsequent card starts on a shorter left
+    // page and continues for 20px on the facing right page.
+    let labels = [
+        "Card0", "Card1", "", "Card2", "", "Card3", "", "Card4", "", "Card5", "",
+    ];
+    let right = (300.0, 180.0);
+    let left = (240.0, 150.0);
+    for bytes in [batch, streamed] {
+        let sizes = pdf_page_sizes(&bytes);
+        assert_eq!(sizes.len(), labels.len());
+        let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+        for (i, label) in labels.into_iter().enumerate() {
+            let page = i as u32 + 1;
+            assert_eq!(
+                sizes[i],
+                if i % 2 == 0 { right } else { left },
+                "page {page}"
+            );
+            let text = pdf.extract_text(&[page]).unwrap();
+            assert_eq!(text.trim(), label, "page {page}");
+        }
+    }
+}
+
+#[test]
 fn links_in_running_elements_to_later_anchors_resolve_on_early_pages() {
     let css = "<style>@page { size: 300px 200px; margin: 40px; \
         @top-center { content: element(hdr) } } \
