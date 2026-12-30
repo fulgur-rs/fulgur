@@ -2188,6 +2188,38 @@ fn block_image_names_preserve_word_boundaries() {
     }
 }
 
+/// Links, headings and images can all repeat one long target. The limit
+/// covers the whole PDF, including margin layouts and streamed pages.
+#[test]
+fn referenced_names_do_not_grow_with_every_use() {
+    let target = "a".repeat(64 * 1024);
+    let uses = [
+        format!(
+            "<a href='https://example.com/'>x{}</a>",
+            "<img alt='' aria-labelledby='t'>".repeat(700)
+        ),
+        "<a href='https://example.com/' aria-labelledby='t'>x</a> ".repeat(700),
+        "<h2 aria-labelledby='t'>x</h2>".repeat(700),
+    ];
+    for body in uses {
+        let html = format!("<html lang='en'><title>t</title><p id='t'>{target}</p>{body}</html>");
+        for pdf in [stream_pdf(&html), tagged_pdf(&html, &tagged())] {
+            let mut total = 0;
+            for dict in pdf.objects.values().filter_map(|o| o.as_dict().ok()) {
+                for key in [&b"Alt"[..], b"T", b"Contents"] {
+                    let Ok(value) = dict.get(key).and_then(lopdf::Object::as_str) else {
+                        continue;
+                    };
+                    assert!(value.len() <= fulgur_core::tagging::MAX_NAME_BYTES);
+                    total += value.len();
+                }
+            }
+            // 700 names of 16,000 bytes would exceed 11 million.
+            assert!(total > 0 && total <= 9 * 1024 * 1024, "{total}");
+        }
+    }
+}
+
 thread_local! {
     pub(super) static ID_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }

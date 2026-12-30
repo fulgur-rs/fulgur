@@ -360,7 +360,7 @@ fn build_list_item_body(
                 )
             })
             .map(|mut img| {
-                pseudo::attach_link_to_inline_image(&mut img, doc, node.id);
+                pseudo::attach_link_to_inline_image(&mut img, doc, node.id, &ctx.link_cache.names);
                 img
             });
         let after_inline = node
@@ -376,7 +376,7 @@ fn build_list_item_body(
                 )
             })
             .map(|mut img| {
-                pseudo::attach_link_to_inline_image(&mut img, doc, node.id);
+                pseudo::attach_link_to_inline_image(&mut img, doc, node.id, &ctx.link_cache.names);
                 img
             });
 

@@ -262,12 +262,12 @@ impl Native {
             loose: HashMap::new(),
             repeats: HashSet::new(),
             seen: HashSet::new(),
-            ids: Ids::new(),
+            ids: Ids::default(),
             tables: (doc.version() >= (1, 6)).then(TableLinks::default),
         })
     }
     pub(crate) fn clear_label_index(&mut self) {
-        self.ids = Ids::new();
+        self.ids.clear();
     }
 
     pub(super) fn begin_page(&mut self, page: &Page<'_>) {

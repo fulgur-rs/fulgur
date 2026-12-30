@@ -197,8 +197,9 @@ pub(super) fn attach_link_to_inline_image(
     img: &mut InlineImage,
     doc: &BaseDocument,
     origin_node_id: usize,
+    names: &crate::blitz_adapter::ReferencedNames,
 ) {
-    if let Some((_, span)) = inline_root::resolve_enclosing_anchor(doc, origin_node_id) {
+    if let Some((_, span)) = inline_root::resolve_enclosing_anchor(doc, origin_node_id, names) {
         img.link = Some(Arc::new(span));
     }
 }
