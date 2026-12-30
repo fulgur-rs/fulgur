@@ -1,5 +1,5 @@
 [tools]
-rust = "latest"
+rust = "1.101.0"
 python = "3.12"
 uv = "latest"
 

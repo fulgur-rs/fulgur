@@ -2956,13 +2956,14 @@ checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 
 [[package]]
 name = "raikiri-dom"
-version = "0.0.22"
+version = "0.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "27bdaa6f0b1e198dace4022eb9da3e3df85a0c2e38bf4dd10beca4888b106c4b"
+checksum = "a4237b2570406548ae30ac5ca186ee97e8a3007da686e6af09255785898a549a"
 dependencies = [
  "bitflags 2.13.2",
  "cssparser 0.37.0",
  "icu_properties",
+ "kurbo 0.13.1",
  "raikiri-layout-geometry",
  "raikiri-layout-style",
  "raikiri-style",
@@ -2980,9 +2981,9 @@ dependencies = [
 
 [[package]]
 name = "raikiri-html"
-version = "0.0.22"
+version = "0.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "554ea2dd388b69ecc26a1d416fcfdb628e701a6e085261695cb8b8f5cd023a9d"
+checksum = "f3fc2c449046e51267993aac7d62beb39b7ff402930f3e851a27845c845a1ac9"
 dependencies = [
  "cssparser 0.37.0",
  "data-url",
@@ -3004,15 +3005,15 @@ dependencies = [
 
 [[package]]
 name = "raikiri-layout-geometry"
-version = "0.0.22"
+version = "0.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d9e85ec575813572a214380b9c7b90e4bc0298bf2a6bc47b17a54fff3938ca1a"
+checksum = "b9a418ea27b419384f00f33433c5d53c03a4d857c8245d1c8e59c50043c1ba25"
 
 [[package]]
 name = "raikiri-layout-style"
-version = "0.0.22"
+version = "0.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4c765f91294bf908208f59554ee50e398a117a4bdf22aa237dd70ac11ecdffec"
+checksum = "7955296af7e30f5a243a5c34507194384afe3f0f3557f4d0598fec43a8fdff3e"
 dependencies = [
  "raikiri-layout-geometry",
  "raikiri-style",
@@ -3021,9 +3022,9 @@ dependencies = [
 
 [[package]]
 name = "raikiri-net"
-version = "0.0.22"
+version = "0.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ff5d046d3061bb1b05486123d7a13a241bcf1c4f0540c2714f8788e249d2ff70"
+checksum = "9700b925cd329c43e987e6bdb02db174fb1627026eabac8f8a2a00065d16bbe8"
 dependencies = [
  "bytes",
  "data-url",
@@ -3035,9 +3036,9 @@ dependencies = [
 
 [[package]]
 name = "raikiri-style"
-version = "0.0.22"
+version = "0.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3b510bf6999922e98976b055e81fe93c42b2b5fd0601e8c5c694b20fa6fc1205"
+checksum = "b8c5cc5734e58d16f7016b99c9af36d772532e439a6346a5718c32b98bfa0a98"
 dependencies = [
  "cssparser 0.37.0",
  "precomputed-hash",
@@ -3050,9 +3051,9 @@ dependencies = [
 
 [[package]]
 name = "raikiri-svg"
-version = "0.0.22"
+version = "0.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b53cbf8414a29d11ced6e5eca87a22de0513f038c53189a1cce2e6b87f4be28a"
+checksum = "1e223e413c139cb2b684098777082902bca7007e43db8cfa1c7398d0599117be"
 dependencies = [
  "cssparser 0.37.0",
  "data-url",
@@ -3068,9 +3069,9 @@ dependencies = [
 
 [[package]]
 name = "raikiri-traits"
-version = "0.0.22"
+version = "0.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "abda7518fab3480b72b66f2ce153be11d5881f6d6f17b4a6e1133fc4077aea09"
+checksum = "b92e1d3bad814b197a61d0e928c3a097095f82ed3668daa3c028ba28e466c0dc"
 dependencies = [
  "bytes",
  "libc",
@@ -3356,9 +3357,9 @@ dependencies = [
 
 [[package]]
 name = "rustc-hash"
-version = "2.1.2"
+version = "2.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "94300abf3f1ae2e2b8ffb7b58043de3d399c73fa6f4b73826402a5c457614dbe"
+checksum = "2af34bff64b5830c0d8e220b4e63492bc310b6abc7a97cd7dd4e28899b98ffbf"
 
 [[package]]
 name = "rustc_version"
@@ -3611,9 +3612,9 @@ checksum = "0fda2ff0d084019ba4d7c6f371c95d8fd75ce3524c3cb8fb653a3023f6323e64"
 
 [[package]]
 name = "shodo"
-version = "0.0.63"
+version = "0.0.69"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e54c27ec7c91f9acaa99a8b663a7ed046689b7addb59507c9df271e72f014a45"
+checksum = "306a599a3719b80b566089167a8bf1c940ecf395d9f37c578d37e8c6e725e031"
 dependencies = [
  "foldhash 0.2.0",
  "fontique 0.11.1",
@@ -3624,6 +3625,7 @@ dependencies = [
  "icu_properties",
  "icu_segmenter",
  "peniko",
+ "rustc-hash",
  "skrifa 0.50.0",
  "unicode-bidi",
 ]

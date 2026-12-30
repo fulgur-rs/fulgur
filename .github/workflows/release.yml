@@ -90,12 +90,9 @@ jobs:
           # no push happens here, so don't leave the token in .git/config.
           persist-credentials: false
 
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          # `@master` does not imply a channel, so name the toolchain explicitly —
-          # the action infers the toolchain from the ref name otherwise.
-          toolchain: stable
-          targets: ${{ matrix.target }}
+      - run: |
+          rustup toolchain install
+          rustup target add ${{ matrix.target }}
 
       - uses: Swatinem/rust-cache@v2.9.1
         with:

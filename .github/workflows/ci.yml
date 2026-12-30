@@ -90,10 +90,7 @@ jobs:
           docker-images: true
           swap-storage: false
       - uses: actions/checkout@v7.0.1
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: stable
-          components: rustfmt, clippy
+      - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -160,9 +157,7 @@ jobs:
           docker-images: true
           swap-storage: false
       - uses: actions/checkout@v7.0.1
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: stable
+      - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2.9.3
         with:
           shared-key: ${{ matrix.cache-key }}
@@ -245,10 +240,9 @@ jobs:
     # cfg-gate it before merging. Tracking: fulgur-iym, fulgur-g5bn.
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: stable
-          targets: wasm32-unknown-unknown
+      - run: |
+          rustup toolchain install
+          rustup target add wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2.9.3
         with:
           shared-key: ubuntu-latest-fulgur-wasm
@@ -279,9 +273,7 @@ jobs:
       - name: Install poppler-utils
         timeout-minutes: 10
         run: sudo apt-get update && sudo apt-get install -y poppler-utils mold
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: stable
+      - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2.9.3
         with:
           shared-key: ubuntu-latest-fulgur
@@ -361,9 +353,7 @@ jobs:
           docker-images: true
           swap-storage: false
       - uses: actions/checkout@v7.0.1
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: stable
+      - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2.9.3
         with:
           # Gives each of the 7 wpt matrix phases (css-page, multicol-1/2/3,
@@ -478,10 +468,14 @@ jobs:
           docker-images: true
           swap-storage: false
       - uses: actions/checkout@v7.0.1
+      - name: Read the pinned Rust version
+        id: rust
+        run: |
+          python3 -c 'import tomllib; print("channel=" + tomllib.load(open("rust-toolchain.toml", "rb"))["toolchain"]["channel"])' >> "$GITHUB_OUTPUT"
       - uses: oxidize-rb/actions/setup-ruby-and-rust@v1.5.0
         with:
           ruby-version: "3.3"
-          rustup-toolchain: stable
+          rustup-toolchain: ${{ steps.rust.outputs.channel }}
           bundler-cache: false
           cargo-cache: false
       - uses: Swatinem/rust-cache@v2.9.3

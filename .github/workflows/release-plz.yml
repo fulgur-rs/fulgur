@@ -120,9 +120,7 @@ jobs:
           # which also keeps that push App-authored so it triggers CI.
           persist-credentials: false
 
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: stable
+      - run: rustup toolchain install
 
       - uses: Swatinem/rust-cache@v2.9.1
         with:
@@ -335,9 +333,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: stable
+      - run: rustup toolchain install
 
       - uses: Swatinem/rust-cache@v2.9.1
         with:

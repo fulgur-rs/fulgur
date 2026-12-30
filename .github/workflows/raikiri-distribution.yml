@@ -6,6 +6,7 @@ on:
   workflow_dispatch:
   pull_request:
     paths:
+      - "rust-toolchain.toml"
       - ".github/workflows/raikiri-distribution.yml"
       - "scripts/release/check-distribution.sh"
       - "scripts/release/smoke-cli.cjs"
@@ -55,10 +56,9 @@ jobs:
       - uses: actions/checkout@v7.0.0
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: stable
-          targets: ${{ matrix.target }}
+      - run: |
+          rustup toolchain install
+          rustup target add ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2.9.1
         with:
           shared-key: ${{ matrix.target }}-release
