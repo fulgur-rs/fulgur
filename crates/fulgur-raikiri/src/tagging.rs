@@ -142,7 +142,13 @@ fn is_decorative_image(dom: DomView<'_>, node: NodeId, ids: &Ids) -> bool {
         || (dom
             .attr(node, "alt")
             .is_some_and(|alt| alt.trim().is_empty())
-            && image_name(dom, node, ids).is_none())
+            && !dom.attr(node, "aria-labelledby").is_some_and(|list| {
+                ids.names
+                    .has_label(ids.targets(dom, list), |node| dom.text_content(node))
+            })
+            && dom
+                .attr(node, "aria-label")
+                .is_none_or(|label| label.trim().is_empty()))
 }
 
 fn image_name(dom: DomView<'_>, node: NodeId, ids: &Ids) -> Option<String> {
@@ -192,7 +198,9 @@ fn accessible_name(page: &Page<'_>, node: NodeId, ids: &Ids) -> Option<String> {
         .computed(node)
         .is_none_or(|s| s.visibility == ComputedVisibility::Visible);
     stack.push((dom.children(node), root_visible));
-    while let Some((children, visible)) = stack.last_mut() {
+    while !text.is_full()
+        && let Some((children, visible)) = stack.last_mut()
+    {
         let Some(child) = children.next() else {
             stack.pop();
             continue;
@@ -245,16 +253,32 @@ fn accessible_name(page: &Page<'_>, node: NodeId, ids: &Ids) -> Option<String> {
 /// joined with spaces, following accname §2C. IDs that match no element
 /// are skipped.
 fn labelled_by(dom: DomView<'_>, ids: &Ids, list: &str) -> Option<String> {
-    let ids = ids.get_or_init(|| index_ids(dom));
-    fulgur_core::tagging::referenced_label(
-        list.split_ascii_whitespace()
-            .filter_map(|id| ids.get(id).copied()),
-        |node| dom.text_content(node),
-    )
+    ids.names
+        .label(ids.targets(dom, list), |node| dom.text_content(node))
 }
 
-/// Element IDs to the first element in tree order that carries them.
-type Ids = std::cell::OnceCell<HashMap<String, NodeId>>;
+/// State for resolving `aria-labelledby` in the current layout.
+#[derive(Default)]
+struct Ids {
+    /// Element IDs to the first element in tree order that carries them.
+    index: std::cell::OnceCell<HashMap<String, NodeId>>,
+    names: fulgur_core::tagging::ReferencedNames<NodeId>,
+}
+
+impl Ids {
+    fn targets<'a>(&'a self, dom: DomView<'a>, list: &'a str) -> impl Iterator<Item = NodeId> + 'a {
+        let index = self.index.get_or_init(|| index_ids(dom));
+        list.split_ascii_whitespace()
+            .filter_map(|id| index.get(id).copied())
+    }
+
+    /// Drop the node ids of a finished layout. The limit on referenced text
+    /// covers the whole PDF, so it carries over.
+    fn clear(&mut self) {
+        self.index = Default::default();
+        self.names.clear_targets();
+    }
+}
 
 /// Index the element IDs of the document once, so that resolving
 /// `aria-labelledby` does not walk the whole tree for every reference.

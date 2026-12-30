@@ -8,29 +8,117 @@
 /// and `LBody` children of a list item).
 pub type NodeId = usize;
 
-/// Join the text of resolved `aria-labelledby` targets in reference order.
-/// Each node is read once per label. Pass plain descendant text to avoid
-/// following cycles through other ARIA attributes.
-pub fn referenced_label<Id: Eq + std::hash::Hash + Copy>(
-    nodes: impl IntoIterator<Item = Id>,
-    mut text_content: impl FnMut(Id) -> String,
-) -> Option<String> {
-    let mut seen = std::collections::HashSet::new();
-    let mut label = String::new();
-    for node in nodes {
-        if !seen.insert(node) {
-            continue;
-        }
-        let text = text_content(node);
-        let text = text.trim();
-        if !text.is_empty() {
-            if !label.is_empty() {
-                label.push(' ');
-            }
-            label.push_str(text);
+/// Longest accessible name in UTF-8 bytes. A name is alternative text for one
+/// link, heading or image. Longer ones are cut, which also keeps the UTF-16
+/// form of the string below the 32,767-byte limit of PDF/A.
+pub const MAX_NAME_BYTES: usize = 16_000;
+
+/// Total text one document can copy into names through `aria-labelledby`.
+/// A short reference can repeat a long target any number of times, so unlike
+/// other names these are not bounded by the size of the input.
+const MAX_REFERENCED_BYTES: usize = 8 * 1024 * 1024;
+
+/// Append as much of `value` as fits in a name, cutting between characters.
+fn push_bounded(out: &mut String, value: &str) {
+    let mut end = value.len().min(MAX_NAME_BYTES.saturating_sub(out.len()));
+    while !value.is_char_boundary(end) {
+        end -= 1;
+    }
+    out.push_str(&value[..end]);
+}
+
+/// Names taken from `aria-labelledby` targets. Reads each target once and
+/// limits the text copied out of them over the whole document.
+pub struct ReferencedNames<Id> {
+    texts: std::cell::RefCell<std::collections::HashMap<Id, Box<str>>>,
+    left: std::cell::Cell<usize>,
+}
+
+impl<Id> Default for ReferencedNames<Id> {
+    fn default() -> Self {
+        Self {
+            texts: Default::default(),
+            left: std::cell::Cell::new(MAX_REFERENCED_BYTES),
         }
     }
-    (!label.is_empty()).then_some(label)
+}
+
+impl<Id: Eq + std::hash::Hash + Copy> ReferencedNames<Id> {
+    /// Forget the targets because their node ids are no longer valid.
+    /// Text already copied still counts towards the limit.
+    pub fn clear_targets(&mut self) {
+        self.texts.get_mut().clear();
+    }
+
+    fn with_text<T>(
+        &self,
+        node: Id,
+        text_content: impl FnOnce(Id) -> String,
+        read: impl FnOnce(&str) -> T,
+    ) -> T {
+        let mut texts = self.texts.borrow_mut();
+        read(texts.entry(node).or_insert_with(|| {
+            let mut text = String::new();
+            push_bounded(&mut text, text_content(node).trim());
+            text.into()
+        }))
+    }
+
+    /// Each node is read once per label.
+    fn join(
+        &self,
+        nodes: impl IntoIterator<Item = Id>,
+        mut text_content: impl FnMut(Id) -> String,
+    ) -> String {
+        let mut seen = std::collections::HashSet::new();
+        let mut label = String::new();
+        if self.left.get() == 0 {
+            return label;
+        }
+        for node in nodes {
+            if label.len() >= MAX_NAME_BYTES {
+                break;
+            }
+            if !seen.insert(node) {
+                continue;
+            }
+            self.with_text(node, &mut text_content, |text| {
+                if !text.is_empty() {
+                    if !label.is_empty() {
+                        label.push(' ');
+                    }
+                    push_bounded(&mut label, text);
+                }
+            });
+        }
+        label
+    }
+
+    /// Join the text of the resolved targets in reference order. Pass plain
+    /// descendant text to avoid following cycles through other ARIA
+    /// attributes. Returns `None` for an empty label or once the document has
+    /// used up its limit, so that callers fall back to the element's other
+    /// names.
+    pub fn label(
+        &self,
+        nodes: impl IntoIterator<Item = Id>,
+        text_content: impl FnMut(Id) -> String,
+    ) -> Option<String> {
+        let label = self.join(nodes, text_content);
+        let left = self.left.get().checked_sub(label.len());
+        self.left.set(left.unwrap_or(0));
+        left.filter(|_| !label.is_empty()).map(|_| label)
+    }
+
+    /// Whether [`Self::label`] would return a name now. Does not use the limit.
+    pub fn has_label(
+        &self,
+        nodes: impl IntoIterator<Item = Id>,
+        text_content: impl FnMut(Id) -> String,
+    ) -> bool {
+        let label = self.join(nodes, text_content);
+        !label.is_empty() && label.len() <= self.left.get()
+    }
 }
 
 /// Explicit ARIA names override a presentational role, but never aria-hidden.
@@ -71,6 +159,7 @@ pub fn svg_alternative<'a, Id>(
 }
 
 /// Build an accessible name in reading order without splitting inline text.
+/// Text beyond [`MAX_NAME_BYTES`] is dropped.
 #[derive(Default)]
 pub struct ContentLabel {
     text: String,
@@ -83,9 +172,21 @@ impl ContentLabel {
         self.boundary = true;
     }
 
+    /// Whether further text would be dropped, so callers can stop reading.
+    pub fn is_full(&self) -> bool {
+        self.text.len() >= MAX_NAME_BYTES
+    }
+
     /// Append plain text, preserving whitespace supplied by the author.
     pub fn push(&mut self, value: &str) {
-        if value.is_empty() {
+        // Leading whitespace is trimmed in the end. Do not let it use up the
+        // length limit.
+        let value = if self.text.is_empty() {
+            value.trim_start()
+        } else {
+            value
+        };
+        if value.is_empty() || self.is_full() {
             return;
         }
         if self.boundary
@@ -95,7 +196,7 @@ impl ContentLabel {
         {
             self.text.push(' ');
         }
-        self.text.push_str(value);
+        push_bounded(&mut self.text, value);
         self.boundary = false;
     }
 
@@ -130,7 +231,9 @@ pub fn content_label<'a, Id: Copy, Children: Iterator<Item = Id>>(
 ) -> Option<String> {
     let mut out = ContentLabel::default();
     let mut stack = vec![children(root)];
-    while let Some(siblings) = stack.last_mut() {
+    while !out.is_full()
+        && let Some(siblings) = stack.last_mut()
+    {
         let Some(node) = siblings.next() else {
             stack.pop();
             continue;
@@ -319,9 +422,74 @@ pub fn classify_element(local_name: &str) -> Option<PdfTag> {
         _ => None,
     }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_names_are_cut_between_characters() {
+        let mut label = ContentLabel::default();
+        label.push("a");
+        assert!(!label.is_full());
+        // Three bytes each, so the limit falls inside a character.
+        for _ in 0..3 {
+            label.push(&"\u{6c34}".repeat(MAX_NAME_BYTES));
+        }
+        let name = label.finish().unwrap();
+        assert!((MAX_NAME_BYTES - 2..=MAX_NAME_BYTES).contains(&name.len()));
+    }
+
+    #[test]
+    fn leading_whitespace_does_not_use_up_a_name() {
+        let mut label = ContentLabel::default();
+        label.push(&" ".repeat(MAX_NAME_BYTES));
+        label.push(&"\n".repeat(MAX_NAME_BYTES));
+        label.push("  Continue ");
+        label.push("reading");
+        assert_eq!(label.finish().as_deref(), Some("Continue reading"));
+    }
+
+    #[test]
+    fn referenced_names_read_each_target_once_and_share_a_limit() {
+        let mut names = ReferencedNames::default();
+        let reads = std::cell::Cell::new(0);
+        let text = |_: usize| {
+            reads.set(reads.get() + 1);
+            "a".repeat(MAX_NAME_BYTES * 2)
+        };
+        let mut total = 0;
+        let mut labels = 0;
+        loop {
+            let expected = names.has_label([7], text);
+            let label = names.label([7, 7], text);
+            assert_eq!(label.is_some(), expected, "after {labels} labels");
+            let Some(label) = label else { break };
+            assert_eq!(label.len(), MAX_NAME_BYTES);
+            total += label.len();
+            labels += 1;
+            assert!(labels < 10_000, "the limit was never reached");
+        }
+        assert_eq!(reads.get(), 1);
+        assert!(total <= MAX_REFERENCED_BYTES);
+        assert!(total > MAX_REFERENCED_BYTES - MAX_NAME_BYTES);
+        // Discarding node ids must not renew the limit.
+        names.clear_targets();
+        assert!(!names.has_label([7], text));
+        assert_eq!(names.label([7], text), None);
+    }
+
+    #[test]
+    fn referenced_names_join_distinct_targets_in_order() {
+        let names = ReferencedNames::default();
+        let text = |id: usize| ["", " first ", "second"][id].to_owned();
+        assert_eq!(
+            names.label([2, 0, 1, 2], text).as_deref(),
+            Some("second first")
+        );
+        assert_eq!(names.label([0], text), None);
+        assert!(!names.has_label([0], text));
+    }
 
     #[test]
     fn heading_levels_do_not_reclassify_links_or_list_items() {

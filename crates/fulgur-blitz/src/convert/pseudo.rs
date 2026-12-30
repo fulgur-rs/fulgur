@@ -1,4 +1,3 @@
-use super::inline_root;
 use super::positioned::{is_absolutely_positioned, walk_absolute_children};
 use super::replaced::{make_image_entry, resolve_image_dimensions};
 use super::*;
@@ -192,15 +191,15 @@ pub(super) fn build_inline_pseudo_image(
 }
 
 /// Populate the `link` field on an `InlineImage` built for a pseudo-element
-/// whose real originating node is `origin_node_id`.
+/// whose real originating node is `origin_node_id`. The cache gives the image
+/// the same name as the text of the link.
 pub(super) fn attach_link_to_inline_image(
     img: &mut InlineImage,
     doc: &BaseDocument,
     origin_node_id: usize,
+    links: &mut super::LinkCache,
 ) {
-    if let Some((_, span)) = inline_root::resolve_enclosing_anchor(doc, origin_node_id) {
-        img.link = Some(Arc::new(span));
-    }
+    img.link = links.lookup(doc, origin_node_id);
 }
 
 /// Inject an inline pseudo image at the start (::before) and/or end

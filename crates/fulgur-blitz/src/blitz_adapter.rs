@@ -2072,15 +2072,18 @@ pub fn element_text(doc: &blitz_dom::BaseDocument, node_id: usize) -> String {
     out
 }
 
+pub(crate) type ReferencedNames = fulgur_core::tagging::ReferencedNames<usize>;
+
 /// Resolve explicit accessible names without following ARIA reference
 /// cycles. Each named element contributes its text once in IDREF order.
 pub(crate) fn explicit_name(
     doc: &BaseDocument,
     elem: &blitz_dom::node::ElementData,
+    names: &ReferencedNames,
 ) -> Option<String> {
     get_attr(elem, "aria-labelledby")
         .and_then(|ids| {
-            fulgur_core::tagging::referenced_label(
+            names.label(
                 ids.split_ascii_whitespace()
                     .filter_map(|id| doc.get_element_by_id(id)),
                 |id| element_text(doc, id),
@@ -2098,12 +2101,12 @@ pub(crate) fn decorative_svg(elem: &blitz_dom::node::ElementData) -> bool {
     fulgur_core::tagging::decorative_svg(|key| get_attr(elem, key))
 }
 
-pub(crate) fn svg_name(doc: &BaseDocument, node: &Node) -> Option<String> {
+pub(crate) fn svg_name(doc: &BaseDocument, node: &Node, names: &ReferencedNames) -> Option<String> {
     let elem = node.element_data()?;
     if decorative_svg(elem) {
         return None;
     }
-    explicit_name(doc, elem).or_else(|| {
+    explicit_name(doc, elem, names).or_else(|| {
         fulgur_core::tagging::svg_alternative(
             node.children.iter().filter_map(|&id| {
                 Some((doc.get_node(id)?.element_data()?.name.local.as_ref(), id))
@@ -2113,7 +2116,11 @@ pub(crate) fn svg_name(doc: &BaseDocument, node: &Node) -> Option<String> {
     })
 }
 
-pub(crate) fn link_text(doc: &BaseDocument, node: usize) -> Option<String> {
+pub(crate) fn link_text(
+    doc: &BaseDocument,
+    node: usize,
+    names: &ReferencedNames,
+) -> Option<String> {
     fulgur_core::tagging::content_label(
         node,
         |id| {
@@ -2154,9 +2161,9 @@ pub(crate) fn link_text(doc: &BaseDocument, node: usize) -> Option<String> {
                 return None;
             }
             if elem.name.local.as_ref() == "svg" {
-                return svg_name(doc, child);
+                return svg_name(doc, child, names);
             }
-            explicit_name(doc, elem).or_else(|| {
+            explicit_name(doc, elem, names).or_else(|| {
                 get_attr(elem, "alt")
                     .filter(|s| !s.trim().is_empty())
                     .map(str::to_owned)
@@ -9962,7 +9969,10 @@ mod link_text_tests {
         );
         resolve(&mut doc);
         let link = doc.get_element_by_id("link").unwrap();
-        assert_eq!(link_text(&doc, link).as_deref(), Some("OpenFile"));
+        assert_eq!(
+            link_text(&doc, link, &Default::default()).as_deref(),
+            Some("OpenFile")
+        );
     }
 
     #[test]
@@ -9979,6 +9989,9 @@ mod link_text_tests {
         );
         resolve(&mut doc);
         let link = doc.get_element_by_id("link").unwrap();
-        assert_eq!(link_text(&doc, link).as_deref(), Some("OpenFile"));
+        assert_eq!(
+            link_text(&doc, link, &Default::default()).as_deref(),
+            Some("OpenFile")
+        );
     }
 }

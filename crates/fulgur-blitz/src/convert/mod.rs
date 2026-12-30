@@ -272,7 +272,7 @@ pub fn dom_to_drawables(
     drawables.root_dir_rtl = extract_root_dir_rtl(doc);
     drawables.root_id = Some(root.id);
     drawables.body_id = find_body_id_in_dom(doc);
-    record_semantics_pass(doc, &mut drawables);
+    record_semantics_pass(doc, &mut drawables, &ctx.link_cache.names);
     let inline = Arc::make_mut(&mut drawables.inline_tags);
     for (&li, &body) in &drawables.li_lbody_ids {
         if let Some(runs) = inline.runs.remove(&li) {
@@ -485,14 +485,18 @@ fn node_has_transform(doc: &BaseDocument, node_id: usize) -> bool {
 /// classifying `<head>`'s `<title>` / `<style>` etc.
 ///
 /// An inline body also owns a paragraph for text without an explicit block.
-fn record_semantics_pass(doc: &HtmlDocument, out: &mut crate::drawables::Drawables) {
+fn record_semantics_pass(
+    doc: &HtmlDocument,
+    out: &mut crate::drawables::Drawables,
+    names: &crate::blitz_adapter::ReferencedNames,
+) {
     use std::ops::Deref;
     let base = doc.deref();
     let Some(body_id) = out.body_id else {
         return;
     };
     let mut tables = fulgur_pdf::TableLinks::default();
-    walk_semantics(base, body_id, 0, None, out, &mut tables);
+    walk_semantics(base, body_id, 0, None, out, &mut tables, names);
     out.table_headers = tables.resolve();
 
     // Blitz inserts anonymous blocks only into the layout tree. They own
@@ -538,6 +542,7 @@ fn walk_semantics(
     parent_override: Option<usize>,
     out: &mut crate::drawables::Drawables,
     tables: &mut fulgur_pdf::TableLinks,
+    names: &crate::blitz_adapter::ReferencedNames,
 ) {
     use crate::tagging::PdfTag;
     if depth >= MAX_DOM_DEPTH {
@@ -573,8 +578,8 @@ fn walk_semantics(
                 _ => None,
             };
             if let Some((caption, table)) = pair {
-                walk_semantics(doc, table, depth + 1, parent_override, out, tables);
-                walk_semantics(doc, caption, depth + 1, Some(table), out, tables);
+                walk_semantics(doc, table, depth + 1, parent_override, out, tables, names);
+                walk_semantics(doc, caption, depth + 1, Some(table), out, tables, names);
                 return;
             }
         }
@@ -646,9 +651,9 @@ fn walk_semantics(
             let alt_text = if matches!(tag, crate::tagging::PdfTag::Figure) {
                 let (_opacity, visible) = extract_opacity_visible(node);
                 if visible && elem.name.local.as_ref() == "svg" {
-                    crate::blitz_adapter::svg_name(doc, node)
+                    crate::blitz_adapter::svg_name(doc, node, names)
                 } else if visible {
-                    crate::blitz_adapter::explicit_name(doc, elem)
+                    crate::blitz_adapter::explicit_name(doc, elem, names)
                         .or_else(|| get_attr(elem, "alt").map(str::to_owned))
                 } else {
                     None
@@ -740,7 +745,7 @@ fn walk_semantics(
                 }
                 // li の子は lbody_id を parent として再帰
                 for &child_id in &node.children {
-                    walk_semantics(doc, child_id, depth + 1, Some(lbody_id), out, tables);
+                    walk_semantics(doc, child_id, depth + 1, Some(lbody_id), out, tables, names);
                 }
                 return; // 通常の再帰をスキップ
             }
@@ -754,7 +759,7 @@ fn walk_semantics(
     };
 
     for &child_id in &node.children {
-        walk_semantics(doc, child_id, depth + 1, child_override, out, tables);
+        walk_semantics(doc, child_id, depth + 1, child_override, out, tables, names);
     }
 }
 
@@ -1295,29 +1300,32 @@ fn content_box_from_geometry(
 pub(crate) struct LinkCache {
     by_start: HashMap<usize, Option<usize>>,
     by_anchor: HashMap<usize, Arc<LinkSpan>>,
+    /// Shared by link names and image alternatives in the same document.
+    pub(crate) names: crate::blitz_adapter::ReferencedNames,
 }
 
 impl LinkCache {
+    /// Prepare for another document with its own node ids.
+    pub(crate) fn clear_nodes(&mut self) {
+        self.by_start.clear();
+        self.by_anchor.clear();
+        self.names.clear_targets();
+    }
+
     pub(crate) fn lookup(&mut self, doc: &BaseDocument, start_id: usize) -> Option<Arc<LinkSpan>> {
         if let Some(cached) = self.by_start.get(&start_id) {
             let anchor_id = (*cached)?;
             return self.by_anchor.get(&anchor_id).cloned();
         }
-        match inline_root::resolve_enclosing_anchor(doc, start_id) {
-            Some((anchor_id, span)) => {
-                self.by_start.insert(start_id, Some(anchor_id));
-                let arc = self
-                    .by_anchor
-                    .entry(anchor_id)
-                    .or_insert_with(|| Arc::new(span))
-                    .clone();
-                Some(arc)
-            }
-            None => {
-                self.by_start.insert(start_id, None);
-                None
-            }
+        let anchor_id = inline_root::enclosing_anchor(doc, start_id);
+        self.by_start.insert(start_id, anchor_id);
+        let anchor_id = anchor_id?;
+        if let Some(span) = self.by_anchor.get(&anchor_id) {
+            return Some(span.clone());
         }
+        let span = Arc::new(inline_root::link_span(doc, anchor_id, &self.names)?);
+        self.by_anchor.insert(anchor_id, span.clone());
+        Some(span)
     }
 }
 

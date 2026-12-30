@@ -360,7 +360,7 @@ fn build_list_item_body(
                 )
             })
             .map(|mut img| {
-                pseudo::attach_link_to_inline_image(&mut img, doc, node.id);
+                pseudo::attach_link_to_inline_image(&mut img, doc, node.id, &mut ctx.link_cache);
                 img
             });
         let after_inline = node
@@ -376,7 +376,7 @@ fn build_list_item_body(
                 )
             })
             .map(|mut img| {
-                pseudo::attach_link_to_inline_image(&mut img, doc, node.id);
+                pseudo::attach_link_to_inline_image(&mut img, doc, node.id, &mut ctx.link_cache);
                 img
             });
 
@@ -1421,8 +1421,7 @@ mod tests {
     // build_list_item_body (outside marker, inline-root): the <li> has an
     // <a href="..."> ancestor so `attach_link_to_inline_image` (pseudo.rs)
     // finds the enclosing anchor and sets `img.link = Some(...)`.
-    // Covers the `if let Some((_, span)) = resolve_enclosing_anchor(...)` body
-    // in pseudo::attach_link_to_inline_image.
+    // Covers the link lookup in pseudo::attach_link_to_inline_image.
     #[test]
     fn smoke_outside_marker_before_image_with_anchor_ancestor() {
         let mut bundle = crate::asset::AssetBundle::default();
@@ -1463,7 +1462,7 @@ mod tests {
 
     // build_list_item_body (outside marker, inline-root): ::before image with
     // an internal fragment anchor (`#target`).  The same
-    // `attach_link_to_inline_image` → `resolve_enclosing_anchor` path runs,
+    // `attach_link_to_inline_image` → `LinkCache::lookup` path runs,
     // this time producing a `LinkTarget::Internal` span.
     #[test]
     fn smoke_outside_marker_before_image_with_internal_anchor_ancestor() {

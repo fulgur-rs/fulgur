@@ -3800,6 +3800,8 @@ pub(crate) struct MarginBoxRenderer<'a> {
     pub system_fonts: bool,
     /// Font buffers shared with the body and between margin boxes.
     copied_fonts: Vec<Arc<Vec<u8>>>,
+    /// Carries only the limit on referenced names from one box to the next.
+    link_cache: crate::convert::LinkCache,
     pub margin_css: String,
     pub string_set_states: Vec<BTreeMap<String, crate::pagination_layout::StringSetPageState>>,
     pub running_states: Vec<BTreeMap<String, crate::pagination_layout::PageRunningState>>,
@@ -3857,6 +3859,7 @@ impl<'a> MarginBoxRenderer<'a> {
             font_data,
             system_fonts,
             copied_fonts,
+            link_cache: Default::default(),
             margin_css: strip_display_none(&margin_stylesheet(gcpm, running_store)),
             string_set_states,
             running_states,
@@ -4160,12 +4163,14 @@ impl<'a> MarginBoxRenderer<'a> {
                 multicol_geometry: crate::multicol_layout::MulticolGeometryTable::new(),
                 pagination_geometry: geometry,
                 capture_inline: false,
-                link_cache: Default::default(),
+                link_cache: std::mem::take(&mut self.link_cache),
                 viewport_size_px: None,
             };
             let drawables = crate::convert::dom_to_drawables(&render_doc, &mut dummy_ctx);
             let geometry = dummy_ctx.pagination_geometry;
             self.copied_fonts = dummy_ctx.font_cache.into_copied();
+            self.link_cache = dummy_ctx.link_cache;
+            self.link_cache.clear_nodes();
             paint_margin_box(canvas, &rect, &drawables, &geometry);
             insert_bounded(&mut self.render_cache, cache_key, (drawables, geometry));
         }
