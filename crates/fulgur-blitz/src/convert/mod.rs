@@ -161,15 +161,29 @@ pub struct ConvertContext<'a> {
 #[derive(Default)]
 pub(crate) struct FontCache<'a> {
     bundled: &'a [Arc<Vec<u8>>],
+    /// Copies of system fonts, including those made by earlier layouts of
+    /// the same PDF. Every layout assigns new blob IDs to the same file, but
+    /// the PDF writer only recognizes a font by its buffer.
+    copied: Vec<Arc<Vec<u8>>>,
     resolved: HashMap<u64, Arc<Vec<u8>>>,
 }
 
 impl<'a> FontCache<'a> {
     pub(crate) fn new(bundled: &'a [Arc<Vec<u8>>]) -> Self {
+        Self::with_copied(bundled, Vec::new())
+    }
+
+    /// Reuse the copies returned by [`Self::into_copied`] for another layout.
+    pub(crate) fn with_copied(bundled: &'a [Arc<Vec<u8>>], copied: Vec<Arc<Vec<u8>>>) -> Self {
         Self {
             bundled,
+            copied,
             resolved: HashMap::new(),
         }
+    }
+
+    pub(crate) fn into_copied(self) -> Vec<Arc<Vec<u8>>> {
+        self.copied
     }
 
     fn resolve(&mut self, font: &parley::FontData) -> Arc<Vec<u8>> {
@@ -185,8 +199,13 @@ impl<'a> FontCache<'a> {
                 self.bundled
                     .iter()
                     .find(|data| std::ptr::eq(data.as_slice(), bytes))
+                    .or_else(|| self.copied.iter().find(|data| data.as_slice() == bytes))
                     .cloned()
-                    .unwrap_or_else(|| Arc::new(bytes.to_vec()))
+                    .unwrap_or_else(|| {
+                        let copy = Arc::new(bytes.to_vec());
+                        self.copied.push(copy.clone());
+                        copy
+                    })
             })
             .clone()
     }
@@ -215,6 +234,18 @@ mod font_tests {
         let weak = Arc::downgrade(&first);
         drop((first, second, cache));
         assert!(weak.upgrade().is_none());
+    }
+
+    #[test]
+    fn a_later_layout_reuses_copies_with_equal_bytes() {
+        let mut cache = FontCache::new(&[]);
+        let first = cache.resolve(&FontData::new(Blob::from(vec![5, 6]), 0));
+        let mut cache = FontCache::with_copied(&[], cache.into_copied());
+        let second = cache.resolve(&FontData::new(Blob::from(vec![5, 6]), 0));
+        let other = cache.resolve(&FontData::new(Blob::from(vec![5, 7]), 0));
+        assert!(Arc::ptr_eq(&first, &second));
+        assert_eq!(other.as_slice(), &[5, 7]);
+        assert_eq!(cache.into_copied().len(), 2);
     }
 }
 

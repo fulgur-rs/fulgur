@@ -452,6 +452,8 @@ pub struct Drawables {
     pub semantics: BTreeMap<NodeId, crate::tagging::SemanticEntry>,
     /// Source ranges for inline structure flattened by the text shaper.
     pub(crate) inline_tags: std::sync::Arc<crate::tagging::InlineTags>,
+    /// System fonts copied for the body, reused by the page margin boxes.
+    pub(crate) copied_fonts: Vec<std::sync::Arc<Vec<u8>>>,
     pub(crate) decorative_svgs: std::collections::BTreeSet<NodeId>,
     /// Explicit language changes. Descendants inherit through the structure tree.
     pub tag_languages: BTreeMap<NodeId, String>,
@@ -510,6 +512,7 @@ impl Default for Drawables {
             link_spans: Vec::new(),
             semantics: BTreeMap::new(),
             inline_tags: Default::default(),
+            copied_fonts: Vec::new(),
             decorative_svgs: Default::default(),
             tag_languages: BTreeMap::new(),
             grouping_roles: BTreeMap::new(),

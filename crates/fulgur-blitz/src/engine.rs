@@ -893,7 +893,8 @@ impl Engine {
             viewport_size_px: Some((resolved_content_width_px, resolved_content_height_px)),
         };
 
-        let drawables = crate::convert::dom_to_drawables(&doc, &mut convert_ctx);
+        let mut drawables = crate::convert::dom_to_drawables(&doc, &mut convert_ctx);
+        drawables.copied_fonts = std::mem::take(&mut convert_ctx.font_cache).into_copied();
         let html_title = crate::blitz_adapter::extract_html_title(&doc);
         let html_lang = crate::blitz_adapter::extract_html_lang(&doc);
         // Reclaim the post-convert geometry without partially moving
