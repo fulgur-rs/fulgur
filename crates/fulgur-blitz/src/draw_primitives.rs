@@ -3039,7 +3039,9 @@ pub(crate) fn test_canvas(
 ) -> Vec<u8> {
     let mut doc = yuba::Document::new(Vec::new()).unwrap();
     let mut page = doc.start_page(size, size).unwrap();
-    let mut surface = crate::surface::Native::new(&mut page, size, size, false).unwrap();
+    let mut images = crate::surface::ImageRefs::default();
+    let mut surface =
+        crate::surface::Native::new(&mut page, &mut images, size, size, false).unwrap();
     draw(&mut Canvas {
         surface: &mut surface,
         bookmark_collector: None,

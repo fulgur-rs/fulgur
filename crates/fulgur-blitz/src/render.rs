@@ -115,6 +115,7 @@ pub(crate) fn render_document(
         settings.check_ua_options()?;
     }
     let (mut doc, finish) = out.start(settings)?;
+    let mut images = crate::surface::ImageRefs::default();
     doc.set_svg_glyph_renderer(glyph_renderer);
     fulgur_pdf::apply_cmyk(&mut doc, profile)?;
     let mut bookmark_collector = if config.effective_bookmarks() {
@@ -412,8 +413,13 @@ pub(crate) fn render_document(
         };
         let h = page_size.height;
         let mut page = doc.start_page(page_size.width, h)?;
-        let mut target =
-            crate::surface::Native::new(&mut page, page_size.width, h, config.effective_tagging())?;
+        let mut target = crate::surface::Native::new(
+            &mut page,
+            &mut images,
+            page_size.width,
+            h,
+            config.effective_tagging(),
+        )?;
         let (body, margin) = paint(&mut target);
         target.finish()?;
         if let Some(names) = anchors.remove(&page_idx) {

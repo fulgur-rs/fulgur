@@ -5,7 +5,11 @@ use crate::{
     paragraph::ShapedGlyphRun,
     stroke::{PageStrokes, Stroke, StrokeTarget},
 };
-use std::io::{self, Write};
+use std::{
+    collections::HashMap,
+    io::{self, Write},
+    sync::Arc,
+};
 use yuba::{
     PageBox, Transparency,
     geom::{Path, Rect, Transform},
@@ -45,16 +49,11 @@ pub trait Surface<'doc> {
     fn fill(&mut self, path: &Path, rgba: [u8; 4]);
     fn line(&mut self, path: &Path, line: Stroke);
     fn text(&mut self, run: &ShapedGlyphRun, baseline: [f32; 2]);
-    fn images(
-        &mut self,
-        data: &std::sync::Arc<Vec<u8>>,
-        format: crate::image::ImageFormat,
-        tiles: &[Tile],
-    );
+    fn images(&mut self, data: &Arc<Vec<u8>>, format: crate::image::ImageFormat, tiles: &[Tile]);
     fn svgs(&mut self, tree: &usvg::Tree, tiles: &[Tile]);
     fn image(
         &mut self,
-        data: &std::sync::Arc<Vec<u8>>,
+        data: &Arc<Vec<u8>>,
         format: crate::image::ImageFormat,
         [x, y, w, h]: [f32; 4],
     ) {
@@ -71,8 +70,39 @@ enum Scope {
     Opacity(f32, Transform),
 }
 
+/// Yuba images for the whole document. Yuba identifies them by instance, so
+/// repeated draws skip hashing and decoding.
+#[derive(Default)]
+pub(crate) struct ImageRefs {
+    /// Keyed by source address. Each entry owns its source, so an address
+    /// cannot be reused while it is a key.
+    by_address: HashMap<usize, (Arc<Vec<u8>>, yuba::Image)>,
+    /// The same file can be bundled under several names. Embed it once.
+    by_content: HashMap<Arc<Vec<u8>>, yuba::Image>,
+}
+
+impl ImageRefs {
+    fn get(&mut self, data: &Arc<Vec<u8>>) -> io::Result<&yuba::Image> {
+        let address = Arc::as_ptr(data) as usize;
+        if !self.by_address.contains_key(&address) {
+            // Only the first use of each buffer reads its bytes.
+            let image = match self.by_content.get(data) {
+                Some(image) => image.clone(),
+                None => {
+                    let image = yuba::Image::from_encoded_shared(data.clone(), Default::default())?;
+                    self.by_content.insert(data.clone(), image.clone());
+                    image
+                }
+            };
+            self.by_address.insert(address, (data.clone(), image));
+        }
+        Ok(&self.by_address[&address].1)
+    }
+}
+
 pub(crate) struct Native<'a, 'doc, W: Write> {
     page: &'a mut yuba::Page<'doc, W>,
+    images: &'a mut ImageRefs,
     bounds: Rect,
     transform: Transform,
     scopes: Vec<Scope>,
@@ -84,6 +114,7 @@ pub(crate) struct Native<'a, 'doc, W: Write> {
 impl<'a, 'doc, W: Write> Native<'a, 'doc, W> {
     pub fn new(
         page: &'a mut yuba::Page<'doc, W>,
+        images: &'a mut ImageRefs,
         w: f32,
         h: f32,
         tagged: bool,
@@ -95,6 +126,7 @@ impl<'a, 'doc, W: Write> Native<'a, 'doc, W> {
             .transform([1., 0., 0., -1., 0., h]);
         Ok(Self {
             page,
+            images,
             bounds,
             transform: Transform::identity(),
             scopes: vec![],
@@ -346,21 +378,15 @@ impl<'doc, W: Write> Surface<'doc> for Native<'_, '_, W> {
             run.draw_with_transform(s.page, [x, y], Some([1., 0., 0., -1., 0., 2. * y]))
         });
     }
-    fn images(
-        &mut self,
-        data: &std::sync::Arc<Vec<u8>>,
-        _: crate::image::ImageFormat,
-        tiles: &[Tile],
-    ) {
+    fn images(&mut self, data: &Arc<Vec<u8>>, _: crate::image::ImageFormat, tiles: &[Tile]) {
         // Registration can write a complete image to the output immediately.
         // A collapsed CSS box has no placement that can reference it.
         if tiles.iter().all(|&(_, _, w, h)| w <= 0. || h <= 0.) {
             return;
         }
         self.paint(false, |s| {
-            let (image, _, _) =
-                s.page
-                    .register_sized_image(data, Default::default(), Default::default())?;
+            // Register once for all tiles, even when the image cache is disabled.
+            let image = s.page.register_image_ref(s.images.get(data)?, false)?;
             for &(x, y, w, h) in tiles {
                 if w <= 0. || h <= 0. {
                     continue;
