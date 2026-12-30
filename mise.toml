@@ -11,17 +11,18 @@ set -euo pipefail
 cargo build --bin fulgur --release
 mkdir -p target/fontconfig-cache
 rm -rf target/fontconfig-cache/*
+bin="$PWD/target/release/fulgur"
+# Older Fontconfig resolves ../.fonts from the working directory.
 export FONTCONFIG_FILE="$PWD/examples/.fontconfig/fonts.conf"
 for dir in examples/*/; do
   html="$dir/index.html"
-  pdf="$dir/index.pdf"
   [ -f "$html" ] || continue
   # Skip hidden directories (.fonts, .fontconfig).
   [ "${dir#examples/.}" = "$dir" ] || continue
   args=()
   for img in "${dir}"*.png "${dir}"*.jpg "${dir}"*.gif "${dir}"*.svg; do
     [ -f "$img" ] || continue
-    args+=(--image "$(basename "$img")=$img")
+    args+=(--image "$(basename "$img")=$PWD/$img")
   done
   if [ -f "${dir}fulgur.args" ]; then
     while IFS= read -r line; do
@@ -29,8 +30,9 @@ for dir in examples/*/; do
       set -f; args+=($line); set +f
     done < "${dir}fulgur.args"
   fi
-  target/release/fulgur render "$html" "${args[@]}" -o "$pdf"
+  (cd "$dir" && "$bin" render index.html "${args[@]}" -o index.pdf)
 done
+(cd examples/template && "$bin" render template.html --data data.json -o output.pdf)
 """
 
 [tasks.wasm-build]
