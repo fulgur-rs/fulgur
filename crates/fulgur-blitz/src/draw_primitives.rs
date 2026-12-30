@@ -554,6 +554,9 @@ impl LinkCollector {
 /// Deferred page marks are joined to logical nodes when the document closes.
 pub struct TagCollector {
     pub(crate) native: crate::tagging::NativeTags,
+    // An anonymous inline block shares its paragraph's structure owner,
+    // but has independent text offsets and may inherit a wrapping link.
+    pub(crate) anonymous_run: Option<(crate::drawables::NodeId, Option<usize>)>,
 }
 
 impl TagCollector {
@@ -569,6 +572,7 @@ impl TagCollector {
     pub fn new() -> Self {
         Self {
             native: Default::default(),
+            anonymous_run: None,
         }
     }
 }

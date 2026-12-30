@@ -1,7 +1,9 @@
 //! Integration tests: end-to-end rendering with bookmarks enabled.
 
+mod support;
 use fulgur::asset::AssetBundle;
 use fulgur::{Engine, PageSize};
+use support::outline_entries;
 
 fn render_with_bookmarks(html: &str, bookmarks: bool) -> Vec<u8> {
     let engine = Engine::builder()
@@ -11,60 +13,35 @@ fn render_with_bookmarks(html: &str, bookmarks: bool) -> Vec<u8> {
     engine.render(html).expect("render ok")
 }
 
-/// Permissive substring check for an outline title in a PDF byte stream.
-///
-/// Krilla emits outline titles as PDF strings wrapped in `(..)`; we accept
-/// either the parenthesized form or a bare substring so the check stays
-/// robust against future encoding changes (hex strings, escaped chars, …).
-fn pdf_contains_outline_entry(pdf: &[u8], needle: &str) -> bool {
-    let s = String::from_utf8_lossy(pdf);
-    s.contains(&format!("({needle})")) || s.contains(needle)
-}
-
 #[test]
 fn bookmarks_disabled_produces_no_outline_marker() {
     let html = r#"<html><body><h1>A</h1><h2>B</h2></body></html>"#;
-    let pdf = render_with_bookmarks(html, false);
-    let s = String::from_utf8_lossy(&pdf);
+    let mut pdf = support::open_pdf(render_with_bookmarks(html, false));
     assert!(
-        !s.contains("/Outlines"),
-        "PDF should not contain /Outlines when bookmarks disabled"
+        pdf.root_handle()
+            .unwrap()
+            .try_get_key(b"/Outlines")
+            .unwrap()
+            .is_null()
     );
+    assert!(!pdf.any_warnings());
 }
 
 #[test]
 fn bookmarks_enabled_emits_outline_with_heading_titles() {
     let html = r#"<html><body><h1>Chapter One</h1><p>Body</p><h2>Section</h2></body></html>"#;
-    let pdf = render_with_bookmarks(html, true);
-    let s = String::from_utf8_lossy(&pdf);
-    assert!(s.contains("/Outlines"), "PDF must contain /Outlines");
-    assert!(
-        s.contains("(Chapter One)") || s.contains("Chapter One"),
-        "PDF must reference `Chapter One` title"
-    );
-    assert!(
-        s.contains("(Section)") || s.contains("Section"),
-        "PDF must reference `Section` title"
+    assert_eq!(
+        outline_entries(render_with_bookmarks(html, true)),
+        [(1, "Chapter One".into()), (2, "Section".into())]
     );
 }
 
-/// End-to-end confirmation that the GCPM-driven bookmark path (UA CSS +
-/// `BookmarkPass` + `ConvertContext::bookmark_by_node`) produces the same
-/// outline entries the legacy hardcoded `h1`-`h6` walk did. When Phase 5
-/// removes the hardcoded fallback, this test guards against regression.
+/// The default stylesheet creates a bookmark for an h1.
 #[test]
 fn end_to_end_h1_gets_bookmark_via_ua_css() {
     let html = r#"<html><body><h1>Title</h1></body></html>"#;
     let pdf = render_with_bookmarks(html, true);
-    let s = String::from_utf8_lossy(&pdf);
-    assert!(
-        s.contains("/Outlines"),
-        "expected /Outlines object in PDF emitted via UA-CSS bookmark path"
-    );
-    assert!(
-        s.contains("(Title)") || s.contains("Title"),
-        "expected 'Title' in PDF outline (UA CSS should auto-bookmark h1)"
-    );
+    assert_eq!(outline_entries(pdf), [(1, "Title".into())]);
 }
 
 /// Helper: build an Engine with author CSS delivered via AssetBundle.
@@ -88,10 +65,7 @@ fn author_css_can_suppress_h1_bookmark() {
     let engine = engine_with_css("h1 { bookmark-level: none; }");
     let html = r#"<html><body><h1>Hidden</h1></body></html>"#;
     let pdf = engine.render(html).expect("render ok");
-    assert!(
-        !pdf_contains_outline_entry(&pdf, "Hidden"),
-        "expected 'Hidden' to be suppressed by bookmark-level: none"
-    );
+    assert!(outline_entries(pdf).is_empty());
 }
 
 /// Author CSS can bookmark arbitrary elements (not just headings) via a
@@ -106,19 +80,13 @@ fn custom_css_bookmarks_arbitrary_element() {
         <div class="ch" data-num="2">second</div>
     </body></html>"#;
     let pdf = engine.render(html).expect("render ok");
-    assert!(
-        pdf_contains_outline_entry(&pdf, "Ch. 1"),
-        "expected outline entry 'Ch. 1' resolved from attr(data-num)"
-    );
-    assert!(
-        pdf_contains_outline_entry(&pdf, "Ch. 2"),
-        "expected outline entry 'Ch. 2' resolved from attr(data-num)"
+    assert_eq!(
+        outline_entries(pdf),
+        [(1, "Ch. 1".into()), (1, "Ch. 2".into())]
     );
 }
 
-/// UA-driven `h1` and author-driven custom class should coexist in the
-/// same outline. Exact nesting is covered by `outline.rs` unit tests —
-/// here we just confirm both labels survive end-to-end.
+/// A custom level-two bookmark belongs underneath the heading.
 #[test]
 fn mixed_h1_and_custom_aside_produce_nested_outline() {
     let engine = engine_with_css(".aside { bookmark-level: 2; bookmark-label: attr(data-title); }");
@@ -127,30 +95,22 @@ fn mixed_h1_and_custom_aside_produce_nested_outline() {
         <div class="aside" data-title="Note">body</div>
     </body></html>"#;
     let pdf = engine.render(html).expect("render ok");
-    assert!(
-        pdf_contains_outline_entry(&pdf, "Chapter"),
-        "expected UA-driven h1 'Chapter' in outline"
-    );
-    assert!(
-        pdf_contains_outline_entry(&pdf, "Note"),
-        "expected author-driven .aside 'Note' in outline"
+    assert_eq!(
+        outline_entries(pdf),
+        [(1, "Chapter".into()), (2, "Note".into())]
     );
 }
 
-/// `counter()` in `bookmark-label` is not yet wired through the counter
-/// pass; it must degrade to an empty string rather than panicking, and
-/// the rest of the label components must still render.
+/// An unset counter must preserve the remaining label content.
 #[test]
 fn counter_in_bookmark_label_does_not_panic() {
     let engine = engine_with_css(r#"h1 { bookmark-label: counter(chapter) " " content(); }"#);
     let html = r#"<html><body><h1>Intro</h1></body></html>"#;
     let pdf = engine.render(html).expect("render ok");
-    // counter(chapter) resolves to empty; " " content() yields " Intro".
-    // The substring helper still matches on the trailing "Intro" portion.
-    assert!(
-        pdf_contains_outline_entry(&pdf, "Intro"),
-        "h1 should still produce an outline entry; counter just becomes empty"
-    );
+    let titles = outline_entries(pdf);
+    assert_eq!(titles.len(), 1);
+    assert_eq!(titles[0].0, 1);
+    assert!(titles[0].1.ends_with("Intro"), "{titles:?}");
 }
 
 /// When a rule declares `bookmark-level` without `bookmark-label`, the
@@ -163,10 +123,7 @@ fn level_only_falls_back_to_element_text() {
         <div class="aside">Text Content</div>
     </body></html>"#;
     let pdf = engine.render(html).expect("render ok");
-    assert!(
-        pdf_contains_outline_entry(&pdf, "Text Content"),
-        "label-less rule should fall back to element's text content"
-    );
+    assert_eq!(outline_entries(pdf), [(1, "Text Content".into())]);
 }
 
 /// Inline `<style>` blocks are supported since fulgur-mq5 — verify that
@@ -184,8 +141,60 @@ fn bookmarks_via_inline_style_block() {
 
     let engine = Engine::builder().bookmarks(true).build();
     let pdf = engine.render(html).expect("render");
-    assert!(
-        pdf_contains_outline_entry(&pdf, "Sidebar"),
-        "expected 'Sidebar' bookmark entry — bookmark-label via inline <style> not working"
-    );
+    assert_eq!(outline_entries(pdf), [(1, "Sidebar".into())]);
+}
+
+#[test]
+fn metadata_title_is_not_a_bookmark() {
+    let pdf = Engine::builder()
+        .title("Report")
+        .bookmarks(false)
+        .build()
+        .render("<!doctype html><body>Summary</body>")
+        .unwrap();
+    assert!(outline_entries(pdf).is_empty());
+}
+
+#[test]
+fn japanese_bookmarks_keep_order_and_depth() {
+    use fulgur::{Backend, EngineExt};
+    let html = "<!doctype html><style>body{font-family:'Noto Sans JP'} h1,h2{font-weight:400} h2,h2+h1{break-before:page}</style><body><h1>春の記録</h1><h2>鶴の観察</h2><h1>夏の記録</h1></body>";
+    let mut assets = AssetBundle::new();
+    assets
+        .add_font_file(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../examples/.fonts/NotoSansJP-Regular.otf"
+        ))
+        .unwrap();
+    let engine = Engine::builder()
+        .assets(assets)
+        .system_fonts(false)
+        .template("outline.html", html)
+        .bookmarks(true)
+        .build();
+    let check = |bytes| {
+        assert_eq!(
+            support::outline_targets(bytes),
+            [
+                (1, "春の記録".into(), 1),
+                (2, "鶴の観察".into(), 2),
+                (1, "夏の記録".into(), 3)
+            ]
+        )
+    };
+    check(engine.render_html_with(Backend::Blitz, html).unwrap());
+    #[cfg(feature = "raikiri")]
+    {
+        check(engine.render_html_with(Backend::Raikiri, html).unwrap());
+        check(
+            engine
+                .render_template_streaming_with(Backend::Raikiri)
+                .unwrap(),
+        );
+        let mut out = Vec::new();
+        engine
+            .render_template_streaming_to_with(Backend::Raikiri, &mut out)
+            .unwrap();
+        check(out);
+    }
 }

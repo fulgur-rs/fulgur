@@ -64,10 +64,10 @@ let pdf = fulgur_raikiri::render_html(
 
 `render_streaming` takes the same arguments and paints each page as soon as
 Raikiri finalizes it, while the input file is still being read.
-Short input writes are combined into 64 KiB chunks. A full chunk reaches
-layout immediately, even if the producer pauses without flushing. A producer
-can flush a shorter remainder to layout. Page delivery still depends on
-Raikiri having enough input to finalize a page.
+Short writes reach the parser at 1 KiB, then at each multiple of 64 KiB,
+even if the producer pauses without flushing. Explicit flushes deliver
+partial chunks without shifting these boundaries. Page delivery still
+depends on Raikiri's layout schedule and whether a page is final.
 Without validation, both Vec and writer output defer final page counts and
 link destinations through forward references. Delivered pages never change, so
 `<style>` elements inside `<body>` are ignored, as is a `position: fixed`
@@ -132,6 +132,14 @@ Text output is split every 1,024 glyphs without closing the text object.
 The renderer retains the current page's commands until it emits the page.
 Page references, navigation, tagging and shared font state can grow
 with the document. Discard partial output on error.
+
+Use `Renderer::with_render_limits` to pass a `RenderLimits` value to both
+the HTML parser and the layout engine. Each document gets fresh counters.
+For example, set `max_dom_nodes` to bound the node count and
+`max_cascade_output_bytes` to bound computed style data. Streaming can retain
+the input tree even after the writer has emitted a page. Size these budgets
+for the entire document. Unspecified limits follow Raikiri's defaults.
+
 For checked output, use
 `Renderer::render_checked_streaming_to` for files or
 `Renderer::render_generated_checked_streaming_to` for generated HTML.
@@ -226,9 +234,14 @@ For PDF 1.6 and later, HTML `headers` tokens reference tagged `th` cells
 in the same table, including later pages. Repeated tokens, self references
 and missing targets are skipped. The PDF uses generated identifiers.
 Earlier versions retain cell scope and spans without explicit header links.
-Tagged streaming requires native drawing support. Settings that require
-the compatibility renderer and unsupported drawing operations produce an
-error. Discard partial output on failure. PDF/UA streaming requires a verifier.
+A visible HTML `<caption>` becomes a `Caption` child of its `Table` in source
+order, including when CSS places the caption below the table.
+An HTML `<figure>` groups its contents in a `Div` across page breaks.
+A `<figcaption>` becomes a `Caption` in source order. Each nondecorative
+image retains its own `Figure` tag and accessible name.
+
+Unsupported drawing operations or settings produce an error. Discard partial
+output on failure. PDF/UA streaming requires a verifier.
 
 Raikiri comes from its crates.io releases (`raikiri-html`, `raikiri-net`,
 `raikiri-traits`). The `raikiri` feature of `fulgur` and
@@ -271,7 +284,16 @@ fragments share the reservation across pages. The structure tree places
 the annotation references after the link content. Internal links keep
 their positions in the annotation array until their targets are known.
 
-Raikiri PDF links use all quads supplied by the page API. Fragment links use
+For horizontal inline links containing only text and line breaks, the writer
+uses the positioned text width when it can match each line to a page
+fragment. Single-line links include resolved horizontal padding and borders.
+Links with unresolved padding or horizontal decorations split across lines
+keep their layout regions, as do transformed text, nested elements, images
+and running elements. PDF 1.4 and 1.5 use one rectangular annotation per
+region. PDF 1.6 and later can group multiple regions in one annotation using
+`QuadPoints`. All regions of a tagged link share one logical `Link` element.
+
+Fragment links use
 rendered anchors (including percent-encoded names and the first duplicate
 anchor); missing targets are omitted. Other links are resolved against the
 document base URL. The writer converts destinations and link rectangles from CSS pixels to

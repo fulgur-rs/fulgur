@@ -1,9 +1,11 @@
+mod support;
 use fulgur::asset::AssetBundle;
 use fulgur::config::PageSize;
 use fulgur::engine::Engine;
 
 #[test]
-fn woff2_font_renders_to_pdf() {
+fn woff2_font_renders_to_pdf() -> Result<(), Box<dyn std::error::Error>> {
+    use skrifa::raw::TableProvider;
     let mut assets = AssetBundle::new();
     assets
         .add_font_file("tests/fixtures/fonts/NotoSans-Regular.woff2")
@@ -12,6 +14,7 @@ fn woff2_font_renders_to_pdf() {
 
     let engine = Engine::builder()
         .page_size(PageSize::A4)
+        .system_fonts(false)
         .assets(assets)
         .build();
 
@@ -21,23 +24,32 @@ fn woff2_font_renders_to_pdf() {
     </body></html>"#;
 
     let pdf = engine.render(html).expect("PDF render must succeed");
-    assert!(
-        pdf.starts_with(b"%PDF"),
-        "output must start with %PDF magic"
-    );
-    assert!(
-        pdf.len() > 1000,
-        "PDF should be non-trivial, got {} bytes",
-        pdf.len()
-    );
-    // Verify the WOFF2 font was actually decoded and embedded, not silently
-    // replaced with a system fallback. Krilla embeds fonts with a 6-letter
-    // subset prefix followed by the PostScript name (e.g. `KGTYZU+NotoSans-Regular`).
-    let needle = b"NotoSans-Regular";
-    assert!(
-        pdf.windows(needle.len()).any(|w| w == needle),
-        "PDF must contain embedded font name {:?}; got {} bytes without it",
-        std::str::from_utf8(needle).unwrap(),
-        pdf.len()
-    );
+    let mut pdf = support::open_pdf(pdf);
+    let pages = flpdf::PageDocumentHelper::new(&mut pdf).get_all_pages()?;
+    assert_eq!(pages.len(), 1);
+    let fonts = pages[0].try_get_key(b"/Resources")?.try_get_key(b"/Font")?;
+    let mut found = false;
+    for font in fonts.try_get_dict_as_map()?.into_values() {
+        let name = font.try_get_key(b"/BaseFont")?.try_get_name()?;
+        if !name.ends_with(b"+NotoSans-Regular") {
+            continue;
+        }
+        let file = font
+            .try_get_key(b"/DescendantFonts")?
+            .try_get_array_item(0)?
+            .try_get_key(b"/FontDescriptor")?
+            .try_get_key(b"/FontFile2")?;
+        let data = file.get_stream_data(flpdf::DecodeLevel::Generalized)?;
+        let subset = skrifa::FontRef::new(&data)?;
+        assert!(subset.maxp()?.num_glyphs() > 1);
+        assert!(
+            subset
+                .table_data(skrifa::Tag::new(b"glyf"))
+                .is_some_and(|t| !t.as_bytes().is_empty())
+        );
+        found = true;
+    }
+    assert!(found, "expected an embedded Noto Sans subset");
+    assert!(!pdf.any_warnings());
+    Ok(())
 }

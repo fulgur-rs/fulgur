@@ -5,6 +5,7 @@ use crate::paint::navigation::{Area, Href, PageLink};
 use fulgur_core::{Error, Result, units::PX_TO_PT};
 use pdf_writer::Ref;
 use pdf_writer::{Name, Rect, Str, types::ActionType};
+use std::num::NonZeroUsize;
 
 // Only the final anchor index knows which targets exist and which
 // occurrence of a duplicate id wins. Keep each decoded name once.
@@ -59,8 +60,23 @@ impl Targets {
 
 pub(super) struct PendingLink {
     target: usize,
-    areas: Box<[Area]>,
-    tag: Option<usize>,
+    tag: Option<NonZeroUsize>,
+    areas: PendingAreas,
+}
+
+// Only rotated or fragmented links need a separate allocation until EOF.
+enum PendingAreas {
+    Rect(yuba::geom::Rect),
+    Regions(Box<[Area]>),
+}
+
+impl From<Vec<Area>> for PendingAreas {
+    fn from(areas: Vec<Area>) -> Self {
+        match areas.as_slice() {
+            [Area::Rect(rect)] => Self::Rect(*rect),
+            _ => Self::Regions(areas.into_boxed_slice()),
+        }
+    }
 }
 
 enum Action<'a> {
@@ -68,55 +84,65 @@ enum Action<'a> {
     Uri(&'a str),
 }
 
-// External actions are final at page delivery, even before the structure tree.
-// Only mixed arrays need slots to keep their original annotation order.
+#[cfg(test)]
+mod tests;
+
+// Before PDF 1.6, each clickable region needs its own rectangle. A
+// single bounding box would cover whitespace between the fragments.
+fn regions(areas: &[Area], quads: bool) -> std::slice::Chunks<'_, Area> {
+    areas.chunks(if quads { areas.len().max(1) } else { 1 })
+}
+
+// Emit external actions as soon as their geometry is final. When a
+// running margin may append more actions, reserve every internal link's
+// slot now so those actions cannot jump ahead of the body links.
 pub(super) fn emit_ready(
     doc: &mut Doc<impl std::io::Write>,
     height: f32,
-    mut annotations: yuba::DeferredAnnotations,
+    list: super::PendingLinks,
     links: Vec<PageLink>,
     targets: &mut Targets,
     mut tags: Option<&mut super::Native>,
+    keep_open: bool,
 ) -> Result<Option<Box<super::PendingLinks>>> {
+    let quads = doc.version() >= (1, 6);
     let ready = |link: &PageLink| matches!(link.href, Href::External(_));
-    let mut slots = Vec::new();
+    let mut annotations = list.annotations;
+    let mut slots = list.slots.into_vec();
     let last = links.iter().rposition(ready);
-    let mut pending = Vec::new();
+    let mut pending = list.links.into_vec();
     for (i, link) in links.into_iter().enumerate() {
         if link.areas.is_empty() {
             continue;
         }
         match link.href {
             Href::External(uri) => {
-                let (bounds, action) = annotation(
-                    height,
-                    &link.areas,
-                    doc.version() >= (1, 6),
-                    Action::Uri(&uri),
-                );
-                if let Some(index) = link.tag {
-                    let tree = tags.as_deref_mut().ok_or_else(|| {
-                        Error::PdfGeneration("missing link structure tree".into())
-                    })?;
-                    let (reserved, text) = tree.annotation_parent(doc, index)?;
-                    doc.deferred_link(&mut annotations, None, bounds, text, reserved, action)?;
-                } else {
-                    doc.deferred_link(&mut annotations, None, bounds, None, None, action)?;
+                for areas in regions(&link.areas, quads) {
+                    let (bounds, action) = annotation(height, areas, quads, Action::Uri(&uri));
+                    if let Some(index) = link.tag {
+                        let tree = tags.as_deref_mut().ok_or_else(|| {
+                            Error::PdfGeneration("missing link structure tree".into())
+                        })?;
+                        let (reserved, text) = tree.annotation_parent(doc, index.get())?;
+                        doc.deferred_link(&mut annotations, None, bounds, text, reserved, action)?;
+                    } else {
+                        doc.deferred_link(&mut annotations, None, bounds, None, None, action)?;
+                    }
                 }
             }
             Href::Internal(name) => {
-                if last.is_some_and(|last| i < last) {
-                    slots.push(annotations.reserve_slot());
+                if keep_open || last.is_some_and(|last| i < last) {
+                    slots.extend(regions(&link.areas, quads).map(|_| annotations.reserve_slot()));
                 }
                 pending.push(PendingLink {
                     target: targets.intern(name),
-                    areas: link.areas.into_boxed_slice(),
                     tag: link.tag,
+                    areas: link.areas.into(),
                 });
             }
         }
     }
-    if pending.is_empty() {
+    if pending.is_empty() && !keep_open {
         doc.finish_annotations(annotations)?;
         Ok(None)
     } else {
@@ -139,47 +165,58 @@ pub(super) fn links(
     tags: &crate::tagging::native::Links,
     dests: &[Option<Ref>],
 ) -> Result<()> {
-    for (i, link) in links.iter().enumerate() {
-        let Some(dest) = dests[link.target] else {
-            continue;
+    let quads = doc.version() >= (1, 6);
+    let mut slots = slots.iter();
+    for link in &links {
+        let dest = *dests
+            .get(link.target)
+            .ok_or_else(|| Error::PdfGeneration("missing internal link destination slot".into()))?;
+        let single;
+        let areas = match &link.areas {
+            PendingAreas::Rect(rect) => {
+                single = Area::Rect(*rect);
+                std::slice::from_ref(&single)
+            }
+            PendingAreas::Regions(areas) => areas.as_ref(),
         };
-        let parent = link
-            .tag
-            .map(|i| {
-                tags.get(&i).ok_or_else(|| {
-                    Error::PdfGeneration("missing internal link structure element".into())
+        for areas in regions(areas, quads) {
+            // Missing targets still own their slots in the annotation order.
+            let slot = slots.next();
+            let Some(dest) = dest else {
+                continue;
+            };
+            let parent = link
+                .tag
+                .map(|i| {
+                    tags.get(&i.get()).ok_or_else(|| {
+                        Error::PdfGeneration("missing internal link structure element".into())
+                    })
                 })
-            })
-            .transpose()?;
-        let (bounds, action) = annotation(
-            page.height(),
-            &link.areas,
-            doc.version() >= (1, 6),
-            Action::GoTo(dest),
-        );
-        doc.deferred_link(
-            &mut annotations,
-            slots.get(i),
-            bounds,
-            parent.and_then(|(_, name)| name.as_deref()),
-            parent.map(|(id, _)| id),
-            action,
-        )?;
+                .transpose()?;
+            let (bounds, action) = annotation(page.height(), areas, quads, Action::GoTo(dest));
+            doc.deferred_link(
+                &mut annotations,
+                slot,
+                bounds,
+                parent.and_then(|(_, name)| name.as_deref()),
+                parent.map(|(id, _)| id),
+                action,
+            )?;
+        }
     }
     doc.finish_annotations(annotations)?;
     Ok(())
 }
 
-fn annotation<'a>(
-    height: f32,
-    areas: &'a [Area],
-    quads: bool,
-    target: Action<'a>,
-) -> (
-    Rect,
-    impl FnOnce(&mut pdf_writer::writers::Annotation<'_>) + 'a,
-) {
-    let write_quads = quads && !matches!(areas, [Area::Rect(_)]);
+fn annotation_bounds(height: f32, areas: &[Area]) -> Rect {
+    if let [Area::Rect(rect)] = areas {
+        return Rect::new(
+            rect.left(),
+            height - rect.bottom(),
+            rect.right(),
+            height - rect.top(),
+        );
+    }
     let (mut l, mut b, mut r, mut t) = (
         f32::INFINITY,
         f32::INFINITY,
@@ -195,7 +232,20 @@ fn annotation<'a>(
             t = t.max(y);
         }
     }
-    (Rect::new(l, b, r, t), move |link| {
+    Rect::new(l, b, r, t)
+}
+
+fn annotation<'a>(
+    height: f32,
+    areas: &'a [Area],
+    quads: bool,
+    target: Action<'a>,
+) -> (
+    Rect,
+    impl FnOnce(&mut pdf_writer::writers::Annotation<'_>) + 'a,
+) {
+    let write_quads = quads && !matches!(areas, [Area::Rect(_)]);
+    (annotation_bounds(height, areas), move |link| {
         if write_quads {
             link.quad_points(
                 areas
@@ -239,4 +289,50 @@ pub(super) fn outline(
         )?;
     }
     Ok(())
+}
+
+#[test]
+fn pending_link_storage() {
+    let rect = yuba::geom::Rect::from_xywh(1., 2., 3., 4.).unwrap();
+    let areas = PendingAreas::from(vec![Area::Rect(rect)]);
+    assert!(matches!(areas, PendingAreas::Rect(stored) if stored == rect));
+    // Keep the record within the original target, optional tag and slice
+    // footprint on 64-bit platforms.
+    #[cfg(target_pointer_width = "64")]
+    assert!(size_of::<PendingLink>() <= size_of::<(usize, Option<usize>, Box<[Area]>)>());
+}
+
+#[test]
+fn deferred_links_distinguish_missing_anchors_from_broken_indexes() {
+    use super::{PaintRect, PendingLinks, RootSpace};
+
+    fn resolve(dests: &[Option<Ref>]) -> Result<()> {
+        let mut doc = Doc::new(Vec::new())?;
+        let mut page = doc.start_page(75., 75.)?;
+        let annotations = page.defer_annotations()?;
+        let info = PageInfo {
+            id: page.finish_with(|_| {})?,
+            bounds: PaintRect::new(0., 0., 100., 100.),
+            space: RootSpace::Plain,
+        };
+        let pending = PendingLinks {
+            annotations,
+            slots: Box::default(),
+            links: Box::new([PendingLink {
+                target: 0,
+                tag: NonZeroUsize::new(1),
+                areas: PendingAreas::Rect(yuba::geom::Rect::from_xywh(1., 2., 3., 4.).unwrap()),
+            }]),
+        };
+        links(&mut doc, &info, pending, &Default::default(), dests)
+    }
+
+    // An absent HTML anchor has an entry but no destination or tag.
+    resolve(&[None]).unwrap();
+    assert!(
+        matches!(resolve(&[Some(Ref::new(1))]), Err(Error::PdfGeneration(msg)) if msg == "missing internal link structure element")
+    );
+    assert!(
+        matches!(resolve(&[]), Err(Error::PdfGeneration(msg)) if msg == "missing internal link destination slot")
+    );
 }

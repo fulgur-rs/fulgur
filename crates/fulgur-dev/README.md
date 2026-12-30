@@ -20,12 +20,15 @@ fulgur-dev render --stdin --engine raikiri -o - < report.html > report.pdf
 ```
 
 Both engines write finished pages to Yuba. With Raikiri, `--stream`
-also reads the input incrementally. This mode requires a file or named
-pipe and does not accept template data. Only use styles available before
-the affected pages are delivered.
+reads HTML incrementally from a file or named pipe. With `--data`, the CLI
+first loads the template source and JSON, then sends expanded HTML to
+layout as MiniJinja produces it. Use `--template-fuel N` to limit MiniJinja
+work per expansion on either engine. The default is unlimited. In streaming
+mode, supply styles before the affected pages are delivered.
 
 ```sh
 fulgur-dev render report.html --engine raikiri --stream -o - > report.pdf
+fulgur-dev render invoice.html --engine raikiri --stream -d data.json -o invoice.pdf
 fulgur-dev render report.html --engine raikiri --stream --pdf-ua --verapdf /opt/verapdf/verapdf -o report.pdf
 ```
 
