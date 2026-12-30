@@ -70,25 +70,33 @@ enum Scope {
     Opacity(f32, Transform),
 }
 
-/// Yuba images for the whole document, keyed by source address. Yuba identifies
-/// them by instance, so repeated draws skip hashing and decoding. Each entry
-/// owns its source, so an address cannot be reused while it is a key.
+/// Yuba images for the whole document. Yuba identifies them by instance, so
+/// repeated draws skip hashing and decoding.
 #[derive(Default)]
-pub(crate) struct ImageRefs(HashMap<usize, (Arc<Vec<u8>>, yuba::Image)>);
+pub(crate) struct ImageRefs {
+    /// Keyed by source address. Each entry owns its source, so an address
+    /// cannot be reused while it is a key.
+    by_address: HashMap<usize, (Arc<Vec<u8>>, yuba::Image)>,
+    /// The same file can be bundled under several names. Embed it once.
+    by_content: HashMap<Arc<Vec<u8>>, yuba::Image>,
+}
 
 impl ImageRefs {
     fn get(&mut self, data: &Arc<Vec<u8>>) -> io::Result<&yuba::Image> {
         let address = Arc::as_ptr(data) as usize;
-        if !self.0.contains_key(&address) {
-            // The same file can be bundled under several names. Embed it once.
-            let known = self.0.values().find(|(source, _)| source == data);
-            let image = match known {
-                Some((_, image)) => image.clone(),
-                None => yuba::Image::from_encoded_shared(data.clone(), Default::default())?,
+        if !self.by_address.contains_key(&address) {
+            // Only the first use of each buffer reads its bytes.
+            let image = match self.by_content.get(data) {
+                Some(image) => image.clone(),
+                None => {
+                    let image = yuba::Image::from_encoded_shared(data.clone(), Default::default())?;
+                    self.by_content.insert(data.clone(), image.clone());
+                    image
+                }
             };
-            self.0.insert(address, (data.clone(), image));
+            self.by_address.insert(address, (data.clone(), image));
         }
-        Ok(&self.0[&address].1)
+        Ok(&self.by_address[&address].1)
     }
 }
 
