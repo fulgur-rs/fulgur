@@ -18,6 +18,7 @@ pub type Mark = yuba::ContentId;
 pub trait Surface<'doc> {
     fn start_margins(&mut self) {}
     fn begin_span(&mut self) -> Option<Mark>;
+    fn begin_layout_artifact(&mut self);
     fn end_span(&mut self);
 
     fn conic(
@@ -143,6 +144,13 @@ impl<'doc, W: Write> Surface<'doc> for Native<'_, '_, W> {
     fn start_margins(&mut self) {
         self.artifact = self.artifact.map(|_| yuba::ArtifactType::Pagination);
     }
+    fn begin_layout_artifact(&mut self) {
+        self.apply(|s| {
+            s.page.begin_artifact(yuba::ArtifactType::Layout)?;
+            s.marked = true;
+            Ok(())
+        });
+    }
     fn begin_span(&mut self) -> Option<Mark> {
         let mut mark = None;
         self.apply(|s| {
@@ -173,7 +181,7 @@ impl<'doc, W: Write> Surface<'doc> for Native<'_, '_, W> {
         };
         self.paint(true, |s| {
             if !repeating
-                && fulgur_pdf::fill_opaque_sweep(s.page, path, geometry, stops.iter().copied())
+                && fulgur_pdf::fill_opaque_sweep(s.page, path, geometry, stops.iter().copied())?
             {
                 return Ok(());
             }
@@ -240,10 +248,7 @@ impl<'doc, W: Write> Surface<'doc> for Native<'_, '_, W> {
                         mask: Some((group, yuba::MaskType::Luminosity)),
                         ..Default::default()
                     },
-                    |p| {
-                        paint::fill_path(p.content(), path, paint::Color::Rgb(r, g, b).into());
-                        Ok(())
-                    },
+                    |p| paint::fill_path(p.content(), path, paint::Color::Rgb(r, g, b).into()),
                 )
             });
             Ok(())
@@ -269,8 +274,7 @@ impl<'doc, W: Write> Surface<'doc> for Native<'_, '_, W> {
         self.apply(|s| {
             s.scopes.push(Scope::Clip);
             s.page.content().save_state();
-            paint::clip_path(s.page.content(), path, rule);
-            Ok(())
+            paint::clip_path(s.page.content(), path, rule)
         });
     }
     fn opacity(&mut self, value: f32) {
@@ -318,8 +322,7 @@ impl<'doc, W: Write> Surface<'doc> for Native<'_, '_, W> {
     fn fill(&mut self, path: &Path, [r, g, b, a]: [u8; 4]) {
         self.paint(true, |s| {
             let draw = |p: &mut yuba::Page<'_, W>| {
-                paint::fill_path(p.content(), path, paint::Color::Rgb(r, g, b).into());
-                Ok(())
+                paint::fill_path(p.content(), path, paint::Color::Rgb(r, g, b).into())
             };
             if a == 255 {
                 draw(s.page)

@@ -139,6 +139,7 @@ fn margin_links(
         RootSpace::Plain,
         targets,
         &[],
+        &[],
     )
 }
 
@@ -321,6 +322,7 @@ impl<'a> PaintState<'a> {
         // but not the margin boxes, which belong to the page.
         let root = page.root_box();
         let space = RootSpace::of(root.as_ref());
+        let mut events = Vec::new();
         let running = draw_page(surface, |surface| {
             // The canvas goes under everything else on the page. A root that
             // fades instead takes the canvas into its group with the page body,
@@ -346,6 +348,7 @@ impl<'a> PaintState<'a> {
                 RootSpace::Collapsed => None,
             };
             if let Some(matrix) = matrix {
+                events = page.paint_order_for_text_runs(runs);
                 in_page_area(surface, page, |surface| {
                     transform::with(surface, matrix, |surface| {
                         paint_body(
@@ -358,6 +361,7 @@ impl<'a> PaintState<'a> {
                             tags,
                             canvas_owner,
                             runs,
+                            &events,
                         )
                     })
                 })?;
@@ -376,6 +380,7 @@ impl<'a> PaintState<'a> {
             space,
             targets,
             runs,
+            &events,
         )
         .collect();
         Ok(Painted { links, running })
@@ -473,9 +478,9 @@ fn paint_body(
     tags: &mut Tags,
     canvas_owner: Option<NodeId>,
     runs: &[PositionedGlyphRun<'_>],
+    events: &[PaintEvent<'_>],
 ) -> Result<()> {
-    let events = page.paint_order_for_text_runs(runs);
-    let events = inside_root_transform(&events, space);
+    let events = inside_root_transform(events, space);
     if let Some(text) = order::plan(events, runs, |run| page.text_run_opacity_group(run)) {
         paint_ordered(
             surface,
@@ -913,12 +918,20 @@ fn paint_replaced(
     tags: &mut Tags,
     host_group: bool,
 ) -> Result<()> {
-    let mut draw = |surface: &mut Surface<'_>| {
-        svg.paint(surface, page, fragment, host_group)?;
+    // An inline SVG can be hosted by a box fragment. Only open the
+    // figure mark when this page actually has a slice to draw.
+    let picture = page
+        .inline_svg(fragment)
+        .map_err(|error| Error::Layout(format!("inline SVG: {error}")))?;
+    let replaced = picture.is_some() || fragment.kind() == FragmentKind::Replaced;
+    let draw = |surface: &mut Surface<'_>| {
+        if let Some(picture) = picture {
+            svg.paint(surface, page, fragment, picture, host_group)?;
+        }
         raster.paint(surface, page, fragment, host_group)
     };
     // Other fragments draw nothing here, so they need no marked content.
-    if fragment.kind() != FragmentKind::Replaced {
+    if !replaced {
         return draw(surface);
     }
     tags.mark(surface, page, Target::Replaced(fragment.node()), draw)

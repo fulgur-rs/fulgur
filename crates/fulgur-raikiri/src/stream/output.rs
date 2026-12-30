@@ -16,7 +16,36 @@ mod tests;
 struct MarginForm {
     form: yuba::DeferredForm,
     kind: ArtifactType,
-    running: bool,
+    running_links: bool,
+}
+
+// The final page count can change the width of a running box. Test the
+// source subtree for anchors instead of relying on preliminary link geometry.
+fn may_have_running_links(page: &raikiri_html::Page<'_>, boxes: &[MarginBox]) -> bool {
+    let dom = page.dom();
+    let mut stack = smallvec::SmallVec::<[_; 16]>::new();
+    // Bound speculative work on repeated, complex headers. Falling back to
+    // reserving annotations never limits the size of a running element.
+    let mut budget = 64;
+    for running in boxes.iter().filter_map(|b| b.running.as_ref()) {
+        let Some(node) = page.running_element(&running.name, running.fetch) else {
+            return true;
+        };
+        stack.push(node);
+        while let Some(node) = stack.pop() {
+            if dom.local_name(node) == Some("a") && dom.attr(node, "href").is_some() {
+                return true;
+            }
+            for child in dom.children(node) {
+                if budget == 0 {
+                    return true;
+                }
+                budget -= 1;
+                stack.push(child);
+            }
+        }
+    }
+    false
 }
 
 struct PendingLinks {
@@ -144,6 +173,10 @@ impl<'a, 'u, W: Write> Sink<'a, 'u, W> {
         mut doc: Doc<W>,
         failure: Rc<RefCell<Option<Error>>>,
     ) -> Result<Self> {
+        // Checked documents derive the header version from their profiles.
+        if settings.compress_content_streams && doc.version() >= (1, 5) {
+            doc.use_xref_stream()?;
+        }
         fulgur_pdf::apply_cmyk(&mut doc, resources.cmyk_profile)?;
         doc.set_svg_glyph_renderer(glyph_renderer);
         let tags = config
@@ -281,14 +314,14 @@ impl<'a, W: Write> Sink<'a, '_, W> {
             outline.add_stream_page(page, events)?;
         }
         let margin = if deferred {
-            let running = boxes.iter().any(|b| b.running.is_some());
-            if running && let Some(tags) = &mut self.tags {
+            let running_links = may_have_running_links(page, &boxes);
+            if running_links && let Some(tags) = &mut self.tags {
                 tags.prepare_running_links(page, &boxes)?;
             }
             Some(MarginForm {
                 form: self.doc.reserve_form()?,
                 kind: margin_group(&boxes),
-                running,
+                running_links,
             })
         } else {
             None
@@ -306,8 +339,8 @@ impl<'a, W: Write> Sink<'a, '_, W> {
         margin: Option<MarginForm>,
     ) -> Result<()> {
         let bounds = page.geometry().page_box;
-        let running = margin.as_ref().is_some_and(|m| m.running);
-        let annotations = running || !links.is_empty();
+        let running_links = margin.as_ref().is_some_and(|m| m.running_links);
+        let annotations = running_links || !links.is_empty();
         let attrs = Attributes {
             rotation,
             annotations,
@@ -326,7 +359,7 @@ impl<'a, W: Write> Sink<'a, '_, W> {
                 links,
                 &mut self.targets,
                 self.tags.as_deref_mut(),
-                running,
+                running_links,
             )?,
             None => None,
         };
@@ -379,7 +412,7 @@ impl<'a, W: Write> Sink<'a, '_, W> {
             Attributes::default(),
             Some(form),
         )?;
-        if boxes.iter().any(|b| b.running.is_some()) {
+        if !links.is_empty() {
             let p = &mut self.pages.pending[pos];
             let list = p
                 .links
@@ -645,14 +678,11 @@ impl<'a, W: Write> Sink<'a, '_, W> {
                         color: yuba::paint::Color::Rgb(c.r, c.g, c.b),
                     };
                     if c.a == 255 {
-                        yuba::paint::fill_path(page.content(), path.as_ref(), fill);
+                        yuba::paint::fill_path(page.content(), path.as_ref(), fill)?;
                     } else {
                         page.with_transparency(
                             yuba::Transparency::opacity(f32::from(c.a) / 255.),
-                            |p| {
-                                yuba::paint::fill_path(p.content(), path.as_ref(), fill);
-                                Ok(())
-                            },
+                            |p| yuba::paint::fill_path(p.content(), path.as_ref(), fill),
                         )?;
                     }
                 }
@@ -660,11 +690,11 @@ impl<'a, W: Write> Sink<'a, '_, W> {
                 Op::Stroke(path, line) => line.emit(&mut page, path.as_ref())?,
                 Op::PathClip(path, rule) => {
                     stack.push(Frame::Clip(None));
-                    yuba::paint::clip_path(page.content().save_state(), path.as_ref(), rule);
+                    yuba::paint::clip_path(page.content().save_state(), path.as_ref(), rule)?;
                 }
                 Op::BoxClip(clip) => {
                     stack.push(Frame::Clip(clip.glyph_bounds()));
-                    clip.emit(page.content())
+                    clip.emit(page.content())?
                 }
                 Op::Raster {
                     pixels,
@@ -681,13 +711,10 @@ impl<'a, W: Write> Sink<'a, '_, W> {
                         form.is_none() && groups == 0,
                     )?;
                 }
-                Op::Solid(shape) if shape.alpha() == 255 => shape.emit(page.content()),
+                Op::Solid(shape) if shape.alpha() == 255 => shape.emit(page.content())?,
                 Op::Solid(shape) => page.with_transparency(
                     yuba::Transparency::opacity(f32::from(shape.alpha()) / 255.),
-                    |p| {
-                        shape.emit(p.content());
-                        Ok(())
-                    },
+                    |p| shape.emit(p.content()),
                 )?,
                 Op::Pop => {
                     match stack
@@ -773,6 +800,11 @@ pub(crate) fn test_page(size: (f32, f32), ops: Vec<Op>) -> Vec<u8> {
 
 #[cfg(test)]
 pub(crate) fn test_pages(pages: impl IntoIterator<Item = ((f32, f32), Vec<Op>)>) -> Vec<u8> {
+    try_test_pages(pages).unwrap()
+}
+
+#[cfg(test)]
+fn try_test_pages(pages: impl IntoIterator<Item = ((f32, f32), Vec<Op>)>) -> Result<Vec<u8>> {
     let resources = crate::images::Resources {
         inner: RenderResources::new(),
         cmyk_profile: None,
@@ -788,12 +820,10 @@ pub(crate) fn test_pages(pages: impl IntoIterator<Item = ((f32, f32), Vec<Op>)>)
         None,
         Vec::new(),
         Default::default(),
-    )
-    .unwrap();
+    )?;
     for ((w, h), ops) in pages {
         let bounds = PaintRect::new(0., 0., w / PX_TO_PT, h / PX_TO_PT);
-        sink.write_paint(bounds, ops, Attributes::default(), None)
-            .unwrap();
+        sink.write_paint(bounds, ops, Attributes::default(), None)?;
     }
-    sink.doc.finish().unwrap()
+    Ok(sink.doc.finish()?)
 }

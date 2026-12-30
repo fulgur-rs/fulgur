@@ -358,11 +358,19 @@ fn bookmark_open_state_keeps_cross_reference_offsets_valid() {
         .unwrap()
         .parse()
         .unwrap();
-    assert!(bytes[table..].starts_with(b"xref"));
+    assert!(!bytes[table..].starts_with(b"xref"));
 
-    let document = flpdf::Pdf::open(std::io::Cursor::new(bytes.clone())).unwrap();
+    let document = flpdf::Pdf::open_with_options(
+        std::io::Cursor::new(bytes.clone()),
+        flpdf::PdfOpenOptions {
+            repair: false,
+            ..Default::default()
+        },
+    )
+    .unwrap();
     assert!(document.repair_diagnostics().is_empty());
     let mut checked = 0;
+    let mut found_index = false;
     for (id, entry) in document.get_xref_table() {
         if let flpdf::XrefEntry::Uncompressed { offset } = entry {
             let header = format!("{} {} obj", id.number, id.generation);
@@ -370,9 +378,11 @@ fn bookmark_open_state_keeps_cross_reference_offsets_valid() {
                 bytes[offset as usize..].starts_with(header.as_bytes()),
                 "{header} is not at {offset}"
             );
+            found_index |= offset as usize == table;
             checked += 1;
         }
     }
+    assert!(found_index);
     assert!(checked > 10);
 
     let pdf = lopdf::Document::load_mem(&bytes).unwrap();

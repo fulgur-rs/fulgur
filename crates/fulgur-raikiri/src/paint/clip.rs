@@ -115,7 +115,7 @@ impl Clip {
         yuba::geom::Rect::from_ltrb(r.x, -(r.y + r.height), r.x + r.width, -r.y)
     }
 
-    pub(crate) fn emit(self, content: &mut pdf_writer::Content) {
+    pub(crate) fn emit(self, content: &mut pdf_writer::Content) -> std::io::Result<()> {
         content.save_state();
         let r = self.shape;
         if r.radii == [[0.; 2]; 4] {
@@ -130,10 +130,11 @@ impl Clip {
             }
             content.clip_nonzero().end_path();
         } else if let Some(path) = r.path() {
-            yuba::paint::clip_path(content, &path, yuba::paint::FillRule::NonZero);
+            yuba::paint::clip_path(content, &path, yuba::paint::FillRule::NonZero)?;
         } else {
             content.rect(0., 0., 0., 0.).clip_nonzero().end_path();
         }
+        Ok(())
     }
 }
 
