@@ -3,11 +3,11 @@
 //! same moves.
 
 use super::surface::Surface;
-use krilla::geom::Transform;
 use raikiri_html::{PaintRect, PaintTransform};
+use yuba::geom::Transform;
 
-/// The Krilla transform for `transform`.
-pub(super) fn to_krilla(transform: PaintTransform) -> Transform {
+/// Map CSS matrix entries in their original column order.
+pub(super) fn matrix(transform: PaintTransform) -> Transform {
     Transform::from_row(
         transform.a,
         transform.b,
@@ -27,7 +27,7 @@ pub(super) fn with<R>(
     let Some(transform) = transform else {
         return draw(surface);
     };
-    surface.push_transform(&to_krilla(transform));
+    surface.push_transform(&matrix(transform));
     let result = draw(surface);
     surface.pop();
     result

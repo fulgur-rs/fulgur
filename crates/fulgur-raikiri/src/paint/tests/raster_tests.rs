@@ -26,7 +26,7 @@ impl ReplacedResolver for RedPixels {
 }
 
 #[test]
-fn legacy_pages_keep_raster_pixels_and_own_opacity_and_allow_no_source() {
+fn fragment_pages_keep_raster_pixels_and_own_opacity_and_allow_no_source() {
     let pixels = RedPixels(Arc::new(DecodedImage::new(
         4,
         2,
@@ -50,9 +50,9 @@ fn legacy_pages_keep_raster_pixels_and_own_opacity_and_allow_no_source() {
     };
     let page = layout.page(0).unwrap();
     for with_source in [false, true] {
-        let mut pdf = krilla::Document::new();
-        let mut pdf_page = pdf.start_page_with(PageSettings::from_wh(100.0, 100.0).unwrap());
-        let mut surface = Surface::new(pdf_page.surface());
+        let mut ops = Vec::new();
+        let size = (100.0, 100.0);
+        let mut surface = Surface::record(&mut ops);
         let mut fonts = FontCache::default();
         let mut svg = svg::SvgCache::default();
         let mut raster = raster::RasterCache::for_tests(
@@ -60,7 +60,7 @@ fn legacy_pages_keep_raster_pixels_and_own_opacity_and_allow_no_source() {
                 .then(|| resources.image_pixel_source_ref())
                 .flatten(),
         );
-        paint_legacy(
+        paint_fragments(
             &mut surface,
             &page,
             &page.paint_order(),
@@ -73,8 +73,7 @@ fn legacy_pages_keep_raster_pixels_and_own_opacity_and_allow_no_source() {
         )
         .unwrap();
         surface.finish();
-        pdf_page.finish();
-        let bytes = pdf.finish().unwrap();
+        let bytes = crate::stream::output::test_page(size, ops);
         let parsed = lopdf::Document::load_mem(&bytes).unwrap();
         let images: Vec<_> = parsed
             .objects
@@ -160,9 +159,9 @@ fn ordered_marker_events_can_be_rendered_without_a_pixel_provider() {
     );
     assert!(order::supported(&events, &runs, |_| None));
     for with_source in [false, true] {
-        let mut pdf = krilla::Document::new();
-        let mut pdf_page = pdf.start_page_with(PageSettings::from_wh(100.0, 100.0).unwrap());
-        let mut surface = Surface::new(pdf_page.surface());
+        let mut ops = Vec::new();
+        let size = (100.0, 100.0);
+        let mut surface = Surface::record(&mut ops);
         let mut fonts = FontCache::default();
         let mut svg = svg::SvgCache::default();
         let mut raster = raster::RasterCache::for_tests(
@@ -184,8 +183,8 @@ fn ordered_marker_events_can_be_rendered_without_a_pixel_provider() {
         )
         .unwrap();
         surface.finish();
-        pdf_page.finish();
-        let parsed = lopdf::Document::load_mem(&pdf.finish().unwrap()).unwrap();
+        let parsed =
+            lopdf::Document::load_mem(&crate::stream::output::test_page(size, ops)).unwrap();
         let images = parsed
             .objects
             .values()
@@ -253,9 +252,9 @@ fn background_url_skips_missing_sources_and_unusable_pixels() {
             panic!("completed layout")
         };
         let page = layout.page(0).unwrap();
-        let mut pdf = krilla::Document::new();
-        let mut pdf_page = pdf.start_page_with(PageSettings::from_wh(100.0, 100.0).unwrap());
-        let mut surface = Surface::new(pdf_page.surface());
+        let mut ops = Vec::new();
+        let size = (100.0, 100.0);
+        let mut surface = Surface::record(&mut ops);
         let mut fonts = FontCache::default();
         let mut svg = svg::SvgCache::default();
         let mut raster = raster::RasterCache::for_tests(
@@ -263,7 +262,7 @@ fn background_url_skips_missing_sources_and_unusable_pixels() {
                 .then(|| resources.image_pixel_source_ref())
                 .flatten(),
         );
-        paint_legacy(
+        paint_fragments(
             &mut surface,
             &page,
             &page.paint_order(),
@@ -276,8 +275,8 @@ fn background_url_skips_missing_sources_and_unusable_pixels() {
         )
         .unwrap();
         surface.finish();
-        pdf_page.finish();
-        let parsed = lopdf::Document::load_mem(&pdf.finish().unwrap()).unwrap();
+        let parsed =
+            lopdf::Document::load_mem(&crate::stream::output::test_page(size, ops)).unwrap();
         parsed
             .objects
             .values()
@@ -370,9 +369,9 @@ fn ordered_generated_image_events_draw_the_content_image() {
     assert!(order::supported(&events, &runs, |_| None));
     let source = RenderResources::new().image_pixel_source(&pixels);
     for with_source in [false, true] {
-        let mut pdf = krilla::Document::new();
-        let mut pdf_page = pdf.start_page_with(PageSettings::from_wh(100.0, 100.0).unwrap());
-        let mut surface = Surface::new(pdf_page.surface());
+        let mut ops = Vec::new();
+        let size = (100.0, 100.0);
+        let mut surface = Surface::record(&mut ops);
         let mut fonts = FontCache::default();
         let mut svg = svg::SvgCache::default();
         let mut raster = raster::RasterCache::for_tests(
@@ -394,8 +393,7 @@ fn ordered_generated_image_events_draw_the_content_image() {
         )
         .unwrap();
         surface.finish();
-        pdf_page.finish();
-        let (images, operations) = images_and_draws(&pdf.finish().unwrap());
+        let (images, operations) = images_and_draws(&crate::stream::output::test_page(size, ops));
         if with_source {
             assert_eq!(images, vec![[255, 0, 0].repeat(32)]);
             let placement = raster.generated_image(&page, image).unwrap();
@@ -422,18 +420,18 @@ fn ordered_generated_image_events_draw_the_content_image() {
 }
 
 #[test]
-fn legacy_pages_draw_generated_images_with_their_owner_opacity() {
+fn fragment_pages_draw_generated_images_with_their_owner_opacity() {
     let pixels = red_8x4();
     let layout = generated_image_layout(&pixels, "p{opacity:.5}");
     let page = layout.page(0).unwrap();
     let source = RenderResources::new().image_pixel_source(&pixels);
-    let mut pdf = krilla::Document::new();
-    let mut pdf_page = pdf.start_page_with(PageSettings::from_wh(100.0, 100.0).unwrap());
-    let mut surface = Surface::new(pdf_page.surface());
+    let mut ops = Vec::new();
+    let size = (100.0, 100.0);
+    let mut surface = Surface::record(&mut ops);
     let mut fonts = FontCache::default();
     let mut svg = svg::SvgCache::default();
     let mut raster = raster::RasterCache::for_tests(source.image_pixel_source_ref());
-    paint_legacy(
+    paint_fragments(
         &mut surface,
         &page,
         &page.paint_order(),
@@ -446,11 +444,10 @@ fn legacy_pages_draw_generated_images_with_their_owner_opacity() {
     )
     .unwrap();
     surface.finish();
-    pdf_page.finish();
-    let bytes = pdf.finish().unwrap();
+    let bytes = crate::stream::output::test_page(size, ops);
     let (images, _) = images_and_draws(&bytes);
     assert_eq!(images, vec![[255, 0, 0].repeat(32)]);
-    // The legacy painter has no opacity groups, so the image carries its
+    // The fragment painter has no opacity groups, so the image carries its
     // owner's opacity itself.
     let parsed = lopdf::Document::load_mem(&bytes).unwrap();
     assert!(
@@ -463,22 +460,20 @@ fn legacy_pages_draw_generated_images_with_their_owner_opacity() {
 }
 
 #[test]
-fn legacy_pages_draw_generated_images_inside_their_transforms() {
+fn fragment_pages_draw_generated_images_inside_their_transforms() {
     let pixels = red_8x4();
-    // The matrix that draws the image, as Krilla writes it with the
-    // enclosing transforms folded in.
     let image_matrix = |css: &str| {
         let layout = generated_image_layout(&pixels, css);
         let page = layout.page(0).unwrap();
         let source = RenderResources::new().image_pixel_source(&pixels);
-        let mut pdf = krilla::Document::new();
-        let mut pdf_page = pdf.start_page_with(PageSettings::from_wh(100.0, 100.0).unwrap());
-        let mut surface = Surface::new(pdf_page.surface());
+        let mut ops = Vec::new();
+        let size = (100.0, 100.0);
+        let mut surface = Surface::record(&mut ops);
         let mut fonts = FontCache::default();
         let mut svg = svg::SvgCache::default();
         let mut raster = raster::RasterCache::for_tests(source.image_pixel_source_ref());
         let runs = page.text_runs();
-        paint_legacy(
+        paint_fragments(
             &mut surface,
             &page,
             &page.paint_order_for_text_runs(&runs),
@@ -491,32 +486,22 @@ fn legacy_pages_draw_generated_images_inside_their_transforms() {
         )
         .unwrap();
         surface.finish();
-        pdf_page.finish();
-        let (images, operations) = images_and_draws(&pdf.finish().unwrap());
+        let (images, operations) = images_and_draws(&crate::stream::output::test_page(size, ops));
         assert_eq!(images, vec![[255, 0, 0].repeat(32)]);
         let saves = operations.iter().filter(|op| op.operator == "q").count();
         let restores = operations.iter().filter(|op| op.operator == "Q").count();
         assert_eq!(saves, restores);
-        let draw = operations
-            .iter()
-            .position(|op| op.operator == "Do")
-            .expect("the image is drawn");
-        let matrix = &operations[draw - 1];
-        assert_eq!(matrix.operator, "cm");
-        matrix
-            .operands
-            .iter()
-            .map(|operand| operand.as_float().unwrap())
-            .collect::<Vec<_>>()
+        let m = matrix_before(&operations, "Do");
+        [m.sx, m.ky, m.kx, m.sy, m.tx, m.ty]
     };
     // Without pixels the image is skipped, transform or not.
     let layout = generated_image_layout(&pixels, "p{transform:translate(10px,6px)}");
     let page = layout.page(0).unwrap();
-    let mut pdf = krilla::Document::new();
-    let mut pdf_page = pdf.start_page_with(PageSettings::from_wh(100.0, 100.0).unwrap());
-    let mut surface = Surface::new(pdf_page.surface());
+    let mut ops = Vec::new();
+    let size = (100.0, 100.0);
+    let mut surface = Surface::record(&mut ops);
     let runs = page.text_runs();
-    paint_legacy(
+    paint_fragments(
         &mut surface,
         &page,
         &page.paint_order_for_text_runs(&runs),
@@ -529,8 +514,7 @@ fn legacy_pages_draw_generated_images_inside_their_transforms() {
     )
     .unwrap();
     surface.finish();
-    pdf_page.finish();
-    let (images, _) = images_and_draws(&pdf.finish().unwrap());
+    let (images, _) = images_and_draws(&crate::stream::output::test_page(size, ops));
     assert!(images.is_empty());
     let plain = image_matrix("");
     let moved = image_matrix("p{transform:translate(10px,6px)}");
@@ -548,8 +532,7 @@ fn legacy_pages_draw_generated_images_inside_their_transforms() {
     );
 }
 
-/// A source that has the picture only as a scene, and one that Krilla cannot
-/// draw faithfully: its glyph is stretched and stroked.
+/// A scene-only source with a stretched and stroked glyph.
 struct SceneOnly;
 
 impl ImagePixelSource for SceneOnly {
@@ -623,13 +606,13 @@ fn an_img_whose_scene_cannot_be_drawn_and_has_no_pixels_draws_nothing() {
         panic!("completed layout")
     };
     let page = layout.page(0).unwrap();
-    let mut pdf = krilla::Document::new();
-    let mut pdf_page = pdf.start_page_with(PageSettings::from_wh(100.0, 100.0).unwrap());
-    let mut surface = Surface::new(pdf_page.surface());
+    let mut ops = Vec::new();
+    let size = (100.0, 100.0);
+    let mut surface = Surface::record(&mut ops);
     let mut fonts = FontCache::default();
     let mut svg = svg::SvgCache::default();
     let mut raster = raster::RasterCache::for_tests(resources.image_pixel_source_ref());
-    paint_legacy(
+    paint_fragments(
         &mut surface,
         &page,
         &page.paint_order(),
@@ -642,8 +625,7 @@ fn an_img_whose_scene_cannot_be_drawn_and_has_no_pixels_draws_nothing() {
     )
     .unwrap();
     surface.finish();
-    pdf_page.finish();
-    let (images, operations) = images_and_draws(&pdf.finish().unwrap());
+    let (images, operations) = images_and_draws(&crate::stream::output::test_page(size, ops));
     assert!(images.is_empty());
     assert!(
         operations.iter().all(|operation| !matches!(

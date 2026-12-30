@@ -1,3 +1,5 @@
+mod support;
+
 use fulgur::config::PageSize;
 use fulgur::engine::Engine;
 
@@ -221,21 +223,7 @@ fn test_overflow_hidden_page_spanning_clip() {
     let pdf_hidden = engine.render(html_hidden).unwrap();
     assert!(pdf_hidden.starts_with(b"%PDF"));
 
-    // Count pages using /Type /Page (exclude /Type /Pages)
-    let prefix = b"/Type /Page";
-    let mut page_count = 0usize;
-    let mut i = 0;
-    while i + prefix.len() < pdf_hidden.len() {
-        if &pdf_hidden[i..i + prefix.len()] == prefix {
-            let next = pdf_hidden[i + prefix.len()];
-            if !next.is_ascii_alphanumeric() {
-                page_count += 1;
-            }
-            i += prefix.len();
-        } else {
-            i += 1;
-        }
-    }
+    let page_count = support::page_count(&pdf_hidden);
     assert!(
         page_count >= 2,
         "expected at least 2 pages for a tall overflow:hidden block, got {page_count}"

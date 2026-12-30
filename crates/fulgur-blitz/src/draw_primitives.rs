@@ -74,6 +74,17 @@ impl DestinationRegistry {
         ));
     }
 
+    pub(crate) fn names_by_page(&self) -> BTreeMap<usize, Vec<&str>> {
+        let mut result = BTreeMap::new();
+        for (id, (page, _, _)) in &self.entries {
+            result
+                .entry(*page)
+                .or_insert_with(Vec::new)
+                .push(id.as_str());
+        }
+        result
+    }
+
     /// Look up a recorded anchor. Returns `(page_idx, x, y)`.
     pub fn get(&self, id: &str) -> Option<(usize, crate::units::Pt, crate::units::Pt)> {
         self.entries.get(id).copied()
@@ -96,7 +107,7 @@ pub struct Size {
 /// | 0  0  1 |     | 1 |     |       1       |
 /// ```
 ///
-/// This matches `krilla::geom::Transform::from_row(a, b, c, d, e, f)`.
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Affine2D {
     pub a: f32,
@@ -184,17 +195,6 @@ impl Affine2D {
         }
     }
 
-    pub fn to_krilla(&self) -> krilla::geom::Transform {
-        krilla::geom::Transform::from_row(
-            self.a,
-            self.b,
-            self.c,
-            self.d,
-            self.e.to_f32(),
-            self.f.to_f32(),
-        )
-    }
-
     /// Apply this affine transform to a 2D point.
     pub fn transform_point(&self, x: f32, y: f32) -> (f32, f32) {
         (
@@ -206,7 +206,7 @@ impl Affine2D {
     /// Transform a `Rect` into a `Quad` by applying this matrix to each corner.
     ///
     /// The four corners of the input rect (in Y-down page coordinates) are
-    /// transformed individually, preserving the krilla quad-point order:
+    /// transformed individually, preserving the quad-point order:
     /// bottom-left → bottom-right → top-right → top-left.
     pub fn transform_rect(&self, r: &Rect) -> Quad {
         let x0 = r.x.to_f32();
@@ -285,7 +285,7 @@ pub enum BreakInside {
 
 /// Axis-aligned rectangle used to describe PDF link activation areas.
 ///
-/// Coordinates are in PDF points in the Krilla surface coordinate space
+/// Coordinates are in PDF points in the page surface coordinate space
 /// (origin at top-left, y growing downward) — i.e. the same space the
 /// `draw()` methods use when talking to `Surface`. `x`, `y` mark the
 /// top-left corner.
@@ -299,7 +299,7 @@ pub struct Rect {
 
 /// Four-point quadrilateral for transformed link areas.
 ///
-/// Point order follows krilla convention:
+/// Point order is
 /// bottom-left → bottom-right → top-right → top-left (Y-down coordinates).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Quad {
@@ -361,7 +361,7 @@ impl Quad {
         });
 
         if is_axis_aligned {
-            // Survey all four points instead of the un-reflected krilla
+            // Survey all four points instead of the un-reflected
             // pairing (points[0]/[3] on the left, points[1]/[2] on the
             // right). `transform: scaleX(-1)` / `scaleY(-1)` mirrors
             // the rect, swapping the paired positions while still
@@ -398,16 +398,6 @@ impl Quad {
         }
         Some(*self)
     }
-
-    /// Convert to krilla's `Quadrilateral` for PDF annotation emission.
-    pub fn to_krilla(&self) -> krilla::geom::Quadrilateral {
-        krilla::geom::Quadrilateral([
-            krilla::geom::Point::from_xy(self.points[0][0], self.points[0][1]),
-            krilla::geom::Point::from_xy(self.points[1][0], self.points[1][1]),
-            krilla::geom::Point::from_xy(self.points[2][0], self.points[2][1]),
-            krilla::geom::Point::from_xy(self.points[3][0], self.points[3][1]),
-        ])
-    }
 }
 
 /// One clickable link area captured by `LinkCollector` during draw.
@@ -439,19 +429,21 @@ pub struct LinkOccurrence {
 /// instead of O(P×L). Within a bucket, ordering is insertion order (the
 /// draw order for that page), which is deterministic — what matters for
 /// reproducible PDFs. The internal `HashMap` dedup index (keyed by
-/// `(page_idx, Arc pointer)`) is never iterated for output, so it does
+/// the Arc pointer within each page) is never iterated for output, so it does
 /// not violate CLAUDE.md's BTreeMap-for-output rule.
 #[derive(Debug, Default)]
 pub struct LinkCollector {
     current_page_idx: usize,
-    /// Dedup index: `(page_idx, Arc pointer)` → index into the per-page
-    /// Vec in `pages`. Stale entries for already-taken pages are harmless.
-    index: std::collections::HashMap<(usize, usize), usize>,
-    /// Occurrences grouped by `page_idx`. `BTreeMap` for deterministic
-    /// iteration (CLAUDE.md rule) and cheap page-keyed removal.
-    pages: BTreeMap<usize, Vec<LinkOccurrence>>,
+    pages: BTreeMap<usize, PageLinks>,
     /// Stack of transforms applied to rects before storing as quads.
     transform_stack: Vec<Affine2D>,
+}
+
+#[derive(Debug, Default)]
+struct PageLinks {
+    // Hold the span while its address is a key, including temporary margin content.
+    index: std::collections::HashMap<usize, (usize, std::sync::Arc<crate::paragraph::LinkSpan>)>,
+    items: Vec<LinkOccurrence>,
 }
 
 impl LinkCollector {
@@ -507,24 +499,23 @@ impl LinkCollector {
             return;
         }
         let page_idx = self.current_page_idx;
-        let key = (page_idx, std::sync::Arc::as_ptr(link) as usize);
+        let span_ptr = std::sync::Arc::as_ptr(link) as usize;
         let bucket = self.pages.entry(page_idx).or_default();
-        if let Some(&i) = self.index.get(&key) {
-            // Defensive check: if the index is stale (e.g. the page was
-            // already drained via `take_page`), `i` may be out of range.
-            if let Some(occ) = bucket.get_mut(i) {
-                occ.quads.push(quad);
+        match bucket.index.entry(span_ptr) {
+            std::collections::hash_map::Entry::Occupied(entry) => {
+                bucket.items[entry.get().0].quads.push(quad);
                 return;
             }
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                entry.insert((bucket.items.len(), link.clone()));
+            }
         }
-        let i = bucket.len();
-        self.index.insert(key, i);
-        bucket.push(LinkOccurrence {
+        bucket.items.push(LinkOccurrence {
             page_idx,
             target: link.target.clone(),
             alt_text: link.alt_text.clone(),
             quads: vec![quad],
-            span_ptr: std::sync::Arc::as_ptr(link) as usize,
+            span_ptr,
         });
     }
 
@@ -534,110 +525,51 @@ impl LinkCollector {
     /// `take_page(n)` no further `push_rect` calls should target page `n`.
     /// Returns an empty `Vec` if the page had no link occurrences.
     pub fn take_page(&mut self, page_idx: usize) -> Vec<LinkOccurrence> {
-        self.pages.remove(&page_idx).unwrap_or_default()
+        self.pages
+            .remove(&page_idx)
+            .map(|p| p.items)
+            .unwrap_or_default()
     }
 
     /// Consume the collector and return every occurrence across all pages,
     /// flattened in page-index order. Retained for testing.
     pub fn into_occurrences(self) -> Vec<LinkOccurrence> {
-        self.pages.into_values().flatten().collect()
+        self.pages.into_values().flat_map(|p| p.items).collect()
     }
 
     /// Return every occurrence across all pages as an owned Vec, in
     /// page-index order. Retained for testing — production callers should
     /// prefer `take_page` for O(L) per-page emission.
     pub fn occurrences(&self) -> Vec<LinkOccurrence> {
-        self.pages.values().flatten().cloned().collect()
+        self.pages
+            .values()
+            .flat_map(|p| &p.items)
+            .cloned()
+            .collect()
     }
 }
-
-/// Per-run tagged item for paragraphs drawn in per-run tagging mode.
-///
-/// Collected by `draw_shaped_lines` when `Canvas::link_run_node_id` is set.
-/// `build_struct_tree` assembles these into `P` children, grouping consecutive
-/// `LinkContent` items with the same `span_ptr` into `Link` TagGroups.
-#[derive(Debug)]
-pub enum ParagraphRunItem {
-    /// Non-link content identifier (child of P/H/LBody directly).
-    Content(krilla::tagging::Identifier),
-    /// Link content identifier grouped by the `Arc<LinkSpan>` pointer.
-    LinkContent {
-        span_ptr: usize,
-        identifier: krilla::tagging::Identifier,
-    },
-}
-
-/// One entry recorded by [`TagCollector::record`] for whole-paragraph tagging:
-/// `(node_id, pdf_tag, content_identifier, heading_title)`.
-pub type TagEntry = (
-    crate::drawables::NodeId,
-    crate::tagging::PdfTag,
-    krilla::tagging::Identifier,
-    Option<String>,
-);
 
 /// Per-render accumulator for tagged-content identifiers.
 ///
-/// `entries` stores one tuple per `surface.start_tagged` call made for
-/// whole-paragraph tagging. `run_entries` stores per-run identifiers for
-/// paragraphs that opened multiple regions (one per `<a>` link span). After
-/// all pages are rendered, `render_v2` consumes both via [`Self::into_parts`]
-/// and builds a `krilla::tagging::TagTree`.
+/// Deferred page marks are joined to logical nodes when the document closes.
 pub struct TagCollector {
-    entries: Vec<TagEntry>,
-    run_entries: BTreeMap<crate::drawables::NodeId, Vec<ParagraphRunItem>>,
+    pub(crate) native: crate::tagging::NativeTags,
 }
 
 impl TagCollector {
+    pub(crate) fn record_mark(
+        &mut self,
+        node: usize,
+        _tag: crate::tagging::PdfTag,
+        mark: crate::surface::Mark,
+        title: Option<String>,
+    ) {
+        self.native.record(node, title, None, None, mark)
+    }
     pub fn new() -> Self {
         Self {
-            entries: Vec::new(),
-            run_entries: BTreeMap::new(),
+            native: Default::default(),
         }
-    }
-
-    pub fn record(
-        &mut self,
-        node_id: crate::drawables::NodeId,
-        tag: crate::tagging::PdfTag,
-        id: krilla::tagging::Identifier,
-        heading_title: Option<String>,
-    ) {
-        self.entries.push((node_id, tag, id, heading_title));
-    }
-
-    /// Consume `self` and return the whole-paragraph entries and per-run
-    /// entries as separate owned values. Both fields are needed independently
-    /// by `build_struct_tree`; returning them together avoids the partial-move
-    /// error that `tc.run_entries` followed by a `tc`-consuming call would
-    /// cause.
-    pub fn into_parts(
-        self,
-    ) -> (
-        Vec<TagEntry>,
-        BTreeMap<crate::drawables::NodeId, Vec<ParagraphRunItem>>,
-    ) {
-        (self.entries, self.run_entries)
-    }
-
-    /// Record a per-run item under `node_id` (paragraph NodeId).
-    pub fn record_run(&mut self, node_id: crate::drawables::NodeId, item: ParagraphRunItem) {
-        self.run_entries.entry(node_id).or_default().push(item);
-    }
-
-    /// Collect every `LinkContent::span_ptr` recorded across all paragraphs.
-    /// `emit_link_annotations` uses this set to decide whether a given link
-    /// occurrence is wired into the struct tree (and thus eligible for
-    /// `add_tagged_annotation`).
-    pub fn wired_link_span_ptrs(&self) -> std::collections::BTreeSet<usize> {
-        self.run_entries
-            .values()
-            .flatten()
-            .filter_map(|item| match item {
-                ParagraphRunItem::LinkContent { span_ptr, .. } => Some(*span_ptr),
-                ParagraphRunItem::Content(_) => None,
-            })
-            .collect()
     }
 }
 
@@ -647,10 +579,9 @@ impl Default for TagCollector {
     }
 }
 
-/// Wrapper around Krilla Surface for drawing commands.
-/// This decouples drawable payloads from Krilla's concrete Surface type.
+/// Page drawing target and optional structure collectors.
 pub struct Canvas<'a, 'b> {
-    pub surface: &'a mut krilla::surface::Surface<'b>,
+    pub surface: &'a mut dyn crate::surface::Surface<'b>,
     pub bookmark_collector: Option<&'a mut BookmarkCollector>,
     pub link_collector: Option<&'a mut LinkCollector>,
     pub tag_collector: Option<&'a mut TagCollector>,
@@ -659,21 +590,13 @@ pub struct Canvas<'a, 'b> {
     /// `Arc<LinkSpan>` identity gets its own `start_tagged/end_tagged` region
     /// recorded as a `ParagraphRunItem` under that paragraph's NodeId.
     pub link_run_node_id: Option<crate::drawables::NodeId>,
-    /// True while a Krilla marked-content sequence (opened via
-    /// `surface.start_tagged`) is currently open on `surface`. Krilla panics on
-    /// nested `start_tagged` calls (`can't start marked content twice`), so
-    /// every fulgur entry point that opens a sequence must consult and set this
-    /// flag: skip the open when the flag is set (defer to the outer tag as a
-    /// graceful degradation), and pair a successful open with a matching reset
-    /// in the same scope. The three current entry points are
-    /// `render::try_start_tagged`, `render::draw_list_item_marker_tagged`, and
-    /// `paragraph::RunRegionTracker::transition_to`.
+    /// While a sequence is open, descendants reuse the outer mark.
     pub in_marked_content: bool,
 }
 
 /// Run a draw closure wrapped in opacity guards.
 /// Skips drawing entirely if fully transparent (opacity == 0).
-/// Wraps in a Krilla transparency group if partially transparent.
+/// Wraps in a PDF transparency group if partially transparent.
 ///
 /// **Does NOT check visibility.** CSS `visibility: hidden` only hides
 /// the element's own content (background, border, text) but children
@@ -689,9 +612,7 @@ pub fn draw_with_opacity(
     }
     let needs_opacity = opacity < 1.0;
     if needs_opacity {
-        let nf =
-            krilla::num::NormalizedF32::new(opacity).unwrap_or(krilla::num::NormalizedF32::ONE);
-        canvas.surface.push_opacity(nf);
+        canvas.surface.opacity(opacity);
     }
     f(canvas);
     if needs_opacity {
@@ -938,12 +859,12 @@ pub enum RadialGradientSize {
 /// Content payload for a background-image layer.
 #[derive(Clone, Debug)]
 pub enum BgImageContent {
-    /// Raster image (PNG/JPEG/GIF) — rendered via krilla Image API.
+    /// Raster image (PNG/JPEG/GIF).
     Raster {
         data: Arc<Vec<u8>>,
         format: ImageFormat,
     },
-    /// SVG vector image — rendered via krilla-svg draw_svg.
+    /// SVG vector image.
     Svg { tree: Arc<usvg::Tree> },
     /// CSS `linear-gradient(...)` / `repeating-linear-gradient(...)`.
     /// `repeating=true` の場合、stops は draw 時に CSS Images 3 §3.6 の
@@ -1075,6 +996,10 @@ impl BookmarkCollector {
         });
     }
 
+    pub(crate) fn drain_page(&mut self) -> impl Iterator<Item = BookmarkEntry> + '_ {
+        self.entries.drain(..)
+    }
+
     pub fn into_entries(self) -> Vec<BookmarkEntry> {
         self.entries
     }
@@ -1089,8 +1014,8 @@ pub fn build_rounded_rect_path(
     w: f32,
     h: f32,
     radii: &[[f32; 2]; 4],
-) -> Option<krilla::geom::Path> {
-    let mut pb = krilla::geom::PathBuilder::new();
+) -> Option<yuba::geom::Path> {
+    let mut pb = yuba::geom::PathBuilder::new();
     append_rounded_rect_subpath(&mut pb, x, y, w, h, radii);
     pb.finish()
 }
@@ -1100,7 +1025,7 @@ pub fn build_rounded_rect_path(
 /// Useful for composing compound paths (e.g., ring shapes for box-shadow clipping).
 /// The subpath is self-closing; the caller can continue adding subpaths after this returns.
 pub(crate) fn append_rounded_rect_subpath(
-    pb: &mut krilla::geom::PathBuilder,
+    pb: &mut yuba::geom::PathBuilder,
     x: f32,
     y: f32,
     w: f32,
@@ -1204,7 +1129,7 @@ pub(crate) fn compute_overflow_clip_path(
     y: f32,
     w: f32,
     h: f32,
-) -> Option<krilla::geom::Path> {
+) -> Option<yuba::geom::Path> {
     if style.overflow_x == Overflow::Visible && style.overflow_y == Overflow::Visible {
         return None;
     }
@@ -1257,8 +1182,8 @@ pub(crate) fn compute_overflow_clip_path(
 /// `background.rs` has a private equivalent (`build_rect_path`); we keep a
 /// local copy here rather than making that one `pub(crate)` because overflow
 /// clipping is conceptually independent of background drawing.
-fn build_overflow_rect_path(x: f32, y: f32, w: f32, h: f32) -> Option<krilla::geom::Path> {
-    let mut pb = krilla::geom::PathBuilder::new();
+fn build_overflow_rect_path(x: f32, y: f32, w: f32, h: f32) -> Option<yuba::geom::Path> {
+    let mut pb = yuba::geom::PathBuilder::new();
     pb.move_to(x, y);
     pb.line_to(x + w, y);
     pb.line_to(x + w, y + h);
@@ -1347,33 +1272,27 @@ fn border_3d_colors(
     }
 }
 
-/// Apply border-style dash settings to a stroke.
-fn apply_border_style(
-    stroke: krilla::paint::Stroke,
-    style: BorderStyleValue,
-    width: f32,
-) -> Option<krilla::paint::Stroke> {
+use crate::stroke::{PageStrokes, Stroke, StrokeTarget};
+
+impl BlockStyle {
+    /// Stroke the CSS border in the page's current coordinate system.
+    /// The rectangle is [left, top, width, height] in top-down layout points.
+    pub fn draw_border_on_page<W: std::io::Write>(
+        &self,
+        page: &mut yuba::Page<'_, W>,
+        [x, y, w, h]: [f32; 4],
+    ) -> std::io::Result<()> {
+        PageStrokes::draw(page, |target| draw_block_border(target, self, x, y, w, h))
+    }
+}
+
+fn apply_border_style(stroke: Stroke, style: BorderStyleValue) -> Option<Stroke> {
+    let width = stroke.width;
     match style {
         BorderStyleValue::None => None,
         BorderStyleValue::Solid => Some(stroke),
-        BorderStyleValue::Dashed => {
-            let dash_len = width * 3.0;
-            Some(krilla::paint::Stroke {
-                dash: Some(krilla::paint::StrokeDash {
-                    array: vec![dash_len, dash_len],
-                    offset: 0.0,
-                }),
-                ..stroke
-            })
-        }
-        BorderStyleValue::Dotted => Some(krilla::paint::Stroke {
-            line_cap: krilla::paint::LineCap::Round,
-            dash: Some(krilla::paint::StrokeDash {
-                array: vec![0.0, width * 2.0],
-                offset: 0.0,
-            }),
-            ..stroke
-        }),
+        BorderStyleValue::Dashed => Some(stroke.dashed(width * 3., width * 3.)),
+        BorderStyleValue::Dotted => Some(stroke.dotted()),
         // NOTE: `Double` here is the solid-stroke fallback used by
         // draw_border_line / draw_block_border when width < 3 (CSS Backgrounds L3).
         // Returning `None` for Double would silently break that fallback.
@@ -1387,41 +1306,39 @@ fn apply_border_style(
 
 /// Helper to draw a simple line segment with a given stroke.
 pub(crate) fn stroke_line(
-    canvas: &mut Canvas<'_, '_>,
+    canvas: &mut impl StrokeTarget,
     x1: f32,
     y1: f32,
     x2: f32,
     y2: f32,
-    stroke: krilla::paint::Stroke,
+    stroke: Stroke,
 ) {
-    canvas.surface.set_stroke(Some(stroke));
-    let mut pb = krilla::geom::PathBuilder::new();
+    let mut pb = yuba::geom::PathBuilder::new();
     pb.move_to(x1, y1);
     pb.line_to(x2, y2);
     if let Some(path) = pb.finish() {
-        canvas.surface.draw_path(&path);
+        canvas.stroke(&path, stroke);
     }
 }
 
-/// Returns `None` for non-positive width or height (krilla rejects degenerate rects).
-fn build_rect_path(x: f32, y: f32, w: f32, h: f32) -> Option<krilla::geom::Path> {
-    let rect = krilla::geom::Rect::from_xywh(x, y, w, h)?;
-    let mut pb = krilla::geom::PathBuilder::new();
+/// Returns `None` for non-positive width or height.
+fn build_rect_path(x: f32, y: f32, w: f32, h: f32) -> Option<yuba::geom::Path> {
+    let rect = yuba::geom::Rect::from_xywh(x, y, w, h)?;
+    let mut pb = yuba::geom::PathBuilder::new();
     pb.push_rect(rect);
     pb.finish()
 }
 
 /// Stroke the rectangle inset on all sides by `inset`.
-/// One `draw_path` call emits a single closed subpath (m+3l+h in krilla;
-/// future `re`), replacing 4 abutting `stroke_line` calls.
+/// Emit a single closed subpath to join the corners.
 fn stroke_inset_rect(
-    canvas: &mut Canvas<'_, '_>,
+    canvas: &mut impl StrokeTarget,
     x: f32,
     y: f32,
     w: f32,
     h: f32,
     inset: f32,
-    stroke: krilla::paint::Stroke,
+    stroke: Stroke,
 ) {
     let path = build_rect_path(
         x + inset,
@@ -1430,26 +1347,7 @@ fn stroke_inset_rect(
         (h - inset * 2.0).max(0.0),
     );
     if let Some(path) = path {
-        canvas.surface.set_stroke(Some(stroke));
-        canvas.surface.draw_path(&path);
-    }
-}
-
-pub(crate) fn alpha_to_opacity(alpha: u8) -> krilla::num::NormalizedF32 {
-    krilla::num::NormalizedF32::new(alpha as f32 / 255.0).unwrap_or(krilla::num::NormalizedF32::ONE)
-}
-
-/// Create a stroke with a specific color and width, inheriting opacity from base.
-pub(crate) fn colored_stroke(
-    color: &[u8; 4],
-    width: f32,
-    opacity: krilla::num::NormalizedF32,
-) -> krilla::paint::Stroke {
-    krilla::paint::Stroke {
-        paint: krilla::color::rgb::Color::new(color[0], color[1], color[2]).into(),
-        width,
-        opacity,
-        ..Default::default()
+        canvas.stroke(&path, stroke);
     }
 }
 
@@ -1459,7 +1357,7 @@ pub(crate) fn colored_stroke(
 /// `outward_sign` is +1.0 if the computed normal (-dy,dx) points outward, -1.0 if inward.
 #[allow(clippy::too_many_arguments)]
 fn draw_border_line(
-    canvas: &mut Canvas<'_, '_>,
+    canvas: &mut impl StrokeTarget,
     x1: f32,
     y1: f32,
     x2: f32,
@@ -1467,7 +1365,6 @@ fn draw_border_line(
     width: f32,
     style: BorderStyleValue,
     base_color: &[u8; 4],
-    opacity: krilla::num::NormalizedF32,
     is_top_or_left: bool,
     outward_sign: f32,
 ) {
@@ -1487,8 +1384,8 @@ fn draw_border_line(
             }
             let nx = -dy / len * gap;
             let ny = dx / len * gap;
-            let thin = colored_stroke(base_color, width / 3.0, opacity);
-            stroke_line(canvas, x1 + nx, y1 + ny, x2 + nx, y2 + ny, thin.clone());
+            let thin = Stroke::new(*base_color, width / 3.0);
+            stroke_line(canvas, x1 + nx, y1 + ny, x2 + nx, y2 + ny, thin);
             stroke_line(canvas, x1 - nx, y1 - ny, x2 - nx, y2 - ny, thin);
         }
         BorderStyleValue::Groove | BorderStyleValue::Ridge => {
@@ -1511,7 +1408,7 @@ fn draw_border_line(
                 y1 + ny * outward_sign,
                 x2 + nx * outward_sign,
                 y2 + ny * outward_sign,
-                colored_stroke(&outer_color, half_w, opacity),
+                Stroke::new(outer_color, half_w),
             );
             stroke_line(
                 canvas,
@@ -1519,23 +1416,16 @@ fn draw_border_line(
                 y1 + ny * inward_sign,
                 x2 + nx * inward_sign,
                 y2 + ny * inward_sign,
-                colored_stroke(&inner_color, half_w, opacity),
+                Stroke::new(inner_color, half_w),
             );
         }
         BorderStyleValue::Inset | BorderStyleValue::Outset => {
             let (color, _) = border_3d_colors(base_color, style, is_top_or_left);
-            stroke_line(
-                canvas,
-                x1,
-                y1,
-                x2,
-                y2,
-                colored_stroke(&color, width, opacity),
-            );
+            stroke_line(canvas, x1, y1, x2, y2, Stroke::new(color, width));
         }
         _ => {
-            let base = colored_stroke(base_color, width, opacity);
-            if let Some(styled) = apply_border_style(base, style, width) {
+            let base = Stroke::new(*base_color, width);
+            if let Some(styled) = apply_border_style(base, style) {
                 stroke_line(canvas, x1, y1, x2, y2, styled);
             }
         }
@@ -1543,7 +1433,7 @@ fn draw_border_line(
 }
 
 pub(crate) fn draw_block_border(
-    canvas: &mut Canvas<'_, '_>,
+    canvas: &mut impl StrokeTarget,
     style: &BlockStyle,
     x: f32,
     y: f32,
@@ -1574,17 +1464,9 @@ pub(crate) fn draw_block_border(
             h - inset * 2.0,
             &inset_radii,
         ) {
-            let base = krilla::paint::Stroke {
-                paint: krilla::color::rgb::Color::new(bc[0], bc[1], bc[2]).into(),
-                width: bt,
-                opacity: alpha_to_opacity(bc[3]),
-                ..Default::default()
-            };
-            if let Some(styled) = apply_border_style(base, st, bt) {
-                canvas.surface.set_fill(None);
-                canvas.surface.set_stroke(Some(styled));
-                canvas.surface.draw_path(&path);
-                canvas.surface.set_stroke(None);
+            let base = Stroke::new(*bc, bt);
+            if let Some(styled) = apply_border_style(base, st) {
+                canvas.stroke(&path, styled);
             }
         }
     } else if !style.has_radius()
@@ -1592,28 +1474,21 @@ pub(crate) fn draw_block_border(
         && uniform_style
         && matches!(st, BorderStyleValue::Solid | BorderStyleValue::Double)
     {
-        let opacity = alpha_to_opacity(bc[3]);
-        canvas.surface.set_fill(None);
-
         // CSS Backgrounds L3: border-width < 3 の double は solid として描画。
         if st == BorderStyleValue::Double && bt >= 3.0 {
             // Double = 3 equal bands (border/gap/border): thin_w = bt/3.
             // Stroke centerlines: outer at bt/6, inner at bt*5/6.
             let thin_w = bt / 3.0;
-            let stroke_thin = colored_stroke(bc, thin_w, opacity);
-            stroke_inset_rect(canvas, x, y, w, h, thin_w / 2.0, stroke_thin.clone());
+            let stroke_thin = Stroke::new(*bc, thin_w);
+            stroke_inset_rect(canvas, x, y, w, h, thin_w / 2.0, stroke_thin);
             stroke_inset_rect(canvas, x, y, w, h, bt - thin_w / 2.0, stroke_thin);
         } else {
-            let base = colored_stroke(bc, bt, opacity);
-            if let Some(styled) = apply_border_style(base, st, bt) {
+            let base = Stroke::new(*bc, bt);
+            if let Some(styled) = apply_border_style(base, st) {
                 stroke_inset_rect(canvas, x, y, w, h, bt / 2.0, styled);
             }
         }
-        canvas.surface.set_stroke(None);
     } else {
-        let opacity = alpha_to_opacity(bc[3]);
-        canvas.surface.set_fill(None);
-
         // top: normal=(0,+half) points down=inward, so outward_sign=-1
         draw_border_line(
             canvas,
@@ -1624,7 +1499,6 @@ pub(crate) fn draw_block_border(
             bt,
             st,
             bc,
-            opacity,
             true,
             -1.0,
         );
@@ -1638,7 +1512,6 @@ pub(crate) fn draw_block_border(
             bb,
             sb,
             bc,
-            opacity,
             false,
             1.0, // bottom: normal=(0,+half) points down=outward
         );
@@ -1652,7 +1525,6 @@ pub(crate) fn draw_block_border(
             bl,
             sl,
             bc,
-            opacity,
             true,
             1.0,
         );
@@ -1666,12 +1538,9 @@ pub(crate) fn draw_block_border(
             br,
             sr,
             bc,
-            opacity,
             false,
             -1.0, // right: outward_sign=-1
         );
-
-        canvas.surface.set_stroke(None);
     }
 }
 
@@ -2611,24 +2480,6 @@ mod dp_unit_tests {
 
     // ── alpha_to_opacity ─────────────────────────────────────
 
-    #[test]
-    fn alpha_to_opacity_255_is_one() {
-        let v = alpha_to_opacity(255);
-        assert!((v.get() - 1.0).abs() < 1e-3);
-    }
-
-    #[test]
-    fn alpha_to_opacity_0_is_zero() {
-        let v = alpha_to_opacity(0);
-        assert!(v.get() < 1e-3);
-    }
-
-    #[test]
-    fn alpha_to_opacity_128_is_near_half() {
-        let v = alpha_to_opacity(128);
-        assert!((v.get() - 128.0 / 255.0).abs() < 1e-3);
-    }
-
     // ── LinkCollector::take_page ─────────────────────────────
 
     #[test]
@@ -2749,119 +2600,97 @@ mod dp_unit_tests {
 
     #[test]
     fn apply_border_style_dashed_sets_dash_array() {
-        let stroke = krilla::paint::Stroke::default();
-        let result = apply_border_style(stroke, BorderStyleValue::Dashed, 4.0);
+        let stroke = Stroke::new([0, 0, 0, 255], 4.);
+        let result = apply_border_style(stroke, BorderStyleValue::Dashed);
         let s = result.expect("Dashed returns Some");
         let dash = s.dash.expect("Dashed must set a dash pattern");
-        assert_eq!(dash.array.len(), 2);
+        assert_eq!(dash.len(), 2);
         // dash_len = width * 3.0 = 12.0
-        assert!((dash.array[0] - 12.0).abs() < 1e-4, "on={}", dash.array[0]);
-        assert!((dash.array[1] - 12.0).abs() < 1e-4, "off={}", dash.array[1]);
-        assert!((dash.offset - 0.0).abs() < 1e-4);
+        assert!((dash[0] - 12.0).abs() < 1e-4, "on={}", dash[0]);
+        assert!((dash[1] - 12.0).abs() < 1e-4, "off={}", dash[1]);
     }
 
     #[test]
     fn apply_border_style_dotted_sets_round_cap_and_dot_gap() {
-        let stroke = krilla::paint::Stroke::default();
-        let result = apply_border_style(stroke, BorderStyleValue::Dotted, 4.0);
+        let stroke = Stroke::new([0, 0, 0, 255], 4.);
+        let result = apply_border_style(stroke, BorderStyleValue::Dotted);
         let s = result.expect("Dotted returns Some");
-        assert!(
-            matches!(s.line_cap, krilla::paint::LineCap::Round),
-            "LineCap must be Round for dotted"
-        );
+        assert!(s.round, "LineCap must be Round for dotted");
         let dash = s.dash.expect("Dotted must set a dash pattern");
-        assert_eq!(dash.array.len(), 2);
+        assert_eq!(dash.len(), 2);
         // dot = 0.0, gap = width * 2.0 = 8.0
-        assert!((dash.array[0] - 0.0).abs() < 1e-4, "dot={}", dash.array[0]);
-        assert!((dash.array[1] - 8.0).abs() < 1e-4, "gap={}", dash.array[1]);
+        assert!((dash[0] - 0.0).abs() < 1e-4, "dot={}", dash[0]);
+        assert!((dash[1] - 8.0).abs() < 1e-4, "gap={}", dash[1]);
     }
 
-    // ── colored_stroke (pub(crate)) ─────────────────────────
+    // ── Stroke::new ─────────────────────────
 
     #[test]
     fn colored_stroke_sets_width_and_opacity() {
         let color = [200_u8, 100, 50, 200];
-        let opacity = krilla::num::NormalizedF32::new(200.0 / 255.0).expect("valid NormalizedF32");
-        let stroke = colored_stroke(&color, 3.5, opacity);
+        let opacity = 200.0 / 255.0;
+        let stroke = Stroke::new(color, 3.5);
         assert!((stroke.width - 3.5).abs() < 1e-4, "width={}", stroke.width);
         assert!(
-            (stroke.opacity.get() - opacity.get()).abs() < 1e-4,
+            (stroke.opacity.get() - opacity).abs() < 1e-4,
             "opacity mismatch"
         );
     }
 
-    // ── LinkCollector: stale index after take_page ──────────
-
     #[test]
-    fn link_collector_stale_index_recovers_after_take_page() {
+    fn drained_link_index_cannot_merge_a_new_occurrence_with_the_previous_slot() {
         let mut collector = LinkCollector::new();
         let link = make_test_link();
+        let other = make_test_link();
+        let rect = Rect {
+            x: 0.0.as_pt(),
+            y: 0.0.as_pt(),
+            width: 10.0.as_pt(),
+            height: 10.0.as_pt(),
+        };
+        collector.push_rect(&link, rect);
+        assert_eq!(collector.take_page(0).len(), 1);
+        collector.push_rect(&other, rect);
+        collector.push_rect(&link, rect);
+        let all = collector.take_page(0);
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].span_ptr, Arc::as_ptr(&other) as usize);
+        assert_eq!(all[1].span_ptr, Arc::as_ptr(&link) as usize);
+        assert!(all.iter().all(|occ| occ.quads.len() == 1));
+    }
 
-        // First push: creates an occurrence at bucket-index 0 and records it in the index.
-        collector.set_current_page(0);
-        collector.push_rect(
-            &link,
-            Rect {
-                x: 0.0.as_pt(),
-                y: 0.0.as_pt(),
-                width: 10.0.as_pt(),
-                height: 10.0.as_pt(),
-            },
-        );
-
-        // Drain page 0: the bucket Vec is removed, but the dedup index still
-        // holds `(page=0, ptr) → 0`. This is the stale-index scenario.
-        let taken = collector.take_page(0);
-        assert_eq!(taken.len(), 1);
-
-        // Second push to the same (page, link): the stale bucket.get_mut(0) returns
-        // None (bucket was removed then re-created as empty), so the defensive
-        // branch fires and a new occurrence is created instead of appending.
-        collector.push_rect(
-            &link,
-            Rect {
-                x: 20.0.as_pt(),
-                y: 0.0.as_pt(),
-                width: 10.0.as_pt(),
-                height: 10.0.as_pt(),
-            },
-        );
-
-        let all = collector.into_occurrences();
-        assert_eq!(
-            all.len(),
-            1,
-            "one new occurrence after stale index recovery"
-        );
-        assert_eq!(
-            all[0].quads.len(),
-            1,
-            "only the rect pushed after take_page"
-        );
+    #[test]
+    fn link_identity_lives_only_until_its_page_is_drained() {
+        let mut collector = LinkCollector::new();
+        let rect = Rect {
+            x: 0.0.as_pt(),
+            y: 0.0.as_pt(),
+            width: 10.0.as_pt(),
+            height: 10.0.as_pt(),
+        };
+        for page in 0..10_000 {
+            collector.set_current_page(page);
+            let link = make_test_link();
+            let original = Arc::downgrade(&link);
+            collector.push_rect(&link, rect);
+            drop(link);
+            assert!(original.upgrade().is_some());
+            assert_eq!(collector.take_page(page).len(), 1);
+            assert!(original.upgrade().is_none());
+            assert!(collector.pages.is_empty());
+        }
     }
 
     // ── draw_block_border canvas smoke tests ─────────────────
     //
-    // These tests exercise draw paths that require a real Krilla surface.
+    // These tests exercise draw paths that require a real page surface.
     // They do not verify visual output — VRT handles that — but they do
     // drive coverage for the branches inside `draw_block_border` and
     // the helper functions it calls (`draw_border_line`, `stroke_line`,
-    // `stroke_inset_rect`, `colored_stroke`, `apply_border_style`).
+    // `stroke_inset_rect`, `Stroke::new`, `apply_border_style`).
 
     fn with_canvas_smoke<F: FnOnce(&mut Canvas<'_, '_>)>(f: F) {
-        let mut doc = krilla::Document::new();
-        let settings = krilla::page::PageSettings::from_wh(200.0, 200.0).expect("valid page size");
-        let mut page = doc.start_page_with(settings);
-        let mut surface = page.surface();
-        let mut canvas = Canvas {
-            surface: &mut surface,
-            bookmark_collector: None,
-            link_collector: None,
-            tag_collector: None,
-            link_run_node_id: None,
-            in_marked_content: false,
-        };
-        f(&mut canvas);
+        test_canvas(200., None, f);
     }
 
     #[test]
@@ -2884,7 +2713,7 @@ mod dp_unit_tests {
     fn draw_block_border_double_uniform_rect_smoke() {
         // !has_radius && uniform_width && uniform_style && Double (≥ 3pt)
         // → two stroke_inset_rect calls (lines 1473-1476), covering
-        //   stroke_inset_rect (1307-1308) and colored_stroke (1323-1324).
+        //   stroke_inset_rect (1307-1308) and Stroke::new (1323-1324).
         let style = BlockStyle {
             border_color: [0, 0, 100, 255],
             border_widths: [6.0, 6.0, 6.0, 6.0].map(|v| v.as_pt()),
@@ -2899,7 +2728,7 @@ mod dp_unit_tests {
     #[test]
     fn draw_block_border_nonuniform_solid_per_side_smoke() {
         // Non-uniform widths → per-side fallback (lines 1485-1545).
-        // Each draw_border_line call hits the `_` arm → colored_stroke +
+        // Each draw_border_line call hits the `_` arm → Stroke::new +
         // apply_border_style(Solid) + stroke_line.
         let style = BlockStyle {
             border_color: [200, 100, 0, 255],
@@ -2994,17 +2823,17 @@ mod dp_unit_tests {
     fn apply_border_style_none_returns_none() {
         // None is filtered by draw_border_line before apply_border_style is
         // reached — this direct call covers the `None => None` arm.
-        let stroke = krilla::paint::Stroke::default();
+        let stroke = Stroke::new([0, 0, 0, 255], 4.);
         assert!(
-            apply_border_style(stroke, BorderStyleValue::None, 4.0).is_none(),
+            apply_border_style(stroke, BorderStyleValue::None).is_none(),
             "None border style must produce no stroke"
         );
     }
 
     #[test]
     fn apply_border_style_solid_returns_stroke_unchanged() {
-        let stroke = krilla::paint::Stroke::default();
-        let result = apply_border_style(stroke.clone(), BorderStyleValue::Solid, 4.0);
+        let stroke = Stroke::new([0, 0, 0, 255], 4.);
+        let result = apply_border_style(stroke, BorderStyleValue::Solid);
         let returned = result.expect("Solid returns Some");
         assert!((returned.width - stroke.width).abs() < 1e-6);
         assert!(returned.dash.is_none());
@@ -3024,8 +2853,8 @@ mod dp_unit_tests {
             BorderStyleValue::Inset,
             BorderStyleValue::Outset,
         ] {
-            let stroke = krilla::paint::Stroke::default();
-            let returned = apply_border_style(stroke, style, 4.0)
+            let stroke = Stroke::new([0, 0, 0, 255], 4.);
+            let returned = apply_border_style(stroke, style)
                 .unwrap_or_else(|| panic!("fallback style {style:?} must return Some"));
             assert!(
                 returned.dash.is_none(),
@@ -3036,22 +2865,7 @@ mod dp_unit_tests {
 
     // ── TagCollector::default ─────────────────────────────────────────────
 
-    #[test]
-    fn tag_collector_default_matches_new() {
-        // Default impl calls Self::new(); verify the result is empty.
-        let tc = TagCollector::default();
-        let (entries, run_entries) = tc.into_parts();
-        assert!(
-            entries.is_empty(),
-            "default TagCollector must have no entries"
-        );
-        assert!(
-            run_entries.is_empty(),
-            "default TagCollector must have no run_entries"
-        );
-    }
-
-    // ── LinkCollector::push_rect dedup (non-stale index) ──────────────────
+    // ── LinkCollector::push_rect dedup ──────────────────
 
     #[test]
     fn link_collector_dedup_same_page_same_link_merges_quads() {
@@ -3159,82 +2973,6 @@ mod dp_unit_tests {
     }
 }
 
-#[cfg(test)]
-pub(crate) mod run_tag_tests {
-    use super::*;
-    use krilla::tagging::{ContentTag, Identifier, SpanTag};
-
-    pub(crate) fn make_identifier() -> Identifier {
-        let mut doc = krilla::Document::new();
-        let settings = krilla::page::PageSettings::from_wh(100.0, 100.0).expect("valid page size");
-        let mut page = doc.start_page_with(settings);
-        let mut surface = page.surface();
-        let id = surface.start_tagged(ContentTag::Span(SpanTag::empty()));
-        surface.end_tagged();
-        id
-    }
-
-    #[test]
-    fn record_run_content_round_trips() {
-        let mut tc = TagCollector::new();
-        tc.record_run(42, ParagraphRunItem::Content(make_identifier()));
-        let runs = tc.run_entries.get(&42).expect("run entry recorded");
-        assert_eq!(runs.len(), 1);
-        assert!(matches!(runs[0], ParagraphRunItem::Content(_)));
-    }
-
-    #[test]
-    fn record_run_link_content_round_trips() {
-        let mut tc = TagCollector::new();
-        tc.record_run(
-            7,
-            ParagraphRunItem::LinkContent {
-                span_ptr: 0xdeadbeef,
-                identifier: make_identifier(),
-            },
-        );
-        let runs = tc.run_entries.get(&7).expect("run entry recorded");
-        assert_eq!(runs.len(), 1);
-        assert!(matches!(
-            runs[0],
-            ParagraphRunItem::LinkContent {
-                span_ptr: 0xdeadbeef,
-                ..
-            }
-        ));
-    }
-
-    #[test]
-    fn run_entries_empty_by_default() {
-        let tc = TagCollector::new();
-        assert!(tc.run_entries.is_empty());
-    }
-
-    #[test]
-    fn wired_link_span_ptrs_collects_link_content_only() {
-        let mut tc = TagCollector::new();
-        tc.record_run(1, ParagraphRunItem::Content(make_identifier()));
-        tc.record_run(
-            1,
-            ParagraphRunItem::LinkContent {
-                span_ptr: 0x1234,
-                identifier: make_identifier(),
-            },
-        );
-        tc.record_run(
-            2,
-            ParagraphRunItem::LinkContent {
-                span_ptr: 0xabcd,
-                identifier: make_identifier(),
-            },
-        );
-        let wired = tc.wired_link_span_ptrs();
-        assert!(wired.contains(&0x1234));
-        assert!(wired.contains(&0xabcd));
-        assert_eq!(wired.len(), 2);
-    }
-}
-
 /// Float-tolerance helpers shared across the in-crate transform test
 /// modules (`affine_tests`, `transform_wrapper_tests`, and the
 /// `transform_tests` module in `blitz_adapter.rs`).
@@ -3245,4 +2983,68 @@ pub(crate) mod matrix_test_util {
     pub(crate) fn approx(a: f32, b: f32) -> bool {
         (a - b).abs() < EPS
     }
+}
+
+#[cfg(test)]
+mod page_tests {
+    use super::*;
+    use crate::units::F32Units;
+
+    #[test]
+    fn page_border_preserves_curves_dash_opacity_and_closes_path() {
+        let mut output = Vec::new();
+        let mut doc = fulgur_pdf::PdfSettings {
+            compress_content_streams: false,
+            ..Default::default()
+        }
+        .start(&mut output)
+        .unwrap();
+        let mut page = doc.start_page(200., 200.).unwrap();
+        let style = BlockStyle {
+            border_color: [255, 0, 0, 128],
+            border_widths: [2_f32.as_pt(); 4],
+            border_styles: [BorderStyleValue::Dotted; 4],
+            border_radii: [[6_f32.as_pt(); 2]; 4],
+            ..Default::default()
+        };
+        style
+            .draw_border_on_page(&mut page, [10., 20., 80., 60.])
+            .unwrap();
+        page.finish().unwrap();
+        doc.finish().unwrap();
+        let pdf = String::from_utf8_lossy(&output);
+        for needle in [
+            "1 0 0 RG",
+            "2 w",
+            "1 J",
+            "[0 4] 0 d",
+            " c\n",
+            "h\nS",
+            "/CA 0.50",
+        ] {
+            assert!(pdf.contains(needle), "missing {needle:?} in {pdf}");
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn test_canvas(
+    size: f32,
+    links: Option<&mut LinkCollector>,
+    draw: impl FnOnce(&mut Canvas<'_, '_>),
+) -> Vec<u8> {
+    let mut doc = yuba::Document::new(Vec::new()).unwrap();
+    let mut page = doc.start_page(size, size).unwrap();
+    let mut surface = crate::surface::Native::new(&mut page, size, size, false).unwrap();
+    draw(&mut Canvas {
+        surface: &mut surface,
+        bookmark_collector: None,
+        link_collector: links,
+        tag_collector: None,
+        link_run_node_id: None,
+        in_marked_content: false,
+    });
+    surface.finish().unwrap();
+    page.finish().unwrap();
+    doc.finish().unwrap()
 }

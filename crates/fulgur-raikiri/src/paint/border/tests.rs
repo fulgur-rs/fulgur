@@ -33,23 +33,25 @@ fn rule() -> raikiri_html::ColumnRule {
 }
 
 fn content(rule: Option<&raikiri_html::ColumnRule>) -> Vec<u8> {
-    let mut pdf = krilla::Document::new();
-    let mut page = pdf.start_page_with(krilla::page::PageSettings::from_wh(100.0, 100.0).unwrap());
-    let mut surface = Surface::new(page.surface());
+    let mut ops = Vec::new();
+    let size = (100.0, 100.0);
+    let mut surface = Surface::record(&mut ops);
     if let Some(rule) = rule {
         paint_column_rule(&mut surface, rule);
     }
     // Subsequent content must remain drawable without an invalid rule's clip.
-    surface.set_fill(Some(fill(CssColor {
-        r: 0,
-        g: 0,
-        b: 255,
-        a: 255,
-    })));
-    surface.draw_path(&RoundedRect::rect(70.0, 70.0, 10.0, 10.0).path().unwrap());
+    surface.solid_box(
+        RoundedRect::rect(70.0, 70.0, 10.0, 10.0),
+        None,
+        CssColor {
+            r: 0,
+            g: 0,
+            b: 255,
+            a: 255,
+        },
+    );
     surface.finish();
-    page.finish();
-    let parsed = lopdf::Document::load_mem(&pdf.finish().unwrap()).unwrap();
+    let parsed = lopdf::Document::load_mem(&crate::stream::output::test_page(size, ops)).unwrap();
     let page = *parsed.get_pages().values().next().unwrap();
     parsed.get_page_content(page)
 }

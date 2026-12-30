@@ -21,7 +21,7 @@ crate-type = ["cdylib", "rlib"]
 ruby-api = ["dep:magnus", "dep:rb-sys"]
 
 [dependencies]
-fulgur = { path = "../fulgur" }
+fulgur = { path = "../fulgur", default-features = false }
 base64 = "0.23"
 magnus = { version = "0.9", optional = true }
 rb-sys = { version = "0.9", optional = true }

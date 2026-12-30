@@ -7,28 +7,8 @@
 
 use fulgur::{Engine, PageSize};
 
-/// Lightweight PDF page counter: counts `/Type /Page` occurrences while
-/// rejecting `/Type /Pages` (the pages catalog). Matches the byte-scan
-/// approach used in `transform_integration.rs` and `style_test.rs` so it
-/// is robust against whatever separator the PDF writer picks.
-fn page_count(pdf_bytes: &[u8]) -> usize {
-    let prefix = b"/Type /Page";
-    let mut count = 0usize;
-    let mut i = 0;
-    while i + prefix.len() < pdf_bytes.len() {
-        if &pdf_bytes[i..i + prefix.len()] == prefix {
-            let next = pdf_bytes[i + prefix.len()];
-            // Reject `/Type /Pages` and any other identifier continuation.
-            if !next.is_ascii_alphanumeric() {
-                count += 1;
-            }
-            i += prefix.len();
-        } else {
-            i += 1;
-        }
-    }
-    count
-}
+mod support;
+use support::page_count;
 
 #[test]
 fn span_all_subtree_that_exceeds_one_page_splits_across_pages() {

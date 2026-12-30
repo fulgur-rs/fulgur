@@ -54,7 +54,7 @@ fn dev_fixed_fonts_and_date_are_deterministic() {
         ["Alpha", "Beta", "Next", "Web", "Gamma"]
     );
     let page = pdf.get_dictionary(pages[&1]).unwrap();
-    let links = page.get(b"Annots").unwrap().as_array().unwrap();
+    let links = page.get_deref(b"Annots", &pdf).unwrap().as_array().unwrap();
     assert_eq!(links.len(), 2);
     let internal = pdf
         .get_dictionary(links[0].as_reference().unwrap())

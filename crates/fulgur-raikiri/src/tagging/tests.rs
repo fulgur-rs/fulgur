@@ -1,6 +1,27 @@
-use crate::render;
+use crate::tests::render_tag_fixture as render;
 use fulgur_core::Config;
 use lopdf::{Dictionary, Document, Object};
+
+#[cfg(feature = "verapdf")]
+fn assert_language_error(error: fulgur_core::Error) {
+    {
+        let fulgur_core::Error::Io(err) = error else {
+            panic!("{error}");
+        };
+        let rejected = err
+            .get_ref()
+            .unwrap()
+            .downcast_ref::<crate::validation::Rejected>()
+            .unwrap();
+        assert!(
+            rejected
+                .0
+                .iter()
+                .any(|d| d.rule == "yuba.language" && d.message.contains("document language")),
+            "{rejected:?}"
+        );
+    }
+}
 
 fn tagged_pdf(html: &str, config: &Config) -> Document {
     let dir = tempfile::tempdir().unwrap();
@@ -56,7 +77,9 @@ fn element(pdf: &Document, dict: &Dictionary, out: &mut String) {
         _ => {}
     }
     out.push_str(std::str::from_utf8(dict.get(b"S").unwrap().as_name().unwrap()).unwrap());
-    if let Ok(k) = dict.get(b"K") {
+    if let Ok(k) = dict.get(b"K")
+        && !matches!(resolve(pdf,k), Object::Array(a) if a.is_empty())
+    {
         out.push('[');
         kids(pdf, k, out);
         out.push(']');
@@ -90,11 +113,30 @@ fn headings_and_paragraphs_follow_document_order() {
     );
     assert_eq!(
         outline(&pdf),
-        "Document[Div[H1[#] P[# Span[#] #]] P[#]]",
+        "Document[Sect[H1[#] P[# Span[#] #]] P[#]]",
         "{}",
         outline(&pdf)
     );
     assert_eq!(text(elements(&pdf, b"H1")[0], b"T"), "Title");
+}
+
+#[test]
+fn all_html_heading_levels_keep_their_roles_and_titles() {
+    let pdf = tagged_pdf(
+        "<h1>One</h1><h2>Two</h2><h3>Three</h3><h4>Four</h4><h5>Five</h5><h6>Six</h6>",
+        &tagged(),
+    );
+    assert_eq!(
+        outline(&pdf),
+        "Document[H1[#] H2[#] H3[#] H4[#] H5[#] H6[#]]"
+    );
+    for (level, title) in ["One", "Two", "Three", "Four", "Five", "Six"]
+        .iter()
+        .enumerate()
+    {
+        let key = format!("H{}", level + 1);
+        assert_eq!(text(elements(&pdf, key.as_bytes())[0], b"T"), *title);
+    }
 }
 
 #[test]
@@ -206,9 +248,12 @@ fn links_hold_their_content_and_annotation() {
     );
     assert_eq!(outline(&pdf), "Document[P[# Link[# @] #]]");
     let page = pdf.get_dictionary(pdf.get_pages()[&1]).unwrap();
-    let annotation = resolve(&pdf, &page.get(b"Annots").unwrap().as_array().unwrap()[0])
-        .as_dict()
-        .unwrap();
+    let annotation = resolve(
+        &pdf,
+        &page.get_deref(b"Annots", &pdf).unwrap().as_array().unwrap()[0],
+    )
+    .as_dict()
+    .unwrap();
     assert!(annotation.has(b"StructParent"));
     assert_eq!(text(annotation, b"Contents"), "the site");
 }
@@ -297,6 +342,8 @@ fn text_shadows_are_artifacts() {
 }
 
 #[test]
+#[cfg(feature = "verapdf")]
+#[ignore = "requires veraPDF"]
 fn pdf_ua_output_validates() {
     let config = Config::builder()
         .pdf_ua(true)
@@ -315,11 +362,14 @@ fn pdf_ua_output_validates() {
     assert!(catalog.has(b"Outlines"), "PDF/UA implies bookmarks");
 }
 
+#[cfg(feature = "verapdf")]
 fn pdf_ua() -> Config {
     Config::builder().pdf_ua(true).lang("en").build()
 }
 
 #[test]
+#[cfg(feature = "verapdf")]
+#[ignore = "requires veraPDF"]
 fn pdf_ua_takes_the_title_from_the_html() {
     let pdf = tagged_pdf(
         "<html><head><title> From HTML </title></head><body><p>Body</p></body></html>",
@@ -332,6 +382,8 @@ fn pdf_ua_takes_the_title_from_the_html() {
 }
 
 #[test]
+#[cfg(feature = "verapdf")]
+#[ignore = "requires veraPDF"]
 fn pdf_ua_omits_invisible_figures_and_headings() {
     let config = Config::builder().pdf_ua(true).title("T").lang("en").build();
     let pdf = tagged_pdf(
@@ -344,6 +396,8 @@ fn pdf_ua_omits_invisible_figures_and_headings() {
 }
 
 #[test]
+#[cfg(feature = "verapdf")]
+#[ignore = "requires veraPDF"]
 fn image_links_are_named_by_their_alt_text() {
     let config = Config::builder().pdf_ua(true).title("T").lang("en").build();
     let pdf = tagged_pdf(
@@ -351,9 +405,12 @@ fn image_links_are_named_by_their_alt_text() {
         &config,
     );
     let page = pdf.get_dictionary(pdf.get_pages()[&1]).unwrap();
-    let annotation = resolve(&pdf, &page.get(b"Annots").unwrap().as_array().unwrap()[0])
-        .as_dict()
-        .unwrap();
+    let annotation = resolve(
+        &pdf,
+        &page.get_deref(b"Annots", &pdf).unwrap().as_array().unwrap()[0],
+    )
+    .as_dict()
+    .unwrap();
     assert_eq!(text(annotation, b"Contents"), "Home");
 }
 
@@ -369,7 +426,7 @@ fn repeated_links_stay_in_the_structure_tree() {
     assert!(pages.len() > 1);
     for page in pages.values() {
         let page = pdf.get_dictionary(*page).unwrap();
-        for annotation in page.get(b"Annots").unwrap().as_array().unwrap() {
+        for annotation in page.get_deref(b"Annots", &pdf).unwrap().as_array().unwrap() {
             assert!(
                 resolve(&pdf, annotation)
                     .as_dict()
@@ -387,7 +444,7 @@ fn repeated_links_stay_in_the_structure_tree() {
 
 #[test]
 fn margin_boxes_map_to_header_footer_or_page_artifacts() {
-    use krilla::tagging::ArtifactType;
+    use crate::tagging::ArtifactType;
     use raikiri_html::PageMarginBoxSlot::*;
     for slot in [TopLeftCorner, TopLeft, TopCenter, TopRight, TopRightCorner] {
         assert!(matches!(
@@ -455,9 +512,9 @@ fn list_style_types_map_to_list_numbering() {
 }
 
 #[test]
-fn every_tag_converts_to_krilla() {
+fn every_tag_converts_to_a_structure_element() {
     use fulgur_core::tagging::{ListNumbering, PdfTag, TableHeaderScope};
-    use krilla::tagging::TagKind;
+    use yuba::Role;
     let mut tags = vec![
         PdfTag::P,
         PdfTag::H { level: 0 },
@@ -499,17 +556,19 @@ fn every_tag_converts_to_krilla() {
         .map(|scope| PdfTag::Th { scope }),
     );
     for tag in &tags {
-        let kind = super::krilla_tag(tag, None, None);
+        let kind = fulgur_pdf::structure_tag(tag);
         match tag {
-            PdfTag::H { .. } => assert!(matches!(kind, TagKind::Hn(_))),
-            PdfTag::L { .. } => assert!(matches!(kind, TagKind::L(_))),
-            PdfTag::Th { .. } => assert!(matches!(kind, TagKind::TH(_))),
+            PdfTag::H { .. } => assert!(matches!(kind.role, Role::H1 | Role::H6)),
+            PdfTag::L { .. } => assert!(kind.role == Role::L && kind.numbering.is_some()),
+            PdfTag::Th { .. } => assert!(kind.role == Role::TH && kind.scope.is_some()),
             _ => {}
         }
     }
 }
 
 #[test]
+#[cfg(feature = "verapdf")]
+#[ignore = "requires veraPDF"]
 fn pdf_ua_skips_undisplayed_and_decorative_images() {
     let config = Config::builder().pdf_ua(true).title("T").lang("en").build();
     let pdf = tagged_pdf(
@@ -522,6 +581,8 @@ fn pdf_ua_skips_undisplayed_and_decorative_images() {
 }
 
 #[test]
+#[cfg(feature = "verapdf")]
+#[ignore = "requires veraPDF"]
 fn headings_without_text_take_their_accessible_name() {
     let config = Config::builder().pdf_ua(true).title("T").lang("en").build();
     let pdf = tagged_pdf(
@@ -533,6 +594,8 @@ fn headings_without_text_take_their_accessible_name() {
 }
 
 #[test]
+#[cfg(feature = "verapdf")]
+#[ignore = "requires veraPDF"]
 fn aria_labelledby_names_links_and_headings() {
     let config = Config::builder().pdf_ua(true).title("T").lang("en").build();
     let pdf = tagged_pdf(
@@ -542,13 +605,18 @@ fn aria_labelledby_names_links_and_headings() {
     );
     assert_eq!(text(elements(&pdf, b"H1")[0], b"T"), "Chapter One");
     let page = pdf.get_dictionary(pdf.get_pages()[&1]).unwrap();
-    let annotation = resolve(&pdf, &page.get(b"Annots").unwrap().as_array().unwrap()[0])
-        .as_dict()
-        .unwrap();
+    let annotation = resolve(
+        &pdf,
+        &page.get_deref(b"Annots", &pdf).unwrap().as_array().unwrap()[0],
+    )
+    .as_dict()
+    .unwrap();
     assert_eq!(text(annotation, b"Contents"), "One");
 }
 
 #[test]
+#[cfg(feature = "verapdf")]
+#[ignore = "requires veraPDF"]
 fn pdf_ua_takes_the_language_from_the_html() {
     let config = Config::builder().pdf_ua(true).title("T").build();
     let pdf = tagged_pdf("<html lang='ja'><body><p>本文</p></body></html>", &config);
@@ -557,29 +625,35 @@ fn pdf_ua_takes_the_language_from_the_html() {
 }
 
 #[test]
+#[cfg(feature = "verapdf")]
+#[ignore = "requires veraPDF"]
 fn pdf_ua_without_a_language_is_rejected() {
     let config = Config::builder().pdf_ua(true).title("T").build();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("input.html");
     std::fs::write(&path, "<p>Body</p>").unwrap();
     let error = render(&path, &config).unwrap_err();
-    assert!(error.to_string().contains("document language"), "{error}");
+    assert_language_error(error);
 }
 
 #[test]
+#[cfg(feature = "verapdf")]
+#[ignore = "requires veraPDF"]
 fn pdf_ua_treats_a_blank_language_as_unset() {
     let config = Config::builder().pdf_ua(true).title("T").lang(" ").build();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("input.html");
     std::fs::write(&path, "<p>Body</p>").unwrap();
     let error = render(&path, &config).unwrap_err();
-    assert!(error.to_string().contains("document language"), "{error}");
+    assert_language_error(error);
     std::fs::write(&path, "<html lang='de'><p>Body</p></html>").unwrap();
     let bytes = render(&path, &config).unwrap();
     assert!(String::from_utf8_lossy(&bytes).contains("/Lang (de)"));
 }
 
 #[test]
+#[cfg(feature = "verapdf")]
+#[ignore = "requires veraPDF"]
 fn running_elements_are_footer_and_header_artifacts() {
     let config = Config::builder().pdf_ua(true).title("T").lang("en").build();
     let pdf = tagged_pdf(
@@ -591,9 +665,12 @@ fn running_elements_are_footer_and_header_artifacts() {
     let content = String::from_utf8_lossy(&pdf.get_page_content(pdf.get_pages()[&1])).into_owned();
     assert!(content.contains("/Header"), "{content}");
     let page = pdf.get_dictionary(pdf.get_pages()[&1]).unwrap();
-    let annotation = resolve(&pdf, &page.get(b"Annots").unwrap().as_array().unwrap()[0])
-        .as_dict()
-        .unwrap();
+    let annotation = resolve(
+        &pdf,
+        &page.get_deref(b"Annots", &pdf).unwrap().as_array().unwrap()[0],
+    )
+    .as_dict()
+    .unwrap();
     assert_eq!(text(annotation, b"Contents"), "Home");
 }
 
@@ -775,7 +852,7 @@ fn decorative_markers_are_artifacts() {
         "<style>li::marker{content:'* ' / ''}</style><ul><li>First</li></ul>",
         &tagged(),
     );
-    assert_eq!(outline(&pdf), "Document[L[LI[Lbl[] LBody[#]]]]");
+    assert_eq!(outline(&pdf), "Document[L[LI[Lbl LBody[#]]]]");
 }
 
 #[test]
@@ -799,9 +876,12 @@ fn links_are_named_by_nested_image_alt_text() {
         &tagged(),
     );
     let page = pdf.get_dictionary(pdf.get_pages()[&1]).unwrap();
-    let annotation = resolve(&pdf, &page.get(b"Annots").unwrap().as_array().unwrap()[0])
-        .as_dict()
-        .unwrap();
+    let annotation = resolve(
+        &pdf,
+        &page.get_deref(b"Annots", &pdf).unwrap().as_array().unwrap()[0],
+    )
+    .as_dict()
+    .unwrap();
     assert_eq!(text(annotation, b"Contents"), "Home");
 }
 
@@ -822,4 +902,623 @@ fn fixed_generated_content_and_marker_images_are_tagged_once() {
         outline(&pdf),
         "Document[Div[Span[# #] L[LI[Lbl[#] LBody[#]]]] P[#] P[#]]"
     );
+}
+
+fn stream_pdf(html: &str) -> Document {
+    let mut bytes = Vec::new();
+    crate::Renderer::new(crate::RenderOptions::default())
+        .unwrap()
+        .render_generated_streaming_to(None, &tagged(), &mut bytes, |w| {
+            w.write_all(html.as_bytes())?;
+            Ok(())
+        })
+        .unwrap();
+    let mut strict = flpdf::Pdf::open_with_options(
+        std::io::Cursor::new(bytes.clone()),
+        flpdf::PdfOpenOptions {
+            repair: false,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(!flpdf::pages::page_refs(&mut strict).unwrap().is_empty());
+    assert!(!strict.any_warnings());
+    Document::load_mem(&bytes).unwrap()
+}
+
+#[test]
+fn native_stream_structure() {
+    let html = "<html lang=ja><style>p{border:1px solid}</style><section><h1>Title</h1><p>One <span>two</span> <a href='#end'>more</a></p></section><p style='break-before:page' id=end>Four</p>";
+    let pdf = stream_pdf(html);
+    assert_eq!(pdf.get_pages().len(), 2);
+    assert_eq!(outline(&pdf), outline(&tagged_pdf(html, &tagged())));
+    assert_eq!(text(elements(&pdf, b"H1")[0], b"T"), "Title");
+    let link = elements(&pdf, b"Link")[0];
+    let kids = link.get(b"K").unwrap().as_array().unwrap();
+    let annotation = resolve(
+        &pdf,
+        kids.last().unwrap().as_dict().unwrap().get(b"Obj").unwrap(),
+    )
+    .as_dict()
+    .unwrap();
+    assert!(annotation.has(b"StructParent"));
+    assert_eq!(text(annotation, b"Contents"), "more");
+}
+
+#[test]
+fn native_stream_lists_tables_and_generated_content() {
+    for html in [
+        "<ol><li>One</li><li>Two</li></ol>",
+        "<table><thead><tr><th scope=col>Head</th></tr></thead><tbody><tr><td>Body</td></tr></tbody></table>",
+        "<style>p::before{content:'X' / 'first'} p::after{content:'Y' / 'last'}</style><p>Here <b>bold</b></p>",
+        "Before<p>Middle</p>After",
+    ] {
+        assert_eq!(
+            outline(&stream_pdf(html)),
+            outline(&tagged_pdf(html, &tagged())),
+            "{html}"
+        );
+    }
+}
+
+#[test]
+fn native_stream_repeated_headers_and_fixed_text() {
+    let rows: String = (0..40)
+        .map(|i| format!("<tr><td>Row {i}</td></tr>"))
+        .collect();
+    let html = format!(
+        "<style>@page{{size:300px 200px;margin:10px}}body{{margin:0}}</style><div style='position:fixed;top:0;left:200px'><span>Fixed</span></div><table><thead><tr><th>Head</th></tr></thead><tbody>{rows}</tbody></table>"
+    );
+    let pdf = stream_pdf(&html);
+    assert!(pdf.get_pages().len() > 1);
+    assert_eq!(elements(&pdf, b"TD").len(), 40);
+    for role in [&b"TH"[..], b"Span"] {
+        let nodes = elements(&pdf, role);
+        assert_eq!(nodes.len(), 1);
+        let mut marks = String::new();
+        kids(&pdf, nodes[0].get(b"K").unwrap(), &mut marks);
+        assert_eq!(marks, "#");
+    }
+}
+
+#[test]
+fn native_stream_opacity() {
+    let html = "<section style='opacity:0.7'><p>Visible</p><p>Text</p></section>";
+    assert_eq!(
+        outline(&stream_pdf(html)),
+        outline(&tagged_pdf(html, &tagged()))
+    );
+}
+
+#[test]
+fn native_stream_image_order_and_alt() {
+    let image = "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'><rect width='8' height='8'/></svg>";
+    let pdf = stream_pdf(&format!(
+        "<style>p::before{{content:'Start ' url(\"{image}\") ' end '}}</style><p>Body</p>"
+    ));
+    assert_eq!(paragraph_leaves(&pdf), "TITT");
+    let pdf = stream_pdf(&format!(
+        "<p><img src=\"{image}\" alt='Logo'><img src=\"{image}\" alt=''></p>"
+    ));
+    assert_eq!(outline(&pdf), "Document[P[Figure[#]]]");
+    assert_eq!(text(elements(&pdf, b"Figure")[0], b"Alt"), "Logo");
+}
+
+#[test]
+fn native_stream_preserves_cross_page_paragraph() {
+    let html = format!(
+        "<style>@page{{size:300px 160px;margin:10px}}p{{line-height:24px}}</style><p>{}</p>",
+        "Text<br>".repeat(80)
+    );
+    let pdf = stream_pdf(&html);
+    assert!(pdf.get_pages().len() > 2);
+    assert_eq!(elements(&pdf, b"P").len(), 1);
+    let marks = elements(&pdf, b"P")[0]
+        .get(b"K")
+        .unwrap()
+        .as_array()
+        .unwrap();
+    let pages: std::collections::HashSet<_> = marks
+        .iter()
+        .map(|m| {
+            m.as_dict()
+                .unwrap()
+                .get(b"Pg")
+                .unwrap()
+                .as_reference()
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(pages.len(), pdf.get_pages().len());
+}
+
+#[test]
+#[ignore = "requires qpdf and Poppler"]
+fn native_stream_external_structure() {
+    let html = "<html lang='en'><style>@page{size:320px 200px;margin:12px;@bottom-center{content:counter(pages)}}.box{opacity:0.75}</style><h1>Report</h1><p>Start <a href='#x'>details</a></p><div class='box' style='break-before:page'><p id=x>Finish</p></div>";
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("in.html");
+    std::fs::write(&input, html).unwrap();
+    let data =
+        crate::render_streaming(&input, &tagged(), &crate::RenderOptions::default()).unwrap();
+    let path = dir.path().join("tagged.pdf");
+    std::fs::write(&path, data).unwrap();
+    let checked = std::process::Command::new("qpdf")
+        .args(["--suppress-recovery", "--check"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(
+        checked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&checked.stderr)
+    );
+    let out = std::process::Command::new("pdfinfo")
+        .arg("-struct-text")
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success() && out.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let structure = String::from_utf8(out.stdout).unwrap();
+    for key in [
+        "Document", "H1", "Report", "Start", "Link", "details", "Finish",
+    ] {
+        assert!(structure.contains(key), "{structure}");
+    }
+}
+
+#[test]
+fn native_stream_after_inside_unclassified_inline() {
+    let html = r#"<style>b::after{content:url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'><rect width='8' height='8'/></svg>")}</style><p><b>bold</b> next</p>"#;
+    assert_eq!(paragraph_leaves(&stream_pdf(html)), "TIT");
+}
+
+#[test]
+fn native_stream_preserves_attributes_on_sparse_elements() {
+    let pdf = stream_pdf(
+        "<p>Plain</p><p lang=fr>Bonjour</p><p>Plain again</p>\
+        <table><tr><th scope=col colspan=2>Header</th></tr>\
+        <tr><td rowspan=2>Left</td><td>Right</td></tr><tr><td>More</td></tr></table>",
+    );
+    let paragraphs = elements(&pdf, b"P");
+    assert_eq!(paragraphs.iter().filter(|p| p.has(b"Lang")).count(), 1);
+    let translated = paragraphs.iter().find(|p| p.has(b"Lang")).unwrap();
+    assert_eq!(text(translated, b"Lang"), "fr");
+    let cell = |key: &[u8]| {
+        let cells = elements(&pdf, key);
+        let with_attrs: Vec<_> = cells.iter().filter_map(|c| c.get(b"A").ok()).collect();
+        assert_eq!(with_attrs.len(), 1);
+        resolve(&pdf, &with_attrs[0].as_array().unwrap()[0])
+            .as_dict()
+            .unwrap()
+    };
+    let head = cell(b"TH");
+    assert_eq!(head.get(b"Scope").unwrap().as_name().unwrap(), b"Column");
+    assert_eq!(head.get(b"ColSpan").unwrap().as_i64().unwrap(), 2);
+    assert_eq!(cell(b"TD").get(b"RowSpan").unwrap().as_i64().unwrap(), 2);
+}
+
+#[test]
+fn image_accessible_names_follow_explicit_labelling() {
+    let image = "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'><rect width='8' height='8'/></svg>";
+    let html = format!(
+        r#"<html lang="en"><title>Report</title><p id="a">Chart</p><p id="b">one</p>
+        <p><img src="{image}" alt="Other" aria-label="Label" aria-labelledby="a missing b">
+        <a href="https://example.com/"><img src="{image}" aria-label="Series"></a>
+        <img src="{image}" alt="Fallback" aria-labelledby="missing" aria-label=" ">
+        <img src="{image}" alt="" aria-label="Explicit">
+        <img src="{image}" alt="" aria-labelledby="missing"></p></html>"#
+    );
+    for pdf in [stream_pdf(&html), tagged_pdf(&html, &tagged())] {
+        let mut names: Vec<_> = elements(&pdf, b"Figure")
+            .into_iter()
+            .map(|d| text(d, b"Alt"))
+            .collect();
+        names.sort();
+        assert_eq!(names, ["Chart one", "Explicit", "Fallback", "Series"]);
+        let page = pdf.get_dictionary(pdf.get_pages()[&1]).unwrap();
+        let annotations = page.get_deref(b"Annots", &pdf).unwrap().as_array().unwrap();
+        let link = resolve(&pdf, &annotations[0]).as_dict().unwrap();
+        assert_eq!(text(link, b"Contents"), "Series");
+    }
+}
+
+#[cfg(feature = "verapdf")]
+#[test]
+#[ignore = "requires veraPDF"]
+fn checked_ua_image_label_in_streamed_link() {
+    let image = "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'><rect width='8' height='8'/></svg>";
+    let html = format!(
+        r#"<html lang="en"><title>Report</title><p id="caption">Chart</p>
+        <p><a href="https://example.com/"><img src="{image}" aria-labelledby="caption"></a></p></html>"#
+    );
+    let program = std::env::var_os("VERAPDF").unwrap_or_else(|| "verapdf".into());
+    let renderer = crate::Renderer::new(Default::default())
+        .unwrap()
+        .with_verapdf(program, None);
+    let config = Config::builder().pdf_ua(true).build();
+    let bytes = renderer
+        .render_generated_streaming(None, &config, |w| {
+            w.write_all(html.as_bytes())?;
+            Ok(())
+        })
+        .unwrap();
+    let pdf = Document::load_mem(&bytes).unwrap();
+    assert_eq!(text(elements(&pdf, b"Figure")[0], b"Alt"), "Chart");
+}
+
+#[test]
+fn native_table_headers_resolve_across_pages_in_token_order() {
+    let rows = "<tr><td>Filler</td><td>Filler</td></tr>".repeat(45);
+    let html = format!("<style>@page {{ size: 250px 200px; margin: 10px }}</style>
+        <table><tr><th id='year' scope='colgroup' colspan='2'>Year</th></tr>
+        <tr><td headers='month year month missing foreign' colspan='2'>Total</td></tr>
+        {rows}<tr><th id='month' scope='rowgroup' headers='month year'>Month</th><td>End</td></tr></table>
+        <table><tr><th id='foreign'>Other</th><td headers='year'>Unrelated</td></tr></table>");
+    for pdf in [stream_pdf(&html), tagged_pdf(&html, &tagged())] {
+        assert!(pdf.get_pages().len() > 1);
+        let attributes = |cell: &Dictionary| {
+            cell.get(b"A").ok()?.as_array().ok()?[0]
+                .as_dict()
+                .ok()
+                .cloned()
+        };
+        let heads = elements(&pdf, b"TH");
+        let id_for = |scope: &[u8]| {
+            heads
+                .iter()
+                .find(|h| {
+                    attributes(h)
+                        .unwrap()
+                        .get(b"Scope")
+                        .unwrap()
+                        .as_name()
+                        .unwrap()
+                        == scope
+                })
+                .unwrap()
+                .get(b"ID")
+                .unwrap()
+                .clone()
+        };
+        let year = id_for(b"Column");
+        let month = id_for(b"Row");
+        assert_ne!(year, month);
+        let headers = |role: &[u8]| {
+            elements(&pdf, role)
+                .iter()
+                .filter_map(|c| {
+                    attributes(c)?
+                        .get(b"Headers")
+                        .ok()?
+                        .as_array()
+                        .ok()
+                        .cloned()
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(headers(b"TD"), [vec![month, year.clone()]]);
+        assert_eq!(headers(b"TH"), [vec![year]]);
+        let root = pdf
+            .catalog()
+            .unwrap()
+            .get_deref(b"StructTreeRoot", &pdf)
+            .unwrap()
+            .as_dict()
+            .unwrap();
+        let ids = root.get_deref(b"IDTree", &pdf).unwrap().as_dict().unwrap();
+        assert_eq!(ids.get(b"Names").unwrap().as_array().unwrap().len(), 4);
+    }
+}
+
+#[test]
+fn native_table_headers_obey_document_version() {
+    let html = "<table><tr><th id='group' scope='colgroup' colspan='2'>Total</th></tr><tr><td headers='group'>A</td><td headers='group'>B</td></tr></table>";
+    for version in [
+        crate::PdfVersion::V1_4,
+        crate::PdfVersion::V1_5,
+        crate::PdfVersion::V1_6,
+        crate::PdfVersion::V2_0,
+    ] {
+        let renderer = crate::Renderer::new(Default::default())
+            .unwrap()
+            .with_pdf_settings(crate::PdfSettings {
+                version,
+                ..Default::default()
+            });
+        let bytes = renderer
+            .render_generated_streaming(None, &tagged(), |w| {
+                w.write_all(html.as_bytes())?;
+                Ok(())
+            })
+            .unwrap();
+        let raw = String::from_utf8_lossy(&bytes);
+        assert!(raw.contains("/Scope /Column"));
+        for key in ["/Headers [", "/IDTree "] {
+            assert_eq!(raw.contains(key), version >= crate::PdfVersion::V1_6);
+        }
+    }
+}
+
+#[cfg(feature = "verapdf")]
+#[test]
+#[ignore = "requires veraPDF"]
+fn checked_ua_table_headers() {
+    let html = "<html lang='en'><title>Report</title><table>
+        <thead><tr><th id='group' colspan='2' scope='colgroup'>Total</th></tr>
+        <tr><th headers='group' id='first' scope='col'>First</th><th headers='group' id='last' scope='col'>Last</th></tr></thead>
+        <tbody><tr><td headers='group first'>A</td><td headers='group last'>B</td></tr></tbody></table></html>";
+    let program = std::env::var_os("VERAPDF").unwrap_or_else(|| "verapdf".into());
+    let renderer = crate::Renderer::new(Default::default())
+        .unwrap()
+        .with_verapdf(program, None);
+    let config = Config::builder().pdf_ua(true).build();
+    let bytes = renderer
+        .render_generated_streaming(None, &config, |w| {
+            w.write_all(html.as_bytes())?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&bytes)
+            .matches("/Headers [")
+            .count(),
+        4
+    );
+}
+
+const RUNNING_LINKS: &str = "<html lang=en><title>Report</title><style>
+    @page {size:300px 200px; margin:40px; @top-center {content:element(hdr)}}
+    body,p {margin:0} .hdr {position:running(hdr)}</style>
+    <div class='hdr'><a href='https://example.com/'>Home</a> <a href='#end'>End</a></div>
+    <p>Body</p><p style='break-before:page'>Two</p><p style='break-before:page' id=end>Tail</p></html>";
+
+#[test]
+fn native_running_links_keep_header_paint_as_artifact() {
+    // The last destination arrives in a later read than the header.
+    let html = RUNNING_LINKS.replace("Two</p>", &format!("Two</p><!--{}-->", " ".repeat(70_000)));
+    for pdf in [stream_pdf(&html), tagged_pdf(RUNNING_LINKS, &tagged())] {
+        assert_eq!(pdf.get_pages().len(), 3);
+        for page in pdf.get_pages().values() {
+            let content = pdf.get_page_content(*page);
+            assert!(String::from_utf8_lossy(&content).contains("/Header"));
+            let page = pdf.get_dictionary(*page).unwrap();
+            let annotations = page.get_deref(b"Annots", &pdf).unwrap().as_array().unwrap();
+            assert_eq!(annotations.len(), 2);
+            let mut names = Vec::new();
+            for annotation in annotations {
+                let dict = resolve(&pdf, annotation).as_dict().unwrap();
+                assert!(dict.has(b"StructParent"));
+                names.push(text(dict, b"Contents"));
+            }
+            names.sort();
+            assert_eq!(names, ["End", "Home"]);
+        }
+        let links = elements(&pdf, b"Link");
+        assert_eq!(links.len(), 2);
+        for link in links {
+            let mut marks = String::new();
+            kids(&pdf, link.get(b"K").unwrap(), &mut marks);
+            assert_eq!(marks, "@ @ @");
+        }
+    }
+}
+
+#[cfg(feature = "verapdf")]
+#[test]
+#[ignore = "requires veraPDF"]
+fn native_running_links_checked_ua() {
+    let program = std::env::var_os("VERAPDF").unwrap_or_else(|| "verapdf".into());
+    let renderer = crate::Renderer::new(Default::default())
+        .unwrap()
+        .with_verapdf(program, None);
+    let config = Config::builder().pdf_ua(true).build();
+    renderer
+        .render_generated_streaming(None, &config, |w| {
+            w.write_all(RUNNING_LINKS.as_bytes())?;
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn streamed_zero_rowspan_counts_rows_across_pages_once() {
+    let rows = "<tr><td>continued</td></tr>".repeat(45);
+    let html = format!(
+        "<style>@page {{size:250px 200px;margin:10px}}</style>
+        <table><thead><tr><th>Group</th><th>Value</th></tr></thead>
+        <tbody><tr><th scope=rowgroup rowspan=0>Group</th><td>First</td></tr>
+        {rows}</tbody><tbody><tr><td>Next</td><td>Last</td></tr></tbody></table>"
+    );
+    for pdf in [stream_pdf(&html), tagged_pdf(&html, &tagged())] {
+        assert!(pdf.get_pages().len() > 1);
+        let spans: Vec<_> = elements(&pdf, b"TH")
+            .iter()
+            .filter_map(|cell| {
+                cell.get(b"A").ok()?.as_array().ok()?[0]
+                    .as_dict()
+                    .ok()?
+                    .get(b"RowSpan")
+                    .ok()?
+                    .as_i64()
+                    .ok()
+            })
+            .collect();
+        assert_eq!(spans, [46]);
+    }
+}
+
+#[test]
+fn zero_rowspan_includes_empty_cells_in_the_structure() {
+    let html = "<table><tbody><tr><th rowspan=0>Group</th><td>A</td></tr>
+                <tr><td></td></tr><tr><td>C</td></tr></tbody></table>";
+    for pdf in [stream_pdf(html), tagged_pdf(html, &tagged())] {
+        assert_eq!(elements(&pdf, b"TR").len(), 3);
+        assert_eq!(elements(&pdf, b"TD").len(), 3);
+        let head = elements(&pdf, b"TH")[0];
+        assert_eq!(
+            head.get(b"A").unwrap().as_array().unwrap()[0]
+                .as_dict()
+                .unwrap()
+                .get(b"RowSpan")
+                .unwrap()
+                .as_i64()
+                .unwrap(),
+            3
+        );
+    }
+}
+
+#[test]
+fn native_body_links_precede_running_links_when_targets_are_deferred() {
+    let html = RUNNING_LINKS.replace("<p>Body</p>",
+        "<p><a href='#end'>Body</a> <a href='#missing'>Skip</a> <a href='https://example.org/'>Site</a></p>")
+        .replace("Two</p>", &format!("Two</p><!--{}-->", " ".repeat(70_000)));
+    for pdf in [stream_pdf(&html), tagged_pdf(&html, &tagged())] {
+        let pages = pdf.get_pages();
+        let page = pdf.get_dictionary(pages[&1]).unwrap();
+        let annotations = page.get_deref(b"Annots", &pdf).unwrap().as_array().unwrap();
+        let names: Vec<_> = annotations
+            .iter()
+            .map(|object| {
+                let dict = resolve(&pdf, object).as_dict().unwrap();
+                assert!(dict.has(b"StructParent"));
+                text(dict, b"Contents")
+            })
+            .collect();
+        assert_eq!(names, ["Body", "Site", "Home", "End"]);
+    }
+}
+
+#[test]
+fn streamed_notes_keep_links_and_list_structure() {
+    let html = "<p id=ref>Source <a role=doc-noteref href='#fn'>1</a></p>
+        <aside style='break-before:page' role='doc-footnote note' id=fn><p>Footnote <a role=doc-backlink href='#ref'>Back</a></p></aside>
+        <ol><li role=doc-endnote>Endnote</li><li>Item</li></ol><p role=note>Other</p>";
+    let pdf = stream_pdf(html);
+    assert_eq!(pdf.get_pages().len(), 2);
+    assert_eq!(outline(&pdf), outline(&tagged_pdf(html, &tagged())));
+    assert_eq!(elements(&pdf, b"Note").len(), 2);
+    assert_eq!(elements(&pdf, b"Link").len(), 2);
+    assert!(
+        outline(&pdf).contains("LBody[Note[#]]"),
+        "{}",
+        outline(&pdf)
+    );
+}
+
+#[test]
+fn visible_named_headings_survive_without_text_runs() {
+    let html = "<p id=title>Overview</p><h1 aria-labelledby=title></h1>
+        <h2 aria-label='Details' style='break-before:page'></h2>
+        <h3 style='visibility:hidden'>Hidden</h3>
+        <img style='visibility:hidden' alt='Hidden' src='missing.png' width=10 height=10>";
+    for pdf in [tagged_pdf(html, &tagged()), stream_pdf(html)] {
+        assert_eq!(pdf.get_pages().len(), 2);
+        assert_eq!(elements(&pdf, b"H1").len(), 1);
+        assert_eq!(text(elements(&pdf, b"H1")[0], b"T"), "Overview");
+        assert_eq!(elements(&pdf, b"H2").len(), 1);
+        assert_eq!(text(elements(&pdf, b"H2")[0], b"T"), "Details");
+        assert!(elements(&pdf, b"H3").is_empty());
+        assert!(elements(&pdf, b"Figure").is_empty());
+    }
+}
+
+#[test]
+fn streamed_grouping_spans_pages() {
+    let html = "<article><section><blockquote><p>Quote</p><p style='break-before:page'>More</p></blockquote></section></article>";
+    let pdf = stream_pdf(html);
+    assert_eq!(pdf.get_pages().len(), 2);
+    assert_eq!(outline(&pdf), "Document[Art[Sect[BlockQuote[P[#] P[#]]]]]");
+    assert_eq!(outline(&pdf), outline(&tagged_pdf(html, &tagged())));
+}
+
+const INLINE_ROLES: &str = "<!doctype html><html lang=en><title>Terms</title>\
+<style>code{font-family:inherit}q::before,q::after{content:none}</style>\
+<p>Start <q lang=fr>voir <code lang=en>main</code></q> end</p>\
+<p style='break-before:page'><em lang=es>Hola</em> <a href='#next'><code>go</code></a></p>\
+<p id=next><i lang=''>Finish</i></p></html>";
+
+#[test]
+fn inline_roles_preserve_local_language_and_reading_order() {
+    for pdf in [
+        tagged_pdf(INLINE_ROLES, &tagged()),
+        stream_pdf(INLINE_ROLES),
+    ] {
+        assert_eq!(pdf.get_pages().len(), 2);
+        assert_eq!(elements(&pdf, b"Code").len(), 2, "{}", outline(&pdf));
+        assert_eq!(text(elements(&pdf, b"Quote")[0], b"Lang"), "fr");
+        assert_eq!(elements(&pdf, b"Span").len(), 1);
+        assert_eq!(text(elements(&pdf, b"Span")[0], b"Lang"), "es");
+        assert!(
+            elements(&pdf, b"Code")
+                .iter()
+                .any(|e| e.has(b"Lang") && text(e, b"Lang") == "en")
+        );
+        let tree = outline(&pdf);
+        assert!(tree.contains("P[# Quote[# Code[#]] #]"), "{tree}");
+        assert!(
+            tree.contains("Span[#]") && tree.contains("Link[Code[#] @]"),
+            "{tree}"
+        );
+    }
+}
+
+#[cfg(feature = "verapdf")]
+#[test]
+#[ignore = "requires veraPDF"]
+fn inline_roles_pass_pdf_ua() {
+    let config = Config::builder().pdf_ua(true).title("Terms").build();
+    let pdf = tagged_pdf(INLINE_ROLES, &config);
+    assert_eq!(elements(&pdf, b"Code").len(), 2);
+}
+
+#[test]
+fn inline_roles_ignore_blank_languages_and_keep_non_link_anchors() {
+    let html = "<html lang=en><body lang=de><p><a lang=fr>Bonjour</a> <b lang=' '>End</b></p></body></html>";
+    for pdf in [tagged_pdf(html, &tagged()), stream_pdf(html)] {
+        assert!(elements(&pdf, b"Link").is_empty());
+        assert_eq!(elements(&pdf, b"Span").len(), 1);
+        assert_eq!(text(elements(&pdf, b"Span")[0], b"Lang"), "fr");
+        assert_eq!(text(elements(&pdf, b"Div")[0], b"Lang"), "de");
+    }
+}
+
+#[cfg(feature = "verapdf")]
+#[test]
+#[ignore = "requires veraPDF"]
+fn inline_roles_validate_language_in_streaming_mode() {
+    let config = Config::builder().pdf_ua(true).title("Terms").build();
+    let renderer = crate::Renderer::new(Default::default())
+        .unwrap()
+        .with_verapdf(
+            std::env::var_os("VERAPDF").unwrap_or_else(|| "verapdf".into()),
+            None,
+        );
+    let render = |html: &str, output: &mut Vec<u8>| {
+        renderer.render_generated_streaming_to(None, &config, output, |w| {
+            w.write_all(html.as_bytes())?;
+            Ok(())
+        })
+    };
+    let mut good = Vec::new();
+    render(INLINE_ROLES, &mut good).unwrap();
+    let pdf = Document::load_mem(&good).unwrap();
+    assert_eq!(text(elements(&pdf, b"Span")[0], b"Lang"), "es");
+    let mut invalid = Vec::new();
+    let err = render(&INLINE_ROLES.replace("lang=es", "lang=es_ES"), &mut invalid).unwrap_err();
+    let fulgur_core::Error::Io(err) = err else {
+        panic!("{err}")
+    };
+    let rejection = err
+        .get_ref()
+        .unwrap()
+        .downcast_ref::<crate::validation::Rejected>()
+        .unwrap();
+    assert!(rejection.0.iter().any(|d| d.rule == "yuba.tag-language"));
+    assert!(!String::from_utf8_lossy(&invalid).contains("pdfuaid:part"));
 }

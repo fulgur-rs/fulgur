@@ -145,6 +145,10 @@ fn entirely_excluded_inner_ellipse_appends_no_partial_subpath() {
     assert!(!inner.is_empty());
     assert!(inner.path().is_none());
     assert!(ring(&outer, &inner).is_some());
+    // A further inset must never paint a hole as a standalone shape
+    // when the outer curves have no common area.
+    let hole = RoundedRect::rect(inner.x, inner.y, 1., 1.);
+    assert!(ring(&inner, &hole).is_none());
 }
 
 #[test]
@@ -164,6 +168,10 @@ fn disjoint_diagonal_inner_ellipses_have_no_common_path() {
     assert!(!inner.is_empty());
     assert!(inner.path().is_none());
     assert!(ring(&outer, &inner).is_some());
+    // A further inset must never paint a hole as a standalone shape
+    // when the outer curves have no common area.
+    let hole = RoundedRect::rect(inner.x, inner.y, 1., 1.);
+    assert!(ring(&inner, &hole).is_none());
 }
 
 /// One box fragment: its slice, how it repeats, and whether it is the first

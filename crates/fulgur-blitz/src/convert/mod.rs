@@ -42,6 +42,30 @@ mod table;
 
 use self::style::{absolute_to_rgba, extract_block_style, extract_opacity_visible};
 
+// Parley places all glyphs on the first component of a ligature or
+// combining sequence. Include the following glyphless components in
+// logical order, including when visual traversal runs right to left.
+fn cluster_source_range(
+    cluster: &parley::Cluster<'_, impl parley::Brush>,
+) -> std::ops::Range<usize> {
+    let mut range = cluster.text_range();
+    if cluster.is_ligature_start() {
+        let mut next = cluster.next_logical();
+        while let Some(component) = next {
+            let part = component.text_range();
+            if !component.is_ligature_continuation()
+                || part.start != range.end
+                || part.end <= range.end
+            {
+                break;
+            }
+            range.end = part.end;
+            next = component.next_logical();
+        }
+    }
+    range
+}
+
 /// Convert a Taffy `Layout` (CSS px) to PDF pt as `(x, y, width, height)`.
 #[inline]
 fn layout_in_pt(layout: &taffy::Layout) -> (Pt, Pt, Pt, Pt) {
@@ -92,8 +116,7 @@ fn css_text_align_to_parley_alignment(
 pub struct ConvertContext<'a> {
     pub running_store: &'a RunningElementStore,
     pub assets: Option<&'a AssetBundle>,
-    /// Cache font data by (data pointer address, font index) to avoid redundant .to_vec() copies.
-    pub(crate) font_cache: HashMap<(usize, u32), Arc<Vec<u8>>>,
+    pub(crate) font_cache: FontCache<'a>,
     /// String-set entries from DOM walk, keyed by node_id for O(1) lookup.
     pub string_set_by_node: HashMap<usize, Vec<(String, String)>>,
     /// Counter operations from CounterPass, keyed by node_id for O(1) lookup.
@@ -126,26 +149,72 @@ pub struct ConvertContext<'a> {
     /// the emitted PDF (LinkCollector dedupes by `Arc::ptr_eq`). A single
     /// long-lived cache guarantees pointer identity across the whole tree.
     pub(crate) link_cache: LinkCache,
+    pub(crate) capture_inline: bool,
     /// Initial CB approximation: page area dimensions in CSS px.
     /// `position: fixed` resolves its containing block against the viewport
     /// (CSS 2.1 §10.1.5). See `positioned::resolve_cb_for_absolute`.
     pub viewport_size_px: Option<(f32, f32)>,
 }
 
-impl ConvertContext<'_> {
-    /// Return a shared Arc for the given font data, caching by data pointer + index.
-    ///
-    /// Safety assumption: Parley font data pointers remain stable for the lifetime of
-    /// this ConvertContext (scoped to a single `dom_to_drawables` call). HashMap is used
-    /// (not BTreeMap) because this cache is lookup-only — iteration order does not
-    /// affect PDF output.
-    fn get_or_insert_font(&mut self, font: &parley::FontData) -> Arc<Vec<u8>> {
-        let key = (font.data.data().as_ptr() as usize, font.index);
-        Arc::clone(
-            self.font_cache
-                .entry(key)
-                .or_insert_with(|| Arc::new(font.data.data().to_vec())),
-        )
+/// Parley assigns an ID to each blob. Faces of a collection share
+/// the bytes even when their indices differ.
+#[derive(Default)]
+pub(crate) struct FontCache<'a> {
+    bundled: &'a [Arc<Vec<u8>>],
+    resolved: HashMap<u64, Arc<Vec<u8>>>,
+}
+
+impl<'a> FontCache<'a> {
+    pub(crate) fn new(bundled: &'a [Arc<Vec<u8>>]) -> Self {
+        Self {
+            bundled,
+            resolved: HashMap::new(),
+        }
+    }
+
+    fn resolve(&mut self, font: &parley::FontData) -> Arc<Vec<u8>> {
+        let blob = &font.data;
+        self.resolved
+            .entry(blob.id())
+            .or_insert_with(|| {
+                // Fontique erases the owner type. Recover the original Vec by
+                // slice identity only on the first run using this blob. System
+                // fonts may be memory mapped and need one owned Vec for the
+                // public ShapedGlyphRun representation.
+                let bytes = blob.data();
+                self.bundled
+                    .iter()
+                    .find(|data| std::ptr::eq(data.as_slice(), bytes))
+                    .cloned()
+                    .unwrap_or_else(|| Arc::new(bytes.to_vec()))
+            })
+            .clone()
+    }
+}
+
+#[cfg(test)]
+mod font_tests {
+    use super::FontCache;
+    use parley::{FontData, fontique::Blob};
+    use std::sync::Arc;
+
+    #[test]
+    fn distinct_faces_share_storage_and_unbundled_blobs_are_copied_once() {
+        let originals = [Arc::new(vec![1, 2]), Arc::new(vec![3, 4])];
+        let mut cache = FontCache::new(&originals);
+        let shared = Blob::new(originals[1].clone());
+        for index in [0, 1] {
+            let face = cache.resolve(&FontData::new(shared.clone(), index));
+            assert!(Arc::ptr_eq(&face, &originals[1]));
+        }
+        let external = Blob::from(vec![5, 6]);
+        let first = cache.resolve(&FontData::new(external.clone(), 0));
+        let second = cache.resolve(&FontData::new(external, 1));
+        assert_eq!(first.as_slice(), &[5, 6]);
+        assert!(Arc::ptr_eq(&first, &second));
+        let weak = Arc::downgrade(&first);
+        drop((first, second, cache));
+        assert!(weak.upgrade().is_none());
     }
 }
 
@@ -173,6 +242,12 @@ pub fn dom_to_drawables(
     drawables.root_id = Some(root.id);
     drawables.body_id = find_body_id_in_dom(doc);
     record_semantics_pass(doc, &mut drawables);
+    let inline = Arc::make_mut(&mut drawables.inline_tags);
+    for (&li, &body) in &drawables.li_lbody_ids {
+        if let Some(runs) = inline.runs.remove(&li) {
+            inline.runs.insert(body, runs);
+        }
+    }
     drawables
 }
 
@@ -378,16 +453,51 @@ fn node_has_transform(doc: &BaseDocument, node_id: usize) -> bool {
 /// `<header>` / `<footer>` to dedicated tags) from accidentally
 /// classifying `<head>`'s `<title>` / `<style>` etc.
 ///
-/// fulgur-izp.3: pure data layer. The render path does not consume
-/// these entries yet, so PDF byte equality is preserved across this
-/// change.
+/// An inline body also owns a paragraph for text without an explicit block.
 fn record_semantics_pass(doc: &HtmlDocument, out: &mut crate::drawables::Drawables) {
     use std::ops::Deref;
     let base = doc.deref();
     let Some(body_id) = out.body_id else {
         return;
     };
-    walk_semantics(base, body_id, 0, None, out);
+    let mut tables = fulgur_pdf::TableLinks::default();
+    walk_semantics(base, body_id, 0, None, out, &mut tables);
+    out.table_headers = tables.resolve();
+
+    // Blitz inserts anonymous blocks only into the layout tree. They own
+    // mixed inline content but their children remain in the original DOM.
+    for &id in out.paragraphs.keys() {
+        let Some(node) = base.get_node(id).filter(|node| node.is_anonymous()) else {
+            continue;
+        };
+        let Some(&first) = node.children.first() else {
+            continue;
+        };
+        let mut parent = node.parent;
+        while let Some(pid) = parent {
+            if out.semantics.contains_key(&pid) {
+                parent = Some(out.li_lbody_ids.get(&pid).copied().unwrap_or(pid));
+                break;
+            }
+            parent = base.get_node(pid).and_then(|n| n.parent);
+        }
+        out.anonymous_starts.insert(id, first);
+        out.semantics.insert(
+            id,
+            crate::tagging::SemanticEntry {
+                tag: crate::tagging::PdfTag::P,
+                parent,
+                alt_text: None,
+            },
+        );
+        for child in &node.children {
+            if let Some(entry) = out.semantics.get_mut(child)
+                && entry.parent == parent
+            {
+                entry.parent = Some(id);
+            }
+        }
+    }
 }
 
 fn walk_semantics(
@@ -396,7 +506,9 @@ fn walk_semantics(
     depth: usize,
     parent_override: Option<usize>,
     out: &mut crate::drawables::Drawables,
+    tables: &mut fulgur_pdf::TableLinks,
 ) {
+    use crate::tagging::PdfTag;
     if depth >= MAX_DOM_DEPTH {
         return;
     }
@@ -405,7 +517,14 @@ fn walk_semantics(
     };
 
     let child_override = if let Some(elem) = node.element_data() {
-        if let Some(mut tag) = crate::tagging::classify_element(elem.name.local.as_ref()) {
+        // A body that is itself an inline formatting root owns the text
+        // directly. Block children already carry their own structure.
+        let tag = if Some(node_id) == out.body_id && out.paragraphs.contains_key(&node_id) {
+            Some(crate::tagging::PdfTag::P)
+        } else {
+            crate::tagging::classify_element(elem.name.local.as_ref())
+        };
+        if let Some(mut tag) = tag {
             // CSS list-style-type を読んで ListNumbering をオーバーライド
             if matches!(tag, crate::tagging::PdfTag::L { .. }) {
                 if let Some(styles) = node.primary_styles() {
@@ -445,16 +564,13 @@ fn walk_semantics(
             // attribute either. Web-aware authoring uses sr-only
             // (position:absolute + clip) or aria-hidden to keep alt
             // available to assistive tech while hiding the visual — not
-            // `visibility: hidden`. Gate here (rather than in
-            // `pdf_tag_to_krilla_tag`) so `SemanticEntry.alt_text` stays
-            // the authoritative value that downstream tag-tree code can
-            // trust.
+            // `visibility: hidden`. Gate here so the tag tree can use
+            // `SemanticEntry.alt_text` directly.
             let alt_text = if matches!(tag, crate::tagging::PdfTag::Figure) {
                 let (_opacity, visible) = extract_opacity_visible(node);
                 if visible {
-                    node.element_data()
-                        .and_then(|e| get_attr(e, "alt"))
-                        .map(|v| v.to_owned())
+                    crate::blitz_adapter::explicit_name(doc, elem)
+                        .or_else(|| get_attr(elem, "alt").map(str::to_owned))
                 } else {
                     None
                 }
@@ -463,18 +579,44 @@ fn walk_semantics(
             };
 
             let is_li = matches!(tag, crate::tagging::PdfTag::Li);
+            if let Some(language) = get_attr(elem, "lang").filter(|s| !s.trim().is_empty()) {
+                out.tag_languages.insert(node_id, language.to_owned());
+            }
+            let note = fulgur_pdf::is_document_note(&tag, get_attr(elem, "role"));
+            if note && !is_li {
+                out.note_nodes.insert(node_id);
+            } else if let Some(role) = fulgur_pdf::grouping_role(elem.name.local.as_ref()) {
+                out.grouping_roles.insert(node_id, role);
+            }
 
             if matches!(tag, crate::tagging::PdfTag::Th { .. }) {
-                let scope = get_attr(elem, "scope")
-                    .and_then(|s| match s {
-                        "row" => Some(crate::tagging::TableHeaderScope::Row),
-                        "col" | "column" => Some(crate::tagging::TableHeaderScope::Column),
-                        _ => None,
-                    })
-                    .unwrap_or(crate::tagging::TableHeaderScope::Both);
+                let scope = crate::tagging::TableHeaderScope::from_html(get_attr(elem, "scope"));
                 tag = crate::tagging::PdfTag::Th { scope };
             }
 
+            if matches!(tag, PdfTag::Th { .. } | PdfTag::Td) {
+                let spans =
+                    fulgur_pdf::cell_spans(get_attr(elem, "colspan"), get_attr(elem, "rowspan"));
+                if spans != (1, 1) {
+                    out.cell_spans.insert(node_id, spans);
+                }
+                let name = matches!(tag, PdfTag::Th { .. })
+                    .then(|| get_attr(elem, "id"))
+                    .flatten()
+                    .filter(|s| !s.is_empty());
+                let headers = get_attr(elem, "headers").unwrap_or_default();
+                if (name.is_some() || !headers.is_empty())
+                    && let Some(table) =
+                        std::iter::successors(parent_node_id, |n| out.semantics.get(n)?.parent)
+                            .find(|n| {
+                                out.semantics
+                                    .get(n)
+                                    .is_some_and(|e| matches!(e.tag, PdfTag::Table))
+                            })
+                {
+                    tables.record(table as u64, node_id, name, headers);
+                }
+            }
             out.semantics.insert(
                 node_id,
                 crate::tagging::SemanticEntry {
@@ -509,9 +651,12 @@ fn walk_semantics(
                 );
                 out.li_lbl_ids.insert(node_id, lbl_id);
                 out.li_lbody_ids.insert(node_id, lbody_id);
+                if note {
+                    out.note_nodes.insert(lbody_id);
+                }
                 // li の子は lbody_id を parent として再帰
                 for &child_id in &node.children {
-                    walk_semantics(doc, child_id, depth + 1, Some(lbody_id), out);
+                    walk_semantics(doc, child_id, depth + 1, Some(lbody_id), out, tables);
                 }
                 return; // 通常の再帰をスキップ
             }
@@ -525,7 +670,7 @@ fn walk_semantics(
     };
 
     for &child_id in &node.children {
-        walk_semantics(doc, child_id, depth + 1, child_override, out);
+        walk_semantics(doc, child_id, depth + 1, child_override, out, tables);
     }
 }
 
@@ -778,7 +923,7 @@ fn convert_multicol_paragraph_slices(
             // simplified version of the per-line shaping in
             // `inline_root::extract_paragraph` covering only `GlyphRun`s
             // — see this function's doc comment for scope notes.
-            let all_lines = shape_paragraph_glyph_runs(doc, layout_ref, &text, ctx);
+            let all_lines = shape_paragraph_glyph_runs(doc, layout_ref, &text, ctx, source_id, out);
             if all_lines.is_empty() {
                 continue;
             }
@@ -879,6 +1024,8 @@ fn shape_paragraph_glyph_runs(
     parley_layout: &parley::Layout<blitz_dom::node::TextBrush>,
     text: &std::sync::Arc<str>,
     ctx: &mut ConvertContext<'_>,
+    owner: usize,
+    out: &mut crate::drawables::Drawables,
 ) -> Vec<ShapedLine> {
     let mut shaped_lines = Vec::new();
     for line in parley_layout.lines() {
@@ -891,7 +1038,7 @@ fn shape_paragraph_glyph_runs(
                 let run = glyph_run.run();
                 let font_ref = run.font();
                 let font_index = font_ref.index;
-                let font_arc = ctx.get_or_insert_font(font_ref);
+                let font_arc = ctx.font_cache.resolve(font_ref);
                 let font_size_parley = run.font_size();
                 let font_size = font_size_parley.as_px().in_pt();
 
@@ -910,7 +1057,7 @@ fn shape_paragraph_glyph_runs(
                 let mut annotated = run
                     .visual_clusters()
                     .flat_map(|cluster| {
-                        let r = cluster.text_range();
+                        let r = cluster_source_range(&cluster);
                         cluster.glyphs().map(move |g| (r.clone(), g))
                     })
                     .skip(glyph_start);
@@ -935,6 +1082,14 @@ fn shape_paragraph_glyph_runs(
                 }
 
                 if !glyphs.is_empty() {
+                    if ctx.capture_inline {
+                        Arc::make_mut(&mut out.inline_tags).capture(
+                            doc,
+                            owner,
+                            brush.id,
+                            glyphs[0].text_range.start,
+                        );
+                    }
                     let run_text = std::sync::Arc::clone(text);
                     let run_x_offset = glyph_run.offset().as_px().in_pt();
                     items.push(LineItem::Text(ShapedGlyphRun {
@@ -1223,6 +1378,7 @@ mod semantics_tests {
             column_styles,
             multicol_geometry,
             pagination_geometry,
+            capture_inline: true,
             link_cache: Default::default(),
             viewport_size_px: Some((595.0, 842.0)),
         };
@@ -1368,30 +1524,21 @@ mod semantics_tests {
 
     #[test]
     fn dom_to_drawables_skips_unrecognised_elements() {
-        // Fixture intentionally contains only one classifiable element
-        // (`<p>`). Everything else (`<script>`, `<a>`, `<custom-tag>`,
-        // `<body>`, `<html>`) must produce no `SemanticEntry`. The
-        // assertions below pin the *exact* contents of `semantics` so
-        // any future regression that synthesises an extra entry from
-        // an unrecognised element fails immediately, regardless of
-        // which tag variant it picks.
+        // The link and custom element share one anonymous paragraph.
+        // Neither element should create its own structure entry.
         let html = "<!DOCTYPE html><html><body><script>x=1</script><a href='#'>link</a><custom-tag>y</custom-tag><p>z</p></body></html>";
         let d = build_drawables(html);
 
-        let tags: Vec<&PdfTag> = d.semantics.values().map(|e| &e.tag).collect();
-        assert_eq!(
-            d.semantics.len(),
-            1,
-            "expected exactly one semantic entry for the <p>, got {} entries: {tags:?}",
-            d.semantics.len()
-        );
-        let only_entry = d.semantics.values().next().expect("one entry asserted");
-        assert_eq!(
-            only_entry.tag,
-            PdfTag::P,
-            "the single entry must be the <p>, got {:?}",
-            only_entry.tag
-        );
+        assert_eq!(d.semantics.len(), 2);
+        assert_eq!(d.anonymous_starts.len(), 1);
+        let roots = d.semantic_children().remove(&None).unwrap();
+        assert_eq!(roots.len(), 2);
+        assert!(d.anonymous_starts.contains_key(&roots[0]));
+        assert!(!d.anonymous_starts.contains_key(&roots[1]));
+        for id in roots {
+            assert_eq!(d.semantics[&id].tag, PdfTag::P);
+            assert!(d.paragraphs.contains_key(&id));
+        }
     }
 
     #[test]
@@ -1605,11 +1752,11 @@ mod semantics_tests {
 
     #[test]
     fn walk_semantics_th_unrecognised_scope_falls_back_to_both() {
-        // An unrecognised scope value (e.g. "rowgroup") produces the Both
-        // fallback set by the `unwrap_or` in walk_semantics.
+        // An unrecognised scope value (e.g. "invalid") produces the Both
+        // fallback from TableHeaderScope::from_html.
         let html = "<!DOCTYPE html><html><body>\
             <table><tr>\
-                <th scope=\"rowgroup\">Group header</th>\
+                <th scope=\"invalid\">Group header</th>\
             </tr></table>\
             </body></html>";
         let d = build_drawables(html);
@@ -2109,6 +2256,7 @@ mod edge_case_tests {
             column_styles,
             multicol_geometry,
             pagination_geometry,
+            capture_inline: true,
             link_cache: Default::default(),
             viewport_size_px: Some((595.0, 842.0)),
         };

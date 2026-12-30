@@ -18,19 +18,16 @@ path = "src/main.rs"
 clap = { version = "4", features = ["derive"] }
 skrifa.workspace = true
 fulgur-core = { path = "../fulgur-core" }
-fulgur-blitz = { path = "../fulgur-blitz" }
-fulgur-raikiri = { path = "../fulgur-raikiri" }
+fulgur-pdf = { path = "../fulgur-pdf" }
+fulgur-blitz = { path = "../fulgur-blitz", default-features = false, features = ["verapdf"] }
+fulgur-raikiri = { path = "../fulgur-raikiri", default-features = false, features = ["fontconfig-dlopen", "verapdf"] }
 serde_json = "1"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
 [dev-dependencies]
+flpdf = "0.10"
 tempfile = "3"
 lopdf = "0.45"
 image = { version = "0.25", default-features = false, features = ["png"] }
-
-[target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
-# Blitz enables dynamic loading in the shared fontconfig-sys dependency.
-# The newer font stack must select the matching API when both backends link.
-fontique = { version = "0.11.1", default-features = false, features = ["fontconfig-dlopen"] }

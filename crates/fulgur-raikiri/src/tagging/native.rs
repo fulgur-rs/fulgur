@@ -1,0 +1,453 @@
+//! Capture semantics while each layout window is live. Keep source IDs,
+//! structure attributes and Yuba handles, never glyph runs or page DOMs.
+use super::{
+    ArtifactType, GeneratedKind, HashMap, HashSet, Ids, NodeId, Page, PdfTag, RunSource, Target,
+    accessible_name, classify, image_name, is_decorative_image,
+};
+use crate::paint::surface::Op;
+use smallvec::SmallVec;
+use std::io::{self, Write};
+use yuba::{Document, Role, Tag, TagId};
+
+pub(crate) type Links = HashMap<usize, (TagId, Option<String>)>;
+
+// Source IDs survive layout window eviction. Generated content sorts before
+// or after the owner's children, and by line and offset within a pseudo.
+pub(crate) type Order = (u64, usize, usize, usize);
+
+// Formatting-only wrappers such as <b> share a parent tag with their
+// siblings. Their ::after must follow the last descendant, not the whole
+// paragraph. Nested closing positions sort from the inside out.
+fn closing_position(dom: super::DomView<'_>, mut node: NodeId) -> (u64, usize) {
+    let mut depth = 1;
+    while let Some(last) = dom.children(node).last() {
+        node = last;
+        depth += 1;
+    }
+    (node.0, depth)
+}
+
+fn visible(page: &Page<'_>, node: NodeId) -> bool {
+    page.computed(node).is_none_or(|style| {
+        matches!(
+            style.visibility,
+            raikiri_html::computed::ComputedVisibility::Visible
+        )
+    })
+}
+
+enum Item {
+    Element(usize),
+    Content(yuba::ContentId),
+}
+// A paragraph usually has a single marked sequence and no metadata.
+// Keep its first child inline, allocating attributes only on demand.
+type Items = SmallVec<[(Order, Item); 1]>;
+struct Element {
+    role: Role,
+    items: Items,
+    properties: Option<Box<Properties>>,
+}
+struct Properties {
+    tag: Tag,
+    link_name: Option<String>,
+    reserved: Option<Box<yuba::AnnotationTag>>,
+    pending_link: bool,
+}
+impl Element {
+    fn new(role: Role) -> Self {
+        Self {
+            role,
+            items: Items::new(),
+            properties: None,
+        }
+    }
+    fn properties(&mut self) -> &mut Properties {
+        self.properties.get_or_insert_with(|| {
+            Box::new(Properties {
+                tag: Tag::new(self.role),
+                link_name: None,
+                reserved: None,
+                pending_link: false,
+            })
+        })
+    }
+}
+
+use fulgur_pdf::{HeaderRefs, TableLinks};
+
+pub(crate) struct Native {
+    root: TagId,
+    elements: Vec<Element>,
+    containers: HashMap<NodeId, usize>,
+    labels: HashMap<NodeId, usize>,
+    spans: HashMap<(NodeId, GeneratedKind), usize>,
+    loose: HashMap<NodeId, usize>,
+    repeats: HashSet<NodeId>,
+    seen: HashSet<NodeId>,
+    ids: Ids,
+    tables: Option<TableLinks>,
+}
+impl Native {
+    pub(crate) fn new(doc: &mut Document<impl Write>) -> io::Result<Self> {
+        let root = doc.tag(None, Tag::new(Role::Document))?;
+        Ok(Self {
+            root,
+            elements: vec![Element::new(Role::Document)],
+            containers: HashMap::new(),
+            labels: HashMap::new(),
+            spans: HashMap::new(),
+            loose: HashMap::new(),
+            repeats: HashSet::new(),
+            seen: HashSet::new(),
+            ids: Ids::new(),
+            tables: (doc.version() >= (1, 6)).then(TableLinks::default),
+        })
+    }
+    pub(super) fn begin_page(&mut self, page: &Page<'_>) {
+        self.ids = Ids::new();
+        let dom = page.dom();
+        for fragment in page.fragments() {
+            let node = fragment.node();
+            if fragment.repeat().is_some() {
+                self.repeats.insert(node);
+            }
+            // Empty cells and headings named by attributes may have no
+            // paint marks. Capture them before the layout window expires.
+            if fragment.kind() == raikiri_html::FragmentKind::Box
+                && match dom.local_name(node) {
+                    Some("td" | "th") => true,
+                    Some("h1" | "h2" | "h3" | "h4" | "h5" | "h6") => {
+                        ["aria-label", "aria-labelledby", "title"]
+                            .iter()
+                            .any(|attr| {
+                                dom.attr(node, attr)
+                                    .is_some_and(|value| !value.trim().is_empty())
+                            })
+                    }
+                    _ => false,
+                }
+                && visible(page, node)
+            {
+                self.container(page, node);
+            }
+        }
+    }
+    pub(super) fn end_page(&mut self) {
+        self.seen.extend(self.repeats.drain());
+        self.ids = Ids::new();
+    }
+    fn push(&mut self, parent: usize, order: Order, element: Element) -> usize {
+        let index = self.elements.len();
+        self.elements.push(element);
+        self.elements[parent]
+            .items
+            .push((order, Item::Element(index)));
+        index
+    }
+    fn container(&mut self, page: &Page<'_>, source: NodeId) -> usize {
+        let dom = page.dom();
+        let mut path = Vec::new();
+        // Text leaves share their parent's structure element. Keep their
+        // source order on marks without indexing every text node.
+        let mut cursor = if dom.kind(source) == Some(super::NodeKind::Text) {
+            dom.parent(source)
+        } else {
+            Some(source)
+        };
+        let mut parent = 0;
+        while let Some(node) = cursor {
+            if let Some(&id) = self.containers.get(&node) {
+                parent = id;
+                break;
+            }
+            path.push(node);
+            cursor = dom.parent(node);
+        }
+        for node in path.into_iter().rev() {
+            if let Some(name) = dom.local_name(node)
+                && let Some((kind, role)) = classify(page, dom, node, name, &self.ids)
+                && (!matches!(kind, PdfTag::Figure | PdfTag::H { .. }) || visible(page, node))
+            {
+                let note = fulgur_pdf::is_document_note(&kind, dom.attr(node, "role"));
+                let mut element = if note && kind != PdfTag::Li {
+                    Element::new(Role::Note)
+                } else if let Some(role) = role {
+                    Element::new(role)
+                } else {
+                    convert(&kind)
+                };
+                if let Some(language) = dom.attr(node, "lang").filter(|s| !s.trim().is_empty()) {
+                    element.properties().tag.language = Some(language.to_owned());
+                }
+                if matches!(kind, PdfTag::Figure) {
+                    element.properties().tag.alt = image_name(dom, node, &self.ids);
+                }
+                if matches!(kind, PdfTag::Th { .. } | PdfTag::Td) {
+                    if let Some(tables) = &mut self.tables {
+                        let id = (element.role == Role::TH)
+                            .then(|| dom.attr(node, "id"))
+                            .flatten()
+                            .filter(|s| !s.is_empty());
+                        let headers = dom.attr(node, "headers").unwrap_or_default();
+                        if (id.is_some() || !headers.is_empty())
+                            && let Some(table) =
+                                std::iter::successors(dom.parent(node), |&n| dom.parent(n))
+                                    .find(|&n| dom.local_name(n) == Some("table"))
+                        {
+                            tables.record(table.0, self.elements.len(), id, headers);
+                        }
+                    }
+                    let (cols, rows) = fulgur_pdf::cell_spans(
+                        dom.attr(node, "colspan"),
+                        dom.attr(node, "rowspan"),
+                    );
+                    if (cols, rows) != (1, 1) {
+                        let tag = &mut element.properties().tag;
+                        tag.col_span = cols;
+                        tag.row_span = rows;
+                    }
+                }
+                if matches!(kind, PdfTag::H { .. } | PdfTag::Link)
+                    && let Some(name) = accessible_name(dom, node, &self.ids)
+                {
+                    if kind == PdfTag::Link {
+                        element.properties().link_name = Some(name);
+                    } else {
+                        element.properties().tag.title = Some(name);
+                    }
+                }
+                parent = self.push(parent, (node.0, 0, 0, 0), element);
+                if kind == PdfTag::Li {
+                    let label = self.push(parent, (0, 0, 0, 0), Element::new(Role::Lbl));
+                    self.labels.insert(node, label);
+                    parent = self.push(parent, (1, 0, 0, 0), Element::new(Role::LBody));
+                    if note {
+                        parent = self.push(parent, (0, 0, 0, 0), Element::new(Role::Note));
+                    }
+                }
+            }
+            self.containers.insert(node, parent);
+        }
+        parent
+    }
+    pub(crate) fn link(&mut self, page: &Page<'_>, owner: NodeId, deferred: bool) -> Option<usize> {
+        let index = self.container(page, owner);
+        let element = &mut self.elements[index];
+        if element.role != Role::Link {
+            return None;
+        }
+        if deferred {
+            element.properties().pending_link = true;
+        }
+        Some(index)
+    }
+
+    // All fragments of a link share one future structure element.
+    pub(crate) fn annotation_parent(
+        &mut self,
+        doc: &mut Document<impl Write>,
+        index: usize,
+    ) -> io::Result<(&mut yuba::AnnotationTag, Option<&str>)> {
+        let properties = self.elements[index].properties();
+        if properties.reserved.is_none() {
+            properties.reserved = Some(Box::new(doc.reserve_annotation_tag()?));
+        }
+        Ok((
+            properties.reserved.as_deref_mut().unwrap(),
+            properties.link_name.as_deref(),
+        ))
+    }
+    pub(super) fn mark(&mut self, page: &Page<'_>, target: Target<'_, '_>) -> Op {
+        let decoration = || Op::Artifact(ArtifactType::Layout);
+        let dom = page.dom();
+        let (source, generated, place) = match target {
+            Target::Artifact(kind) => return Op::Artifact(kind),
+            Target::Run(run) => match run.source {
+                RunSource::Text(node) => (node, None, (0, 0)),
+                RunSource::Generated(owner, kind) => {
+                    (owner, Some(kind), (run.line.index, run.text_offset))
+                }
+                _ => return decoration(),
+            },
+            Target::Replaced(node)
+                if !visible(page, node) || is_decorative_image(dom, node, &self.ids) =>
+            {
+                return decoration();
+            }
+            Target::Replaced(node) => (node, None, (0, 0)),
+            Target::MarkerImage(owner) => (owner, Some(GeneratedKind::Marker), (0, 0)),
+            Target::GeneratedImage(image) => {
+                let place = page
+                    .generated_image_text_position(image)
+                    .map(|(line, offset)| (line.index, offset.unwrap_or(0)))
+                    .unwrap_or_default();
+                (image.owner, Some(image.kind), place)
+            }
+        };
+        if !self.repeats.is_empty() {
+            let mut current = Some(source);
+            while let Some(node) = current {
+                if self.repeats.contains(&node) && self.seen.contains(&node) {
+                    return decoration();
+                }
+                current = dom.parent(node);
+            }
+        }
+        let mut id = self.container(page, source);
+        if id == 0 {
+            id = if let Some(&p) = self.loose.get(&source) {
+                p
+            } else {
+                let p = self.push(0, (source.0, 0, 0, 0), Element::new(Role::P));
+                self.loose.insert(source, p);
+                p
+            };
+        }
+        let mut order = (source.0, 0, place.0, place.1);
+        if let Some(kind) = generated {
+            let label = (kind == GeneratedKind::Marker)
+                .then(|| self.labels.get(&source).copied())
+                .flatten();
+            if let Some(index) = label {
+                id = index;
+            }
+            if kind == GeneratedKind::After {
+                (order.0, order.1) = closing_position(dom, source);
+            }
+            if let Some(alt) = page.generated_alt_text(source, kind) {
+                if alt.is_empty() {
+                    return decoration();
+                }
+                if label.is_none() {
+                    id = if let Some(&span) = self.spans.get(&(source, kind)) {
+                        span
+                    } else {
+                        let span = self.push(id, order, Element::new(Role::Span));
+                        self.spans.insert((source, kind), span);
+                        span
+                    };
+                }
+                self.elements[id].properties().tag.alt = Some(alt);
+            }
+        }
+        Op::Mark(id, order)
+    }
+    pub(crate) fn record(&mut self, index: usize, key: Order, content: yuba::ContentId) {
+        self.elements[index]
+            .items
+            .push((key, Item::Content(content)));
+    }
+    // Drop all DOM lookup tables before allocating the PDF structure tree.
+    fn into_tree(self) -> (TagId, Vec<Element>, HeaderRefs) {
+        let elements = self.elements;
+        let headers = self.tables.map(TableLinks::resolve).unwrap_or_default();
+        (self.root, elements, headers)
+    }
+    pub(crate) fn finish(self, doc: &mut Document<impl Write>) -> io::Result<Links> {
+        let (root, mut elements, headers) = self.into_tree();
+        let mut links = Links::new();
+        // Emit depth-first so wide sibling lists do not require a second
+        // set of live Yuba elements. Only unresolved links stay open.
+        let mut stack = vec![(
+            None,
+            root,
+            fulgur_pdf::RowContext::default(),
+            ordered(&mut elements[0]),
+        )];
+        while let Some((_, parent, rows, items)) = stack.last_mut() {
+            match items.next() {
+                Some((_, Item::Content(content))) => doc.attach_tag(parent, &content)?,
+                Some((_, Item::Element(child))) => {
+                    let element = &mut elements[child];
+                    let Properties {
+                        mut tag,
+                        link_name,
+                        reserved,
+                        pending_link,
+                    } = match element.properties.take() {
+                        Some(p) => *p,
+                        None => Properties {
+                            tag: Tag::new(element.role),
+                            link_name: None,
+                            reserved: None,
+                            pending_link: false,
+                        },
+                    };
+                    let link = pending_link.then_some((child, link_name));
+                    headers.apply(child, &mut tag);
+                    let child_rows = rows.child(&mut tag, || {
+                        items.as_slice().iter().filter(|(_, item)| {
+                            matches!(item, Item::Element(index) if elements[*index].role == Role::TR)
+                        }).count()
+                    });
+                    let id = if let Some(reserved) = reserved {
+                        doc.tag_annotations(parent, tag, *reserved)?
+                    } else {
+                        doc.tag(Some(parent), tag)?
+                    };
+                    stack.push((link, id, child_rows, ordered(&mut elements[child])));
+                }
+                None => {
+                    let (link, id, _, _) = stack.pop().unwrap();
+                    if let Some((index, name)) = link {
+                        links.insert(index, (id, name));
+                    } else {
+                        doc.close_tag(&id)?;
+                    }
+                }
+            }
+        }
+        Ok(links)
+    }
+}
+
+fn ordered(element: &mut Element) -> smallvec::IntoIter<[(Order, Item); 1]> {
+    let mut items = std::mem::take(&mut element.items);
+    if !items.is_sorted_by_key(|(order, _)| *order) {
+        items.sort_by_key(|(order, _)| *order);
+    }
+    items.into_iter()
+}
+
+fn convert(kind: &PdfTag) -> Element {
+    let tag = fulgur_pdf::structure_tag(kind);
+    let mut element = Element::new(tag.role);
+    if tag.numbering.is_some() || tag.scope.is_some() {
+        element.properties().tag = tag;
+    }
+    element
+}
+
+#[cfg(test)]
+mod storage_tests {
+    use super::*;
+    #[test]
+    fn header_links_leave_data_cells_sparse_until_emission() {
+        let mut cells = vec![Element::new(Role::TH)];
+        cells.extend((0..10000).map(|_| Element::new(Role::TD)));
+        let mut table = TableLinks::default();
+        table.record(1, 0, Some("key"), "");
+        for i in 1..cells.len() {
+            table.record(1, i, None, "key");
+        }
+        let refs = table.resolve();
+        let mut header = Tag::new(Role::TH);
+        refs.apply(0, &mut header);
+        assert_eq!(header.table_headers.unwrap().id.as_deref(), Some("th0"));
+        assert!(cells[1..].iter().all(|cell| cell.properties.is_none()));
+        for index in [10000, 1, 5237] {
+            let mut tag = Tag::new(Role::TD);
+            refs.apply(index, &mut tag);
+            assert_eq!(tag.table_headers.unwrap().headers, ["th0"]);
+        }
+    }
+
+    #[test]
+    fn one_child_and_default_attributes_stay_inline() {
+        let mut e = Element::new(Role::P);
+        e.items.push(((7, 0, 0, 0), Item::Element(3)));
+        assert!(!e.items.spilled());
+        assert!(e.properties.is_none());
+    }
+}

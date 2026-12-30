@@ -1,4 +1,4 @@
-//! Gradient background images (CSS Images 3 §3) as Krilla shadings.
+//! Gradient background images (CSS Images 3 §3) as PDF shadings.
 //!
 //! A gradient has no natural size, so a background layer sizes, places and
 //! repeats it in tiles like any other image (CSS Backgrounds 3 §2); the
@@ -6,16 +6,10 @@
 //! interpolated in sRGB, the PDF shading's color space; the
 //! `<color-interpolation-method>` of CSS Images 4 is not applied.
 
+mod resolved;
 use super::shape::RoundedRect;
-use super::surface::Surface;
+use super::surface::{Area, Surface};
 use super::tiling;
-use krilla::color::rgb;
-use krilla::geom::{Path, Transform};
-use krilla::num::NormalizedF32;
-use krilla::paint::{
-    Fill, FillRule, LinearGradient as KrillaLinear, Paint, RadialGradient as KrillaRadial,
-    SpreadMethod, Stop, SweepGradient,
-};
 use raikiri_html::PaintRect;
 use raikiri_html::computed::{
     AnglePercentage, AngularColorStop, ComputedBackgroundLayer, ComputedBackgroundSize,
@@ -25,6 +19,10 @@ use raikiri_html::computed::{
     RadialShape, RadialSize, VerticalSide,
 };
 use raikiri_html::image_geometry::background_tiles;
+pub(crate) use resolved::Layer;
+pub(super) use resolved::Resolved;
+use resolved::{Domain, Stop};
+use yuba::geom::{NormalizedF32, Transform};
 
 /// Draw the gradient `gradient` of the background layer `layer`.
 ///
@@ -39,10 +37,10 @@ pub(super) fn paint_layer(
     layer: &ComputedBackgroundLayer,
     (positioning, painting): (PaintRect, PaintRect),
     current: CssColor,
-    (path, rule): (&Path, FillRule),
-) {
+    area: Area,
+) -> fulgur_core::Result<()> {
     let Some(size) = tile_size(&layer.size, positioning) else {
-        return;
+        return Ok(());
     };
     let rect = |rect: PaintRect| {
         (
@@ -62,7 +60,7 @@ pub(super) fn paint_layer(
         )
     };
     let Some(mut tiles) = place(size) else {
-        return;
+        return Ok(());
     };
     // Repeated tiles below one pixel cannot be drawn without coverage gaps;
     // like browsers and Raikiri's own painter, such an axis repeats the
@@ -76,57 +74,59 @@ pub(super) fn paint_layer(
     );
     if widened != size {
         let Some(wider) = place(widened) else {
-            return;
+            return Ok(());
         };
         tiles = wider;
     }
     let (width, height) = (tiles.width as f32, tiles.height as f32);
-    let fill_with = |paint: &Paint, rule: FillRule| {
-        Some(Fill {
-            paint: paint.clone(),
-            opacity: NormalizedF32::ONE,
-            rule,
-        })
-    };
     // A single tile is built where it is drawn. When it covers the painting
     // area, as the default `auto` size and `padding-box` origin do for a box
     // without borders, the area is filled directly.
     if let ([x], [y]) = (tiles.x.as_slice(), tiles.y.as_slice()) {
         let tile = RoundedRect::rect(*x as f32, *y as f32, width, height);
-        let (Some(fill), Some(cell)) = (paint(gradient, &tile, current), tile.path()) else {
-            return;
+        let Some(resolved) = resolve(gradient, &tile, current) else {
+            return Ok(());
         };
         let covers = tile.x <= painting.x
             && tile.y <= painting.y
             && tile.x + tile.width >= painting.x + painting.width
             && tile.y + tile.height >= painting.y + painting.height;
-        if covers {
-            surface.set_fill(fill_with(&fill, rule));
-            surface.draw_path(path);
+        let area = if covers {
+            area
         } else {
-            surface.push_clip_path(path, &rule);
-            surface.set_fill(fill_with(&fill, FillRule::NonZero));
-            surface.draw_path(&cell);
+            area.clip(surface);
+            Area::Box(tile)
+        };
+        let layer = Layer {
+            gradient: resolved,
+            area,
+            placement: resolved::Placement::Fill,
+        };
+        layer.paint(surface);
+        if !covers {
             surface.pop();
         }
-        return;
+        return Ok(());
     }
     // `round` rescales the tile, so the gradient is built for the used size.
     let tile = RoundedRect::rect(0.0, 0.0, width, height);
-    let (Some(fill), Some(cell)) = (paint(gradient, &tile, current), tile.path()) else {
-        return;
+    let Some(resolved) = resolve(gradient, &tile, current) else {
+        return Ok(());
     };
-    surface.push_clip_path(path, &rule);
-    tiling::draw(
-        surface,
-        (&tiles.x, &tiles.y),
-        (tiles.width, tiles.height),
-        &mut |tile| {
-            tile.set_fill(fill_with(&fill, FillRule::NonZero));
-            tile.draw_path(&cell);
-        },
-    );
+    let layer = Layer {
+        gradient: resolved,
+        area: Area::Box(tile),
+        placement: resolved::Placement::Grid(tiling::Grid::new(
+            tiles.x,
+            tiles.y,
+            tiles.width,
+            tiles.height,
+        )?),
+    };
+    area.clip(surface);
+    layer.paint(surface);
     surface.pop();
+    Ok(())
 }
 
 /// The used size of a gradient tile (CSS Backgrounds 3 §3.9), before
@@ -154,14 +154,12 @@ fn tile_size(size: &ComputedBackgroundSize, area: PaintRect) -> Option<(f64, f64
         .then_some((width, height))
 }
 
-/// A Krilla paint for `gradient` drawn in `area` (the gradient box), or
-/// `None` when there is nothing to draw. `current` resolves
-/// `currentcolor` stops.
-pub(super) fn paint(
+/// Resolve a CSS gradient in its image box before slicing or tiling it.
+pub(super) fn resolve(
     gradient: &ComputedGradient,
     area: &RoundedRect,
     current: CssColor,
-) -> Option<Paint> {
+) -> Option<Resolved> {
     if area.is_empty() {
         return None;
     }
@@ -176,7 +174,11 @@ pub(super) fn paint(
 /// CSS Images 3 §3.1.1: the gradient line passes through the center of the
 /// box at the gradient angle, and its length makes the corners in the
 /// direction of the line (and its opposite) reach the 100% (and 0%) stop.
-fn linear_paint(gradient: &LinearGradient, area: &RoundedRect, current: CssColor) -> Option<Paint> {
+fn linear_paint(
+    gradient: &LinearGradient,
+    area: &RoundedRect,
+    current: CssColor,
+) -> Option<Resolved> {
     let (w, h) = (area.width, area.height);
     // Unit direction of the line in y-down space.
     let (dx, dy) = match gradient.direction {
@@ -223,29 +225,30 @@ fn linear_paint(gradient: &LinearGradient, area: &RoundedRect, current: CssColor
     let stops = resolve_positions(&gradient.stops, length, current);
     // The line runs from corner to corner, so one repetition of it covers
     // the box.
-    let repeat = gradient.repeating.then_some((0.0, 1.0));
-    let line = ColorLine::new(&stops, repeat, ALL)?;
+    let line = if gradient.repeating {
+        ColorLine::periodic(&stops, 1.)?
+    } else {
+        ColorLine::new(&stops, None, ALL)?
+    };
     let at = |t: f32| (start.0 + dx * length * t, start.1 + dy * length * t);
     let (x1, y1) = at(line.start);
     let (x2, y2) = at(line.end);
-    Some(
-        KrillaLinear {
-            x1,
-            y1,
-            x2,
-            y2,
-            transform: Transform::identity(),
-            spread_method: SpreadMethod::Pad,
-            stops: line.stops,
-            anti_alias: false,
-        }
-        .into(),
-    )
+    Some(Resolved {
+        spread: yuba::GradientSpread::Pad,
+        shape: yuba::Gradient::Linear([x1, y1, x2, y2]),
+        transform: Transform::identity(),
+        domain: line.interval.map_or(Domain::Full, Domain::Period),
+        stops: line.stops,
+    })
 }
 
 /// CSS Images 3 §3.2. PDF radial shadings are circular, so an ellipse is a
 /// circle of the horizontal radius scaled vertically about the center.
-fn radial_paint(gradient: &RadialGradient, area: &RoundedRect, current: CssColor) -> Option<Paint> {
+fn radial_paint(
+    gradient: &RadialGradient,
+    area: &RoundedRect,
+    current: CssColor,
+) -> Option<Resolved> {
     let (w, h) = (area.width, area.height);
     let (px, py) = resolve_position(gradient.position, w, h);
     let (rx, ry) = radial_size(gradient.shape, gradient.size, px, py, w, h);
@@ -257,19 +260,13 @@ fn radial_paint(gradient: &RadialGradient, area: &RoundedRect, current: CssColor
         if last.a == 0 {
             return None;
         }
-        return Some(
-            KrillaLinear {
-                x1: area.x,
-                y1: area.y,
-                x2: area.x + w,
-                y2: area.y,
-                transform: Transform::identity(),
-                spread_method: SpreadMethod::Pad,
-                stops: ColorLine::flat(last).stops,
-                anti_alias: false,
-            }
-            .into(),
-        );
+        return Some(Resolved {
+            spread: yuba::GradientSpread::Pad,
+            shape: yuba::Gradient::Linear([area.x, area.y, area.x + w, area.y]),
+            transform: Transform::identity(),
+            domain: Domain::Full,
+            stops: ColorLine::flat(last).stops,
+        });
     }
     let stops = resolve_positions(&gradient.stops, rx, current);
     // Repetitions reach from the center to the farthest corner, in units of
@@ -278,27 +275,28 @@ fn radial_paint(gradient: &RadialGradient, area: &RoundedRect, current: CssColor
         .iter()
         .map(|(x, y)| ((x - px) / rx).hypot((y - py) / ry))
         .fold(0.0, f32::max);
-    let repeat = gradient.repeating.then_some((0.0, reach));
-    let line = ColorLine::new(&stops, repeat, (0.0, f32::INFINITY))?;
+    let line = if gradient.repeating {
+        ColorLine::periodic(&stops, reach)?
+    } else {
+        ColorLine::resolve(
+            &stops,
+            None,
+            (0.0, f32::INFINITY),
+            usize::MAX,
+            Extent::Pad(reach),
+        )?
+    };
     let (cx, cy) = (area.x + px, area.y + py);
     // Scale y by `ry / rx` about the center.
     let scale = ry / rx;
     let transform = Transform::from_row(1.0, 0.0, 0.0, scale, 0.0, cy * (1.0 - scale));
-    Some(
-        KrillaRadial {
-            fx: cx,
-            fy: cy,
-            fr: (line.start * rx).max(0.0),
-            cx,
-            cy,
-            cr: line.end * rx,
-            transform,
-            spread_method: SpreadMethod::Pad,
-            stops: line.stops,
-            anti_alias: false,
-        }
-        .into(),
-    )
+    Some(Resolved {
+        spread: yuba::GradientSpread::Pad,
+        shape: yuba::Gradient::Radial([cx, cy, (line.start * rx).max(0.), cx, cy, line.end * rx]),
+        transform,
+        domain: line.interval.map_or(Domain::Full, Domain::Period),
+        stops: line.stops,
+    })
 }
 
 /// CSS Images 3 §3.2.2 ending-shape size, as `(rx, ry)`. `(px, py)` is the
@@ -360,38 +358,38 @@ fn radial_size(
 }
 
 /// CSS Images 4 §3.3 conic gradients: 0deg points up and angles grow
-/// clockwise. Krilla's sweep angles start at the positive x axis and grow
-/// towards the positive y axis, which in this y-down space is also
-/// clockwise, so the two differ by a quarter turn.
-fn conic_paint(gradient: &ConicGradient, area: &RoundedRect, current: CssColor) -> Option<Paint> {
+/// clockwise. PDF sweep angles start on the positive x axis.
+fn conic_paint(
+    gradient: &ConicGradient,
+    area: &RoundedRect,
+    current: CssColor,
+) -> Option<Resolved> {
     let (px, py) = resolve_position(gradient.position, area.width, area.height);
     let stops = resolve_angular_positions(&gradient.stops, current);
-    // Krilla draws every sweep with a PostScript function, which repeats
-    // the stops itself; expanding them would exceed the stop count it
-    // supports. A non-repeating gradient shows one turn.
-    let visible = if gradient.repeating { ALL } else { (0.0, 1.0) };
-    let line = ColorLine::with_limit(&stops, None, visible, MAX_SWEEP_STOPS)?;
-    let (cx, cy) = (area.x + px, area.y + py);
-    Some(
-        SweepGradient {
-            cx,
-            cy,
-            // The sweep's angles run over [0, 360) from the positive x
-            // axis, so the gradient is rotated to start there instead of
-            // having a domain that crosses the wrap.
-            start_angle: line.start * 360.0,
-            end_angle: line.end * 360.0,
-            transform: Transform::from_rotate_at(gradient.angle.0 - 90.0, cx, cy),
-            spread_method: if gradient.repeating {
-                SpreadMethod::Repeat
-            } else {
-                SpreadMethod::Pad
-            },
-            stops: line.stops,
-            anti_alias: false,
-        }
-        .into(),
+    sweep_paint(
+        &stops,
+        gradient.repeating,
+        [area.x + px, area.y + py, gradient.angle.0 - 90.],
     )
+}
+
+// Resolve once, before the page retains the drawing command. Repeating sweeps retain one period.
+fn sweep_paint(stops: &[ColorStop], repeating: bool, geometry: [f32; 3]) -> Option<Resolved> {
+    let turn = (0., 1.);
+    let shape = yuba::Gradient::Sweep(geometry);
+    let line = if repeating {
+        ColorLine::periodic(stops, 1.)?
+    } else {
+        ColorLine::resolve(stops, None, turn, usize::MAX, Extent::Turn)?
+    };
+    Some(Resolved {
+        shape,
+        spread: yuba::GradientSpread::Pad,
+        // The mesh already includes the starting angle.
+        transform: Transform::identity(),
+        domain: line.interval.map_or(Domain::Full, Domain::Period),
+        stops: line.stops,
+    })
 }
 
 fn stop_color(color: GradientStopColor, current: CssColor) -> CssColor {
@@ -546,7 +544,9 @@ fn sample_hint(
         emit(hint, if hint == start { b } else { a });
         return;
     }
-    let h = (hint - start) / (end - start);
+    // Two finite CSS offsets can have a difference larger than f32::MAX.
+    let span = f64::from(end) - f64::from(start);
+    let h = ((f64::from(hint) - f64::from(start)) / span) as f32;
     if (h - 0.5).abs() <= f32::EPSILON {
         return;
     }
@@ -555,7 +555,7 @@ fn sample_hint(
     let power = -h.log2();
     for i in 1..steps {
         let t = i as f32 / steps as f32;
-        let x = start + (end - start) * t.powf(power);
+        let x = (f64::from(start) + span * f64::from(t.powf(power))) as f32;
         if x > start && x < end {
             emit(x, mix_premultiplied(a, b, t));
         }
@@ -569,6 +569,7 @@ const ALL: (f32, f32) = (f32::NEG_INFINITY, f32::INFINITY);
 /// segment from `start` to `end`, expressed as fractions of the gradient
 /// line. The shading pads: its end colors extend beyond the segment.
 struct ColorLine {
+    interval: Option<std::ops::Range<f32>>,
     start: f32,
     end: f32,
     stops: Vec<Stop>,
@@ -577,19 +578,62 @@ struct ColorLine {
 /// Upper bound on the stops a repeating gradient expands to.
 const MAX_REPEATED_STOPS: usize = 4096;
 
-// Krilla 0.7 trims longer PostScript sweeps by index, losing authored stops.
+// Test budget for preserving authored stops during hint interpolation.
+#[cfg(test)]
 const MAX_SWEEP_STOPS: usize = 97;
 
+enum Extent {
+    /// Extend a hard edge into the painted area, up to the farthest corner.
+    Pad(f32),
+    /// A sweep mesh must span a full turn.
+    Turn,
+    /// Keep one exact period for the repeating function.
+    Period,
+}
+
 impl ColorLine {
+    /// Retain just one CSS period. Reduce the phase in f64 and normalize
+    /// before sampling alpha so distant stops preserve their relative offsets.
+    fn periodic(stops: &[ColorStop], reach: f32) -> Option<Self> {
+        if stops.len() < 2 || !reach.is_finite() || reach <= 0. {
+            return None;
+        }
+        let (mut fixed, colors) = fixed_stops(stops, None, usize::MAX);
+        let first = f64::from(fixed[0]);
+        let period = f64::from(*fixed.last()?) - first;
+        if !period.is_finite() || period <= 0. || !((f64::from(reach) / period) as f32).is_finite()
+        {
+            return Some(Self::flat(*colors.last()?));
+        }
+        let phase = first.rem_euclid(period);
+        let extent = f64::from(reach);
+        let interval = (phase / extent) as f32..((phase + period) / extent) as f32;
+        if !interval.end.is_finite() {
+            // The entire visible range is inside a fraction of one period.
+            return Self::resolve(
+                stops,
+                Some((0., reach)),
+                (0., reach),
+                usize::MAX,
+                Extent::Pad(reach),
+            );
+        }
+        for p in &mut fixed {
+            *p = ((f64::from(*p) - first) / period) as f32;
+        }
+        let mut line = Self::from_fixed(fixed, colors, ALL, usize::MAX, Extent::Period)?;
+        line.start = 0.;
+        line.end = reach;
+        line.interval = Some(interval);
+        Some(line)
+    }
+
     /// CSS Images 3 §3.4.3 stop fix-up, then a remap of the stops to the
     /// span between the first and the last one, since PDF stop offsets
     /// cannot leave [0, 1].
     ///
     /// `repeat` holds the part of the gradient line a repeating gradient
-    /// must cover. Its stops are repeated across that part (§3.4.4) rather
-    /// than left to a repeating shading: Krilla writes those as PostScript
-    /// functions, which PDF/A forbids and some viewers draw wrongly, and has
-    /// none for radial shadings.
+    /// must cover when the normalized period exceeds the numeric range.
     ///
     /// `visible` is the part of the line that can be seen; the stops are
     /// cut to it, keeping the colors the line has at its ends. A radial
@@ -600,14 +644,15 @@ impl ColorLine {
     /// interpolates color and opacity separately, reproduces interpolation
     /// in premultiplied alpha (CSS Images 4 §3.4.4, CSS Color 4 §12.3).
     fn new(stops: &[ColorStop], repeat: Option<(f32, f32)>, visible: (f32, f32)) -> Option<Self> {
-        Self::with_limit(stops, repeat, visible, usize::MAX)
+        Self::resolve(stops, repeat, visible, usize::MAX, Extent::Pad(1.))
     }
 
-    fn with_limit(
+    fn resolve(
         stops: &[ColorStop],
         repeat: Option<(f32, f32)>,
         visible: (f32, f32),
         limit: usize,
+        extent: Extent,
     ) -> Option<Self> {
         if stops.len() < 2 {
             return None;
@@ -664,42 +709,74 @@ impl ColorLine {
             fixed = expanded;
             colors = expanded_colors;
         }
-        (fixed, colors) = trim_below(&fixed, &colors, visible.0);
-        (fixed, colors) = trim_above(&fixed, &colors, visible.1);
-        (fixed, colors) = premultiplied(&fixed, &colors, limit);
-        let (mut start, mut end) = (fixed[0], fixed[fixed.len() - 1]);
-        if end - start <= f32::EPSILON {
-            // Every stop at one point: a hard edge from the first color to
-            // the last, on a segment just long enough to hold it.
-            start -= 1e-4;
-            end += 1e-4;
+        Self::from_fixed(fixed, colors, visible, limit, extent)
+    }
+
+    fn from_fixed(
+        mut fixed: Vec<f32>,
+        mut colors: Vec<CssColor>,
+        visible: (f32, f32),
+        limit: usize,
+        extent: Extent,
+    ) -> Option<Self> {
+        if fixed[0] < visible.0 {
+            (fixed, colors) = trim_below(&fixed, &colors, visible.0);
+        }
+        if *fixed.last()? > visible.1 {
+            (fixed, colors) = trim_above(&fixed, &colors, visible.1);
+        }
+        if colors.iter().any(|color| color.a != colors[0].a) {
+            (fixed, colors) = premultiplied(&fixed, &colors, limit);
+        }
+        let last = fixed.len() - 1;
+        let (mut start, mut end) = (fixed[0], fixed[last]);
+        match extent {
+            Extent::Turn => (start, end) = visible,
+            Extent::Pad(reach) => {
+                // PDF allows repeated interior offsets but needs a single
+                // color at each endpoint. Make visible jumps interior.
+                if fixed.get(1) == Some(&start) {
+                    start = start.min(0.);
+                }
+                if last > 0 && fixed[last - 1] == end {
+                    end = end.max(reach);
+                }
+            }
+            Extent::Period => {}
+        }
+        if end <= start {
+            return Some(Self::flat(if end <= 0. { colors[last] } else { colors[0] }));
         }
         let span = end - start;
-        let mut offsets: Vec<f32> = fixed
-            .iter()
-            .map(|position| ((position - start) / span).clamp(0.0, 1.0))
-            .collect();
-        // Stops at one position make a hard edge; give each a distinct
-        // offset so every stitched segment has a length.
-        let step = (1e-3 / offsets.len() as f32).min(1e-5);
-        for index in 1..offsets.len() {
-            offsets[index] = offsets[index].max(offsets[index - 1] + step);
+        let mut stops = Vec::with_capacity(
+            fixed.len() + usize::from(start < fixed[0]) + usize::from(end > fixed[last]),
+        );
+        stops.push(stop(0., colors[0]));
+        for (position, color) in fixed.into_iter().zip(colors.iter().copied()) {
+            let t = (position - start) / span;
+            if t <= 0. {
+                stops[0].color = color;
+            } else if t >= 1. {
+                stops.push(stop(1., color));
+                break;
+            } else {
+                stops.push(stop(t, color));
+            }
         }
-        let mut limit = 1.0;
-        for offset in offsets.iter_mut().rev() {
-            *offset = offset.min(limit);
-            limit = *offset - step;
+        if stops.last()?.offset != NormalizedF32::ONE {
+            stops.push(stop(1., colors[last]));
         }
-        let stops = offsets
-            .iter()
-            .zip(&colors)
-            .map(|(offset, color)| stop(*offset, *color))
-            .collect();
-        Some(Self { start, end, stops })
+        Some(Self {
+            start,
+            end,
+            stops,
+            interval: None,
+        })
     }
 
     fn flat(color: CssColor) -> Self {
         Self {
+            interval: None,
             start: 0.0,
             end: 1.0,
             stops: vec![stop(0.0, color), stop(1.0, color)],
@@ -761,9 +838,6 @@ fn premultiplied(
     colors: &[CssColor],
     limit: usize,
 ) -> (Vec<f32>, Vec<CssColor>) {
-    if colors.iter().all(|color| color.a == colors[0].a) {
-        return (positions.to_vec(), colors.to_vec());
-    }
     let transparent = colors.iter().filter(|c| c.a == 0).count();
     let available = limit.saturating_sub(1 + transparent);
     let alpha_steps = (available / (colors.len() - 1)).clamp(1, usize::from(ALPHA_STEPS)) as u8;
@@ -826,8 +900,7 @@ fn mix_premultiplied(a: CssColor, b: CssColor, t: f32) -> CssColor {
 fn stop(offset: f32, color: CssColor) -> Stop {
     Stop {
         offset: NormalizedF32::new(offset.clamp(0.0, 1.0)).unwrap_or(NormalizedF32::ZERO),
-        color: rgb::Color::new(color.r, color.g, color.b).into(),
-        opacity: NormalizedF32::new(f32::from(color.a) / 255.0).unwrap_or(NormalizedF32::ONE),
+        color,
     }
 }
 
@@ -862,9 +935,10 @@ fn fix_up(positions: &[Option<f32>]) -> Vec<f32> {
             .find(|&i| fixed[i].is_some())
             .unwrap_or(count - 1);
         let after = fixed[after_index].unwrap_or(before);
-        let steps = (after_index - index + 1) as f32;
+        let before = f64::from(before);
+        let step = (f64::from(after) - before) / (after_index - index + 1) as f64;
         for (offset, slot) in fixed[index..after_index].iter_mut().enumerate() {
-            *slot = Some(before + (after - before) * (offset as f32 + 1.0) / steps);
+            *slot = Some((before + step * (offset + 1) as f64) as f32);
         }
         index = after_index;
     }
@@ -919,6 +993,25 @@ mod tests {
     }
 
     #[test]
+    fn sweep_resolves_only_the_range_used_by_the_target() {
+        let mut stops = solid_stops(
+            [0.25, 0.5],
+            CssColor {
+                r: 255,
+                g: 0,
+                b: 0,
+                a: 255,
+            },
+        );
+        stops[1].color.r = 0;
+        let mesh = sweep_paint(&stops, true, [10., 20., 45.]).unwrap();
+        assert_eq!(mesh.stops.len(), 2);
+        assert!(matches!(mesh.domain, Domain::Period(ref r) if *r == (0.0..0.25)));
+        assert_eq!(mesh.transform, Transform::identity());
+        assert_eq!(mesh.spread, yuba::GradientSpread::Pad);
+    }
+
+    #[test]
     fn sweeps_keep_authored_stops_with_multiple_hints_and_alpha() {
         for alpha in [255, 128, 0] {
             let stops: Vec<_> = (0..=8)
@@ -942,7 +1035,8 @@ mod tests {
                     },
                 })
                 .collect();
-            let line = ColorLine::with_limit(&stops, None, ALL, MAX_SWEEP_STOPS).unwrap();
+            let line =
+                ColorLine::resolve(&stops, None, ALL, MAX_SWEEP_STOPS, Extent::Period).unwrap();
             assert!(line.stops.len() > stops.len());
             assert!(line.stops.len() <= MAX_SWEEP_STOPS);
             for stop in &stops {
@@ -969,6 +1063,9 @@ mod tests {
         stops[1].color.r = 255;
         stops[1].hint = Some(0.25 / 1024.);
         let line = ColorLine::new(&stops, Some((0., 1.)), ALL).unwrap();
+        let native = ColorLine::periodic(&stops, 1.).unwrap();
+        assert_eq!(native.stops.len(), 17);
+        assert_eq!(native.interval, Some(0.0..1. / 1024.));
         assert!(line.stops.len() > 2048);
         assert!(line.stops.len() <= MAX_REPEATED_STOPS);
     }
@@ -1073,7 +1170,124 @@ mod tests {
     }
 
     #[test]
-    fn coincident_stops_get_distinct_offsets_inside_the_domain() {
+    fn implicit_stops_keep_their_phase_across_large_finite_endpoints() {
+        let red = CssColor {
+            r: 255,
+            g: 0,
+            b: 0,
+            a: 255,
+        };
+        let mut stops = solid_stops([-f32::MAX, 0., f32::MAX], red);
+        stops[1].position = None;
+        stops[1].color.b = 255;
+        let line = ColorLine::periodic(&stops, 4.).unwrap();
+        let offsets: Vec<_> = line.stops.iter().map(|s| s.offset.get()).collect();
+        assert_eq!(offsets, [0., 0.5, 1.]);
+        assert!(line.interval.unwrap().end.is_finite());
+    }
+
+    #[test]
+    fn a_quarter_hint_survives_a_span_larger_than_f32() {
+        let red = CssColor {
+            r: 255,
+            g: 0,
+            b: 0,
+            a: 255,
+        };
+        let mut stops = solid_stops([-f32::MAX, f32::MAX], red);
+        stops[1].hint = Some(-f32::MAX / 2.);
+        stops[1].color.b = 255;
+        let line = ColorLine::periodic(&stops, 4.).unwrap();
+        assert!(line.stops.iter().any(|s| s.offset.get() == 0.25));
+    }
+
+    #[test]
+    fn oversized_period_clips_to_the_interpolated_midpoint() {
+        let black = CssColor {
+            r: 0,
+            g: 0,
+            b: 0,
+            a: 255,
+        };
+        let mut stops = solid_stops([-f32::MAX, f32::MAX], black);
+        stops[1].color.r = 255;
+        for reach in [0.5, 1.] {
+            let line = ColorLine::periodic(&stops, reach).unwrap();
+            let midpoint = stop(0., CssColor { r: 128, ..black });
+            for sample in line.stops {
+                assert_eq!(sample.color, midpoint.color);
+            }
+        }
+    }
+
+    #[test]
+    fn oversized_period_keeps_the_wrap_inside_the_visible_range() {
+        let black = CssColor {
+            r: 0,
+            g: 0,
+            b: 0,
+            a: 255,
+        };
+        for positions in [[0.25, f32::MAX], [-f32::MAX, 0.25]] {
+            let mut stops = solid_stops(positions, black);
+            stops[1].color.r = 255;
+            let line = ColorLine::periodic(&stops, 0.5).unwrap();
+            let edge = line
+                .stops
+                .windows(2)
+                .find(|pair| pair[0].offset == pair[1].offset)
+                .unwrap();
+            assert_eq!(edge[0].offset.get(), 0.5);
+            assert_eq!(edge[0].color, stop(0., stops[1].color).color);
+            assert_eq!(edge[1].color, stop(0., black).color);
+        }
+    }
+
+    #[test]
+    fn large_negative_start_preserves_every_repeat() {
+        let red = CssColor {
+            r: 255,
+            g: 0,
+            b: 0,
+            a: 255,
+        };
+        let stops = solid_stops([-16777216., -16777215.], red);
+        let native = ColorLine::periodic(&stops, 4.).unwrap();
+        assert_eq!(native.interval, Some(0.0..0.25));
+        assert_eq!(native.stops.len(), 2);
+        let line = ColorLine::new(&stops, Some((0., 4.)), ALL).unwrap();
+        assert_eq!((line.start, line.end), (0., 4.));
+        for (index, pair) in line.stops.as_chunks::<2>().0.iter().enumerate() {
+            assert!((pair[0].offset.get() - index as f32 / 4.).abs() < 0.0001);
+            assert!((pair[1].offset.get() - (index + 1) as f32 / 4.).abs() < 0.0001);
+        }
+        assert_eq!(line.stops.len(), 8);
+    }
+
+    #[test]
+    fn css_hard_edges_preserve_exact_interior_offsets() {
+        let red = CssColor {
+            r: 255,
+            g: 0,
+            b: 0,
+            a: 255,
+        };
+        for offsets in [[0., 0.5, 0.5, 1.], [0., 0.5, 0.500001, 1.]] {
+            let mut stops = solid_stops(offsets, red);
+            stops[2].color.b = 255;
+            let line = ColorLine::new(&stops, None, ALL).unwrap();
+            assert_eq!(
+                line.stops
+                    .iter()
+                    .map(|s| s.offset.get())
+                    .collect::<Vec<_>>(),
+                offsets
+            );
+        }
+    }
+
+    #[test]
+    fn coincident_final_stops_extend_to_the_visible_edge() {
         let red = CssColor {
             r: 255,
             g: 0,
@@ -1082,11 +1296,7 @@ mod tests {
         };
         let line = ColorLine::new(&solid_stops([0.0, 0.2, 0.2], red), None, ALL).unwrap();
         let offsets: Vec<f32> = line.stops.iter().map(|stop| stop.offset.get()).collect();
-        assert!(
-            offsets.windows(2).all(|pair| pair[0] < pair[1]),
-            "{offsets:?}"
-        );
-        assert_eq!(offsets[2], 1.0);
+        assert_eq!(offsets, [0., 0.2, 0.2, 1.]);
     }
 
     #[test]

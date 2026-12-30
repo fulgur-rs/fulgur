@@ -191,6 +191,7 @@ mod tests {
             column_styles,
             multicol_geometry,
             pagination_geometry,
+            capture_inline: true,
             link_cache: Default::default(),
             viewport_size_px: Some((595.0, 842.0)),
         };
@@ -264,6 +265,7 @@ mod tests {
             column_styles,
             multicol_geometry,
             pagination_geometry,
+            capture_inline: true,
             link_cache: Default::default(),
             viewport_size_px: Some((595.0, 842.0)),
         };

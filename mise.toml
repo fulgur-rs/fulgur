@@ -88,3 +88,83 @@ description = "Build static site to website/site/"
 dir = "website"
 depends = ["docs:install"]
 run = "uv run mkdocs build --strict"
+
+[tasks.check-raikiri-native]
+description = "Check standalone Raikiri rendering with only Yuba"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+args=(-p fulgur-raikiri --features verapdf)
+deps=$(cargo tree "${args[@]}" --edges normal,build,dev --prefix none)
+if grep -E '^krilla(-svg)? v' <<< "$deps"; then
+  echo "Unexpected dependency in native PDF output" >&2
+  exit 1
+fi
+cargo clippy "${args[@]}" --lib --tests -- -D warnings
+cargo test "${args[@]}" -- "$@"
+'''
+
+[tasks.check-pdf-native]
+description = "Check both backends through the Rust API and CLI with only Yuba"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+args=(-p fulgur -p fulgur-cli --features fulgur/verapdf,fulgur-cli/raikiri)
+# Include every consumer and optional feature, even outside the selected tests.
+deps=$(cargo tree --workspace --all-features --locked --edges normal,build,dev --prefix none)
+if grep -E '^krilla(-svg)? v' <<< "$deps"; then
+  echo "Unexpected dependency in workspace with all features" >&2
+  exit 1
+fi
+deps=$(cargo tree "${args[@]}" --edges normal,build,dev --prefix none)
+if grep -E '^krilla(-svg)? v' <<< "$deps"; then
+  echo "Unexpected dependency in native PDF output" >&2
+  exit 1
+fi
+tests=(--test backend_selection --test render_smoke --test verification --test svg_glyph
+       --test tagged_cli --test streaming --test engine_cli --test blitz_checked)
+cargo clippy "${args[@]}" --lib --bins "${tests[@]}" -- -D warnings
+cargo test "${args[@]}" "${tests[@]}" -- "$@"
+'''
+
+[tasks.check-pdf-consumers]
+description = "Check PDF dependencies of the language bindings and rendering harnesses"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+bindings=(-p pyfulgur -p fulgur-ruby --features pyfulgur/extension-module,fulgur-ruby/ruby-api)
+args=(-p fulgur-wasm -p fulgur-vrt -p fulgur-wpt
+      --features fulgur-vrt/raikiri,fulgur-wpt/raikiri)
+deps=$(cargo tree "${bindings[@]}" "${args[@]}" --edges normal,build,dev --prefix none)
+if grep -E '^krilla(-svg)? v' <<< "$deps"; then
+  echo "Unexpected PDF dependency in bindings or test harnesses" >&2
+  exit 1
+fi
+cargo build "${bindings[@]}"
+cargo test "${args[@]}" --lib -- "$@"
+'''
+
+[tasks.check-pdf-bindings]
+description = "Load Ruby and Python extensions and compare Japanese PDF output (requires qpdf and pdftotext)"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+cargo build --locked -p pyfulgur -p fulgur-ruby \
+  --features pyfulgur/extension-module,fulgur-ruby/ruby-api \
+  --message-format=json-render-diagnostics | python scripts/check-pdf-bindings.py
+'''
+
+[tasks.check-dev-native]
+description = "Check development CLI PDF output with both layout engines and only Yuba"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+args=(-p fulgur-dev)
+deps=$(cargo tree "${args[@]}" --edges normal,build,dev --prefix none)
+if grep -E '^krilla(-svg)? v' <<< "$deps"; then
+  echo "Unexpected dependency in development CLI output" >&2
+  exit 1
+fi
+cargo clippy "${args[@]}" --all-targets -- -D warnings
+cargo test "${args[@]}" -- "$@"
+'''

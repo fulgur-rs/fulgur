@@ -1,4 +1,4 @@
-//! `ParagraphRender` — renders text via the Parley→Krilla glyph bridge.
+//! Paragraph layout, text decoration and positioned PDF glyph runs.
 
 use std::sync::Arc;
 
@@ -60,48 +60,7 @@ impl TextDecoration {
     }
 }
 
-/// A pre-extracted glyph for rendering via Krilla.
-///
-/// `text_range` is the byte range in the original text that this glyph's
-/// cluster represents. All glyphs belonging to the same cluster (e.g. a
-/// ligature) share the same range — this is the correct PDF convention and
-/// avoids splitting UTF-8 character boundaries.
-#[derive(Clone, Debug)]
-pub struct ShapedGlyph {
-    pub id: u32,
-    pub x_advance: f32,
-    pub x_offset: f32,
-    pub y_offset: f32,
-    pub text_range: std::ops::Range<usize>,
-}
-
-impl ShapedGlyph {
-    /// Normalize a raw glyph advance/offset by `font_size` to the unit-less
-    /// ratio stored in `x_advance`/`x_offset`/`y_offset` (see the fulgur
-    /// convention documented at the four glyph-construction sites in
-    /// `crates/fulgur/src/convert/`).
-    ///
-    /// Returns `0.0` in every case that would otherwise leak a non-finite
-    /// value into the PDF `Tm`/`TJ` operators (issue #639):
-    /// - `font_size == 0.0` (the reported repro — `font-size: 0` is a
-    ///   valid CSS state used e.g. to suppress whitespace between inline
-    ///   children) → the bare division would produce `NaN`.
-    /// - `font_size < 0.0` or `NaN` — stray inputs from upstream bugs.
-    /// - Subnormal / very small `font_size` where `v / font_size`
-    ///   overflows to `±Infinity`.
-    /// - Non-finite `v` (also propagated to `0.0` via the trailing
-    ///   `is_finite` gate).
-    #[inline]
-    pub(crate) fn normalize_by_font_size(v: f32, font_size: f32) -> f32 {
-        if font_size > 0.0 {
-            let ratio = v / font_size;
-            if ratio.is_finite() {
-                return ratio;
-            }
-        }
-        0.0
-    }
-}
+pub use fulgur_pdf::ShapedGlyph;
 
 #[cfg(test)]
 mod normalize_by_font_size_tests;
@@ -125,8 +84,7 @@ pub struct LinkSpan {
 /// `text` is the paragraph's full source text (identical across every
 /// `ShapedGlyphRun` produced from one paragraph). It is stored as `Arc<str>`
 /// so `extract_paragraph` can bump-clone the same buffer per run rather than
-/// pay a String allocation each time; it is passed by reference to krilla's
-/// `draw_glyphs` and read via `as_str` in `render` — no mutation callers.
+/// allocate a string for each one. PDF output borrows the cluster text.
 #[derive(Clone, Debug)]
 pub struct ShapedGlyphRun {
     pub font_data: Arc<Vec<u8>>,
@@ -138,6 +96,47 @@ pub struct ShapedGlyphRun {
     pub text: Arc<str>,
     pub x_offset: crate::units::Pt,
     pub link: Option<Arc<LinkSpan>>,
+}
+
+impl ShapedGlyphRun {
+    /// Paint this run on a Yuba page, sharing the layout font and glyphs.
+    /// `baseline` is the line origin in PDF points, with y increasing upward.
+    /// The run's horizontal offset is applied here. Decorations, links and
+    /// structure are handled separately by the caller.
+    ///
+    /// # Errors
+    /// Returns invalid font, glyph placement and writer errors.
+    pub fn draw_on_page<W: std::io::Write>(
+        &self,
+        page: &mut fulgur_pdf::Page<'_, W>,
+        baseline: [f32; 2],
+    ) -> std::io::Result<()> {
+        self.draw_with_transform(page, baseline, None)
+    }
+
+    pub(crate) fn draw_with_transform<W: std::io::Write>(
+        &self,
+        page: &mut fulgur_pdf::Page<'_, W>,
+        baseline: [f32; 2],
+        transform: Option<[f32; 6]>,
+    ) -> std::io::Result<()> {
+        let size = self.font_size.to_f32();
+        if self.glyphs.is_empty() || size == 0. {
+            return Ok(());
+        }
+        let font = page.register_font(self.font_data.clone(), self.font_index, &[])?;
+        let count = page
+            .font_glyph_count(font)
+            .ok_or_else(|| std::io::Error::other("missing registered font"))?;
+        let run = fulgur_pdf::GlyphRun::new(
+            self.text.as_ref(),
+            self.glyphs.as_slice(),
+            (baseline[0] + self.x_offset.to_f32(), baseline[1]),
+            size,
+            count.into(),
+        )?;
+        run.draw(page, font, self.color, transform)
+    }
 }
 
 /// Vertical alignment for inline replaced elements (images).
@@ -320,26 +319,40 @@ fn get_decoration_metrics(font_data: &[u8], font_index: u32, font_size: f32) -> 
     }
 }
 
-/// Draw a straight line with the given stroke (shared by Solid, Dashed, Dotted).
-fn draw_straight_line(
-    canvas: &mut Canvas<'_, '_>,
-    x: f32,
-    y: f32,
-    width: f32,
-    stroke: krilla::paint::Stroke,
-) {
-    canvas.surface.set_fill(None);
-    canvas.surface.set_stroke(Some(stroke));
-    let mut pb = krilla::geom::PathBuilder::new();
-    pb.move_to(x, y);
-    pb.line_to(x + width, y);
-    if let Some(path) = pb.finish() {
-        canvas.surface.draw_path(&path);
+fn wave_path(x: f32, y: f32, width: f32, thickness: f32) -> Option<yuba::geom::Path> {
+    let half = thickness * 2.;
+    let amplitude = thickness * 1.5;
+    let right = x + width;
+    if half < 0.01 || !right.is_finite() || !half.is_finite() {
+        return None;
     }
+    let mut pb = yuba::geom::PathBuilder::new();
+    pb.move_to(x, y);
+    let mut cx = x;
+    let mut dy = -amplitude;
+    while cx < right {
+        let end = (cx + half).min(right);
+        // At large offsets a half-period can round back to the same point.
+        if end <= cx {
+            return None;
+        }
+        let segment = end - cx;
+        pb.cubic_to(
+            cx + segment * 0.33,
+            y + dy,
+            cx + segment * 0.67,
+            y + dy,
+            end,
+            y,
+        );
+        cx = end;
+        dy = -dy;
+    }
+    pb.finish()
 }
 
 fn draw_decoration_line(
-    canvas: &mut Canvas<'_, '_>,
+    canvas: &mut impl crate::stroke::StrokeTarget,
     x: f32,
     y: f32,
     width: f32,
@@ -347,130 +360,27 @@ fn draw_decoration_line(
     color: [u8; 4],
     style: TextDecorationStyle,
 ) {
-    let paint: krilla::paint::Paint =
-        krilla::color::rgb::Color::new(color[0], color[1], color[2]).into();
-    let opacity = krilla::num::NormalizedF32::new(color[3] as f32 / 255.0)
-        .unwrap_or(krilla::num::NormalizedF32::ONE);
-
-    match style {
-        TextDecorationStyle::Solid => {
-            draw_straight_line(
-                canvas,
-                x,
-                y,
-                width,
-                krilla::paint::Stroke {
-                    paint,
-                    width: thickness,
-                    opacity,
-                    ..Default::default()
-                },
-            );
-        }
-        TextDecorationStyle::Dashed => {
-            let dash_len = thickness * 3.0;
-            draw_straight_line(
-                canvas,
-                x,
-                y,
-                width,
-                krilla::paint::Stroke {
-                    paint,
-                    width: thickness,
-                    opacity,
-                    dash: Some(krilla::paint::StrokeDash {
-                        array: vec![dash_len, dash_len],
-                        offset: 0.0,
-                    }),
-                    ..Default::default()
-                },
-            );
-        }
-        TextDecorationStyle::Dotted => {
-            let dot_spacing = thickness * 2.0;
-            draw_straight_line(
-                canvas,
-                x,
-                y,
-                width,
-                krilla::paint::Stroke {
-                    paint,
-                    width: thickness,
-                    opacity,
-                    line_cap: krilla::paint::LineCap::Round,
-                    dash: Some(krilla::paint::StrokeDash {
-                        array: vec![0.0, dot_spacing],
-                        offset: 0.0,
-                    }),
-                    ..Default::default()
-                },
-            );
-        }
+    use crate::draw_primitives::stroke_line;
+    let line = crate::stroke::Stroke::new(color, thickness);
+    let stroke = match style {
+        TextDecorationStyle::Solid => line,
+        TextDecorationStyle::Dashed => line.dashed(3. * thickness, 3. * thickness),
+        TextDecorationStyle::Dotted => line.dotted(),
         TextDecorationStyle::Double => {
-            let gap = thickness * 1.5;
-            let stroke = krilla::paint::Stroke {
-                paint,
-                width: thickness,
-                opacity,
-                ..Default::default()
-            };
-            draw_straight_line(canvas, x, y - gap / 2.0, width, stroke.clone());
-            draw_straight_line(canvas, x, y + gap / 2.0, width, stroke);
+            let offset = thickness * 0.75;
+            stroke_line(canvas, x, y - offset, x + width, y - offset, line);
+            stroke_line(canvas, x, y + offset, x + width, y + offset, line);
+            return;
         }
         TextDecorationStyle::Wavy => {
-            let amplitude = thickness * 1.5;
-            let wavelength = thickness * 4.0;
-            let half = wavelength / 2.0;
-
-            // Guard against zero/tiny wavelength to prevent infinite loop
-            if half < 0.01 {
-                draw_straight_line(
-                    canvas,
-                    x,
-                    y,
-                    width,
-                    krilla::paint::Stroke {
-                        paint,
-                        width: thickness,
-                        opacity,
-                        ..Default::default()
-                    },
-                );
-            } else {
-                let stroke = krilla::paint::Stroke {
-                    paint,
-                    width: thickness,
-                    opacity,
-                    ..Default::default()
-                };
-                canvas.surface.set_fill(None);
-                canvas.surface.set_stroke(Some(stroke));
-                let mut pb = krilla::geom::PathBuilder::new();
-                pb.move_to(x, y);
-                let mut cx = x;
-                let mut up = true;
-                while cx < x + width {
-                    let end_x = (cx + half).min(x + width);
-                    let segment = end_x - cx;
-                    let dy = if up { -amplitude } else { amplitude };
-                    pb.cubic_to(
-                        cx + segment * 0.33,
-                        y + dy,
-                        cx + segment * 0.67,
-                        y + dy,
-                        end_x,
-                        y,
-                    );
-                    cx = end_x;
-                    up = !up;
-                }
-                if let Some(path) = pb.finish() {
-                    canvas.surface.draw_path(&path);
-                }
+            if let Some(path) = wave_path(x, y, width, thickness) {
+                canvas.stroke(&path, line);
+                return;
             }
+            line
         }
-    }
-    canvas.surface.set_stroke(None);
+    };
+    stroke_line(canvas, x, y, x + width, y, stroke);
 }
 
 /// A contiguous span of runs sharing the same decoration attributes.
@@ -486,7 +396,7 @@ struct DecorationSpan {
 
 /// Collect contiguous runs with the same decoration into spans, then draw each span once.
 fn draw_line_decorations(
-    canvas: &mut Canvas<'_, '_>,
+    canvas: &mut impl crate::stroke::StrokeTarget,
     items: &[LineItem],
     x: crate::units::Pt,
     baseline_y: crate::units::Pt,
@@ -600,80 +510,74 @@ pub struct InlineBoxRenderCtx<'a> {
     pub margin_top_pt: f32,
 }
 
-/// Tracks the currently-open per-run tagged region while `draw_shaped_lines`
-/// walks the line items. Each transition between link spans (or to/from
-/// non-link content) closes the previous region and opens a new one.
+/// Consecutive glyph runs share an MCID while both the enclosing link
+/// and the innermost semantic element stay the same.
 struct RunRegionTracker {
-    /// Paragraph NodeId under which `ParagraphRunItem`s are recorded.
+    /// Paragraph or synthetic list body that owns the runs.
     node_id: crate::drawables::NodeId,
-    /// `Some(ptr)` while a region is open; `ptr` is `None` for non-link
-    /// content or `Some(arc_ptr)` for content under an `<a>` span.
-    /// `None` means no region is currently open.
-    open_span_ptr: Option<Option<usize>>,
+    /// The link pointer and inline DOM node of the open region.
+    open_region: Option<(Option<usize>, Option<usize>)>,
     /// Identifier returned by the matching `start_tagged` call.
-    open_identifier: Option<krilla::tagging::Identifier>,
+    open_identifier: Option<crate::surface::Mark>,
 }
 
 impl RunRegionTracker {
     fn new(node_id: crate::drawables::NodeId) -> Self {
         Self {
             node_id,
-            open_span_ptr: None,
+            open_region: None,
             open_identifier: None,
         }
     }
 
-    /// Switch to the region identified by `new_span_ptr`, opening/closing
+    /// Switch to the region identified by `new_span_ptr` and `scope`, opening/closing
     /// `start_tagged` regions as needed and recording closed regions on
     /// `canvas.tag_collector`.
     ///
     /// When `canvas.in_marked_content` is already set (per-run tagging invoked
     /// under an outer marked-content sequence — e.g. an inline-box dispatched
-    /// from a tagged block's paragraph), the open is skipped: Krilla's
-    /// `start_tagged` is not nestable and would panic. The run's glyphs / images
+    /// from a tagged block's paragraph), the outer mark remains active. The run's glyphs / images
     /// still paint, but this run does not get its own `ParagraphRunItem` entry,
     /// so any link on the run falls through to `emit_link_annotations`'s
     /// unwired-fallback path (`add_annotation`) — no `add_tagged_annotation`
     /// call with an OBJR that would fail the later tag-tree consistency check.
-    fn transition_to(&mut self, canvas: &mut Canvas<'_, '_>, new_span_ptr: Option<usize>) {
-        if self.open_span_ptr == Some(new_span_ptr) {
+    fn transition_to(
+        &mut self,
+        canvas: &mut Canvas<'_, '_>,
+        new_span_ptr: Option<usize>,
+        scope: Option<usize>,
+    ) {
+        if self.open_region == Some((new_span_ptr, scope)) {
             return;
         }
         self.close(canvas);
         if canvas.in_marked_content {
             return;
         }
-        use krilla::tagging::{ContentTag, SpanTag};
-        let id = canvas
-            .surface
-            .start_tagged(ContentTag::Span(SpanTag::empty()));
+        let Some(id) = canvas.surface.begin_span() else {
+            return;
+        };
         canvas.in_marked_content = true;
-        self.open_span_ptr = Some(new_span_ptr);
+        self.open_region = Some((new_span_ptr, scope));
         self.open_identifier = Some(id);
     }
 
     /// Close the currently-open region (if any) and record it as a
     /// `ParagraphRunItem` on the tag collector.
     fn close(&mut self, canvas: &mut Canvas<'_, '_>) {
-        let Some(span_ptr) = self.open_span_ptr.take() else {
+        let Some((span_ptr, scope)) = self.open_region.take() else {
             return;
         };
-        canvas.surface.end_tagged();
+        canvas.surface.end_span();
         canvas.in_marked_content = false;
         let id = self
             .open_identifier
             .take()
-            .expect("open_identifier set whenever open_span_ptr is");
-        let item = match span_ptr {
-            Some(ptr) => crate::draw_primitives::ParagraphRunItem::LinkContent {
-                span_ptr: ptr,
-                identifier: id,
-            },
-            None => crate::draw_primitives::ParagraphRunItem::Content(id),
+            .expect("open_identifier set whenever open_region is");
+        let Some(tc) = canvas.tag_collector.as_mut() else {
+            return;
         };
-        if let Some(tc) = canvas.tag_collector.as_mut() {
-            tc.record_run(self.node_id, item);
-        }
+        tc.native.record(self.node_id, None, span_ptr, scope, id)
     }
 }
 
@@ -684,25 +588,7 @@ fn link_span_ptr(link: Option<&Arc<LinkSpan>>) -> Option<usize> {
 }
 
 // Keep just the last successful face for this draw call. Font size, color and
-// glyph positions belong to each run, so they do not affect the Krilla font.
-#[derive(Default)]
-struct RunFonts<'a> {
-    last: Option<(&'a Arc<Vec<u8>>, u32, krilla::text::Font)>,
-}
-
-impl<'a> RunFonts<'a> {
-    fn resolve(&mut self, data: &'a Arc<Vec<u8>>, index: u32) -> Option<krilla::text::Font> {
-        if let Some((previous, face, font)) = &self.last
-            && *face == index
-            && Arc::ptr_eq(previous, data)
-        {
-            return Some(font.clone());
-        }
-        let font = krilla::text::Font::new(Arc::clone(data).into(), index)?;
-        self.last = Some((data, index, font.clone()));
-        Some(font)
-    }
-}
+// glyph positions belong to each run, so they do not affect the font.
 
 /// Draw pre-shaped text lines at the given position.
 pub fn draw_shaped_lines(
@@ -727,7 +613,6 @@ pub fn draw_shaped_lines(
         (true, Some(node_id)) => Some(RunRegionTracker::new(node_id)),
         _ => None,
     };
-    let mut fonts = RunFonts::default();
     for line in lines {
         let line_top_abs = y + line_top;
         let baseline_y = y + line.baseline;
@@ -736,59 +621,21 @@ pub fn draw_shaped_lines(
             match item {
                 LineItem::Text(run) => {
                     if let Some(tracker) = run_region.as_mut() {
-                        tracker.transition_to(canvas, link_span_ptr(run.link.as_ref()));
+                        let scope = canvas.tag_collector.as_ref().and_then(|tc| {
+                            tc.native
+                                .inline
+                                .runs
+                                .get(&tracker.node_id)?
+                                .get(&run.glyphs.first()?.text_range.start)
+                                .copied()
+                        });
+                        tracker.transition_to(canvas, link_span_ptr(run.link.as_ref()), scope);
                     }
-                    let Some(font) = fonts.resolve(&run.font_data, run.font_index) else {
-                        continue;
-                    };
-
-                    // Convert shaped glyphs to Krilla glyphs
-                    // Values are already normalized (/ font_size) in convert.rs
-                    let krilla_glyphs: Vec<krilla::text::KrillaGlyph> = run
-                        .glyphs
-                        .iter()
-                        .map(|g| krilla::text::KrillaGlyph {
-                            glyph_id: krilla::text::GlyphId::new(g.id),
-                            text_range: g.text_range.clone(),
-                            x_advance: g.x_advance,
-                            x_offset: g.x_offset,
-                            y_offset: g.y_offset,
-                            y_advance: 0.0,
-                            location: None,
-                        })
-                        .collect();
-
-                    if krilla_glyphs.is_empty() {
+                    if run.glyphs.is_empty() {
                         continue;
                     }
 
-                    // Set text color
-                    let fill = krilla::paint::Fill {
-                        paint: krilla::color::rgb::Color::new(
-                            run.color[0],
-                            run.color[1],
-                            run.color[2],
-                        )
-                        .into(),
-                        opacity: krilla::num::NormalizedF32::new(run.color[3] as f32 / 255.0)
-                            .unwrap_or(krilla::num::NormalizedF32::ONE),
-                        rule: Default::default(),
-                    };
-                    canvas.surface.set_fill(Some(fill));
-
-                    let start = krilla::geom::Point::from_xy(
-                        (x + run.x_offset).to_f32(),
-                        baseline_y.to_f32(),
-                    );
-                    canvas.surface.draw_glyphs(
-                        start,
-                        &krilla_glyphs,
-                        font,
-                        &run.text,
-                        run.font_size.to_f32(),
-                        false,
-                    );
-
+                    canvas.surface.text(run, [x.to_f32(), baseline_y.to_f32()]);
                     // After the glyphs are drawn, record a link rect if this
                     // run was emitted under an <a href>. Width mirrors the
                     // decoration-span computation in `draw_line_decorations`
@@ -810,29 +657,22 @@ pub fn draw_shaped_lines(
                 }
                 LineItem::Image(img) => {
                     if let Some(tracker) = run_region.as_mut() {
-                        tracker.transition_to(canvas, link_span_ptr(img.link.as_ref()));
+                        tracker.transition_to(canvas, link_span_ptr(img.link.as_ref()), None);
                     }
                     if !img.visible {
                         continue;
                     }
                     crate::draw_primitives::draw_with_opacity(canvas, img.opacity, |canvas| {
-                        let data: krilla::Data = Arc::clone(&img.data).into();
-                        let Ok(image) = img.format.to_krilla_image(data) else {
-                            return;
-                        };
-                        let Some(size) =
-                            krilla::geom::Size::from_wh(img.width.to_f32(), img.height.to_f32())
-                        else {
-                            return;
-                        };
-                        let img_y = y + img.computed_y;
-                        let transform = krilla::geom::Transform::from_translate(
-                            (x + img.x_offset).to_f32(),
-                            img_y.to_f32(),
+                        canvas.surface.image(
+                            &img.data,
+                            img.format,
+                            [
+                                (x + img.x_offset).to_f32(),
+                                (y + img.computed_y).to_f32(),
+                                img.width.to_f32(),
+                                img.height.to_f32(),
+                            ],
                         );
-                        canvas.surface.push_transform(&transform);
-                        canvas.surface.draw_image(image, size);
-                        canvas.surface.pop();
                     });
 
                     // Record a rect for this image if it sits under an <a>.
@@ -853,7 +693,7 @@ pub fn draw_shaped_lines(
                 LineItem::InlineBox(ib) => {
                     // Close any open per-run tag region and clear
                     // `link_run_node_id` before dispatching inline-box
-                    // content. `start_tagged` is non-nestable in Krilla:
+                    // content. `start_tagged` is non-nestable here.
                     // leaving a region open or having `link_run_node_id` set
                     // while the sub-dispatch also calls `start_tagged` panics.
                     if let Some(tracker) = run_region.as_mut() {
@@ -904,7 +744,7 @@ pub fn draw_shaped_lines(
                             + content_frag.y.in_pt().to_f32();
                         let off_x = ox.to_f32() - geo_x_pt;
                         let off_y = oy.to_f32() - geo_y_pt;
-                        let transform = krilla::geom::Transform::from_translate(off_x, off_y);
+
                         let link_affine = crate::draw_primitives::Affine2D::translation(
                             off_x.as_pt(),
                             off_y.as_pt(),
@@ -913,7 +753,7 @@ pub fn draw_shaped_lines(
                             if let Some(lc) = canvas.link_collector.as_deref_mut() {
                                 lc.push_transform(link_affine);
                             }
-                            canvas.surface.push_transform(&transform);
+                            canvas.surface.transform(link_affine);
                             crate::render::dispatch_inline_box_content(
                                 canvas,
                                 content_id,
@@ -938,6 +778,18 @@ pub fn draw_shaped_lines(
                     // Link rect built after the opacity block ends, so link
                     // hit-areas remain intact even for opacity<1.0 boxes.
                     if let Some(link_span) = ib.link.as_ref() {
+                        // Inline images dispatch their own Figure content, so
+                        // no text span is opened to associate the annotation.
+                        if let (Some(ctx), Some(node), Some(tags)) = (
+                            inline_box_ctx,
+                            ib.node_id,
+                            canvas.tag_collector.as_deref_mut(),
+                        ) && ctx.drawables.semantics.get(&node).is_some_and(|entry| {
+                            matches!(entry.tag, crate::tagging::PdfTag::Figure)
+                        }) {
+                            tags.native
+                                .link_figure(node, Arc::as_ptr(link_span) as usize);
+                        }
                         let rect = crate::draw_primitives::Rect {
                             x: ox,
                             y: oy,
@@ -1084,6 +936,6 @@ mod render_smoke_tests;
 
 // Tests for private draw helpers that are easier to verify by calling them
 // directly than by driving the full Engine pipeline.  All tests in this module
-// use a minimal Krilla surface so they run fast and in-process.
+// use a minimal page surface so they run fast and in-process.
 #[cfg(test)]
 mod draw_decoration_direct_tests;

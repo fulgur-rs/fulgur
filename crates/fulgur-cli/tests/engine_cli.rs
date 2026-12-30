@@ -1,6 +1,22 @@
+#[path = "../../../tests/fixtures/ghostscript.rs"]
+mod ghostscript;
+
 use std::process::Command;
 
 use tempfile::TempDir;
+
+const ENGINES: &[&str] = &[
+    "blitz",
+    #[cfg(feature = "raikiri")]
+    "raikiri",
+];
+const RENDER_MODES: &[&[&str]] = &[
+    &["--engine", "blitz"],
+    #[cfg(feature = "raikiri")]
+    &["--engine", "raikiri"],
+    #[cfg(feature = "raikiri")]
+    &["--engine", "raikiri", "--stream"],
+];
 
 const HTML: &str = "<html><body><h1>Engine</h1><p>Hello</p></body></html>";
 
@@ -121,7 +137,7 @@ fn streaming_requires_raikiri() {
 
 #[test]
 fn streaming_rejects_incompatible_options_before_io() {
-    for extra in ["--stdin", "--tagged", "--pdf-ua"] {
+    for extra in ["--stdin", "--pdf-ua"] {
         let out = run_cli(&[
             "render",
             "missing.html",
@@ -405,4 +421,270 @@ mod raikiri {
             "no outline in PDF"
         );
     }
+}
+
+#[test]
+fn pdf_version_controls_the_output_header() {
+    let dir = TempDir::new().unwrap();
+    let input = dir.path().join("doc.html");
+    std::fs::write(&input, HTML).unwrap();
+    for version in ["1.4", "1.5", "1.6", "1.7", "2.0"] {
+        for &extra in RENDER_MODES {
+            let mut args = vec![
+                "render",
+                input.to_str().unwrap(),
+                "--pdf-version",
+                version,
+                "-o",
+                "-",
+            ];
+            args.extend_from_slice(extra);
+            let out = run_cli(&args);
+            assert!(
+                out.status.success(),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert!(
+                out.stdout.starts_with(format!("%PDF-{version}").as_bytes()),
+                "{args:?}: unexpected prefix {:?}",
+                String::from_utf8_lossy(&out.stdout[..out.stdout.len().min(80)])
+            );
+        }
+    }
+}
+
+#[test]
+fn pdf_version_rejects_invalid_values_before_input() {
+    for version in ["1.3", "2.1", "1.70"] {
+        let out = run_cli(&[
+            "render",
+            "missing.html",
+            "--pdf-version",
+            version,
+            "-o",
+            "-",
+        ]);
+        assert!(!out.status.success());
+        assert!(out.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("invalid value"));
+    }
+}
+
+#[cfg(feature = "raikiri")]
+#[test]
+fn pdf_version_rejects_conflicting_profiles_before_input() {
+    for profile in [&["--pdf-ua"][..], &["--pdf-a", "1b"]] {
+        let mut args = vec![
+            "render",
+            "missing.html",
+            "--engine",
+            "raikiri",
+            "--stream",
+            "--verapdf",
+            "missing-verifier",
+            "--pdf-version",
+            "1.6",
+            "-o",
+            "-",
+        ];
+        args.extend_from_slice(profile);
+        let out = run_cli(&args);
+        assert!(!out.status.success());
+        assert!(out.stdout.is_empty());
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(error.contains("requires PDF"), "{error}");
+    }
+}
+
+#[test]
+fn full_layout_stdout_template_and_existing_file_agree() {
+    let dir = TempDir::new().unwrap();
+    let input = dir.path().join("doc.html");
+    let data = dir.path().join("data.json");
+    let output = dir.path().join("doc.pdf");
+    let alias = dir.path().join("alias.pdf");
+    std::fs::write(&data, r#"{"name":"Second"}"#).unwrap();
+    std::fs::write(&input,"<!doctype html><body><p>First</p><p>{{name}}</p><style>p+p{break-before:page}</style></body>").unwrap();
+    std::fs::write(&output, "previous").unwrap();
+    std::fs::hard_link(&output, &alias).unwrap();
+    for &engine in ENGINES {
+        let render = |dest: &str| {
+            run_cli(&[
+                "render",
+                input.to_str().unwrap(),
+                "--engine",
+                engine,
+                "--creation-date",
+                "2020-01-01T00:00:00Z",
+                "--data",
+                data.to_str().unwrap(),
+                "-o",
+                dest,
+            ])
+        };
+        let pipe = render("-");
+        assert!(
+            pipe.status.success(),
+            "{}",
+            String::from_utf8_lossy(&pipe.stderr)
+        );
+        assert!(pipe.stdout.starts_with(b"%PDF-"));
+        let pdf = lopdf::Document::load_mem(&pipe.stdout).unwrap();
+        assert_eq!(pdf.get_pages().len(), 2);
+        assert!(pdf.extract_text(&[2]).unwrap().contains("Second"));
+        let file = render(output.to_str().unwrap());
+        assert!(
+            file.status.success(),
+            "{}",
+            String::from_utf8_lossy(&file.stderr)
+        );
+        assert!(file.stdout.is_empty());
+        assert!(std::fs::read(&alias).unwrap() == pipe.stdout);
+    }
+}
+
+#[test]
+fn invalid_cmyk_profile_preserves_destination() {
+    let dir = TempDir::new().unwrap();
+    let html = dir.path().join("doc.html");
+    let dest = dir.path().join("doc.pdf");
+    std::fs::write(&html, HTML).unwrap();
+    std::fs::write(&dest, b"previous").unwrap();
+    let out = run_cli(&[
+        "render",
+        html.to_str().unwrap(),
+        "--cmyk-profile",
+        html.to_str().unwrap(),
+        "-o",
+        dest.to_str().unwrap(),
+    ]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("CMYK ICC"));
+    assert_eq!(std::fs::read(dest).unwrap(), b"previous");
+}
+
+#[test]
+#[ignore = "requires Ghostscript CMYK profile and veraPDF"]
+fn checked_cmyk_jpeg_keeps_the_compressed_samples() {
+    let dir = TempDir::new().unwrap();
+    let html = dir.path().join("doc.html");
+    let jpeg = include_bytes!("../../fulgur/tests/data/inks.jpg");
+    std::fs::write(dir.path().join("inks.jpg"), jpeg).unwrap();
+    std::fs::write(
+        &html,
+        r#"<html lang="en"><title>Proof</title><img src="inks.jpg" alt="Ink patches"></html>"#,
+    )
+    .unwrap();
+    for &args in RENDER_MODES {
+        let out = Command::new(env!("CARGO_BIN_EXE_fulgur"))
+            .arg("render")
+            .arg(&html)
+            .arg("--image")
+            .arg(dir.path().join("inks.jpg"))
+            .args(args)
+            .args([
+                "--cmyk-profile",
+                &ghostscript::profile("default_cmyk"),
+                "--pdf-a",
+                "2b",
+                "--verapdf",
+            ])
+            .arg(std::env::var_os("VERAPDF").unwrap_or_else(|| "verapdf".into()))
+            .args(["-o", "-"])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?} {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            out.stdout.windows(jpeg.len()).any(|s| s == jpeg),
+            "{args:?}"
+        );
+        assert!(String::from_utf8_lossy(&out.stdout).contains("/DefaultCMYK [/ICCBased"));
+    }
+}
+
+#[test]
+fn font_compression_is_opt_in_for_both_engines_and_streaming()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = TempDir::new().unwrap();
+    let input = dir.path().join("fonts.html");
+    std::fs::write(
+        &input,
+        r#"<!doctype html><meta charset="utf-8">
+        <style>body {font-family: 'Noto Sans JP'} p+p {break-before: page}</style>
+        <p>日本語</p><p>後続頁</p>"#,
+    )
+    .unwrap();
+    let font = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/.fonts/NotoSansJP-Regular.otf"
+    );
+    for mode in RENDER_MODES {
+        let mut baseline = None;
+        for compressed in [false, true] {
+            let mut args = vec!["render", input.to_str().unwrap(), "-o", "-", "--font", font];
+            args.extend_from_slice(mode);
+            if compressed {
+                args.push("--pdf-compress-fonts");
+            }
+            let output = run_cli(&args);
+            assert!(
+                output.status.success(),
+                "{args:?} {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let mut pdf = flpdf::Pdf::open_with_options(
+                std::io::Cursor::new(output.stdout),
+                flpdf::PdfOpenOptions {
+                    repair: false,
+                    ..Default::default()
+                },
+            )?;
+            assert_eq!(flpdf::pages::page_refs(&mut pdf)?.len(), 2);
+            let mut decoded = [Vec::new(), Vec::new()];
+            for (id, entry) in pdf.get_xref_table() {
+                if !matches!(entry, flpdf::XrefEntry::Uncompressed { .. }) {
+                    continue;
+                }
+                let object = pdf.get_object_handle(id);
+                if object.type_name()? != "dictionary" {
+                    continue;
+                }
+                for (key, streams) in [b"/FontFile3".as_slice(), b"/ToUnicode"]
+                    .into_iter()
+                    .zip(&mut decoded)
+                {
+                    let stream = object.try_get_key(key)?;
+                    if stream.try_is_null()? {
+                        continue;
+                    }
+                    let dict = stream.try_get_stream_dict()?;
+                    if compressed {
+                        assert_eq!(
+                            dict.try_get_key(b"/Filter")?.try_get_name()?,
+                            b"/FlateDecode",
+                            "{args:?}"
+                        );
+                    } else {
+                        assert!(!dict.try_has_key(b"/Filter")?, "{args:?}");
+                    }
+                    let data = stream.get_stream_data(flpdf::DecodeLevel::Generalized)?;
+                    assert!(!data.is_empty());
+                    streams.push(data);
+                }
+            }
+            assert!(decoded.iter().all(|s| !s.is_empty()), "{args:?}");
+            assert!(!pdf.any_warnings());
+            if let Some(plain) = &baseline {
+                assert!(plain == &decoded, "font streams changed with {args:?}");
+            } else {
+                baseline = Some(decoded);
+            }
+        }
+    }
+    Ok(())
 }

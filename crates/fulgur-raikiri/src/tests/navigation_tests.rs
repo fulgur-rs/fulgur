@@ -2,7 +2,7 @@ use super::*;
 
 fn annotations(pdf: &lopdf::Document, page: u32) -> Vec<&lopdf::Dictionary> {
     let page = pdf.get_dictionary(pdf.get_pages()[&page]).unwrap();
-    page.get(b"Annots")
+    page.get_deref(b"Annots", pdf)
         .ok()
         .map(|value| {
             value

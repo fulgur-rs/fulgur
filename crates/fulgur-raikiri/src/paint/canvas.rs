@@ -18,17 +18,16 @@ use super::raster::{RasterCache, SvgChoice};
 use super::shape::{Edges, RoundedRect, Slice};
 use super::surface::Surface;
 use super::{paint_background, transform};
+use crate::tagging::ArtifactType;
 use crate::tagging::{Tags, Target};
 use fulgur_core::Result;
-use krilla::num::NormalizedF32;
-use krilla::paint::FillRule;
-use krilla::tagging::ArtifactType;
 use raikiri_html::computed::{
     ComputedBackgroundAttachment, ComputedBackgroundLayer, ComputedDisplay, ComputedValues,
     ComputedVisualBox, CssColor,
 };
 use raikiri_html::{NodeId, NodeKind, Page, PaintInsets, PaintTransform, RootBox};
 use std::sync::Arc;
+use yuba::geom::NormalizedF32;
 
 /// What the root element's `transform` does to the page (CSS Transforms 1 §6).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -137,7 +136,7 @@ pub(super) fn paint_page(
     tags.mark(
         surface,
         page,
-        Target::Artifact(ArtifactType::Other),
+        Target::Artifact(ArtifactType::Layout),
         |surface| {
             let svg = SvgChoice::of(page, owner);
             paint(surface, raster, page, style, root, space, svg)
@@ -233,14 +232,14 @@ fn paint(
         RootSpace::Collapsed => Ok(()),
         RootSpace::Plain => draw(surface, raster, &area),
         RootSpace::Moved(matrix) => {
-            let (Some(inverse), Some(clip)) = (transform::inverse(matrix), area.path()) else {
+            let Some(inverse) = transform::inverse(matrix).filter(|_| !area.is_empty()) else {
                 return Ok(());
             };
             // The transform moves the layers; the part of the canvas that
             // lands on the page area is what the inverse maps it from.
             let from = transform::bounds(inverse, area.bounds());
             let painting = RoundedRect::rect(from.x, from.y, from.width, from.height);
-            surface.push_clip_path(&clip, &FillRule::NonZero);
+            surface.push_box_clip(&super::clip::Clip { shape: area });
             let painted = transform::with(surface, Some(matrix), |surface| {
                 draw(surface, raster, &painting)
             });

@@ -383,12 +383,15 @@ pub(crate) mod link;
 #[doc(hidden)]
 pub mod multicol_layout;
 pub(crate) mod net;
-pub mod outline;
+#[cfg(test)]
+mod outline;
 #[doc(hidden)]
 pub mod pagination_layout;
 pub mod paragraph;
 pub mod render;
 pub mod schema;
+mod stroke;
+mod surface;
 pub mod svg;
 pub mod tagging;
 pub mod template;
@@ -399,8 +402,16 @@ pub use asset::AssetBundle;
 pub use config::{Config, ConfigBuilder, Margin, PageSize};
 pub use engine::{Engine, EngineBuilder, LayoutOutput};
 pub use error::{Error, Result};
+#[cfg(not(target_arch = "wasm32"))]
+pub use fulgur_pdf::output;
+pub use fulgur_pdf::{PdfSettings, PdfVersion, Validation, Verification};
 pub use layout::{PageGeometry, PageLayout};
-pub use outline::build_outline;
+pub use yuba::{AssociationKind, Attachment, svg::GlyphRenderer as SvgGlyphRenderer, validation};
+
+/// Drawing types for [EngineBuilder::svg_glyph_renderer].
+pub mod svg_glyph {
+    pub use yuba::{geom, paint, svg::Glyph};
+}
 
 /// Convert HTML to PDF with default settings.
 pub fn convert_html(html: &str) -> Result<Vec<u8>> {

@@ -6,6 +6,8 @@
 //! live in-crate; this file is the only place where all three pieces (parser,
 //! converter, Drawables wiring) are checked together.
 
+mod support;
+
 use fulgur::config::{Margin, PageSize};
 use fulgur::draw_primitives::Affine2D;
 use fulgur::drawables::{Drawables, TransformEntry};
@@ -254,26 +256,7 @@ fn transformed_element_produces_expected_pagination() {
     let pdf = engine.render(html).expect("render should succeed");
     assert!(pdf.starts_with(b"%PDF-"), "PDF header missing");
 
-    // Count `/Type /Page` occurrences, excluding `/Type /Pages`. Match the
-    // prefix `/Type /Page` followed by a terminator that is not another
-    // alphanumeric (so `/Pages` is rejected). This is still a substring
-    // scan, but it handles both `/Type /Page\n` and `/Type /Page ` style
-    // separators that different PDF writers emit.
-    let prefix = b"/Type /Page";
-    let mut count = 0usize;
-    let mut i = 0;
-    while i + prefix.len() < pdf.len() {
-        if &pdf[i..i + prefix.len()] == prefix {
-            let next = pdf[i + prefix.len()];
-            // Reject `/Type /Pages` and any other identifier continuation.
-            if !next.is_ascii_alphanumeric() {
-                count += 1;
-            }
-            i += prefix.len();
-        } else {
-            i += 1;
-        }
-    }
+    let count = support::page_count(&pdf);
     assert_eq!(
         count, 1,
         "expected exactly one page for an atomic transformed element, got {count}"

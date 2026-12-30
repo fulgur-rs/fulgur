@@ -1,24 +1,40 @@
 //! Tagged PDF semantic layer shared by Fulgur's layout backends.
 //!
-//! Carries a fulgur-internal classification of HTML elements that each
-//! backend's render pass and StructTree builder translate into Krilla
-//! `Tag` / `ContentTag` calls. It does not depend on Krilla, so the Blitz
-//! and Raikiri backends map HTML semantics the same way even when they build
-//! against different Krilla versions; each backend converts [`PdfTag`] to its
-//! own Krilla `TagKind`.
-//!
-//! See `docs/plans/2026-05-03-tagged-pdf-drawables-redesign.md` for the
-//! design and `docs/plans/2026-04-22-tagged-pdf-krilla-api-design.md`
-//! for the underlying Krilla API analysis.
+//! Both layout backends classify HTML elements with the same [`PdfTag`]
+//! values and translate them into PDF structure elements during painting.
 
 /// Key of a semantic record: a backend node id, or a synthetic id the
 /// backend allocates for structure that has no node of its own (the `Lbl`
 /// and `LBody` children of a list item).
 pub type NodeId = usize;
 
-/// Subset of Krilla `tagging::Tag` variants that fulgur maps HTML
-/// semantics to. It carries no render-time data (alt text, heading
-/// title); backends take those from the DOM when they build the tree.
+/// Join the text of resolved `aria-labelledby` targets in reference order.
+/// Each node is read once per label. Pass plain descendant text to avoid
+/// following cycles through other ARIA attributes.
+pub fn referenced_label<Id: Eq + std::hash::Hash + Copy>(
+    nodes: impl IntoIterator<Item = Id>,
+    mut text_content: impl FnMut(Id) -> String,
+) -> Option<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut label = String::new();
+    for node in nodes {
+        if !seen.insert(node) {
+            continue;
+        }
+        let text = text_content(node);
+        let text = text.trim();
+        if !text.is_empty() {
+            if !label.is_empty() {
+                label.push(' ');
+            }
+            label.push_str(text);
+        }
+    }
+    (!label.is_empty()).then_some(label)
+}
+
+/// PDF roles for HTML elements. Backends read alternate text and
+/// heading titles from the DOM when they build the structure tree.
 /// `ListNumbering` is carried here because `ul`/`ol` distinction is
 /// known at classify time from the element local name.
 /// `TableHeaderScope` is carried here because it is determined by the
@@ -44,9 +60,7 @@ pub enum PdfTag {
     Link,
 }
 
-/// List numbering of an `L` structure element (PDF 1.7 Table 347), mirroring
-/// Krilla's `ListNumbering` so this crate stays independent of the Krilla
-/// version each backend uses.
+/// List numbering of an `L` structure element (PDF 1.7 Table 347).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ListNumbering {
     None,
@@ -60,13 +74,28 @@ pub enum ListNumbering {
     UpperAlpha,
 }
 
-/// Scope of a `TH` structure element (PDF 1.7 Table 349), mirroring Krilla's
-/// `TableHeaderScope`.
+/// Scope of a `TH` structure element (PDF 1.7 Table 349).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TableHeaderScope {
     Row,
     Column,
     Both,
+}
+
+impl TableHeaderScope {
+    /// Map HTML header axes to PDF table attributes.
+    pub fn from_html(value: Option<&str>) -> Self {
+        match value.unwrap_or_default() {
+            s if s.eq_ignore_ascii_case("row") || s.eq_ignore_ascii_case("rowgroup") => Self::Row,
+            s if s.eq_ignore_ascii_case("col")
+                || s.eq_ignore_ascii_case("column")
+                || s.eq_ignore_ascii_case("colgroup") =>
+            {
+                Self::Column
+            }
+            _ => Self::Both,
+        }
+    }
 }
 
 /// Per-NodeId semantic record stored in `Drawables.semantics`.
@@ -102,9 +131,8 @@ pub fn classify_element(local_name: &str) -> Option<PdfTag> {
         "h4" => Some(PdfTag::H { level: 4 }),
         "h5" => Some(PdfTag::H { level: 5 }),
         "h6" => Some(PdfTag::H { level: 6 }),
-        "div" | "section" | "article" | "main" | "aside" | "nav" | "header" | "footer" => {
-            Some(PdfTag::Div)
-        }
+        "div" | "blockquote" | "section" | "article" | "main" | "aside" | "nav" | "header"
+        | "footer" => Some(PdfTag::Div),
         "span" => Some(PdfTag::Span),
         "img" => Some(PdfTag::Figure),
         "ul" => Some(PdfTag::L {
@@ -153,7 +181,15 @@ mod tests {
     #[test]
     fn classify_element_recognises_generic_containers_as_div() {
         for tag in [
-            "div", "section", "article", "main", "aside", "nav", "header", "footer",
+            "div",
+            "blockquote",
+            "section",
+            "article",
+            "main",
+            "aside",
+            "nav",
+            "header",
+            "footer",
         ] {
             assert_eq!(classify_element(tag), Some(PdfTag::Div), "tag = {tag}");
         }

@@ -1,15 +1,12 @@
 //! Cached raster pixels inside the existing page paint stack.
 
-use std::collections::HashMap;
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
+use std::{collections::HashMap, rc::Rc};
 
 use super::surface::Surface;
-use fulgur_core::{Error, Result};
-use krilla::geom::Path;
-use krilla::geom::{Size, Transform};
-use krilla::image::{BitsPerComponent, CustomImage, Image, ImageColorspace};
-use krilla::num::NormalizedF32;
-use krilla::paint::FillRule;
+use fulgur_core::Result;
+use yuba::geom::{NormalizedF32, Size, Transform};
+
 use raikiri_html::computed::{
     ComputedBackgroundRepeat, ComputedBackgroundSize, ComputedCssPosition,
 };
@@ -23,77 +20,21 @@ use raikiri_traits::{
 };
 use url::Url;
 
-use super::svg::rect_path;
-use super::svg::scene::{self, SceneAssets};
+use super::svg::rect_clip;
+use super::svg::scene;
 
-#[derive(Clone, Hash)]
-struct Pixels {
-    width: u32,
-    height: u32,
-    colors: Arc<Vec<u8>>,
-    alpha: Option<Arc<Vec<u8>>>,
+pub(super) fn valid_rgba(pixels: &DecodedImage) -> bool {
+    pixels.width != 0
+        && pixels.height != 0
+        && (pixels.width as usize)
+            .checked_mul(pixels.height as usize)
+            .and_then(|count| count.checked_mul(4))
+            == Some(pixels.rgba.len())
 }
 
-impl CustomImage for Pixels {
-    fn color_channel(&self) -> &[u8] {
-        self.colors.as_slice()
-    }
-    fn alpha_channel(&self) -> Option<&[u8]> {
-        self.alpha.as_ref().map(|alpha| alpha.as_slice())
-    }
-    fn bits_per_component(&self) -> BitsPerComponent {
-        BitsPerComponent::Eight
-    }
-    fn size(&self) -> (u32, u32) {
-        (self.width, self.height)
-    }
-    fn icc_profile(&self) -> Option<&[u8]> {
-        None
-    }
-    fn color_space(&self) -> ImageColorspace {
-        ImageColorspace::Rgb
-    }
-}
-
-/// The Krilla image of straight RGBA8 `pixels`. The color and alpha
-/// channels are split once for PDF, so repeated placements should share the
-/// returned image. `interpolate` asks viewers to smooth it when scaled.
-pub(super) fn krilla_image(pixels: &DecodedImage, interpolate: bool) -> Result<Image> {
-    // Page validates the RGBA dimensions.
-    let count = pixels.rgba.len() / 4;
-    let mut colors = Vec::with_capacity(count * 3);
-    let has_alpha = pixels
-        .rgba
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .any(|pixel| pixel[3] != 255);
-    let mut alpha = has_alpha.then(|| Vec::with_capacity(count));
-    for pixel in pixels.rgba.as_chunks::<4>().0 {
-        colors.extend_from_slice(&pixel[..3]);
-        if let Some(alpha) = &mut alpha {
-            alpha.push(pixel[3]);
-        }
-    }
-    Image::from_custom(
-        Pixels {
-            width: pixels.width,
-            height: pixels.height,
-            colors: Arc::new(colors),
-            alpha: alpha.map(Arc::new),
-        },
-        interpolate,
-    )
-    .map_err(Error::PdfGeneration)
-}
-
-/// The most tiles one background layer draws.
-const MAX_BACKGROUND_TILES: usize = 100_000;
-
-/// The most tiles of one layer drawn as vector content. Each tile repeats the
-/// drawing operations of the scene, where an image is drawn by reference, so
-/// a layer with more tiles than this is drawn as pixels.
-const MAX_VECTOR_TILES: usize = 64;
+/// Above this threshold, reuse a single vector cell on regular grids.
+/// Irregular grids keep the raster fallback to avoid expanding the scene.
+const DIRECT_VECTOR_TILES: usize = 64;
 
 /// How the SVG images of an element are drawn: the choice of the element that
 /// owns them and the layout's raster scale.
@@ -134,38 +75,15 @@ pub(super) struct BackgroundLayer<'s> {
     pub svg: SvgChoice,
 }
 
-/// What a tile of a background layer is drawn with.
-enum Tile {
-    Image(Image),
-    Scene(Arc<VectorImage>),
-}
-
-/// Converted images kept per URL, one per raster size drawn, so that an
-/// image drawn at two sizes in turn is not converted again each time.
-const SIZES_PER_URL: usize = 4;
-
-/// A converted image and the source pixels it came from. The pixels are
-/// held weakly: the converted image owns its own channels, and a strong
-/// reference would keep the source's RGBA buffer alive after the source
-/// evicts it.
-struct Converted {
-    pixels: Weak<DecodedImage>,
-    width: u32,
-    height: u32,
-    image: Image,
-}
+/// Parsed CSS image URLs live only for the current drawing surface.
+pub(super) type ImageUrls = HashMap<Box<str>, Option<Rc<Url>>>;
 
 pub(super) struct RasterCache<'a> {
     source: Option<&'a dyn ImagePixelSource>,
     base: Url,
-    /// Converted images by URL, oldest first.
-    images: HashMap<Box<str>, Vec<Converted>>,
-    /// Resolved `url()` values, so a `data:` URL is parsed once.
-    urls: HashMap<Box<str>, Option<Url>>,
     /// Raster pixels left for the document's blurred box shadows.
     pub(super) box_shadows: super::shadow::Budget,
-    /// Fonts and pictures of the scenes of SVG images, converted for Krilla.
-    pub(super) scene_assets: SceneAssets,
+    pub(super) fonts: super::PdfFonts,
 }
 
 impl<'a> RasterCache<'a> {
@@ -173,39 +91,9 @@ impl<'a> RasterCache<'a> {
         Self {
             source,
             base,
-            images: HashMap::new(),
-            urls: HashMap::new(),
             box_shadows: super::shadow::Budget::default(),
-            scene_assets: SceneAssets::default(),
+            fonts: super::PdfFonts::default(),
         }
-    }
-
-    fn image(&mut self, url: &Url, pixels: &Arc<DecodedImage>) -> Result<Image> {
-        // The pixel source returns the same pixels for the same size while
-        // it keeps them, so the pixels identify the converted image.
-        if let Some(converted) = self.images.get(url.as_str()).and_then(|images| {
-            images
-                .iter()
-                .find(|converted| std::ptr::eq(converted.pixels.as_ptr(), Arc::as_ptr(pixels)))
-        }) {
-            return Ok(converted.image.clone());
-        }
-        let image = krilla_image(pixels, true)?;
-        let images = self.images.entry(url.as_str().into()).or_default();
-        // Pixels of the same size that the source no longer returns are stale.
-        images.retain(|converted| {
-            (converted.width, converted.height) != (pixels.width, pixels.height)
-        });
-        if images.len() == SIZES_PER_URL {
-            images.remove(0);
-        }
-        images.push(Converted {
-            pixels: Arc::downgrade(pixels),
-            width: pixels.width,
-            height: pixels.height,
-            image: image.clone(),
-        });
-        Ok(image)
     }
 
     pub(super) fn paint(
@@ -267,30 +155,28 @@ impl<'a> RasterCache<'a> {
         placement: &PlacedImage,
         host_group: bool,
     ) -> Result<()> {
-        let Some(path) = super::clip::clip_path(placement.clip, page.geometry().page_box) else {
-            return Ok(());
-        };
+        let path = super::clip::clip_path(placement.clip, page.geometry().page_box);
         let Some(size) = Size::from_wh(placement.rect.width, placement.rect.height) else {
             return Ok(());
-        };
-        let tile = match &placement.content {
-            ImageContent::Raster(pixels) => Tile::Image(self.image(&placement.url, pixels)?),
-            ImageContent::Vector(scene) => Tile::Scene(Arc::clone(scene)),
-            _ => return Ok(()),
         };
         let opacity = (!host_group)
             .then(|| page.computed(placement.node))
             .flatten()
-            .and_then(|style| NormalizedF32::new(style.opacity));
+            .and_then(|style| NormalizedF32::new(style.opacity))
+            .filter(|opacity| *opacity != NormalizedF32::ONE);
         if let Some(opacity) = opacity {
             surface.push_opacity(opacity);
         }
-        surface.push_clip_path(&path, &FillRule::NonZero);
+        surface.push_box_clip(&path);
         surface.push_transform(&Transform::from_translate(
             placement.rect.x,
             placement.rect.y,
         ));
-        let result = self.draw_tile(surface, &tile, size);
+        let result = match &placement.content {
+            ImageContent::Raster(pixels) => surface.picture(pixels, size, true),
+            ImageContent::Vector(scene) => self.draw_tile(surface, scene, size),
+            _ => Ok(()),
+        };
         surface.pop();
         surface.pop();
         if opacity.is_some() {
@@ -301,21 +187,17 @@ impl<'a> RasterCache<'a> {
 
     /// Draws `tile` with its top left corner at the origin of `surface`'s
     /// current space, in a box of `size`.
-    fn draw_tile(&mut self, surface: &mut Surface<'_>, tile: &Tile, size: Size) -> Result<()> {
-        match tile {
-            Tile::Image(image) => {
-                surface.draw_image(image.clone(), size);
-                Ok(())
-            }
-            Tile::Scene(scene) => {
-                // The scene is drawn in its box and does not show outside it.
-                let path = rect_path(0.0, 0.0, size.width(), size.height(), "tile")?;
-                surface.push_clip_path(&path, &FillRule::NonZero);
-                let result = scene::paint(surface, scene, &mut self.scene_assets);
-                surface.pop();
-                result
-            }
-        }
+    fn draw_tile(
+        &mut self,
+        surface: &mut Surface<'_>,
+        tile: &VectorImage,
+        size: Size,
+    ) -> Result<()> {
+        let path = rect_clip(0.0, 0.0, size.width(), size.height(), "tile")?;
+        surface.push_box_clip(&path);
+        let result = scene::paint(surface, tile, &self.fonts);
+        surface.pop();
+        result
     }
 
     /// Draw one `url()` background layer (CSS Backgrounds 3 §3).
@@ -331,12 +213,12 @@ impl<'a> RasterCache<'a> {
         layer: &BackgroundLayer<'_>,
         positioning: PaintRect,
         painting: PaintRect,
-        area: (&Path, FillRule),
+        area: super::surface::Area,
     ) -> Result<()> {
         let Some(source) = self.source else {
             return Ok(());
         };
-        let Some(url) = self.resolve_cached(layer.url) else {
+        let Some(url) = self.resolve_cached(surface, layer.url) else {
             return Ok(());
         };
         let Some(intrinsic) = source.intrinsic_size(&url) else {
@@ -367,22 +249,53 @@ impl<'a> RasterCache<'a> {
         ) else {
             return Ok(());
         };
-        // Each axis is bounded already, but tiny tiles over a large area can
-        // still multiply into millions of draws; such a layer draws nothing.
-        if tiles.x.len().saturating_mul(tiles.y.len()) > MAX_BACKGROUND_TILES {
-            return Ok(());
-        }
         let Some(size) = Size::from_wh(tiles.width as f32, tiles.height as f32) else {
             return Ok(());
         };
         // `round` rescales the tile, so draw it at the size actually drawn.
         let count = tiles.x.len().saturating_mul(tiles.y.len());
-        let Some(tile) = self.tile(source, &url, size, count, layer.svg)? else {
+        let svg = layer.svg;
+        if svg.rendering == SvgRendering::Vector
+            && let Some(scene) = source.get_vector(
+                &url,
+                &ImageVectorRequest::new(ImageRasterSize {
+                    width: size.width(),
+                    height: size.height(),
+                }),
+            )
+            && scene::paintable(&scene)
+        {
+            if count <= DIRECT_VECTOR_TILES {
+                area.clip(surface);
+                let result = self.draw_tiles(surface, (&tiles.x, &tiles.y), &scene, size);
+                surface.pop();
+                return result;
+            }
+            if let super::tiling::Grid::Pattern(pattern) = super::tiling::Grid::new(
+                tiles.x.as_slice(),
+                tiles.y.as_slice(),
+                tiles.width,
+                tiles.height,
+            )? {
+                area.clip(surface);
+                let result = surface.tile(pattern, |cell| self.draw_tile(cell, &scene, size));
+                surface.pop();
+                return result;
+            }
+        }
+        let Some(pixels) =
+            self.sized_pixels(&url, size.width() * svg.scale, size.height() * svg.scale)
+        else {
             return Ok(());
         };
-        let (path, rule) = area;
-        surface.push_clip_path(path, &rule);
-        let result = self.draw_tiles(surface, (&tiles.x, &tiles.y), &tile, size);
+        let grid = super::surface::RasterPlacement::background(
+            tiles.x,
+            tiles.y,
+            tiles.width,
+            tiles.height,
+        )?;
+        area.clip(surface);
+        let result = surface.place_picture(&pixels, size, grid, true);
         surface.pop();
         result
     }
@@ -392,7 +305,7 @@ impl<'a> RasterCache<'a> {
         &mut self,
         surface: &mut Surface<'_>,
         (xs, ys): (&[f64], &[f64]),
-        tile: &Tile,
+        tile: &VectorImage,
         size: Size,
     ) -> Result<()> {
         for y in ys {
@@ -406,73 +319,39 @@ impl<'a> RasterCache<'a> {
         Ok(())
     }
 
-    /// What the `count` tiles of `size` of the image at `url` are drawn with:
-    /// a scene when the image has one, `svg` asks for vector content and the
-    /// tiles are few, otherwise pixels at the raster scale.
-    fn tile(
-        &mut self,
-        source: &dyn ImagePixelSource,
-        url: &Url,
-        size: Size,
-        count: usize,
-        svg: SvgChoice,
-    ) -> Result<Option<Tile>> {
-        if svg.rendering == SvgRendering::Vector
-            && count <= MAX_VECTOR_TILES
-            && let Some(scene) = source.get_vector(
-                url,
-                &ImageVectorRequest::new(ImageRasterSize {
-                    width: size.width(),
-                    height: size.height(),
-                }),
-            )
-            && scene::paintable(&scene)
-        {
-            return Ok(Some(Tile::Scene(scene)));
-        }
-        Ok(self
-            .sized_image(url, size.width() * svg.scale, size.height() * svg.scale)?
-            .map(Tile::Image))
-    }
-
     /// The resolved URL and natural size of a `url()` image, or `None` when
     /// it cannot be fetched or decoded.
-    pub(super) fn natural_size(&mut self, raw: &str) -> Option<(Url, ImageIntrinsicSize)> {
-        let url = self.resolve_cached(raw)?;
+    pub(super) fn natural_size(
+        &self,
+        surface: &mut Surface<'_>,
+        raw: &str,
+    ) -> Option<(Rc<Url>, ImageIntrinsicSize)> {
+        let url = self.resolve_cached(surface, raw)?;
         let natural = self.source?.intrinsic_size(&url)?;
         Some((url, natural))
     }
 
     /// The image at `url` decoded for drawing at `width` × `height` px.
-    pub(super) fn sized_image(
-        &mut self,
+    pub(super) fn sized_pixels(
+        &self,
         url: &Url,
         width: f32,
         height: f32,
-    ) -> Result<Option<Image>> {
-        let Some(source) = self.source else {
-            return Ok(None);
-        };
-        let Some(pixels) = source.get_decoded_at_size(url, ImageRasterSize { width, height }, None)
-        else {
-            return Ok(None);
-        };
-        let bytes = (pixels.width as usize)
-            .checked_mul(pixels.height as usize)
-            .and_then(|count| count.checked_mul(4));
-        if pixels.width == 0 || pixels.height == 0 || bytes != Some(pixels.rgba.len()) {
-            return Ok(None);
-        }
-        self.image(url, &pixels).map(Some)
+    ) -> Option<Arc<DecodedImage>> {
+        let pixels =
+            self.source?
+                .get_decoded_at_size(url, ImageRasterSize { width, height }, None)?;
+        valid_rgba(&pixels).then_some(pixels)
     }
 
     /// [`Self::resolve`], remembered per `url()` value.
-    fn resolve_cached(&mut self, raw: &str) -> Option<Url> {
-        if let Some(url) = self.urls.get(raw) {
+    pub(super) fn resolve_cached(&self, surface: &mut Surface<'_>, raw: &str) -> Option<Rc<Url>> {
+        let urls = surface.image_urls.get_or_insert_with(Default::default);
+        if let Some(url) = urls.get(raw) {
             return url.clone();
         }
-        let url = self.resolve(raw);
-        self.urls.insert(raw.into(), url.clone());
+        let url = self.resolve(raw).map(Rc::new);
+        urls.insert(raw.into(), url.clone());
         url
     }
 
@@ -505,10 +384,12 @@ mod tests {
 
     #[test]
     fn images_without_a_pixel_source_are_unavailable() {
-        let mut cache = RasterCache::for_tests(None);
+        let cache = RasterCache::for_tests(None);
         let url = url::Url::parse("file:///a.png").unwrap();
-        assert!(cache.natural_size("a.png").is_none());
-        assert!(cache.sized_image(&url, 10.0, 10.0).unwrap().is_none());
+        let mut ops = vec![];
+        let mut surface = super::Surface::record(&mut ops);
+        assert!(cache.natural_size(&mut surface, "a.png").is_none());
+        assert!(cache.sized_pixels(&url, 10.0, 10.0).is_none());
     }
 
     #[test]
@@ -556,48 +437,55 @@ mod tests {
             ))
         };
         let source = Sizes(vec![image(16), image(24)]);
-        let mut cache = RasterCache::for_tests(Some(&source));
+        let cache = RasterCache::for_tests(Some(&source));
         let url = url::Url::parse("data:image/svg+xml,<svg/>").unwrap();
+        let mut ops = Vec::new();
+        let mut surface = super::Surface::record(&mut ops);
         for side in [16.0, 24.0, 16.0, 24.0] {
-            assert!(cache.sized_image(&url, side, side).unwrap().is_some());
+            let pixels = cache.sized_pixels(&url, side, side).unwrap();
+            let size = super::Size::from_wh(side, side).unwrap();
+            surface.picture(&pixels, size, true).unwrap();
+            let grid = crate::paint::surface::RasterPlacement::background(
+                vec![0., 10.],
+                vec![0.],
+                10.,
+                10.,
+            )
+            .unwrap();
+            surface.place_picture(&pixels, size, grid, true).unwrap();
         }
-        assert_eq!(cache.images.get(url.as_str()).unwrap().len(), 2);
-
-        // Past four sizes the oldest goes.
-        let source = Sizes((1..=5).map(image).collect());
-        let mut cache = RasterCache::for_tests(Some(&source));
-        for side in 1..=5 {
-            assert!(cache.sized_image(&url, side as f32, 1.0).unwrap().is_some());
+        surface.finish();
+        let pdf = lopdf::Document::load_mem(&crate::stream::output::test_page((100., 100.), ops))
+            .unwrap();
+        assert_eq!(
+            pdf.objects
+                .values()
+                .filter_map(|v| v.as_stream().ok())
+                .filter(|stream| stream
+                    .dict
+                    .get(b"Subtype")
+                    .and_then(|v| v.as_name())
+                    .is_ok_and(|name| name == b"Image"))
+                .count(),
+            2
+        );
+        for image in &source.0 {
+            assert_eq!(super::Arc::strong_count(image), 1);
         }
-        let widths: Vec<_> = cache
-            .images
-            .get(url.as_str())
-            .unwrap()
-            .iter()
-            .map(|converted| converted.width)
-            .collect();
-        assert_eq!(widths, [2, 3, 4, 5]);
-
-        // New pixels of a cached size replace the stale entry.
-        let fresh = image(5);
-        cache.image(&url, &fresh).unwrap();
-        let cached = cache.images.get(url.as_str()).unwrap();
-        assert_eq!(cached.len(), 4);
-        // The cache does not keep the source's pixels alive.
-        assert_eq!(std::sync::Arc::strong_count(&fresh), 1);
-        assert!(std::ptr::eq(
-            cached[3].pixels.as_ptr(),
-            std::sync::Arc::as_ptr(&fresh)
-        ));
     }
 
     #[test]
     fn url_values_resolve_once() {
-        let mut cache = RasterCache::for_tests(None);
+        let cache = RasterCache::for_tests(None);
+        let mut ops = vec![];
+        let mut surface = super::Surface::record(&mut ops);
         let long = format!("data:image/png;base64,{}", "A".repeat(4096));
         for raw in [long.as_str(), "a.png", long.as_str(), "#x"] {
-            assert_eq!(cache.resolve_cached(raw), cache.resolve(raw));
+            assert_eq!(
+                cache.resolve_cached(&mut surface, raw).as_deref(),
+                cache.resolve(raw).as_ref()
+            );
         }
-        assert_eq!(cache.urls.len(), 3);
+        assert_eq!(surface.image_urls.as_ref().unwrap().len(), 3);
     }
 }

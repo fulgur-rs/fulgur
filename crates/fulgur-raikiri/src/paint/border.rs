@@ -5,16 +5,15 @@
 //! inner corners of the padding box. Corner curves come from the shared
 //! outer and inner rounded rectangles, so every style follows them.
 
-use super::fill;
-use super::shape::{Edges, RoundedRect, Slice, polygon, ring};
-use super::surface::Surface;
-use krilla::color::rgb;
-use krilla::geom::{Path, PathBuilder};
-use krilla::num::NormalizedF32;
-use krilla::paint::{FillRule, LineCap, Stroke, StrokeDash};
+use super::shape::{Edges, RoundedRect, Slice, polygon};
+use super::surface::{Line, Surface};
 use raikiri_dom::paint_rules::{CollapsedCorners, CornerOwner};
 use raikiri_html::computed::{
     BorderColor, BorderStyle, ComputedBorder, ComputedValues, CssColor, Sides,
+};
+use yuba::{
+    geom::{Path, PathBuilder},
+    paint::FillRule,
 };
 
 /// The used width, style and color of one border side.
@@ -178,7 +177,7 @@ fn paint_collapsed(
             let Some(clip) = strip.path() else {
                 continue;
             };
-            surface.push_clip_path(&clip, &FillRule::NonZero);
+            surface.clip(clip, FillRule::NonZero);
         }
         paint_side(surface, &strip, &strip.inset(edges), edges, position, side);
         if dotted {
@@ -274,7 +273,7 @@ pub(super) fn paint_borders(
         let Some(region) = side_region(outer, &partition_inner, position) else {
             continue;
         };
-        surface.push_clip_path(&region, &FillRule::NonZero);
+        surface.clip(region, FillRule::NonZero);
         paint_side(surface, outer, &inner, widths, position, side);
         surface.pop();
     }
@@ -301,7 +300,7 @@ pub(super) fn paint_column_rule(surface: &mut Surface<'_>, rule: &raikiri_html::
     let Some(clip) = visible.path() else {
         return;
     };
-    surface.push_clip_path(&clip, &FillRule::NonZero);
+    surface.clip(clip, FillRule::NonZero);
     if side.style == BorderStyle::Dotted {
         fill_column_rule_dots(surface, rule, side);
     } else if side.style == BorderStyle::Dashed {
@@ -338,8 +337,6 @@ fn fill_column_rule_dots(surface: &mut Surface<'_>, rule: &raikiri_html::ColumnR
     let last = ((rule.rect.y + rule.rect.height + radius - rule.pattern_origin) / spacing)
         .floor()
         .min(count) as usize;
-    surface.set_stroke(None);
-    surface.set_fill(Some(fill(side.color)));
     for index in first..=last {
         let dot = RoundedRect {
             x: rule.rect.x,
@@ -348,9 +345,7 @@ fn fill_column_rule_dots(surface: &mut Surface<'_>, rule: &raikiri_html::ColumnR
             height: side.width,
             radii: [[radius; 2]; 4],
         };
-        if let Some(path) = dot.path() {
-            surface.draw_path(&path);
-        }
+        surface.solid_box(dot, None, side.color);
     }
 }
 
@@ -372,10 +367,7 @@ fn stroke_column_rule(surface: &mut Surface<'_>, rule: &raikiri_html::ColumnRule
     path.move_to(x, rule.pattern_origin);
     path.line_to(x, rule.pattern_origin + length);
     if let Some(path) = path.finish() {
-        surface.set_fill(None);
-        surface.set_stroke(Some(dash_stroke(side, dash, gap)));
-        surface.draw_path(&path);
-        surface.set_stroke(None);
+        surface.stroke(path, dash_stroke(side, dash, gap));
     }
 }
 
@@ -443,10 +435,10 @@ fn paint_side(
             if outer.is_rounded() {
                 // The dashes follow the corner curves; the ring keeps the
                 // strokes of a wider neighbor out of this side's area.
-                let Some(area) = ring(outer, inner) else {
+                let Some(area) = super::shape::ring(outer, inner) else {
                     return;
                 };
-                surface.push_clip_path(&area, &FillRule::EvenOdd);
+                surface.clip(area, FillRule::EvenOdd);
                 stroke_rounded(surface, outer, widths, side);
                 surface.pop();
             } else {
@@ -462,13 +454,7 @@ fn fill_ring(surface: &mut Surface<'_>, outer: &RoundedRect, inner: &RoundedRect
     if color.a == 0 {
         return;
     }
-    if let Some(path) = ring(outer, inner) {
-        surface.set_fill(Some(krilla::paint::Fill {
-            rule: FillRule::EvenOdd,
-            ..fill(color)
-        }));
-        surface.draw_path(&path);
-    }
+    surface.solid_box(*outer, Some(*inner), color);
 }
 
 /// `double`: two lines with a gap between them, the three taking a third of
@@ -495,23 +481,13 @@ fn paint_double(
 /// Dash pattern for a stroke of `width`. CSS Backgrounds 3 §3.2 leaves the
 /// dash and gap lengths to the UA: dashes are three widths long with equal
 /// gaps, dots are round with one width between them.
-fn dash_stroke(side: Side, dash: f32, gap: f32) -> Stroke {
-    let dotted = side.style == BorderStyle::Dotted;
-    Stroke {
-        paint: rgb::Color::new(side.color.r, side.color.g, side.color.b).into(),
-        width: side.width,
-        opacity: NormalizedF32::new(f32::from(side.color.a) / 255.0).unwrap_or(NormalizedF32::ONE),
-        line_cap: if dotted {
-            LineCap::Round
-        } else {
-            LineCap::Butt
-        },
-        dash: Some(StrokeDash {
-            array: vec![dash, gap],
-            offset: 0.0,
-        }),
-        ..Default::default()
-    }
+fn dash_stroke(side: Side, dash: f32, gap: f32) -> Line {
+    Line::css(
+        side.color,
+        side.width,
+        side.style == BorderStyle::Dotted,
+        Some((vec![dash, gap], 0.)),
+    )
 }
 
 /// Stroke the center line of the border area of a rounded box. Used both
@@ -533,10 +509,7 @@ fn stroke_rounded(surface: &mut Surface<'_>, outer: &RoundedRect, widths: Edges,
         let period = perimeter / count;
         dash_stroke(side, period / 2.0, period / 2.0)
     };
-    surface.set_fill(None);
-    surface.set_stroke(Some(stroke));
-    surface.draw_path(&path);
-    surface.set_stroke(None);
+    surface.stroke(path, stroke);
 }
 
 /// Length of the outline of `shape`, with Ramanujan's approximation for the
@@ -630,10 +603,7 @@ fn stroke_straight(
     builder.move_to(ax, ay);
     builder.line_to(bx, by);
     if let Some(path) = builder.finish() {
-        surface.set_fill(None);
-        surface.set_stroke(Some(stroke));
-        surface.draw_path(&path);
-        surface.set_stroke(None);
+        surface.stroke(path, stroke);
     }
 }
 

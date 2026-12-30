@@ -30,6 +30,14 @@ pub(crate) struct Sandbox {
     files: BaseDirectoryProvider,
 }
 
+// Bytes owns an Arc handle; serving a request does not duplicate the bundle.
+struct SharedImage(Arc<Vec<u8>>);
+impl AsRef<[u8]> for SharedImage {
+    fn as_ref(&self) -> &[u8] {
+        self.0.as_slice()
+    }
+}
+
 struct BundledFile {
     data: Arc<Vec<u8>>,
     /// Served like a local file: by the extension of the bundle name.
@@ -85,12 +93,30 @@ fn key(mut url: Url) -> Url {
 
 impl NetworkProvider for Sandbox {
     fn fetch_one_hop(&self, request: Request) -> std::result::Result<FetchOutcome, NetworkError> {
+        self.fetch_with_origin(request).map(|(outcome, _)| outcome)
+    }
+}
+
+impl Sandbox {
+    /// The flag is true only for a caller-owned buffer shared by this bundle.
+    pub(crate) fn fetch_with_origin(
+        &self,
+        request: Request,
+    ) -> std::result::Result<(FetchOutcome, bool), NetworkError> {
         if let Some(file) = self.images.get(&key(request.url.clone())) {
-            return Ok(FetchOutcome::Body(
-                FetchedResource::new(file.data.as_slice().to_vec().into(), request.url)
+            return Ok((
+                FetchOutcome::Body(
+                    FetchedResource::new(
+                        bytes::Bytes::from_owner(SharedImage(file.data.clone())),
+                        request.url,
+                    )
                     .content_type(file.content_type.map(str::to_string)),
+                ),
+                true,
             ));
         }
-        self.files.fetch_one_hop(request)
+        self.files
+            .fetch_one_hop(request)
+            .map(|result| (result, false))
     }
 }

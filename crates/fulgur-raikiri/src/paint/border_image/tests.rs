@@ -1,5 +1,4 @@
 use super::*;
-use krilla::page::PageSettings;
 use raikiri_html::{
     LayoutConfig, LayoutOptions, LayoutStatus, NodeKind, PageDefaults, RenderResources,
 };
@@ -55,9 +54,9 @@ fn paint_pdf(
     source: Option<&dyn ImagePixelSource>,
     slice: Slice,
 ) -> (bool, lopdf::Document) {
-    let mut pdf = krilla::Document::new();
-    let mut page = pdf.start_page_with(PageSettings::from_wh(100.0, 100.0).unwrap());
-    let mut surface = Surface::new(page.surface());
+    let mut ops = Vec::new();
+    let size = (100.0, 100.0);
+    let mut surface = Surface::record(&mut ops);
     let mut raster = raster::RasterCache::for_tests(source);
     let drawn = paint(
         &mut surface,
@@ -68,10 +67,9 @@ fn paint_pdf(
     )
     .unwrap();
     surface.finish();
-    page.finish();
     (
         drawn,
-        lopdf::Document::load_mem(&pdf.finish().unwrap()).unwrap(),
+        lopdf::Document::load_mem(&crate::stream::output::test_page(size, ops)).unwrap(),
     )
 }
 

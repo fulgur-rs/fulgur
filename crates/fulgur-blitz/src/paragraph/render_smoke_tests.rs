@@ -175,7 +175,7 @@ fn run_region_tracker_tagged_paragraph_link_only() {
 fn draw_shaped_lines_image_arm_inside_image_marker() {
     // list-style-position: inside + list-style-image creates a
     // LineItem::Image item prepended to the first paragraph line.
-    // draw_shaped_lines hits the Image arm, rendering it via Krilla.
+    // draw_shaped_lines paints the marker as an image.
     let mut assets = crate::asset::AssetBundle::new();
     assets.add_image("bullet.png", RED_1X1_PNG.to_vec());
     let pdf = crate::engine::Engine::builder()

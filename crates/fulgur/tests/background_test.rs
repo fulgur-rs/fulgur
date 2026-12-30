@@ -133,3 +133,21 @@ fn test_background_image_svg_renders() {
         pdf_no_bg.len()
     );
 }
+
+#[test]
+fn svg_background_tiles_share_one_form() {
+    let mut assets = AssetBundle::new();
+    assets.add_image("tile.svg", br#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><circle cx="5" cy="5" r="4" fill="green"/></svg>"#.to_vec());
+    let engine = Engine::builder().assets(assets).build();
+    let pdf = engine.render(r#"<div style="width:100px;height:100px;background-image:url(tile.svg);background-size:10px 10px;background-repeat:repeat"></div>"#).unwrap();
+    let pdf = lopdf::Document::load_mem(&pdf).unwrap();
+    let ops = lopdf::content::Content::decode(&pdf.get_page_content(pdf.get_pages()[&1])).unwrap();
+    let forms: Vec<_> = ops
+        .operations
+        .iter()
+        .filter(|op| op.operator == "Do")
+        .map(|op| op.operands[0].as_name().unwrap())
+        .collect();
+    assert!(forms.len() >= 100, "only {} tiles", forms.len());
+    assert!(forms.iter().all(|id| *id == forms[0]));
+}

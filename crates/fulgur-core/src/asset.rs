@@ -13,6 +13,9 @@ pub struct AssetBundle {
     pub css: Vec<String>,
     pub fonts: Vec<Arc<Vec<u8>>>,
     pub images: HashMap<String, Arc<Vec<u8>>>,
+    /// Shared ICC bytes for native PDF output. Applies to retained CMYK
+    /// samples, not to images already converted to RGB by the layout engine.
+    pub cmyk_profile: Option<Arc<Vec<u8>>>,
     base_path_str: Option<String>,
     /// Running total of bytes accepted via [`Self::add_css`] /
     /// [`Self::add_css_file`], enforcing [`MAX_TOTAL_CSS_BYTES`]. `css` is
@@ -78,6 +81,7 @@ impl AssetBundle {
             css: Vec::new(),
             fonts: Vec::new(),
             images: HashMap::new(),
+            cmyk_profile: None,
             base_path_str: None,
             css_total_bytes: 0,
             css_synced_len: 0,
@@ -320,11 +324,9 @@ impl AssetBundle {
     ///
     /// `name` and `data` are both attacker-controlled in any embedding that
     /// forwards tenant-supplied images (WASM/binding callers in particular —
-    /// see fulgur-wasm's `Engine.add_image`). Raster decode itself is bounded
-    /// by the downstream decoders' own defaults (png: 64 MiB allocation
-    /// limit, gif: 50 MB memory limit, krilla's zune-jpeg: 16384×16384 max
-    /// dimensions), but the *raw, undecoded* bytes handed to this method
-    /// were retained with no bound at all. A single call with a `name`
+    /// see fulgur-wasm's `Engine.add_image`).
+    /// Each backend applies its own decoding limits. This method limits
+    /// the encoded bytes retained before decoding. A single call with a `name`
     /// exceeding `MAX_IMAGE_KEY_BYTES` or `data` exceeding
     /// `MAX_IMAGE_BYTES`, or one that would push the bundle's aggregate
     /// registered image bytes past `MAX_TOTAL_IMAGE_BYTES`, is dropped

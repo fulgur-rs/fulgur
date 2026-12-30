@@ -150,10 +150,12 @@ fn an_svg_source_drawn_at_another_size_gets_its_own_scene() {
     );
     // The scene maps its 10 unit viewBox to the box, then the page maps CSS
     // pixels to points: 3 * 0.75 for the first two and 1.5 * 0.75 for the last.
-    let scales: Vec<f32> = crate::tests::operations_of(&pdf)
+    let ops = crate::tests::operations_of(&pdf);
+    let scales: Vec<f32> = ops
         .iter()
-        .filter(|operation| operation.operator == "cm")
-        .filter_map(|operation| operation.operands.first()?.as_float().ok())
+        .zip(crate::tests::transforms(&ops))
+        .filter(|(op, _)| op.operator == "f")
+        .map(|(_, matrix)| matrix[0])
         .collect();
     assert_eq!(scales, [2.25, 2.25, 1.125]);
 }
@@ -297,12 +299,11 @@ fn paint_without_groups(html: &str) -> (lopdf::Document, usize) {
         panic!("expected completed layout")
     };
     let page = layout.page(0).unwrap();
-    let mut pdf = krilla::Document::new();
-    let mut pdf_page =
-        pdf.start_page_with(krilla::page::PageSettings::from_wh(100.0, 100.0).unwrap());
-    let mut surface = Surface::new(pdf_page.surface());
+    let mut ops = Vec::new();
+    let size = (100.0, 100.0);
+    let mut surface = Surface::record(&mut ops);
     let mut svg = SvgCache::default();
-    crate::paint::paint_legacy(
+    crate::paint::paint_fragments(
         &mut surface,
         &page,
         &page.paint_order(),
@@ -315,10 +316,19 @@ fn paint_without_groups(html: &str) -> (lopdf::Document, usize) {
     )
     .unwrap();
     surface.finish();
-    pdf_page.finish();
-    let kept = svg.converted_images();
+    let kept = ops
+        .iter()
+        .filter_map(|op| {
+            if let crate::paint::surface::Op::Raster { pixels, .. } = op {
+                Some(std::sync::Arc::as_ptr(pixels))
+            } else {
+                None
+            }
+        })
+        .collect::<std::collections::HashSet<_>>()
+        .len();
     (
-        lopdf::Document::load_mem(&pdf.finish().unwrap()).unwrap(),
+        lopdf::Document::load_mem(&crate::stream::output::test_page(size, ops)).unwrap(),
         kept,
     )
 }
@@ -344,7 +354,7 @@ fn a_raster_inline_svg_keeps_its_own_opacity_where_nothing_composites_it() {
 
 #[test]
 fn inline_svg_with_stroked_glyphs_off_a_similarity_is_drawn_as_pixels() {
-    // Krilla strokes text in glyph space, so Raikiri hands over pixels for
+    // PDF strokes text in glyph space, so Raikiri hands over pixels for
     // glyphs that `textLength` stretches.
     let stretched = "<svg width='100' height='40'><text x='5' y='30' font-size='20' fill='none' stroke='navy' \
         textLength='90' lengthAdjust='spacingAndGlyphs'>Vector</text></svg>";
@@ -375,8 +385,7 @@ const REJECTED_SVG: &str = "<svg width='20' height='20' style='position:fixed;ri
      <rect width='20' height='20' fill='red'/></svg>";
 
 /// Asserts that rendering `html` fails with the error of the SVG that cannot
-/// be drawn, where it used to panic as Krilla dropped a surface with pushes
-/// still open.
+/// be drawn, even with open graphics states.
 fn assert_rejects_the_svg(html: &str) {
     match render_html_with_font(html, |_| {}) {
         Err(fulgur_core::Error::Layout(message)) => {

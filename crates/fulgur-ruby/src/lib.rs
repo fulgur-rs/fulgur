@@ -28,7 +28,8 @@ mod assertions {
     assert_impl_all!(fulgur::asset::AssetBundle: Send, Sync);
 }
 
-#[magnus::init]
+// The workspace package is fulgur-ruby, but both builds load fulgur.so.
+#[magnus::init(name = "fulgur")]
 fn init(ruby: &magnus::Ruby) -> Result<(), Error> {
     let fulgur = ruby.define_module("Fulgur")?;
     page_size::define(ruby, &fulgur)?;

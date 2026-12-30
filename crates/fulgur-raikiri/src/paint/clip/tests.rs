@@ -18,3 +18,23 @@ fn an_item_is_clipped_by_the_fragment_it_lies_in() {
         1
     );
 }
+
+#[test]
+fn rectangular_clips_emit_one_rectangle_and_invalid_clips_stay_empty() {
+    let emit = |shape| {
+        let mut content = pdf_writer::Content::new();
+        Clip { shape }.emit(&mut content);
+        String::from_utf8(content.finish().as_slice().to_vec()).unwrap()
+    };
+    assert_eq!(
+        emit(RoundedRect::rect(2., 3., 40., 50.)).trim(),
+        "q\n2 3 40 50 re\nW\nn"
+    );
+    for shape in [
+        RoundedRect::rect(2., 3., 0., 50.),
+        RoundedRect::rect(f32::INFINITY, 3., 40., 50.),
+        RoundedRect::rect(f32::MAX, 3., f32::MAX, 50.),
+    ] {
+        assert_eq!(emit(shape).trim(), "q\n0 0 0 0 re\nW\nn");
+    }
+}

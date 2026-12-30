@@ -150,39 +150,7 @@ fn margin_box_running_element_link_keeps_pdf_annotation() {
     );
 }
 
-// TODO(fulgur-pdf-links): wire link emission for `<a><img/></a>` when the
-// anchor and `<img>` live inside an inline-root paragraph.
-//
-// Investigation (2026-04-16) showed that when `<img>` is a default-display
-// (inline) child of a paragraph — e.g. `<p><a><img/></a></p>` — the image
-// itself never reaches the PDF at all:
-//
-//   1. Blitz marks `<p>` as an inline root and positions the `<img>` as a
-//      Parley `InlineBox` inside the paragraph's layout.
-//   2. `convert::extract_paragraph` walks `parley_layout.lines()` but only
-//      matches `PositionedLayoutItem::GlyphRun`; `InlineBox` items are
-//      silently dropped. No `LineItem::Image` is produced, no image data is
-//      embedded, the content stream is empty — `/Link` annotations are moot
-//      because there is nothing to click through to.
-//   3. The ImageRender path in `convert::convert_image` only fires when
-//      `<img>` is visited as its own node (i.e. block-level, such as
-//      `<div><img style="display:block"/></div>` in `image_test.rs`), and
-//      that path currently has no link support either.
-//
-// So the "anchor-wrapping image" feature has two gaps stacked on top of
-// each other: (a) InlineBox-aware paragraph extraction that materialises
-// `<img>` as `InlineImage`, and (b) link attachment to those `InlineImage`
-// entries. Inline pseudo-element images (`::before { content: url(...) }`)
-// already use `attach_link_to_inline_image`, so the link wiring will be
-// trivial once (a) lands — `<img>` inside `<a>` will go through the same
-// `LineItem::Image` draw path that already records link rects at
-// `paragraph.rs` line ~597.
-//
-// Scope for this test file is link emission only, so the gap is captured
-// as an ignored test. Unignoring this test is the acceptance criterion for
-// closing both gaps together.
 #[test]
-#[ignore = "blocked on InlineBox → InlineImage materialisation in extract_paragraph; see TODO above"]
 fn anchor_wrapping_inline_image_is_clickable() {
     let html = r##"<html><body><p><a href="https://img.test"><img src="pixel.png" width="100" height="50"/></a></p></body></html>"##;
     let bytes = engine_with_png("pixel.png").render(html).unwrap();
@@ -195,4 +163,84 @@ fn anchor_wrapping_inline_image_is_clickable() {
         text.contains("https://img.test"),
         "URI missing — anchor-wrapping image not clickable"
     );
+}
+
+#[test]
+fn named_image_link_has_a_figure_and_a_tagged_annotation() {
+    let mut assets = AssetBundle::new();
+    assets.add_image("pixel.png", MINIMAL_PNG.to_vec());
+    let engine = Engine::builder().assets(assets).tagged(true).build();
+    let bytes = engine
+        .render(
+            r#"<!doctype html><html><body><p id="name">Shop</p>
+      <p><a href="https://img.test"><img src="pixel.png" width="100" height="50"
+       aria-labelledby="name missing name" aria-label="Other" alt="Image"/></a></p></body></html>"#,
+        )
+        .unwrap();
+    let doc = lopdf::Document::load_mem(&bytes).unwrap();
+    let dicts = || doc.objects.values().filter_map(|o| o.as_dict().ok());
+    let figure = dicts()
+        .find(|d| d.get(b"S").and_then(|o| o.as_name()).ok() == Some(b"Figure"))
+        .unwrap();
+    assert_eq!(
+        lopdf::decode_text_string(figure.get(b"Alt").unwrap()).unwrap(),
+        "Shop"
+    );
+    let parent = figure.get_deref(b"P", &doc).unwrap().as_dict().unwrap();
+    assert_eq!(parent.get(b"S").unwrap().as_name().unwrap(), b"Link");
+    let children = parent.get_deref(b"K", &doc).unwrap().as_array().unwrap();
+    let reference = children
+        .iter()
+        .filter_map(|o| o.as_dict().ok())
+        .find(|d| d.has(b"Obj"))
+        .unwrap();
+    let annotation = reference
+        .get_deref(b"Obj", &doc)
+        .unwrap()
+        .as_dict()
+        .unwrap();
+    assert_eq!(
+        annotation.get(b"Subtype").unwrap().as_name().unwrap(),
+        b"Link"
+    );
+    assert_eq!(
+        lopdf::decode_text_string(annotation.get(b"Contents").unwrap()).unwrap(),
+        "Shop"
+    );
+    assert!(annotation.has(b"StructParent"));
+    assert!(figure.has(b"K"));
+}
+
+#[test]
+fn one_link_owns_text_and_multiple_inline_images() {
+    let mut assets = AssetBundle::new();
+    assets.add_image("pixel.png", MINIMAL_PNG.to_vec());
+    let engine = Engine::builder().assets(assets).tagged(true).build();
+    let bytes = engine
+        .render(
+            r#"<!doctype html><html><body><p><a href="https://img.test">Shop
+       <img src="pixel.png" width="20" height="20" alt="A"/>
+       <img src="pixel.png" width="20" height="20" alt="B"/></a></p></body></html>"#,
+        )
+        .unwrap();
+    let doc = lopdf::Document::load_mem(&bytes).unwrap();
+    let by_role = |role: &[u8]| {
+        doc.objects
+            .iter()
+            .filter_map(|(id, o)| {
+                let dict = o.as_dict().ok()?;
+                (dict.get(b"S").and_then(|o| o.as_name()).ok() == Some(role)).then_some((*id, dict))
+            })
+            .collect::<Vec<_>>()
+    };
+    let links = by_role(b"Link");
+    assert_eq!(links.len(), 1);
+    let figures = by_role(b"Figure");
+    assert_eq!(figures.len(), 2);
+    for (_, figure) in figures {
+        assert_eq!(
+            figure.get(b"P").unwrap().as_reference().unwrap(),
+            links[0].0
+        );
+    }
 }
