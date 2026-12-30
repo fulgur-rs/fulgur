@@ -250,6 +250,10 @@ impl<'a, W: Write> Sink<'a, '_, W> {
         for page in layout.pages() {
             self.paint_page(&page, layout.base_url(), None)?;
         }
+        // All pages in this layout use the same source DOM.
+        if let Some(tags) = &mut self.tags {
+            tags.clear_label_index();
+        }
         if let Some(outline) = &mut self.outline {
             outline.add_layout(layout, std::mem::take(collector));
         }
@@ -285,7 +289,12 @@ impl<'a, W: Write> Sink<'a, '_, W> {
         delivered: StreamPage<'_>,
         events: Vec<ConsumerPropertyEvent>,
     ) -> Result<()> {
-        self.paint_page(&delivered.page(), delivered.base_url(), Some(events))
+        self.paint_page(&delivered.page(), delivered.base_url(), Some(events))?;
+        // The next delivery may include IDs that haven't been parsed yet.
+        if let Some(tags) = &mut self.tags {
+            tags.clear_label_index();
+        }
+        Ok(())
     }
 
     fn paint_page(

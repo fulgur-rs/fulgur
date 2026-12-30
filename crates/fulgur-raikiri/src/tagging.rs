@@ -259,6 +259,8 @@ type Ids = std::cell::OnceCell<HashMap<String, NodeId>>;
 /// Index the element IDs of the document once, so that resolving
 /// `aria-labelledby` does not walk the whole tree for every reference.
 fn index_ids(dom: DomView<'_>) -> HashMap<String, NodeId> {
+    #[cfg(test)]
+    tests::ID_SCANS.set(tests::ID_SCANS.get() + 1);
     let mut ids = HashMap::new();
     let mut stack = vec![dom.root()];
     while let Some(node) = stack.pop() {
