@@ -37,6 +37,11 @@ pub fn apply_cmyk<W: Write>(
     Ok(())
 }
 
+/// Flate level for image samples. The workspace compresses with zlib-rs, whose
+/// level 1 output is up to a third larger than level 2 for little time saved on
+/// logos and screenshots. Higher levels gain less than a tenth over level 2.
+const IMAGE_COMPRESSION_LEVEL: u32 = 2;
+
 /// Serialization options shared by layout backends.
 /// Checked output takes its version from the validation profiles.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -98,15 +103,17 @@ impl PdfSettings {
         if self.no_device_cs {
             doc.use_srgb()?;
         }
-        self.configure(&mut doc);
+        self.configure(&mut doc)?;
         Ok(doc)
     }
 
-    fn configure<W: Write>(self, doc: &mut yuba::Document<W>) {
+    fn configure<W: Write>(self, doc: &mut yuba::Document<W>) -> std::io::Result<()> {
+        doc.set_image_compression_level(IMAGE_COMPRESSION_LEVEL)?;
         doc.compress_content(self.compress_content_streams);
         doc.compress_fonts(self.compress_fonts);
         doc.set_image_cache_limit(self.image_cache_limit);
         doc.set_paint_cache_limit(self.paint_cache_limit);
+        Ok(())
     }
 }
 
@@ -131,6 +138,24 @@ mod tests {
             assert_eq!(doc.stats().cached_images, entries);
             assert_eq!(doc.stats().images, images);
         }
+    }
+
+    #[test]
+    fn image_samples_use_the_shared_compression_level() {
+        // Varied enough for the levels to produce different streams.
+        let pixels: Vec<u8> = (0..64u32 * 64 * 3).map(|i| (i * i / 7) as u8).collect();
+        let render = |level: Option<u32>| {
+            let mut doc = PdfSettings::default().start(Vec::new()).unwrap();
+            if let Some(level) = level {
+                doc.set_image_compression_level(level).unwrap();
+            }
+            doc.register_pixels(64, 64, yuba::PixelFormat::Rgb, &pixels)
+                .unwrap();
+            doc.start_page(10., 10.).unwrap().finish().unwrap();
+            doc.finish().unwrap()
+        };
+        assert!(render(None) == render(Some(IMAGE_COMPRESSION_LEVEL)));
+        assert!(render(None) != render(Some(1)));
     }
 
     #[test]
