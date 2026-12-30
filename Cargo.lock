@@ -4157,7 +4157,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix",
  "windows-sys",
@@ -5255,9 +5255,9 @@ dependencies = [
 
 [[package]]
 name = "yuba"
-version = "0.1.0"
+version = "0.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c3920f491d0ce47020170f2fc8d20d50fe199c4dbadb54747092ea7dfd93efb9"
+checksum = "2bb14bd8aaf8c5bbb6f6f7c4e6ccf62486a7615049061820f390e9ea707ef4e7"
 dependencies = [
  "blake3",
  "cssparser 0.37.0",
