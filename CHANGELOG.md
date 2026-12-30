@@ -2,6 +2,35 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.47.0] - 2026-12-30
+
+<!-- release-notes:auto:begin -->
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+### Security
+* Limit accessible names copied from aria-labelledby targets by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1178
+### Features
+* feat(pdf): migrate native output to Yuba and stream finalized Raikiri pages by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1083
+* feat(pdf): Strengthen PDF structure checks, template streaming and deferred navigation [2/5] by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1147
+* feat(pdf): Preserve PDF semantics and render CSS and SVG gradients with Yuba [3/5] by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1148
+* feat(pdf): Stream reader and stdin input through Raikiri and preserve table summaries [4/5] by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1149
+* feat(pdf): Bound PDF resources and validate profile, attachment and verifier inputs [5/5] by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1150
+### Other Changes
+* Keep Japanese text selection aligned with font metrics and refresh PDF fixtures by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1151
+* Reuse accessible label IDs across completed Raikiri layouts by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1153
+* Update Yuba to remove ttf-parser from the Raikiri backend by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1154
+* Use Yuba 0.1.0 from crates.io for PDF output by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1157
+* Embed one system font subset for the body and page margin boxes by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1170
+* Avoid decoding repeated images in the Blitz PDF backend by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1173
+* Compress image samples at Flate level 2 by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1174
+* Deliver the first PDF page after fragmented HTML comments by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1159
+* Reuse Raikiri image handles across PDF pages by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1160
+* Test that streamed margins use the complete named string by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1162
+
+
+**Full Changelog**: https://github.com/fulgur-rs/fulgur/compare/v0.46.0...v0.47.0
+<!-- release-notes:auto:end -->
+
 ## [0.46.0] - 2026-12-30
 
 <!-- release-notes:auto:begin -->
