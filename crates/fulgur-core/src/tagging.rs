@@ -64,21 +64,17 @@ impl<Id: Eq + std::hash::Hash + Copy> ReferencedNames<Id> {
         }))
     }
 
-    /// Join the text of the resolved targets in reference order. Each node is
-    /// read once per label. Pass plain descendant text to avoid following
-    /// cycles through other ARIA attributes. Returns `None` for an empty label
-    /// or once the document has used up its limit, so that callers fall back
-    /// to the element's other names.
-    pub fn label(
+    /// Each node is read once per label.
+    fn join(
         &self,
         nodes: impl IntoIterator<Item = Id>,
         mut text_content: impl FnMut(Id) -> String,
-    ) -> Option<String> {
-        if self.left.get() == 0 {
-            return None;
-        }
+    ) -> String {
         let mut seen = std::collections::HashSet::new();
         let mut label = String::new();
+        if self.left.get() == 0 {
+            return label;
+        }
         for node in nodes {
             if label.len() >= MAX_NAME_BYTES {
                 break;
@@ -95,24 +91,33 @@ impl<Id: Eq + std::hash::Hash + Copy> ReferencedNames<Id> {
                 }
             });
         }
-        if label.is_empty() {
-            return None;
-        }
-        let left = self.left.get().checked_sub(label.len());
-        self.left.set(left.unwrap_or(0));
-        left.map(|_| label)
+        label
     }
 
-    /// Whether [`Self::label`] has any text to return, without using the limit.
+    /// Join the text of the resolved targets in reference order. Pass plain
+    /// descendant text to avoid following cycles through other ARIA
+    /// attributes. Returns `None` for an empty label or once the document has
+    /// used up its limit, so that callers fall back to the element's other
+    /// names.
+    pub fn label(
+        &self,
+        nodes: impl IntoIterator<Item = Id>,
+        text_content: impl FnMut(Id) -> String,
+    ) -> Option<String> {
+        let label = self.join(nodes, text_content);
+        let left = self.left.get().checked_sub(label.len());
+        self.left.set(left.unwrap_or(0));
+        left.filter(|_| !label.is_empty()).map(|_| label)
+    }
+
+    /// Whether [`Self::label`] would return a name now. Does not use the limit.
     pub fn has_label(
         &self,
         nodes: impl IntoIterator<Item = Id>,
-        mut text_content: impl FnMut(Id) -> String,
+        text_content: impl FnMut(Id) -> String,
     ) -> bool {
-        self.left.get() != 0
-            && nodes
-                .into_iter()
-                .any(|node| self.with_text(node, &mut text_content, |text| !text.is_empty()))
+        let label = self.join(nodes, text_content);
+        !label.is_empty() && label.len() <= self.left.get()
     }
 }
 
@@ -174,6 +179,13 @@ impl ContentLabel {
 
     /// Append plain text, preserving whitespace supplied by the author.
     pub fn push(&mut self, value: &str) {
+        // Leading whitespace is trimmed in the end. Do not let it use up the
+        // length limit.
+        let value = if self.text.is_empty() {
+            value.trim_start()
+        } else {
+            value
+        };
         if value.is_empty() || self.is_full() {
             return;
         }
@@ -429,6 +441,16 @@ mod tests {
     }
 
     #[test]
+    fn leading_whitespace_does_not_use_up_a_name() {
+        let mut label = ContentLabel::default();
+        label.push(&" ".repeat(MAX_NAME_BYTES));
+        label.push(&"\n".repeat(MAX_NAME_BYTES));
+        label.push("  Continue ");
+        label.push("reading");
+        assert_eq!(label.finish().as_deref(), Some("Continue reading"));
+    }
+
+    #[test]
     fn referenced_names_read_each_target_once_and_share_a_limit() {
         let mut names = ReferencedNames::default();
         let reads = std::cell::Cell::new(0);
@@ -438,9 +460,12 @@ mod tests {
         };
         let mut total = 0;
         let mut labels = 0;
-        while let Some(label) = names.label([7, 7], text) {
+        loop {
+            let expected = names.has_label([7], text);
+            let label = names.label([7, 7], text);
+            assert_eq!(label.is_some(), expected, "after {labels} labels");
+            let Some(label) = label else { break };
             assert_eq!(label.len(), MAX_NAME_BYTES);
-            assert!(names.has_label([7], text));
             total += label.len();
             labels += 1;
             assert!(labels < 10_000, "the limit was never reached");

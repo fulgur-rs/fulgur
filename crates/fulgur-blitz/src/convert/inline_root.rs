@@ -65,7 +65,7 @@ pub(super) fn try_convert(
             pseudo::build_inline_pseudo_image(p, content_box.width, content_box.height, ctx.assets)
         })
         .map(|mut img| {
-            pseudo::attach_link_to_inline_image(&mut img, doc, node.id, &ctx.link_cache.names);
+            pseudo::attach_link_to_inline_image(&mut img, doc, node.id, &mut ctx.link_cache);
             img
         });
     let after_inline = node
@@ -76,7 +76,7 @@ pub(super) fn try_convert(
             pseudo::build_inline_pseudo_image(p, content_box.width, content_box.height, ctx.assets)
         })
         .map(|mut img| {
-            pseudo::attach_link_to_inline_image(&mut img, doc, node.id, &ctx.link_cache.names);
+            pseudo::attach_link_to_inline_image(&mut img, doc, node.id, &mut ctx.link_cache);
             img
         });
 
@@ -323,7 +323,8 @@ pub(super) fn link_span(
 }
 
 /// Resolve the closest link around `start_id` without a cache.
-pub(super) fn resolve_enclosing_anchor(
+#[cfg(test)]
+fn resolve_enclosing_anchor(
     doc: &BaseDocument,
     start_id: usize,
     names: &crate::blitz_adapter::ReferencedNames,
