@@ -104,6 +104,46 @@ pub trait EngineExt: sealed::Sealed {
         out: &mut dyn std::io::Write,
     ) -> Result<()>;
 
+    /// Read UTF-8 HTML incrementally and return the complete PDF in memory.
+    /// Relative assets resolve under the engine's base path. Registered
+    /// templates are ignored.
+    ///
+    /// # Errors
+    /// Same restrictions and errors as [Self::render_reader_streaming_to_with].
+    fn render_reader_streaming_with(
+        &self,
+        backend: Backend,
+        input: impl std::io::Read,
+    ) -> Result<Vec<u8>>;
+
+    /// Stream UTF-8 HTML from a reader and deliver final pages to a writer.
+    /// Neither side needs to seek. Raikiri can flush pages before input EOF.
+    /// Relative assets resolve under the engine's base path. Registered
+    /// templates are ignored.
+    ///
+    /// ```no_run
+    /// # #[cfg(feature = "raikiri")]
+    /// # fn example() -> fulgur::Result<()> {
+    /// use fulgur::{Backend, Engine, EngineExt};
+    /// Engine::builder().build().render_reader_streaming_to_with(
+    ///     Backend::Raikiri,
+    ///     std::io::stdin().lock(),
+    ///     &mut std::io::stdout().lock(),
+    /// )?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    /// Same restrictions as [Self::render_streaming_to_with]. Discard partial
+    /// output on any input, rendering, verification or output error.
+    fn render_reader_streaming_to_with(
+        &self,
+        backend: Backend,
+        input: impl std::io::Read,
+        out: &mut dyn std::io::Write,
+    ) -> Result<()>;
+
     /// Expand a template while streaming final pages to the writer.
     ///
     /// # Errors
@@ -291,6 +331,36 @@ impl EngineExt for Engine {
             (Backend::Raikiri, path, out) => {
                 raikiri_renderer(self)?.render_streaming_to(path, self.config(), out)
             }
+        }
+    }
+
+    fn render_reader_streaming_with(
+        &self,
+        backend: Backend,
+        input: impl std::io::Read,
+    ) -> Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        self.render_reader_streaming_to_with(backend, input, &mut bytes)?;
+        Ok(bytes)
+    }
+
+    fn render_reader_streaming_to_with(
+        &self,
+        backend: Backend,
+        input: impl std::io::Read,
+        out: &mut dyn std::io::Write,
+    ) -> Result<()> {
+        match (backend, input, out) {
+            (Backend::Blitz, ..) => Err(Error::Other(
+                "streaming requires the Raikiri backend".into(),
+            )),
+            #[cfg(feature = "raikiri")]
+            (Backend::Raikiri, reader, out) => raikiri_renderer(self)?.render_reader_streaming_to(
+                reader,
+                self.base_path(),
+                self.config(),
+                out,
+            ),
         }
     }
 

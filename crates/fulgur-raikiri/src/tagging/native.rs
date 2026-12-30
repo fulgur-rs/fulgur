@@ -174,6 +174,7 @@ struct Element {
 struct Properties {
     mode_change: Option<WritingMode>,
     tag: Tag,
+    table_summary: Option<Box<str>>,
     link_name: Option<String>,
     reserved: Option<Box<yuba::AnnotationTag>>,
     pending_link: bool,
@@ -193,6 +194,7 @@ impl Element {
             Box::new(Properties {
                 mode_change: None,
                 tag: self.role.tag(),
+                table_summary: None,
                 link_name: None,
                 reserved: None,
                 pending_link: false,
@@ -331,6 +333,16 @@ impl Native {
                 }
                 if let Some(language) = dom.attr(node, "lang").filter(|s| !s.trim().is_empty()) {
                     element.properties().tag.language = Some(language.to_owned());
+                }
+                if name == "table"
+                    && element.role == Role::Table.into()
+                    && self.version >= (1, 7)
+                    && let Some(summary) = dom
+                        .attr(node, "summary")
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                {
+                    element.properties().table_summary = Some(summary.into());
                 }
                 if kind == PdfTag::Span
                     && let Some(expanded) = super::abbreviation(dom, node, name, self.version)
@@ -583,6 +595,7 @@ impl Native {
                     let Properties {
                         mode_change,
                         mut tag,
+                        table_summary,
                         link_name,
                         reserved,
                         pending_link,
@@ -592,6 +605,7 @@ impl Native {
                         None => Properties {
                             mode_change: None,
                             tag: element.role.tag(),
+                            table_summary: None,
                             link_name: None,
                             reserved: None,
                             pending_link: false,
@@ -606,6 +620,9 @@ impl Native {
                     } else {
                         doc.tag(Some(parent), tag)?
                     };
+                    if let Some(summary) = table_summary {
+                        doc.set_table_summary(&id, &summary)?;
+                    }
                     if let Some(mode) = mode_change {
                         let index = match mode {
                             WritingMode::LtrTtb => 0,

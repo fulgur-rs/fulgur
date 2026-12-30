@@ -301,10 +301,27 @@ impl<'a> Renderer<'a> {
         }
         stream::validate_stream(config)?;
         let settings = self.pdf_settings(config)?;
-        let mut file = std::fs::File::open(input)?;
+        let file = std::fs::File::open(input)?;
         stream::output::render(Source::File(input), config, self, settings, out, |dest| {
-            std::io::copy(&mut file, dest)?;
-            Ok(())
+            crate::stream::feed_reader(file, dest)
+        })
+    }
+
+    /// Read UTF-8 HTML incrementally from a pipe or other forward-only reader.
+    /// Relative assets resolve against `base_dir`. Final pages can reach `out`
+    /// before the reader returns EOF. Neither side needs to seek.
+    ///
+    /// # Errors
+    /// Propagates input, rendering and output errors. Discard partial output on error.
+    pub fn render_reader_streaming_to(
+        &self,
+        input: impl std::io::Read,
+        base_dir: Option<&Path>,
+        config: &Config,
+        out: &mut dyn std::io::Write,
+    ) -> Result<()> {
+        self.render_generated_streaming_to(base_dir, config, out, |dest| {
+            crate::stream::feed_reader(input, dest)
         })
     }
 
