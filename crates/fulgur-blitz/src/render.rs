@@ -210,6 +210,7 @@ pub(crate) fn render_document(
         running_store,
         font_data,
         system_fonts,
+        drawables.copied_fonts.clone(),
         geometry,
         string_set_by_node,
         page_count,
@@ -3791,6 +3792,8 @@ pub(crate) struct MarginBoxRenderer<'a> {
     pub running_store: &'a RunningElementStore,
     pub font_data: &'a [Arc<Vec<u8>>],
     pub system_fonts: bool,
+    /// Font buffers shared with the body and between margin boxes.
+    copied_fonts: Vec<Arc<Vec<u8>>>,
     pub margin_css: String,
     pub string_set_states: Vec<BTreeMap<String, crate::pagination_layout::StringSetPageState>>,
     pub running_states: Vec<BTreeMap<String, crate::pagination_layout::PageRunningState>>,
@@ -3819,6 +3822,7 @@ impl<'a> MarginBoxRenderer<'a> {
         running_store: &'a RunningElementStore,
         font_data: &'a [Arc<Vec<u8>>],
         system_fonts: bool,
+        copied_fonts: Vec<Arc<Vec<u8>>>,
         pagination_geometry: &crate::pagination_layout::PaginationGeometryTable,
         string_set_by_node: &HashMap<usize, Vec<(String, String)>>,
         total_pages: usize,
@@ -3846,6 +3850,7 @@ impl<'a> MarginBoxRenderer<'a> {
             running_store,
             font_data,
             system_fonts,
+            copied_fonts,
             margin_css: strip_display_none(&margin_stylesheet(gcpm, running_store)),
             string_set_states,
             running_states,
@@ -4138,7 +4143,10 @@ impl<'a> MarginBoxRenderer<'a> {
             let mut dummy_ctx = crate::convert::ConvertContext {
                 running_store: &dummy_store,
                 assets: None,
-                font_cache: crate::convert::FontCache::new(self.font_data),
+                font_cache: crate::convert::FontCache::with_copied(
+                    self.font_data,
+                    std::mem::take(&mut self.copied_fonts),
+                ),
                 string_set_by_node: HashMap::new(),
                 counter_ops_by_node: HashMap::new(),
                 bookmark_by_node: HashMap::new(),
@@ -4151,6 +4159,7 @@ impl<'a> MarginBoxRenderer<'a> {
             };
             let drawables = crate::convert::dom_to_drawables(&render_doc, &mut dummy_ctx);
             let geometry = dummy_ctx.pagination_geometry;
+            self.copied_fonts = dummy_ctx.font_cache.into_copied();
             paint_margin_box(canvas, &rect, &drawables, &geometry);
             insert_bounded(&mut self.render_cache, cache_key, (drawables, geometry));
         }
@@ -5660,6 +5669,7 @@ mod tests {
             &store,
             &[],
             false,
+            Vec::new(),
             &geom,
             &HashMap::new(),
             1,
@@ -5686,6 +5696,7 @@ mod tests {
             &store,
             &[],
             false,
+            Vec::new(),
             &geom,
             &HashMap::new(),
             1,
