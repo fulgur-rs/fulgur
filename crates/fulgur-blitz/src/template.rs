@@ -86,19 +86,17 @@ fn format_filter(value: &minijinja::Value, spec: &str) -> String {
 
 /// Render a MiniJinja template with JSON data.
 pub fn render_template(name: &str, template_str: &str, data: &serde_json::Value) -> Result<String> {
-    render_with_fuel(name, template_str, data, None)
+    render_with_fuel(name, template_str, minijinja::value::Serde(data), None)
 }
 
 pub(crate) fn render_with_fuel(
     name: &str,
     template_str: &str,
-    data: &serde_json::Value,
+    data: impl Into<minijinja::Value>,
     fuel: Option<u64>,
 ) -> Result<String> {
     let env = environment(name, template_str, fuel)?;
-    Ok(env
-        .get_template(name)?
-        .render(minijinja::value::Serde(data))?)
+    Ok(env.get_template(name)?.render(data)?)
 }
 
 pub(crate) fn environment<'a>(
