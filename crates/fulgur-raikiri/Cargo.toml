@@ -29,15 +29,15 @@ fulgur-pdf = { version = "0.48.0", path = "../fulgur-pdf" }
 yuba = { workspace = true, features = ["svg"] }
 pdf-writer = "0.14"
 rayon = "1"
-raikiri-dom = "0.0.23"
-raikiri-style = "0.0.23"
+raikiri-dom = "0.0.24"
+raikiri-style = "0.0.24"
 tiny-skia = "0.12"
 smallvec = "1"
 skrifa.workspace = true
 fulgur-core = { version = "0.48.0", path = "../fulgur-core" }
-raikiri-html = "0.0.23"
-raikiri-net = "0.0.23"
-raikiri-traits = "0.0.23"
+raikiri-html = "0.0.24"
+raikiri-net = "0.0.24"
+raikiri-traits = "0.0.24"
 url = "2.5"
 percent-encoding = "2"
 tempfile = "3"
