@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.49.0] - 2026-12-31
+
+<!-- release-notes:auto:begin -->
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+
+
+**Full Changelog**: https://github.com/fulgur-rs/fulgur/compare/v0.48.0...v0.49.0
+<!-- release-notes:auto:end -->
+
 ## [0.48.0] - 2026-12-31
 
 <!-- release-notes:auto:begin -->
