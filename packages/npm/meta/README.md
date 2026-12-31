@@ -189,9 +189,9 @@ review generated markup. Each side stays on its own contract.
 
 | OS | Arch | Package |
 |---|---|---|
-| Linux (glibc) | x64 | `@fulgur-rs/cli-linux-x64` |
+| Linux (glibc 2.35+) | x64 | `@fulgur-rs/cli-linux-x64` |
 | Linux (musl / Alpine) | x64 | `@fulgur-rs/cli-linux-x64-musl` |
-| Linux | arm64 | `@fulgur-rs/cli-linux-arm64` |
+| Linux (glibc 2.35+) | arm64 | `@fulgur-rs/cli-linux-arm64` |
 | macOS | arm64 (Apple Silicon) | `@fulgur-rs/cli-darwin-arm64` |
 | macOS | x64 (Intel) | `@fulgur-rs/cli-darwin-x64` |
 | Windows | x64 | `@fulgur-rs/cli-win32-x64` |

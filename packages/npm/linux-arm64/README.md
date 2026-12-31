@@ -1,7 +1,7 @@
 # @fulgur-rs/cli-linux-arm64
 
 Platform-specific binary for [`@fulgur-rs/cli`](https://www.npmjs.com/package/@fulgur-rs/cli)
-on Linux arm64.
+on Linux arm64 (glibc 2.35 or later).
 
 This package is installed automatically as an optional dependency of the meta
 package. **Do not install it directly.** Install the meta package instead:

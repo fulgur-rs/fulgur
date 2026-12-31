@@ -52,36 +52,32 @@ jobs:
     strategy:
       matrix:
         include:
+          # The GNU binaries run on this Ubuntu's glibc and later, so keep the
+          # version fixed. Its mold is too old; use Rust's default linker.
           - target: x86_64-unknown-linux-gnu
-            os: ubuntu-latest
+            os: ubuntu-22.04
             archive: tar.gz
-            rustflags: "-C link-arg=-fuse-ld=mold"
-            install-mold: true
+            rustflags: ""
           - target: x86_64-unknown-linux-musl
             os: ubuntu-latest
             archive: tar.gz
             rustflags: ""
-            install-mold: false
           - target: aarch64-unknown-linux-gnu
-            os: ubuntu-24.04-arm
+            os: ubuntu-22.04-arm
             archive: tar.gz
-            rustflags: "-C link-arg=-fuse-ld=mold"
-            install-mold: true
+            rustflags: ""
           - target: aarch64-apple-darwin
             os: macos-latest
             archive: tar.gz
             rustflags: ""
-            install-mold: false
           - target: x86_64-apple-darwin
             os: macos-latest
             archive: tar.gz
             rustflags: ""
-            install-mold: false
           - target: x86_64-pc-windows-msvc
             os: windows-latest
             archive: zip
             rustflags: "-C linker=lld-link"
-            install-mold: false
     steps:
       - uses: actions/checkout@v7.0.0
         with:
@@ -96,11 +92,8 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2.9.1
         with:
-          shared-key: ${{ matrix.target }}-release
-
-      - name: Install mold
-        if: matrix.install-mold
-        run: sudo apt-get update && sudo apt-get install -y mold
+          # The action's key does not distinguish Ubuntu versions.
+          shared-key: ${{ matrix.target }}-${{ matrix.os }}-release
 
       - name: Configure linker
         if: matrix.rustflags != ''
@@ -113,6 +106,10 @@ jobs:
 
       - name: Build CLI for GitHub Release and npm
         run: cargo build --locked --release --bin fulgur -p fulgur-cli --target ${{ matrix.target }} --features raikiri
+
+      - name: Check glibc and CPU requirements
+        if: endsWith(matrix.target, '-linux-gnu')
+        run: python3 scripts/release/check_linux_compat.py "target/${{ matrix.target }}/release/fulgur"
 
       - name: Package (unix)
         if: matrix.archive == 'tar.gz'
