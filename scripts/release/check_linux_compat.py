@@ -4,6 +4,9 @@
 The build runner decides both limits. A binary linked on a newer Ubuntu can
 require that release's glibc, and its startup objects can mark the binary as
 needing a newer CPU, although nothing in Fulgur asks for either.
+
+This reads what the binary declares, which is what the loader enforces. It
+does not look for newer CPU instructions that the binary does not declare.
 """
 
 import os
