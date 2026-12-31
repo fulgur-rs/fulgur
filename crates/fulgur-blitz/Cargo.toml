@@ -1,6 +1,6 @@
 [package]
 name = "fulgur-blitz"
-version = "0.48.0"
+version = "0.49.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -18,8 +18,8 @@ parallel = ["dep:rayon"]
 
 [dependencies]
 yuba = { workspace = true, features = ["svg"] }
-fulgur-pdf = { version = "0.48.0", path = "../fulgur-pdf" }
-fulgur-core = { version = "0.48.0", path = "../fulgur-core" }
+fulgur-pdf = { version = "0.49.0", path = "../fulgur-pdf" }
+fulgur-core = { version = "0.49.0", path = "../fulgur-core" }
 rayon = { version = "1", optional = true }
 cssparser = "0.37"
 usvg = "0.45"
