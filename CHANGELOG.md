@@ -2,6 +2,23 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.47.1] - 2026-12-31
+
+The Linux GNU binaries on GitHub Releases and npm now run on glibc 2.35 and later.
+The x86_64 binaries of 0.44.0 to 0.47.0 required glibc 2.43 and an x86-64-v3 CPU,
+so they did not start on many systems. The libraries and rendering are unchanged
+from 0.47.0.
+
+<!-- release-notes:auto:begin -->
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+### Bug Fixes
+* ci(release): build Linux GNU binaries on Ubuntu 22.04 and check compatibility by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1182
+
+
+**Full Changelog**: https://github.com/fulgur-rs/fulgur/compare/v0.47.0...v0.47.1
+<!-- release-notes:auto:end -->
+
 ## [0.47.0] - 2026-12-30
 
 <!-- release-notes:auto:begin -->
