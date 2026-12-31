@@ -2,6 +2,20 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.48.0] - 2026-12-31
+
+<!-- release-notes:auto:begin -->
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+### Bug Fixes
+* ci(release): build Linux GNU binaries on Ubuntu 22.04 and check compatibility by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1182
+### Other Changes
+* chore: release v0.47.0 by @fulgur-release-bot[bot] in https://github.com/fulgur-rs/fulgur/pull/1175
+
+
+**Full Changelog**: https://github.com/fulgur-rs/fulgur/compare/v0.47.0...v0.48.0
+<!-- release-notes:auto:end -->
+
 ## [0.47.0] - 2026-12-30
 
 <!-- release-notes:auto:begin -->
