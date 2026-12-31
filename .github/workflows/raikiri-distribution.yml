@@ -9,6 +9,7 @@ on:
       - "rust-toolchain.toml"
       - ".github/workflows/raikiri-distribution.yml"
       - "scripts/release/check-distribution.sh"
+      - "scripts/release/check_linux_compat.py"
       - "scripts/release/smoke-cli.cjs"
 
 permissions:
@@ -61,16 +62,14 @@ jobs:
           rustup target add ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2.9.1
         with:
-          shared-key: ${{ matrix.target }}-release
+          # The action's key does not distinguish Ubuntu versions.
+          shared-key: ${{ matrix.target }}-${{ matrix.os }}-release
           save-if: "false"
       - uses: actions/setup-node@v7.0.0
         with:
           node-version: '24'
           architecture: ${{ startsWith(matrix.target, 'aarch64') && 'arm64' || 'x64' }}
           package-manager-cache: false
-      - name: Install mold
-        if: matrix.install-mold
-        run: sudo apt-get update && sudo apt-get install -y mold
       - name: Install musl-tools
         if: matrix.target == 'x86_64-unknown-linux-musl'
         run: sudo apt-get update && sudo apt-get install -y musl-tools
@@ -81,5 +80,8 @@ jobs:
           cp "target/$TARGET/release/fulgur" target/blitz-only
       - name: Build candidate
         run: cargo build --locked --release --bin fulgur -p fulgur-cli --target "$TARGET" --features raikiri
+      - name: Check glibc and CPU requirements
+        if: endsWith(matrix.target, '-linux-gnu')
+        run: python3 scripts/release/check_linux_compat.py "target/$TARGET/release/fulgur"
       - name: Check extracted archive and local npm packages
         run: bash scripts/release/check-distribution.sh "$TARGET"
