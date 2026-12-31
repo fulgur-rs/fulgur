@@ -55,6 +55,118 @@ fn stream_rejects_existing_and_dangling_links_before_rendering() {
     assert_eq!(std::fs::read(target).unwrap(), b"original");
 }
 
+// --- stream_file_output: 新規ファイル・既存ファイルの happy path (tempfile→rename) ---
+
+#[test]
+fn stream_creates_new_file_atomically() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("output.pdf");
+    stream_file_output(&path, |out| {
+        out.write_all(b"new-pdf")?;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"new-pdf");
+}
+
+#[test]
+fn stream_replaces_existing_regular_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("output.pdf");
+    std::fs::write(&path, b"old").unwrap();
+    stream_file_output(&path, |out| {
+        out.write_all(b"replaced")?;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"replaced");
+}
+
+#[test]
+fn stream_render_failure_leaves_existing_file_intact() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("output.pdf");
+    std::fs::write(&path, b"original").unwrap();
+    let result = stream_file_output(&path, |_| {
+        Err(Error::Io(io::Error::new(ErrorKind::Other, "render failed")))
+    });
+    assert!(result.is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), b"original");
+}
+
+// --- layout_file_output: 新規ファイル (NotFound + !is_symlink → stream_file_output) ---
+
+#[test]
+fn layout_creates_new_file_via_stream() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("output.pdf");
+    layout_file_output(&path, |out| {
+        out.write_all(b"layout-new")?;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"layout-new");
+}
+
+// --- layout_file_output: 既存通常ファイル (Ok(_) → tempfile + copy) ---
+
+#[test]
+fn layout_overwrites_existing_regular_file_via_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("output.pdf");
+    std::fs::write(&path, b"old").unwrap();
+    layout_file_output(&path, |out| {
+        out.write_all(b"layout-new")?;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"layout-new");
+}
+
+#[test]
+fn layout_render_failure_leaves_existing_file_intact() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("output.pdf");
+    std::fs::write(&path, b"original").unwrap();
+    let result = layout_file_output(&path, |_| {
+        Err(Error::Io(io::Error::new(ErrorKind::Other, "render failed")))
+    });
+    assert!(result.is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), b"original");
+}
+
+// --- layout_file_output: dangling symlink (NotFound + is_symlink, Unix) ---
+
+#[cfg(unix)]
+#[test]
+fn layout_dangling_symlink_creates_target_via_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("target.pdf");
+    let link = dir.path().join("link.pdf");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    // target は存在しない（dangling link）→ metadata() = NotFound + is_symlink() = true
+    // → tempfile+copy パスに落ちて File::create(link) がシンボリックリンクを辿り target を作成する
+    layout_file_output(&link, |out| {
+        out.write_all(b"via-link")?;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), b"via-link");
+}
+
+// --- layout_file_output: 非ファイル (Linux /dev/null → buffered_output) ---
+
+#[cfg(target_os = "linux")]
+#[test]
+fn layout_delivers_to_devices_directly() {
+    use std::path::Path;
+    layout_file_output(Path::new("/dev/null"), |out| {
+        out.write_all(b"page")?;
+        Ok(())
+    })
+    .unwrap();
+}
+
 #[cfg(unix)]
 #[test]
 fn layout_propagates_metadata_errors_before_rendering() {
