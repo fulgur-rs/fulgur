@@ -88,7 +88,7 @@ fn stream_render_failure_leaves_existing_file_intact() {
     let path = dir.path().join("output.pdf");
     std::fs::write(&path, b"original").unwrap();
     let result = stream_file_output(&path, |_| {
-        Err(Error::Io(io::Error::new(ErrorKind::Other, "render failed")))
+        Err(Error::Io(io::Error::other("render failed")))
     });
     assert!(result.is_err());
     assert_eq!(std::fs::read(&path).unwrap(), b"original");
@@ -129,7 +129,7 @@ fn layout_render_failure_leaves_existing_file_intact() {
     let path = dir.path().join("output.pdf");
     std::fs::write(&path, b"original").unwrap();
     let result = layout_file_output(&path, |_| {
-        Err(Error::Io(io::Error::new(ErrorKind::Other, "render failed")))
+        Err(Error::Io(io::Error::other("render failed")))
     });
     assert!(result.is_err());
     assert_eq!(std::fs::read(&path).unwrap(), b"original");
