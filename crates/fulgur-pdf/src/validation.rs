@@ -166,3 +166,269 @@ impl<'a> Verification<'a> {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::PdfVersion;
+    use std::sync::{Arc, Mutex};
+
+    fn ua_config() -> Config {
+        Config::builder().pdf_ua(true).build()
+    }
+
+    /// Verifier that records forwarded bytes and returns canned diagnostics.
+    #[derive(Clone, Default)]
+    struct Recorder {
+        bytes: Arc<Mutex<Vec<u8>>>,
+        diagnostics: Vec<Diagnostic>,
+    }
+
+    impl Write for Recorder {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.bytes.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Verifier for Recorder {
+        fn verify(self, _targets: Targets) -> std::io::Result<Vec<Diagnostic>> {
+            Ok(self.diagnostics)
+        }
+    }
+
+    fn err_text(r: Result<impl std::fmt::Debug>) -> String {
+        r.unwrap_err().to_string()
+    }
+
+    #[test]
+    fn check_ua_options_accepts_defaults_and_older_versions() {
+        for version in [PdfVersion::V1_4, PdfVersion::V1_7] {
+            let settings = PdfSettings {
+                version,
+                ..Default::default()
+            };
+            assert!(settings.check_ua_options().is_ok(), "{version:?}");
+        }
+    }
+
+    #[test]
+    fn check_ua_options_rejects_missing_xmp_and_new_versions() {
+        let no_xmp = PdfSettings {
+            xmp_metadata: false,
+            ..Default::default()
+        };
+        assert!(err_text(no_xmp.check_ua_options()).contains("XMP"));
+
+        let v2 = PdfSettings {
+            version: PdfVersion::V2_0,
+            ..Default::default()
+        };
+        assert!(err_text(v2.check_ua_options()).contains("1.7"));
+    }
+
+    #[test]
+    fn checked_derives_version_from_targets() {
+        // (archive profile, pdf_ua, expected version)
+        let cases = [
+            (Some(PdfA::A1b), false, PdfVersion::V1_4),
+            (Some(PdfA::A2u), false, PdfVersion::V1_7),
+            (Some(PdfA::A3b), true, PdfVersion::V1_7),
+            (None, true, PdfVersion::V1_7),
+            (Some(PdfA::A4), false, PdfVersion::V2_0),
+        ];
+        for (archive, ua, expected) in cases {
+            let config = Config::builder().pdf_ua(ua).build();
+            let settings = PdfSettings {
+                // The input version must be overwritten by the targets.
+                version: PdfVersion::V1_5,
+                ..Default::default()
+            };
+            let (out, targets) = settings.checked(&config, None, archive).unwrap();
+            assert_eq!(out.version, expected, "{archive:?} ua={ua}");
+            assert_eq!(targets.archive, archive);
+            assert_eq!(targets.ua1, ua);
+        }
+    }
+
+    #[test]
+    fn checked_rejects_empty_or_incompatible_targets() {
+        // No profile at all, and PDF/A-1 combined with PDF/UA-1.
+        let none = PdfSettings::default().checked(&Config::default(), None, None);
+        assert!(none.is_err());
+        let a1_ua = PdfSettings::default().checked(&ua_config(), None, Some(PdfA::A1b));
+        assert!(a1_ua.is_err());
+    }
+
+    #[test]
+    fn checked_inherits_archive_profile() {
+        let inherited = Some(Profile::Archive(PdfA::A2b));
+        let (_, targets) = PdfSettings::default()
+            .checked(&Config::default(), inherited, None)
+            .unwrap();
+        assert_eq!(targets.archive, Some(PdfA::A2b));
+        assert!(!targets.ua1);
+
+        // An identical explicit request is not a conflict.
+        let same = PdfSettings::default().checked(&Config::default(), inherited, Some(PdfA::A2b));
+        assert!(same.is_ok());
+    }
+
+    #[test]
+    fn checked_rejects_conflicting_archive_profiles() {
+        let r = PdfSettings::default().checked(
+            &Config::default(),
+            Some(Profile::Archive(PdfA::A2b)),
+            Some(PdfA::A3b),
+        );
+        assert!(err_text(r).contains("conflicting"));
+    }
+
+    #[test]
+    fn checked_inherited_ua1_requires_pdf_ua_config() {
+        let inherited = Some(Profile::Ua1);
+        let r = PdfSettings::default().checked(&Config::default(), inherited, None);
+        assert!(err_text(r).contains("pdf_ua(true)"));
+
+        let (_, targets) = PdfSettings::default()
+            .checked(&ua_config(), inherited, None)
+            .unwrap();
+        assert!(targets.ua1);
+    }
+
+    #[test]
+    fn checked_rejects_disabled_xmp_and_ascii_output() {
+        for settings in [
+            PdfSettings {
+                xmp_metadata: false,
+                ..Default::default()
+            },
+            PdfSettings {
+                ascii_compatible: true,
+                ..Default::default()
+            },
+        ] {
+            let r = settings.checked(&ua_config(), None, None);
+            assert!(err_text(r).contains("XMP and binary"));
+        }
+    }
+
+    #[test]
+    fn checked_requires_tagging_for_level_a() {
+        // PDF/A-2a needs tags, but neither tagging nor pdf_ua is enabled.
+        let config = Config::builder().tagged(false).build();
+        let r = PdfSettings::default().checked(&config, None, Some(PdfA::A2a));
+        assert!(err_text(r).contains("level A"));
+
+        // Level B does not need tags.
+        let b = PdfSettings::default().checked(&config, None, Some(PdfA::A2b));
+        assert!(b.is_ok());
+
+        // Enabling tagging satisfies level A.
+        let tagged = Config::builder().tagged(true).build();
+        let a = PdfSettings::default().checked(&tagged, None, Some(PdfA::A2a));
+        assert!(a.is_ok());
+    }
+
+    #[test]
+    fn checked_rejects_tagging_disabled_in_settings() {
+        let settings = PdfSettings {
+            enable_tagging: false,
+            ..Default::default()
+        };
+        let r = settings.checked(&ua_config(), None, None);
+        assert!(err_text(r).contains("disable tagging"));
+
+        // Without requested tagging the same setting is harmless.
+        let tagless = Config::builder().tagged(false).build();
+        let ok = settings.checked(&tagless, None, Some(PdfA::A2b));
+        assert!(ok.is_ok());
+    }
+
+    #[test]
+    fn start_checked_forwards_header_to_verifier() {
+        for (archive, ua) in [(Some(PdfA::A2b), false), (None, true)] {
+            let config = Config::builder().pdf_ua(ua).build();
+            let (settings, targets) = PdfSettings::default()
+                .checked(&config, None, archive)
+                .unwrap();
+            let recorder = Recorder::default();
+            let seen = recorder.bytes.clone();
+            let mut out = Vec::new();
+            let doc = settings.start_checked(&mut out, targets, recorder).unwrap();
+            drop(doc);
+            assert!(seen.lock().unwrap().starts_with(b"%PDF-1.7"));
+        }
+    }
+
+    #[test]
+    fn verification_strict_builds_fresh_validation_each_time() {
+        let created = Arc::new(Mutex::new(0usize));
+        let counter = created.clone();
+        let verification = Verification::new(Some(PdfA::A2b), move || {
+            *counter.lock().unwrap() += 1;
+            Ok(Recorder::default())
+        });
+        assert_eq!(verification.archive(), Some(PdfA::A2b));
+
+        let first = verification.strict(Some(PdfA::A2b)).unwrap();
+        assert_eq!(first.archive, Some(PdfA::A2b));
+        assert_eq!(first.mode, Mode::Strict);
+        assert!(first.attachments.is_empty());
+        let second = verification.strict(None).unwrap();
+        assert_eq!(second.archive, None);
+        assert_eq!(*created.lock().unwrap(), 2);
+    }
+
+    #[test]
+    fn verification_borrowed_shares_profile_and_factory() {
+        let created = Arc::new(Mutex::new(0usize));
+        let counter = created.clone();
+        let verification = Verification::new(Some(PdfA::A3b), move || {
+            *counter.lock().unwrap() += 1;
+            Ok(Recorder::default())
+        });
+        let borrowed = verification.borrowed();
+        assert_eq!(borrowed.archive(), Some(PdfA::A3b));
+        borrowed.strict(None).unwrap();
+        verification.strict(None).unwrap();
+        assert_eq!(*created.lock().unwrap(), 2);
+    }
+
+    #[test]
+    fn verification_strict_propagates_factory_error() {
+        let verification = Verification::new(None, || -> std::io::Result<Recorder> {
+            Err(std::io::Error::other("no validator"))
+        });
+        let err = verification.strict(None).err().expect("factory must fail");
+        assert_eq!(err.to_string(), "no validator");
+    }
+
+    #[test]
+    fn boxed_verifier_returns_inner_diagnostics() {
+        let diagnostic = Diagnostic {
+            profile: Profile::Ua1,
+            rule: "rule".into(),
+            message: "message".into(),
+        };
+        let verification = Verification::new(None, {
+            let diagnostic = diagnostic.clone();
+            move || {
+                Ok(Recorder {
+                    diagnostics: vec![diagnostic.clone()],
+                    ..Default::default()
+                })
+            }
+        });
+        let validation = verification.strict(None).unwrap();
+        let targets = Targets {
+            archive: None,
+            ua1: true,
+        };
+        let found = validation.verifier.verify(targets).unwrap();
+        assert_eq!(found, vec![diagnostic]);
+    }
+}
