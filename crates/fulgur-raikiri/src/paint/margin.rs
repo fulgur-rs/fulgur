@@ -3,29 +3,25 @@
 
 use super::canvas::root;
 use super::decoration::{self, Phase};
-use super::raster::{BackgroundLayer, SvgChoice};
-use super::shape::{self, Edges, RoundedRect};
+use super::raster::{BackgroundLayer, ImageChoice};
+use super::shape::{Edges, RoundedRect};
 use super::surface::Surface;
-use super::{FontCache, RootSpace, fill, paint_body, paint_glyph_run, paints_glyphs, raster, svg};
+use super::{FontCache, RootSpace, paint_body, paint_glyph_run, paints_glyphs, raster, svg};
 use crate::tagging::{Tags, Target, margin_box_artifact};
 use fulgur_core::{Error, Result};
-use krilla::geom::Transform;
-use krilla::paint::{Fill, FillRule};
 use raikiri_html::computed::ComputedVisualBox;
 use raikiri_html::{MarginBox, Page, PaintInsets, PaintRect, PlacedRunningElement};
+use yuba::geom::Transform;
 
 /// Draw `margin_boxes` in Raikiri's order, below the page body. Margin boxes
 /// hold running headers and footers, which tagged output marks as pagination
 /// artifacts.
 ///
-/// The running elements the boxes show come from `page`; without a page the
-/// boxes draw their text instead, untagged.
-///
 /// Returns the running elements drawn, with the border box each is clipped
 /// to, so their links can be placed on the page.
 pub(super) fn paint<'a>(
     surface: &mut Surface<'_>,
-    page: Option<&Page<'a>>,
+    page: &Page<'a>,
     margin_boxes: &[MarginBox],
     fonts: &mut FontCache,
     svg: &mut svg::SvgCache,
@@ -35,14 +31,10 @@ pub(super) fn paint<'a>(
     let mut drawn = Vec::new();
     // A margin box is no element, so the root element decides how the SVG
     // images in its background are drawn.
-    let choice = page
-        .and_then(|page| root(page).map(|root| SvgChoice::of(page, root)))
+    let choice = root(page)
+        .and_then(|root| Some(ImageChoice::of(page, root, page.computed(root)?)))
         .unwrap_or_default();
     for margin_box in margin_boxes {
-        let Some(page) = page else {
-            paint_box(surface, margin_box, None, fonts, svg, raster, choice)?;
-            continue;
-        };
         let running = page
             .margin_box_running_element(margin_box)
             .map_err(|error| Error::Layout(error.to_string()))?;
@@ -67,7 +59,7 @@ fn paint_box(
     fonts: &mut FontCache,
     svg: &mut svg::SvgCache,
     raster: &mut raster::RasterCache<'_>,
-    choice: SvgChoice,
+    choice: ImageChoice,
 ) -> Result<()> {
     let rect = margin_box.rect;
     let outer = RoundedRect::rect(rect.x, rect.y, rect.width, rect.height);
@@ -87,41 +79,36 @@ fn paint_box(
     if let Some(color) = margin_box.background_color {
         // The bottom layer's clip also clips the color (CSS Backgrounds 3
         // §2.2); `border-area` paints it in the border ring only.
-        let area = match margin_box.background_clip {
+        match margin_box.background_clip {
             ComputedVisualBox::BorderArea => {
-                shape::ring(&outer, &outer.inset(borders)).map(|path| (path, FillRule::EvenOdd))
+                surface.solid_box(outer, Some(outer.inset(borders)), color)
             }
-            clip => visual_box(clip)
-                .and_then(|area| area.path())
-                .map(|path| (path, FillRule::NonZero)),
-        };
-        if let Some((area, rule)) = area {
-            surface.set_fill(Some(Fill {
-                rule,
-                ..fill(color)
-            }));
-            surface.draw_path(&area);
+            clip => {
+                if let Some(area) = visual_box(clip) {
+                    surface.solid_box(area, None, color);
+                }
+            }
         }
     }
     // The first layer is on top (CSS Backgrounds 3 §2.1).
     for image in margin_box.background_layers.iter().rev() {
         if let (Some(positioning), Some(painting)) =
             (visual_box(image.origin), visual_box(image.clip))
-            && let Some(area) = painting.path()
+            && !painting.is_empty()
         {
             let layer = BackgroundLayer {
                 url: &image.url,
                 size: &image.size,
                 position: &image.position,
                 repeat: &image.repeat,
-                svg: choice,
+                choice,
             };
             raster.paint_background(
                 surface,
                 &layer,
                 positioning.bounds(),
                 painting.bounds(),
-                (&area, FillRule::NonZero),
+                super::surface::Area::Box(painting),
             )?;
         }
     }
@@ -135,29 +122,29 @@ fn paint_box(
             2 => RoundedRect::rect(rect.x, rect.y + rect.height - width, rect.width, width),
             _ => RoundedRect::rect(rect.x, rect.y, width, rect.height),
         };
-        if let Some(path) = strip.path() {
-            surface.set_fill(Some(fill(border.color)));
-            surface.draw_path(&path);
-        }
+        surface.solid_box(strip, None, border.color);
     }
     if let Some(running) = running {
-        surface.push_clip_path(&border_box, &FillRule::NonZero);
+        surface.clip(border_box, Default::default());
         surface.push_transform(&Transform::from_translate(
             running.origin.0,
             running.origin.1,
         ));
         // The whole box is one artifact, and marked content does not nest,
         // so the running element is drawn without tags of its own.
+        let page = running.layout.page();
+        let runs = page.text_runs();
         let painted = paint_body(
             surface,
-            &running.layout.page(),
+            &page,
             RootSpace::Plain,
             fonts,
             svg,
             raster,
             &mut Tags::disabled(),
             None,
-            &running.layout.page().text_runs(),
+            &runs,
+            &page.paint_order_for_text_runs(&runs),
         );
         surface.pop();
         surface.pop();
@@ -167,7 +154,7 @@ fn paint_box(
     if runs.is_empty() {
         return Ok(());
     }
-    surface.push_clip_path(&border_box, &FillRule::NonZero);
+    surface.clip(border_box, Default::default());
     for run in &runs {
         decoration::paint(surface, &run.decorations, Phase::BeforeGlyphs);
     }

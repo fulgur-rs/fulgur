@@ -25,11 +25,8 @@ fn bundled_family_is_used_without_system_fonts() {
         };
         let bytes = render_with_options(&path, &Config::default(), &options).unwrap();
         let pdf = lopdf::Document::load_mem(&bytes).unwrap();
-        assert!(
-            pdf.extract_text(&[1])
-                .unwrap()
-                .contains("Hello bundled font")
-        );
+        let text = first_page_text_runs(&pdf);
+        assert!(text.contains("Hello bundled font"), "{text:?}");
         let names: Vec<_> = pdf
             .objects
             .values()
@@ -612,13 +609,31 @@ fn bundled_files_ignore_the_query_like_local_files() {
 }
 
 #[test]
-fn background_layers_with_too_many_tiles_draw_nothing() {
+fn dense_raster_grid_above_the_old_cutoff_is_one_pattern() {
     let mut bundle = AssetBundle::new();
     bundle.add_image("dot.png", dot_png());
     let html = format!(
         "{PAGE}<div style='width:200px;height:200px;background-image:url(dot.png);background-size:.1px .1px'></div>"
     );
-    assert_eq!(drawn_images(&html, &bundle), 0);
+    let options = RenderOptions {
+        assets: Some(&bundle),
+        ..Default::default()
+    };
+    let (pdf, ops) = operations_with(&html, &options);
+    assert_eq!(count(&ops, "Do"), 0);
+    assert_eq!(
+        pdf.objects
+            .values()
+            .filter_map(|o| o.as_stream().ok())
+            .filter(|s| s
+                .dict
+                .get(b"PatternType")
+                .and_then(lopdf::Object::as_i64)
+                .ok()
+                == Some(1))
+            .count(),
+        1
+    );
 }
 
 const SQUARE_SVG: &[u8] =

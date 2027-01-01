@@ -73,6 +73,37 @@ For a Cargo installation, enable the feature explicitly with
 `cargo install fulgur-cli --features raikiri` or
 `cargo install --path crates/fulgur-cli --features raikiri` from this checkout.
 
+Both CLI backends write PDFs with Yuba. Ordinary and tagged output run
+without a validator and make no conformance claims. For development checks,
+supply a trusted executable with `--verapdf /path/to/verapdf` and request
+`--pdf-ua` or `--pdf-a`. Without that explicit verifier the CLI rejects
+conformance requests before reading the input.
+
+Use `--pdf-compress-fonts` or set `PdfSettings::compress_fonts` to `true`
+to reduce the size of embedded outline fonts and Unicode maps. This option
+adds CPU work when fonts are finalized. Pages can still be emitted
+before the input ends. Page content compression is configured separately.
+
+For long documents with many unique resources, try
+`--pdf-image-cache-limit 256 --pdf-paint-cache-limit 256`.
+In Rust, set `PdfSettings::image_cache_limit` and
+`PdfSettings::paint_cache_limit` to `Some(256)` for the same behavior.
+
+Raikiri applies the image limit separately to the PDF writer's image
+index and the cross-page index of image handles. The latter prioritizes
+directly embedded originals and uses the remaining slots for handles
+registered from decoded pixels.
+When a cache fills, new entries can evict earlier ones. Smaller limits
+can increase output size when resources recur. Zero disables cross-page
+reuse in that index. These limits count entries, not bytes, and do not
+bound layout memory or decoded image sizes.
+
+When the same decoded image appears again with the same interpolation
+setting, Raikiri can reuse the PDF handle across display sizes without
+reading the source or hashing the pixels again. Weak references let the
+pixel buffers go when their owners release them. Layout can still reuse
+images by URL when the PDF indexes are disabled.
+
 Omit `--engine` or pass `--engine blitz` to switch back. A build without
 the feature rejects `--engine raikiri` before reading input. Rendering
 errors never trigger a retry with another engine.
@@ -83,23 +114,94 @@ Use `--font` to supply fonts on minimal systems. For portable image references,
 use the same name in HTML and the bundle, for example
 `<img src="logo.png">` with `--image logo.png=logo.png`.
 
+For Adobe CMYK or YCCK JPEGs, use `--cmyk-profile print.icc` to associate
+the retained samples with a CMYK ICC profile. Use
+`--max-cmyk-profile-bytes 4194304` to accept profile files up to 4 MiB.
+This limit applies only to the explicit profile file. In Rust, set
+`assets.cmyk_profile = Some(std::sync::Arc::new(icc_bytes))` on the
+`AssetBundle`. This does not convert RGB artwork or set the output intent.
+Raikiri can reuse the original JPEG, PNG or WebP with its embedded ICC
+profile when the image orientation is supported. A local ICC-tagged image
+larger than its decoded buffer may use an anonymous temporary file. Bundled
+images share the caller’s original buffer.
+Use checked output when combining a CMYK profile with PDF/UA.
+
 For large HTML files such as fixed-layout tables, try incremental layout.
 
 ```bash
 fulgur render rows.html --engine raikiri --stream -o rows.pdf
+fulgur render --stdin --engine raikiri --stream -o - < rows.html > rows.pdf
+fulgur render report.html --engine raikiri --stream --data rows.json -o report.pdf
 ```
 
-Streaming reads the file in chunks and paints pages as they become final.
-The complete PDF is still buffered in memory and written at the end, even
-with `-o -`. This mode requires a file and cannot be combined with `--stdin`,
-`--data`, `--tagged` or `--pdf-ua`. Put styles in the document head. Streaming
+Streaming paints pages as they become final. Plain HTML is read in chunks.
+With `--data`, MiniJinja writes expanded HTML directly to layout. The
+template source and JSON data still need to fit in memory.
+With `-o -`, the first final page is flushed to stdout during layout.
+If rendering fails, discard the incomplete stream. Regular files are published
+by renaming a temporary file on success.
+Add `--tagged` for a logical structure tree with reading order and link
+annotations. With `--stdin`, relative assets resolve under the current directory.
+For a template on stdin, pass a JSON file to `--data`.
+For large or complex documents, adjust Raikiri's per-document DOM node
+limit and per-cascade output budget independently. For example,
+`--max-dom-nodes 200000 --max-cascade-output-bytes 536870912` allows
+200,000 nodes and up to 512 MiB of computed CSS output per cascade run.
+These options apply to HTML and expanded templates, with or without
+streaming or verification. Omit either flag to keep that engine default.
+Neither option caps total process memory.
+
+Blitz and Raikiri both support strict validation. Only Raikiri supports
+`--stream`. Omit `--stream`
+to apply late styles to the whole document, including earlier pages. This
+mode holds the input and layout in memory and writes PDF pages after layout.
+For strict PDF/UA-1 validation, add `--pdf-ua --verapdf /path/to/verapdf`.
+For PDF/A, use `--pdf-a` with `1a`, `1b`, `2a`, `2b`, `2u`, `3a`, `3b`, `3u`,
+`4`, `4e`, or `4f`. Level A enables tagging. PDF/A-2 and PDF/A-3 can also
+be checked against PDF/UA-1 in the same run.
+
+```sh
+fulgur render report.html --engine raikiri --stream --pdf-a 3a --pdf-ua \
+  --verapdf /path/to/verapdf --attach data.json -o report.pdf
+```
+
+Use one `--attach` per data file with PDF/A-3 or PDF/A-4f. PDF/A-4f needs
+at least one file. Each regular file must have a unique UTF-8 basename
+and fit in 2,147,483,647 bytes. Use `--max-attachment-bytes 16777216` to
+allow up to 16 MiB across all input files. The CLI checks the combined
+size before writing PDF bytes. It opens the files before rendering
+and streams their contents after the last page. Keep them unchanged during
+generation. Files are associated as data with MIME type `application/octet-stream`.
+
+The veraPDF executable must be trusted. It reads a temporary copy of the candidate
+PDF at completion. Only successful validation publishes the conformance
+declaration and final index. With stdout, check the exit status before
+using the PDF. Authors must also check the reading order and descriptions.
+Put styles in the document head. Streaming
 ignores body style elements and fixed elements introduced after the first
 page is delivered. See the [streaming limitations](crates/fulgur-raikiri/README.md).
-Omit `--stream` for the default whole-document layout.
+Omit `--stream` for the default whole-document layout. Ordinary Blitz
+and Raikiri output goes to a writer after layout. Tagged documents use this path too.
+When overwriting an existing regular file in ordinary mode, the CLI stages output on disk before
+copying into the original file to preserve permissions and links. New files
+are published by rename. Check the exit status before using stdout.
 
 For Rust, enable the `raikiri` feature on `fulgur` and import `EngineExt`.
+Both Rust backends use Yuba by default.
+Use `EngineBuilder::pdf_settings` to configure output and enable `verapdf`
+to use the external verifier on both backends.
 Use `engine.render_streaming_with(Backend::Raikiri, path)` with a `&Path`
-to stream a file. For in-memory HTML, use the following API.
+to stream a file. For a reader such as a pipe, use
+`engine.render_reader_streaming_to_with(Backend::Raikiri, reader, &mut output)?`.
+Use `engine.render_reader_streaming_with(Backend::Raikiri, reader)?` to collect
+the PDF in a `Vec<u8>`. Reader input is UTF-8 HTML. Relative assets resolve
+under the engine's base path. Discard partial output on error.
+If you already have JSON text, `.data_json(json)?` parses it directly into the
+template context. Use `.data(value)` for a `serde_json::Value`. Both methods
+prepare the data once for repeated expansions.
+For a template configured with `.template(...)` and either data method,
+use `engine.render_template_streaming_with(Backend::Raikiri)`. Relative
+assets resolve under the engine's base path. For in-memory HTML, use the following API.
 
 ```rust
 use fulgur::{Backend, Engine, EngineExt};
@@ -109,13 +211,15 @@ fn main() -> fulgur::Result<()> {
     let html = "<p>Invoice</p>";
     let pages = engine.page_layout_with(Backend::Raikiri, html)?;
     println!("{} pages", pages.page_count());
-    let pdf = engine.render_html_with(Backend::Raikiri, html)?;
-    std::fs::write("invoice.pdf", pdf)?;
+    let mut file = std::fs::File::create("invoice.pdf")?;
+    engine.render_html_to_with(Backend::Raikiri, html, &mut file)?;
     Ok(())
 }
 ```
 
-Use `render_template_with` for registered templates and `render_batch_with`
+Both backends accept `render_html_to_with` and `render_template_to_with`
+for complete layouts. Discard partial output on error. For a byte vector
+use `render_html_with` or `render_template_with`. Use `render_batch_with`
 for multiple HTML documents. Batch results follow input order. The existing
 `Engine::render` and `Engine::layout` methods continue to use Blitz.
 
@@ -124,12 +228,25 @@ fonts. Blitz may omit unavailable text. Raikiri returns `Error::Asset` for HTML
 text with no usable face during PDF rendering, including individual batch
 items. Add a matching font with `AssetBundle::add_font_file` for these documents.
 
-Both backends honor `EngineBuilder::serialize_settings` for HTML, templates and
-batches. With Raikiri, keep tagging enabled in the settings for tagged output.
-PDF/UA-1 also requires XMP metadata and a compatible PDF version. Select
-`pdf_ua(true)` when using the UA1 validator. Raikiri rejects `ascii_compatible`
-when rotating pages or merging deferred content during streaming because
-these operations require a binary PDF rewrite. Page breaks can differ between engines.
+Use `EngineBuilder::pdf_settings` for HTML, templates, batches and Raikiri
+streaming. The default header is PDF 1.7. For example, to select PDF 1.6:
+
+```rust
+use fulgur::{Engine, PdfSettings, PdfVersion};
+
+let engine = Engine::builder()
+    .pdf_settings(PdfSettings {
+        version: PdfVersion::V1_6,
+        ..Default::default()
+    })
+    .build();
+```
+
+Use `pdf_settings` to replace a previous settings selection. Keep tagging
+enabled for tagged output. For PDF/UA-1, select `pdf_ua(true)`, enable XMP
+metadata, and configure a verifier. Ordinary and tagged output run without
+a verifier. Raikiri supports ASCII-compatible output with rotated pages
+and deferred margin content. Page breaks can differ between engines.
 Check the [CSS comparison](docs/css-support.md) before migrating documents.
 
 ## CLI Usage
@@ -155,7 +272,7 @@ fulgur render -o invoice.pdf -d data.json template.html
 
 # Tagged PDF (accessibility / PDF/UA-1)
 fulgur render --tagged --language en -o report.pdf report.html
-fulgur render --pdf-ua --language en -o report.pdf report.html
+fulgur render --pdf-ua --verapdf /path/to/verapdf --language en -o report.pdf report.html
 ```
 
 ### Template Example
@@ -199,12 +316,25 @@ fulgur render --pdf-ua --language en -o report.pdf report.html
 | `--css` | CSS files to include (repeatable) | — |
 | `-i, --image` | Image files to bundle as name=path (repeatable) | — |
 | `-d, --data` | JSON data file for template mode (use `-` for stdin) | — |
+| `--template-fuel <N>` | MiniJinja work budget per expansion (requires `--data`) | unlimited |
 | `--bookmarks` | Generate PDF bookmarks (outline) from `h1`-`h6` headings | false |
 | `--tagged` | Enable Tagged PDF output (structure tree for accessibility) | false |
-| `--pdf-ua` | Enable PDF/UA-1 conformance (implies `--tagged` and `--bookmarks`) | false |
+| `--cmyk-profile` | CMYK ICC profile for retained ink samples | unset |
+| `--max-cmyk-profile-bytes <N>` | Maximum size in bytes of the explicit CMYK profile file | unset |
+| `--pdf-compress-fonts` | Compress embedded outline font subsets and Unicode maps. | off |
+| `--pdf-image-cache-limit N` | Limit image deduplication entries in the PDF writer. | unlimited |
+| `--pdf-paint-cache-limit N` | Limit entries in each PDF gradient, pattern and graphics state index. | unlimited |
+| `--pdf-version` | Select 1.4, 1.5, 1.6, 1.7 or 2.0. Checked output requires the version selected by the profiles. | 1.7 or profile default |
+| `--pdf-ua` | Requires `--verapdf` for PDF/UA-1 verification (implies `--tagged` and `--bookmarks`) | false |
 | `--stdin` | Read HTML from stdin | false |
 | `--engine <ENGINE>` | Layout engine (`blitz` or experimental `raikiri`) | blitz |
-| `--stream` | Read and lay out an HTML file incrementally (Raikiri only) | false |
+| `--pdf-a <PROFILE>` | Strict PDF/A validation with Raikiri | unset |
+| `--attach <FILE>` | Embed a data file with PDF/A-3 or PDF/A-4f (repeatable) | unset |
+| `--max-attachment-bytes <N>` | Maximum combined size of all attachment files in bytes | unset |
+| `--verapdf` | Development check with a trusted executable. Required for PDF/A and PDF/UA | unset |
+| `--stream` | Incrementally lay out HTML or MiniJinja output (Raikiri only) | false |
+| `--max-dom-nodes N` | Limit DOM nodes per document (Raikiri only) | Engine default |
+| `--max-cascade-output-bytes N` | Limit CSS output bytes per cascade run (Raikiri only) | Engine default |
 
 ## Library Usage
 
@@ -241,10 +371,40 @@ let pdf = engine.render_template()?;
 let engine = Engine::builder()
     .tagged(true)  // structure tree only
     .build();
-// or: .pdf_ua(true) for full PDF/UA-1 conformance (implies tagged + bookmarks)
+// For PDF/UA-1, configure a verifier as shown below.
 
 let pdf = engine.render(html)?;
 ```
+
+### Verified output
+
+Enable the `verapdf` feature to apply strict validation on both backends.
+Supply a trusted executable path from your application configuration.
+This example checks PDF/A-2a and PDF/UA-1 together.
+
+```rust
+use fulgur::{Backend, Engine, EngineExt, PdfSettings, validation::{PdfA, Profile}};
+
+fn report(out: &mut dyn std::io::Write) -> fulgur::Result<()> {
+    let engine = Engine::builder()
+        .pdf_ua(true)
+        .profiled_pdf_settings(PdfSettings::default(), Profile::Archive(PdfA::A2a))
+        .verapdf("/opt/verapdf/verapdf", None)
+        .build();
+    let html = "<!doctype html><html lang=en><title>Report</title><h1>Report</h1></html>";
+    engine.render_html_to_with(Backend::Raikiri, html, out)
+}
+```
+
+The same policy applies to byte vectors, templates, batches and streaming input.
+Each document gets a fresh verifier. The selected profiles determine the PDF
+version. Validation failure stops generation before the final declarations and
+index reach the writer. Discard any partial output on error. Use
+`EngineBuilder::verifier` for a custom verifier. Explicit checked methods use
+their own verifier and inherit the profile from `profiled_pdf_settings`.
+A conflicting profile fails before output. Calling `pdf_settings` replaces
+the required profile while keeping any configured verifier.
+Accessibility also requires human review.
 
 ### Layout output (advanced)
 
@@ -289,7 +449,7 @@ Fulgur can embed a semantic structure tree in the PDF output, required for acces
 fulgur render --tagged --language en -o report.pdf report.html
 
 # Full PDF/UA-1 conformance (implies --tagged and --bookmarks)
-fulgur render --pdf-ua --language en -o report.pdf report.html
+fulgur render --pdf-ua --verapdf /path/to/verapdf --language en -o report.pdf report.html
 ```
 
 ### Supported HTML elements
@@ -318,28 +478,30 @@ fulgur render --pdf-ua --language en -o report.pdf report.html
 
 ## Architecture
 
-Fulgur integrates [Blitz](https://github.com/nickelpack/blitz) (HTML parsing, CSS style resolution, layout) with [Krilla](https://github.com/LaurenzV/krilla) (PDF generation) through a pagination-aware layout abstraction.
+Fulgur uses [Blitz](https://github.com/nickelpack/blitz) or Raikiri for HTML
+and CSS layout. Both backends pass finalized pages to Yuba. The Rust API
+accepts a forward-only writer or returns a byte vector.
 
 ```text
-HTML/CSS input
+HTML or template input
   ↓
-Blitz (HTML parse → DOM → style resolution → Taffy layout)
+Blitz (complete layout) or Raikiri (complete or incremental layout)
   ↓
-DOM → Pageable conversion (BlockPageable / ParagraphPageable / ImagePageable)
+Finalized pages, drawing resources and document structure
   ↓
-Pagination (split Pageable tree at page boundaries)
-  ↓
-Krilla rendering (Pageable.draw() per page → PDF Surface)
-  ↓
-PDF bytes
+Yuba → PDF writer
 ```
 
 ## Project Structure
 
 ```text
 crates/
-├── fulgur/        # Core library (conversion, layout, rendering)
-└── fulgur-cli/    # CLI tool
+├── fulgur/          # Rust API and backend selection
+├── fulgur-core/     # Shared configuration and assets
+├── fulgur-blitz/    # Blitz backend
+├── fulgur-raikiri/  # Raikiri backend
+├── fulgur-pdf/      # Shared PDF settings and output
+└── fulgur-cli/      # CLI tool
 ```
 
 ## Development
@@ -392,8 +554,7 @@ and PyPI / RubyGems Trusted Publisher setup.
 ## Determinism and fonts
 
 Fulgur aims for byte-identical PDF output from identical input. The core pipeline
-(Blitz → Taffy → Parley → Krilla) is deterministic, but there is **one known
-environment dependency** you should be aware of:
+(Blitz → Taffy → Parley → Yuba) depends on the available font set.
 
 - [Blitz `blitz-dom` 0.2.4](https://docs.rs/blitz-dom) uses a process-global
   `fontdb::Database::load_system_fonts()` call for parsing inline `<svg>`
@@ -422,6 +583,14 @@ tracked as a follow-up — once landed, library callers will be able to
 supply their own font database directly.
 
 ## Security
+
+To limit template expansion, use `Engine::builder().template_fuel(1_000_000)`
+or `fulgur render report.html --data rows.json --template-fuel 1000000 -o report.pdf`.
+The example budget resets on each expansion, including Raikiri streaming.
+MiniJinja 3.1 charges for instructions, output bytes and work in built-in
+filters. Exhaustion returns a template error. Writers may receive partial HTML.
+The default is unlimited. Choose a budget using representative templates
+and enforce memory and time limits separately for the entire PDF job.
 
 If you plan to accept untrusted HTML templates or JSON data (e.g. in a
 multi-tenant SaaS), see the

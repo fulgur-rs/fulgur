@@ -110,7 +110,7 @@ use parley::FontContext;
 use std::path::Path;
 use std::sync::Arc;
 
-/// Re-exports of the Blitz network trait surface used by [`crate::net`].
+/// Re-exports of the Blitz network trait surface used by `crate::net`.
 ///
 /// All `blitz_traits::net::*` and `blitz_dom::net::*` references in fulgur
 /// flow through this module so that upstream Blitz API churn (e.g. the
@@ -177,7 +177,7 @@ pub trait DomPass {
 /// Uses Blitz's built-in `DummyNetProvider`, so `<link rel="stylesheet">`
 /// and `@import` are silently ignored. For real-world rendering call
 /// [`parse_html_with_local_resources`] instead, which wires fulgur's
-/// own [`crate::net::FulgurNetProvider`] into Blitz.
+/// own `crate::net::FulgurNetProvider` into Blitz.
 pub fn parse(html: &str, viewport_width: f32, font_data: &[Arc<Vec<u8>>]) -> HtmlDocument {
     parse_inner(html, viewport_width, 10000, font_data, true, None, None)
 }
@@ -192,7 +192,7 @@ pub fn parse(html: &str, viewport_width: f32, font_data: &[Arc<Vec<u8>>]) -> Htm
 ///
 /// This is the **only** entry point engine code should use for
 /// production rendering: it owns construction of
-/// [`crate::net::FulgurNetProvider`], the trait-object cast,
+/// `crate::net::FulgurNetProvider`, the trait-object cast,
 /// `base_path → file://` URL derivation, and resource draining,
 /// keeping the Blitz API surface fully encapsulated in
 /// `blitz_adapter.rs` (CLAUDE.md adapter-isolation rule).
@@ -244,7 +244,7 @@ pub(crate) type ParsedWithLocalResources = (
 /// Public, stable-shape entry point: parse `html` and return the document,
 /// merged flat GCPM context, and column-CSS side-table texts — the
 /// original 3-tuple contract predating fulgur-smlr. Thin wrapper over
-/// [`parse_html_with_local_resources_with_link_nodes`] that drops the 4th,
+/// `parse_html_with_local_resources_with_link_nodes` that drops the 4th,
 /// crate-internal element (see that function's doc comment for what it
 /// carries and why it isn't part of this public signature).
 pub fn parse_html_with_local_resources(
@@ -438,7 +438,7 @@ fn parse_inner(
             source_cache: parley::fontique::SourceCache::new(Default::default()),
         };
         for data in font_data {
-            let blob: parley::fontique::Blob<u8> = (**data).clone().into();
+            let blob = parley::fontique::Blob::new(data.clone());
             ctx.collection.register_fonts(blob, None);
         }
         Some(ctx)
@@ -476,6 +476,48 @@ pub fn apply_single_pass<P: DomPass + ?Sized>(
     ctx: &PassContext<'_>,
 ) {
     pass.apply(doc, ctx);
+}
+
+/// Supply intrinsic dimensions before layout for bundled images that
+/// Blitz's file loader did not load (including offline HTTP asset keys).
+pub(crate) fn resolve_with_assets(doc: &mut HtmlDocument, assets: Option<&crate::AssetBundle>) {
+    use crate::image::ImageRender;
+    use blitz_dom::{node::ImageData, util::ImageType};
+
+    if let Some(assets) = assets.filter(|a| !a.images.is_empty()) {
+        let mut dimensions = std::collections::HashMap::new();
+        let images: Vec<_> = doc
+            .tree()
+            .iter()
+            .filter_map(|(id, node)| {
+                let elem = node.element_data()?;
+                if elem.name.local.as_ref() != "img"
+                    || !matches!(elem.image_data(), None | Some(ImageData::None))
+                {
+                    return None;
+                }
+                let bytes = assets.get_image(get_attr(elem, "src")?)?;
+                let (width, height) =
+                    (*dimensions.entry(Arc::as_ptr(bytes)).or_insert_with(|| {
+                        ImageRender::decode_dimensions(bytes, ImageRender::detect_format(bytes)?)
+                    }))?;
+                (width > 0 && height > 0).then_some((id, width, height))
+            })
+            .collect();
+        // Blitz only measures these private layout nodes. PDF painting
+        // reads the original encoded bytes directly from the asset bundle.
+        let empty = Arc::new(Vec::new());
+        for (id, width, height) in images {
+            doc.load_resource(Resource::Image(
+                id,
+                ImageType::Image,
+                width,
+                height,
+                empty.clone(),
+            ));
+        }
+    }
+    resolve(doc);
 }
 
 /// Resolve styles (Stylo) and compute layout (Taffy).
@@ -806,7 +848,7 @@ pub fn relayout_position_fixed(doc: &mut HtmlDocument, viewport_w_px: f32, viewp
 /// and counter rules placed directly in an inline `<style>` are lost
 /// (fulgur-mq5).
 ///
-/// Synthetic `<style>` elements injected by [`apply_link_media_rewrites`]
+/// Synthetic `<style>` elements injected by `apply_link_media_rewrites`
 /// contain `@import url(...) media;` only, so `parse_gcpm` returns an empty
 /// context for them — harmless and intentionally not filtered.
 pub fn extract_gcpm_from_inline_styles(doc: &HtmlDocument) -> crate::gcpm::GcpmContext {
@@ -2030,6 +2072,106 @@ pub fn element_text(doc: &blitz_dom::BaseDocument, node_id: usize) -> String {
     out
 }
 
+pub(crate) type ReferencedNames = fulgur_core::tagging::ReferencedNames<usize>;
+
+/// Resolve explicit accessible names without following ARIA reference
+/// cycles. Each named element contributes its text once in IDREF order.
+pub(crate) fn explicit_name(
+    doc: &BaseDocument,
+    elem: &blitz_dom::node::ElementData,
+    names: &ReferencedNames,
+) -> Option<String> {
+    get_attr(elem, "aria-labelledby")
+        .and_then(|ids| {
+            names.label(
+                ids.split_ascii_whitespace()
+                    .filter_map(|id| doc.get_element_by_id(id)),
+                |id| element_text(doc, id),
+            )
+        })
+        .or_else(|| {
+            get_attr(elem, "aria-label")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        })
+}
+
+pub(crate) fn decorative_svg(elem: &blitz_dom::node::ElementData) -> bool {
+    fulgur_core::tagging::decorative_svg(|key| get_attr(elem, key))
+}
+
+pub(crate) fn svg_name(doc: &BaseDocument, node: &Node, names: &ReferencedNames) -> Option<String> {
+    let elem = node.element_data()?;
+    if decorative_svg(elem) {
+        return None;
+    }
+    explicit_name(doc, elem, names).or_else(|| {
+        fulgur_core::tagging::svg_alternative(
+            node.children.iter().filter_map(|&id| {
+                Some((doc.get_node(id)?.element_data()?.name.local.as_ref(), id))
+            }),
+            |id| element_text(doc, id),
+        )
+    })
+}
+
+pub(crate) fn link_text(
+    doc: &BaseDocument,
+    node: usize,
+    names: &ReferencedNames,
+) -> Option<String> {
+    fulgur_core::tagging::content_label(
+        node,
+        |id| {
+            doc.get_node(id)
+                .into_iter()
+                .flat_map(|n| n.children.iter().copied())
+                // Skip the entire subtree before it can supply text, image
+                // alternatives, SVG titles, or block separators.
+                .filter(|&child| {
+                    let Some(elem) = doc.get_node(child).and_then(|n| n.element_data()) else {
+                        return true;
+                    };
+                    !display_is_none(doc, child)
+                        && !get_attr(elem, "aria-hidden")
+                            .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"))
+                })
+        },
+        |id| Some(doc.get_node(id)?.element_data()?.name.local.as_ref()),
+        |id| {
+            let node = doc.get_node(id)?;
+            let NodeData::Text(text) = &node.data else {
+                return None;
+            };
+            // Visibility can be restored by a descendant. Check the text's
+            // immediate parent instead of pruning the ancestor's subtree.
+            if node
+                .parent
+                .is_some_and(|parent| visibility_is_hidden(doc, parent))
+            {
+                return None;
+            }
+            Some(text.content.as_ref())
+        },
+        |id| {
+            let child = doc.get_node(id)?;
+            let elem = child.element_data()?;
+            if visibility_is_hidden(doc, id) {
+                return None;
+            }
+            if elem.name.local.as_ref() == "svg" {
+                return svg_name(doc, child, names);
+            }
+            explicit_name(doc, elem, names).or_else(|| {
+                get_attr(elem, "alt")
+                    .filter(|s| !s.trim().is_empty())
+                    .map(str::to_owned)
+            })
+        },
+    )
+}
+
 /// Extract the parsed `usvg::Tree` from an inline `<svg>` element, if present.
 ///
 /// Blitz parses inline `<svg>` elements during DOM construction (default `svg`
@@ -2416,7 +2558,7 @@ fn caption_side_is_bottom(doc: &HtmlDocument, caption_id: usize) -> bool {
 /// True when the cascade computed `display: none` for `node_id`. A node with
 /// no resolved styles is treated as not-hidden — the caption restructure pass
 /// only *skips* on an explicit hidden cascade, never on missing styles.
-fn display_is_none(doc: &HtmlDocument, node_id: usize) -> bool {
+fn display_is_none(doc: &BaseDocument, node_id: usize) -> bool {
     doc.get_node(node_id)
         .and_then(|n| n.primary_styles())
         .is_some_and(|s| s.clone_display().is_none())
@@ -2427,7 +2569,7 @@ fn display_is_none(doc: &HtmlDocument, node_id: usize) -> bool {
 /// from leaking its caption: fulgur already suppresses such a table's cells,
 /// so restructuring would otherwise move the caption into a visible wrapper
 /// where it re-inherits `visible` and renders alone (fulgur-uoao).
-fn visibility_is_hidden(doc: &HtmlDocument, node_id: usize) -> bool {
+pub(crate) fn visibility_is_hidden(doc: &BaseDocument, node_id: usize) -> bool {
     use style::properties::longhands::visibility::computed_value::T as Visibility;
     doc.get_node(node_id)
         .and_then(|n| n.primary_styles())
@@ -3179,7 +3321,7 @@ impl CounterPass {
     /// the same timing CSS GCPM specifies for `counter()` inside
     /// `bookmark-label`. Empty if `apply` was never called, if there were
     /// no counter / content mappings (the early-return path), or if
-    /// snapshot recording was not enabled via [`with_snapshot_recording`].
+    /// snapshot recording was not enabled via [`Self::with_snapshot_recording`].
     /// Subsequent calls return an empty map (the snapshot is moved out).
     pub fn take_node_snapshots(&self) -> BTreeMap<usize, BTreeMap<String, Vec<i32>>> {
         std::mem::take(&mut *self.node_snapshots.borrow_mut())
@@ -4585,6 +4727,26 @@ mod tests {
     use super::*;
     use crate::gcpm::TargetTextKind;
     use crate::units::F32Units;
+
+    #[test]
+    fn layout_borrows_bundled_font_storage_until_document_drop() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/.fonts/NotoSans-Regular.ttf");
+        let font = Arc::new(std::fs::read(path).unwrap());
+        let mut doc = parse_inner(
+            "<p style='font-family: Noto Sans'>Hello</p>",
+            400.,
+            300,
+            std::slice::from_ref(&font),
+            false,
+            None,
+            None,
+        );
+        resolve(&mut doc);
+        assert!(Arc::strong_count(&font) > 1);
+        drop(doc);
+        assert_eq!(Arc::strong_count(&font), 1);
+    }
 
     #[test]
     fn resolve_strips_inline_svg_file_image_refs() {
@@ -6597,9 +6759,7 @@ mod tests {
     /// nested `<ol>` with `counters(item, ".") ". "` in `li::before`
     /// must produce one CSS rule per matched `<li>` whose resolved
     /// `content:"…"` contains exactly the expected chain markers.
-    /// Asserts on `CounterPass::generated_css` — fully deterministic
-    /// (no PDF rendering, no font/CMap dependency), unlike PDF text
-    /// extraction which cannot decode krilla's ToUnicode CMap.
+    /// Inspect `CounterPass::generated_css` before layout and font selection.
     #[test]
     fn counter_pass_resolves_counters_function() {
         use crate::gcpm::{
@@ -9790,5 +9950,48 @@ mod extract_html_title_tests {
             &[],
         );
         assert_eq!(super::extract_html_title(&doc), None);
+    }
+}
+
+#[cfg(test)]
+mod link_text_tests {
+    use super::*;
+
+    #[test]
+    fn link_text_allows_descendants_to_restore_visibility() {
+        let mut doc = parse(
+            concat!(
+                r#"<a id="link" href="/">Open<span style="visibility:hidden">Secret"#,
+                r#"<span style="visibility:visible">File</span>Hidden</span></a>"#,
+            ),
+            600.,
+            &[],
+        );
+        resolve(&mut doc);
+        let link = doc.get_element_by_id("link").unwrap();
+        assert_eq!(
+            link_text(&doc, link, &Default::default()).as_deref(),
+            Some("OpenFile")
+        );
+    }
+
+    #[test]
+    fn link_text_skips_hidden_subtrees_and_keeps_visible_siblings() {
+        let mut doc = parse(
+            concat!(
+                r#"<a id="link" href="/">Open<span aria-hidden=" TRUE ">"#,
+                r#"<img aria-hidden="false" alt="Secret">Hidden<svg><title>Private</title></svg></span>"#,
+                r#"<span style="display:none">Invisible<img alt="Other"></span>"#,
+                r#"<span aria-hidden="false"><img alt="File"></span></a>"#,
+            ),
+            600.,
+            &[],
+        );
+        resolve(&mut doc);
+        let link = doc.get_element_by_id("link").unwrap();
+        assert_eq!(
+            link_text(&doc, link, &Default::default()).as_deref(),
+            Some("OpenFile")
+        );
     }
 }

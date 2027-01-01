@@ -1,24 +1,272 @@
 //! Tagged PDF semantic layer shared by Fulgur's layout backends.
 //!
-//! Carries a fulgur-internal classification of HTML elements that each
-//! backend's render pass and StructTree builder translate into Krilla
-//! `Tag` / `ContentTag` calls. It does not depend on Krilla, so the Blitz
-//! and Raikiri backends map HTML semantics the same way even when they build
-//! against different Krilla versions; each backend converts [`PdfTag`] to its
-//! own Krilla `TagKind`.
-//!
-//! See `docs/plans/2026-05-03-tagged-pdf-drawables-redesign.md` for the
-//! design and `docs/plans/2026-04-22-tagged-pdf-krilla-api-design.md`
-//! for the underlying Krilla API analysis.
+//! Both layout backends classify HTML elements with the same [`PdfTag`]
+//! values and translate them into PDF structure elements during painting.
 
 /// Key of a semantic record: a backend node id, or a synthetic id the
 /// backend allocates for structure that has no node of its own (the `Lbl`
 /// and `LBody` children of a list item).
 pub type NodeId = usize;
 
-/// Subset of Krilla `tagging::Tag` variants that fulgur maps HTML
-/// semantics to. It carries no render-time data (alt text, heading
-/// title); backends take those from the DOM when they build the tree.
+/// Longest accessible name in UTF-8 bytes. A name is alternative text for one
+/// link, heading or image. Longer ones are cut, which also keeps the UTF-16
+/// form of the string below the 32,767-byte limit of PDF/A.
+pub const MAX_NAME_BYTES: usize = 16_000;
+
+/// Total text one document can copy into names through `aria-labelledby`.
+/// A short reference can repeat a long target any number of times, so unlike
+/// other names these are not bounded by the size of the input.
+const MAX_REFERENCED_BYTES: usize = 8 * 1024 * 1024;
+
+/// Append as much of `value` as fits in a name, cutting between characters.
+fn push_bounded(out: &mut String, value: &str) {
+    let mut end = value.len().min(MAX_NAME_BYTES.saturating_sub(out.len()));
+    while !value.is_char_boundary(end) {
+        end -= 1;
+    }
+    out.push_str(&value[..end]);
+}
+
+/// Names taken from `aria-labelledby` targets. Reads each target once and
+/// limits the text copied out of them over the whole document.
+pub struct ReferencedNames<Id> {
+    texts: std::cell::RefCell<std::collections::HashMap<Id, Box<str>>>,
+    left: std::cell::Cell<usize>,
+}
+
+impl<Id> Default for ReferencedNames<Id> {
+    fn default() -> Self {
+        Self {
+            texts: Default::default(),
+            left: std::cell::Cell::new(MAX_REFERENCED_BYTES),
+        }
+    }
+}
+
+impl<Id: Eq + std::hash::Hash + Copy> ReferencedNames<Id> {
+    /// Forget the targets because their node ids are no longer valid.
+    /// Text already copied still counts towards the limit.
+    pub fn clear_targets(&mut self) {
+        self.texts.get_mut().clear();
+    }
+
+    fn with_text<T>(
+        &self,
+        node: Id,
+        text_content: impl FnOnce(Id) -> String,
+        read: impl FnOnce(&str) -> T,
+    ) -> T {
+        let mut texts = self.texts.borrow_mut();
+        read(texts.entry(node).or_insert_with(|| {
+            let mut text = String::new();
+            push_bounded(&mut text, text_content(node).trim());
+            text.into()
+        }))
+    }
+
+    /// Each node is read once per label.
+    fn join(
+        &self,
+        nodes: impl IntoIterator<Item = Id>,
+        mut text_content: impl FnMut(Id) -> String,
+    ) -> String {
+        let mut seen = std::collections::HashSet::new();
+        let mut label = String::new();
+        if self.left.get() == 0 {
+            return label;
+        }
+        for node in nodes {
+            if label.len() >= MAX_NAME_BYTES {
+                break;
+            }
+            if !seen.insert(node) {
+                continue;
+            }
+            self.with_text(node, &mut text_content, |text| {
+                if !text.is_empty() {
+                    if !label.is_empty() {
+                        label.push(' ');
+                    }
+                    push_bounded(&mut label, text);
+                }
+            });
+        }
+        label
+    }
+
+    /// Join the text of the resolved targets in reference order. Pass plain
+    /// descendant text to avoid following cycles through other ARIA
+    /// attributes. Returns `None` for an empty label or once the document has
+    /// used up its limit, so that callers fall back to the element's other
+    /// names.
+    pub fn label(
+        &self,
+        nodes: impl IntoIterator<Item = Id>,
+        text_content: impl FnMut(Id) -> String,
+    ) -> Option<String> {
+        let label = self.join(nodes, text_content);
+        let left = self.left.get().checked_sub(label.len());
+        self.left.set(left.unwrap_or(0));
+        left.filter(|_| !label.is_empty()).map(|_| label)
+    }
+
+    /// Whether [`Self::label`] would return a name now. Does not use the limit.
+    pub fn has_label(
+        &self,
+        nodes: impl IntoIterator<Item = Id>,
+        text_content: impl FnMut(Id) -> String,
+    ) -> bool {
+        let label = self.join(nodes, text_content);
+        !label.is_empty() && label.len() <= self.left.get()
+    }
+}
+
+/// Explicit ARIA names override a presentational role, but never aria-hidden.
+pub fn decorative_svg<'a>(attr: impl Fn(&str) -> Option<&'a str>) -> bool {
+    attr("aria-hidden").is_some_and(|s| s.trim().eq_ignore_ascii_case("true"))
+        || (attr("role")
+            .and_then(|s| s.split_ascii_whitespace().next())
+            .is_some_and(|r| {
+                r.eq_ignore_ascii_case("presentation") || r.eq_ignore_ascii_case("none")
+            })
+            && !["aria-label", "aria-labelledby"]
+                .iter()
+                .any(|key| attr(key).is_some_and(|value| !value.trim().is_empty())))
+}
+
+/// Use an SVG's own title, falling back to its description. Titles on
+/// shapes and nested graphics only describe those parts of the image.
+pub fn svg_alternative<'a, Id>(
+    children: impl Iterator<Item = (&'a str, Id)>,
+    text: impl Fn(Id) -> String,
+) -> Option<String> {
+    let mut description = None;
+    for (name, child) in children {
+        match name {
+            "title" => {
+                let title = text(child);
+                if !title.trim().is_empty() {
+                    return Some(title.trim().to_owned());
+                }
+            }
+            "desc" if description.is_none() => description = Some(child),
+            _ => {}
+        }
+    }
+    let description = text(description?);
+    let trimmed = description.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+/// Build an accessible name in reading order without splitting inline text.
+/// Text beyond [`MAX_NAME_BYTES`] is dropped.
+#[derive(Default)]
+pub struct ContentLabel {
+    text: String,
+    boundary: bool,
+}
+
+impl ContentLabel {
+    /// Defer the separator until the next visible fragment.
+    pub fn separate(&mut self) {
+        self.boundary = true;
+    }
+
+    /// Whether further text would be dropped, so callers can stop reading.
+    pub fn is_full(&self) -> bool {
+        self.text.len() >= MAX_NAME_BYTES
+    }
+
+    /// Append plain text, preserving whitespace supplied by the author.
+    pub fn push(&mut self, value: &str) {
+        // Leading whitespace is trimmed in the end. Do not let it use up the
+        // length limit.
+        let value = if self.text.is_empty() {
+            value.trim_start()
+        } else {
+            value
+        };
+        if value.is_empty() || self.is_full() {
+            return;
+        }
+        if self.boundary
+            && !self.text.is_empty()
+            && !self.text.ends_with(char::is_whitespace)
+            && !value.starts_with(char::is_whitespace)
+        {
+            self.text.push(' ');
+        }
+        push_bounded(&mut self.text, value);
+        self.boundary = false;
+    }
+
+    /// An SVG label replaces the whole subtree and forms a separate word.
+    pub fn push_svg(&mut self, label: &str) {
+        let label = label.trim();
+        if !label.is_empty() {
+            self.separate();
+            self.push(label);
+            self.separate();
+        }
+    }
+
+    /// Trim outside whitespace once, after all fragments have been appended.
+    pub fn finish(mut self) -> Option<String> {
+        self.text.truncate(self.text.trim_end().len());
+        self.text
+            .drain(..self.text.len() - self.text.trim_start().len());
+        (!self.text.is_empty()).then_some(self.text)
+    }
+}
+
+/// Read a link or heading in DOM order. An inline SVG contributes its
+/// accessible name once. Its internal metadata and drawing labels are
+/// private to the figure. Keep ARIA reference resolution separate.
+pub fn content_label<'a, Id: Copy, Children: Iterator<Item = Id>>(
+    root: Id,
+    children: impl Fn(Id) -> Children,
+    name: impl Fn(Id) -> Option<&'a str>,
+    text: impl Fn(Id) -> Option<&'a str>,
+    image: impl Fn(Id) -> Option<String>,
+) -> Option<String> {
+    let mut out = ContentLabel::default();
+    let mut stack = vec![children(root)];
+    while !out.is_full()
+        && let Some(siblings) = stack.last_mut()
+    {
+        let Some(node) = siblings.next() else {
+            stack.pop();
+            continue;
+        };
+        if let Some(value) = text(node) {
+            out.push(value);
+            continue;
+        }
+        match name(node) {
+            Some(tag @ ("svg" | "img")) => {
+                if let Some(label) = image(node) {
+                    if tag == "svg" {
+                        out.push_svg(&label);
+                    } else {
+                        out.push(&label);
+                    }
+                }
+                continue;
+            }
+            Some(
+                "br" | "div" | "p" | "li" | "ul" | "ol" | "table" | "tr" | "td" | "th" | "h1"
+                | "h2" | "h3" | "h4" | "h5" | "h6" | "section" | "article" | "header" | "footer"
+                | "blockquote" | "pre" | "hr" | "nav" | "aside" | "figure",
+            ) => out.separate(),
+            _ => {}
+        }
+        stack.push(children(node));
+    }
+    out.finish()
+}
+
+/// PDF roles for HTML elements. Backends read alternate text and
+/// heading titles from the DOM when they build the structure tree.
 /// `ListNumbering` is carried here because `ul`/`ol` distinction is
 /// known at classify time from the element local name.
 /// `TableHeaderScope` is carried here because it is determined by the
@@ -44,9 +292,7 @@ pub enum PdfTag {
     Link,
 }
 
-/// List numbering of an `L` structure element (PDF 1.7 Table 347), mirroring
-/// Krilla's `ListNumbering` so this crate stays independent of the Krilla
-/// version each backend uses.
+/// List numbering of an `L` structure element (PDF 1.7 Table 347).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ListNumbering {
     None,
@@ -60,13 +306,28 @@ pub enum ListNumbering {
     UpperAlpha,
 }
 
-/// Scope of a `TH` structure element (PDF 1.7 Table 349), mirroring Krilla's
-/// `TableHeaderScope`.
+/// Scope of a `TH` structure element (PDF 1.7 Table 349).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TableHeaderScope {
     Row,
     Column,
     Both,
+}
+
+impl TableHeaderScope {
+    /// Map HTML header axes to PDF table attributes.
+    pub fn from_html(value: Option<&str>) -> Self {
+        match value.unwrap_or_default() {
+            s if s.eq_ignore_ascii_case("row") || s.eq_ignore_ascii_case("rowgroup") => Self::Row,
+            s if s.eq_ignore_ascii_case("col")
+                || s.eq_ignore_ascii_case("column")
+                || s.eq_ignore_ascii_case("colgroup") =>
+            {
+                Self::Column
+            }
+            _ => Self::Both,
+        }
+    }
 }
 
 /// Per-NodeId semantic record stored in `Drawables.semantics`.
@@ -82,6 +343,40 @@ pub struct SemanticEntry {
     /// Alt text for `Figure` nodes (`<img alt="...">`).
     /// `Some("")` = decorative image; `None` = alt attribute absent.
     pub alt_text: Option<String>,
+}
+
+/// Resolve the numbered heading role for text containers and native headings.
+/// PDF 1.x provides H1 through H6. A generic heading without a usable level
+/// follows the browser fallback of 2. Preserve a native heading's own level.
+pub fn heading_tag<'a>(name: &str, attr: impl Fn(&str) -> Option<&'a str>) -> Option<PdfTag> {
+    let fallback = match name {
+        "div" | "p" | "span"
+            if attr("role")?
+                .split_ascii_whitespace()
+                .next()?
+                .eq_ignore_ascii_case("heading") =>
+        {
+            2
+        }
+        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => name.as_bytes()[1] - b'0',
+        _ => return None,
+    };
+    let level = attr("aria-level")
+        .and_then(|s| {
+            let s = s.trim();
+            // Saturate while parsing but still reject a non-digit suffix.
+            s.strip_prefix('+')
+                .unwrap_or(s)
+                .bytes()
+                .try_fold(0_u8, |n, digit| {
+                    digit
+                        .is_ascii_digit()
+                        .then(|| (n * 10 + (digit - b'0')).min(6))
+                })
+        })
+        .filter(|&n| n > 0)
+        .unwrap_or(fallback);
+    Some(PdfTag::H { level })
 }
 
 /// Map an HTML element local name to a `PdfTag` when the element has a
@@ -102,11 +397,12 @@ pub fn classify_element(local_name: &str) -> Option<PdfTag> {
         "h4" => Some(PdfTag::H { level: 4 }),
         "h5" => Some(PdfTag::H { level: 5 }),
         "h6" => Some(PdfTag::H { level: 6 }),
-        "div" | "section" | "article" | "main" | "aside" | "nav" | "header" | "footer" => {
-            Some(PdfTag::Div)
-        }
+        // HTML figures may contain text, multiple images or a table. Group
+        // their children and leave each image in charge of its own alt text.
+        "div" | "blockquote" | "section" | "article" | "main" | "aside" | "nav" | "header"
+        | "footer" | "caption" | "figure" | "figcaption" => Some(PdfTag::Div),
         "span" => Some(PdfTag::Span),
-        "img" => Some(PdfTag::Figure),
+        "img" | "svg" => Some(PdfTag::Figure),
         "ul" => Some(PdfTag::L {
             numbering: ListNumbering::Disc,
         }),
@@ -126,9 +422,118 @@ pub fn classify_element(local_name: &str) -> Option<PdfTag> {
         _ => None,
     }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_names_are_cut_between_characters() {
+        let mut label = ContentLabel::default();
+        label.push("a");
+        assert!(!label.is_full());
+        // Three bytes each, so the limit falls inside a character.
+        for _ in 0..3 {
+            label.push(&"\u{6c34}".repeat(MAX_NAME_BYTES));
+        }
+        let name = label.finish().unwrap();
+        assert!((MAX_NAME_BYTES - 2..=MAX_NAME_BYTES).contains(&name.len()));
+    }
+
+    #[test]
+    fn leading_whitespace_does_not_use_up_a_name() {
+        let mut label = ContentLabel::default();
+        label.push(&" ".repeat(MAX_NAME_BYTES));
+        label.push(&"\n".repeat(MAX_NAME_BYTES));
+        label.push("  Continue ");
+        label.push("reading");
+        assert_eq!(label.finish().as_deref(), Some("Continue reading"));
+    }
+
+    #[test]
+    fn referenced_names_read_each_target_once_and_share_a_limit() {
+        let mut names = ReferencedNames::default();
+        let reads = std::cell::Cell::new(0);
+        let text = |_: usize| {
+            reads.set(reads.get() + 1);
+            "a".repeat(MAX_NAME_BYTES * 2)
+        };
+        let mut total = 0;
+        let mut labels = 0;
+        loop {
+            let expected = names.has_label([7], text);
+            let label = names.label([7, 7], text);
+            assert_eq!(label.is_some(), expected, "after {labels} labels");
+            let Some(label) = label else { break };
+            assert_eq!(label.len(), MAX_NAME_BYTES);
+            total += label.len();
+            labels += 1;
+            assert!(labels < 10_000, "the limit was never reached");
+        }
+        assert_eq!(reads.get(), 1);
+        assert!(total <= MAX_REFERENCED_BYTES);
+        assert!(total > MAX_REFERENCED_BYTES - MAX_NAME_BYTES);
+        // Discarding node ids must not renew the limit.
+        names.clear_targets();
+        assert!(!names.has_label([7], text));
+        assert_eq!(names.label([7], text), None);
+    }
+
+    #[test]
+    fn referenced_names_join_distinct_targets_in_order() {
+        let names = ReferencedNames::default();
+        let text = |id: usize| ["", " first ", "second"][id].to_owned();
+        assert_eq!(
+            names.label([2, 0, 1, 2], text).as_deref(),
+            Some("second first")
+        );
+        assert_eq!(names.label([0], text), None);
+        assert!(!names.has_label([0], text));
+    }
+
+    #[test]
+    fn heading_levels_do_not_reclassify_links_or_list_items() {
+        let heading = |name: &str, role: &str, level: &str| {
+            let attrs = [("role", role), ("aria-level", level)];
+            heading_tag(name, |key| {
+                attrs
+                    .iter()
+                    .find(|(name, _)| *name == key)
+                    .map(|(_, value)| *value)
+            })
+        };
+        assert_eq!(
+            heading("div", "heading", " 7 "),
+            Some(PdfTag::H { level: 6 })
+        );
+        assert_eq!(
+            heading("span", "heading", "0"),
+            Some(PdfTag::H { level: 2 })
+        );
+        for level in ["4294967296", "+99999999999999999999999999999999999"] {
+            assert_eq!(
+                heading("div", "heading", level),
+                Some(PdfTag::H { level: 6 })
+            );
+            assert_eq!(heading("h4", "", level), Some(PdfTag::H { level: 6 }));
+        }
+        for level in ["0000", "+", "-1", "99999999999999999x"] {
+            assert_eq!(heading("h4", "", level), Some(PdfTag::H { level: 4 }));
+        }
+        assert_eq!(heading("h4", "", " +0003 "), Some(PdfTag::H { level: 3 }));
+        assert_eq!(heading("h4", "", "invalid"), Some(PdfTag::H { level: 4 }));
+        assert_eq!(heading("p", "doc-footnote heading", "1"), None);
+        assert_eq!(heading("p", " \t\n", "1"), None);
+        assert_eq!(heading_tag("div", |_| None), None);
+        assert_eq!(
+            heading_tag("span", |key| (key == "role").then_some("  HEADING note")),
+            Some(PdfTag::H { level: 2 })
+        );
+        assert_eq!(heading_tag("h3", |_| None), Some(PdfTag::H { level: 3 }));
+        for name in ["a", "li", "table", "th"] {
+            assert_eq!(heading(name, "heading", "1"), None);
+        }
+    }
 
     #[test]
     fn classify_element_recognises_block_text() {
@@ -153,7 +558,16 @@ mod tests {
     #[test]
     fn classify_element_recognises_generic_containers_as_div() {
         for tag in [
-            "div", "section", "article", "main", "aside", "nav", "header", "footer",
+            "div",
+            "blockquote",
+            "section",
+            "article",
+            "main",
+            "aside",
+            "nav",
+            "header",
+            "footer",
+            "caption",
         ] {
             assert_eq!(classify_element(tag), Some(PdfTag::Div), "tag = {tag}");
         }
@@ -163,6 +577,7 @@ mod tests {
     fn classify_element_recognises_span_and_img() {
         assert_eq!(classify_element("span"), Some(PdfTag::Span));
         assert_eq!(classify_element("img"), Some(PdfTag::Figure));
+        assert_eq!(classify_element("svg"), Some(PdfTag::Figure));
     }
 
     #[test]
@@ -389,9 +804,10 @@ mod tests {
     // --- classify_element edge cases ---
 
     #[test]
-    fn classify_element_figure_html_element_returns_none() {
-        // HTML <figure> has no mapping; only <img> maps to PdfTag::Figure.
-        assert_eq!(classify_element("figure"), None);
+    fn classify_element_groups_figure_content_separately_from_images() {
+        assert_eq!(classify_element("figure"), Some(PdfTag::Div));
+        assert_eq!(classify_element("figcaption"), Some(PdfTag::Div));
+        assert_eq!(classify_element("img"), Some(PdfTag::Figure));
     }
 
     #[test]

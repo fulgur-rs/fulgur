@@ -1,16 +1,13 @@
 use crate::config::Config;
 use crate::draw_primitives::Canvas;
 use crate::drawables::Drawables;
-use crate::error::{Error, Result};
+use crate::error::Result;
 use crate::gcpm::GcpmContext;
 use crate::gcpm::counter::resolve_content_to_html_with_anchor;
 use crate::gcpm::margin_box::{Edge, MarginBoxPosition, MarginBoxRect, compute_edge_layout};
 use crate::gcpm::running::RunningElementStore;
 use crate::gcpm::target_ref::AnchorMap;
 use crate::units::F32Units;
-use krilla::SerializeSettings;
-use krilla::configure::{Configuration, Validator};
-use krilla::tagging::{Identifier, Node, TagGroup, TagTree};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
@@ -31,25 +28,96 @@ pub fn render_v2(
     system_fonts: bool,
     string_set_by_node: &HashMap<usize, Vec<(String, String)>>,
     html_title: Option<String>,
-    serialize_settings: SerializeSettings,
+    settings: crate::PdfSettings,
     anchor_map: Option<&AnchorMap>,
     implicit_href_by_page: &BTreeMap<usize, String>,
 ) -> Result<Vec<u8>> {
-    let mut document = if config.effective_tagging() {
-        let configuration = if config.pdf_ua {
-            Configuration::new_with_validator(Validator::UA1)
-        } else {
-            Configuration::new()
-        };
-        krilla::Document::new_with(SerializeSettings {
-            enable_tagging: true,
-            configuration,
-            ..serialize_settings
-        })
-    } else {
-        krilla::Document::new_with(serialize_settings)
-    };
+    if config.pdf_ua {
+        return Err(crate::Error::Other("PDF/UA requires verification".into()));
+    }
+    let mut bytes = Vec::new();
+    render_document(
+        config,
+        geometry,
+        drawables,
+        gcpm,
+        running_store,
+        font_data,
+        system_fonts,
+        string_set_by_node,
+        html_title,
+        Output(settings, &mut bytes as &mut dyn std::io::Write, None, None),
+        anchor_map,
+        implicit_href_by_page,
+    )?;
+    Ok(bytes)
+}
 
+// Config accepts truncated UTC times as well as complete timestamps.
+fn parse_datetime(value: &str) -> Option<yuba::Timestamp> {
+    if let Some((_, time)) = value.split_once('T') {
+        let suffix = match time.strip_suffix('Z').unwrap_or(time).len() {
+            2 => ":00:00",
+            5 => ":00",
+            _ => return value.parse().ok(),
+        };
+        return format!("{}{suffix}", value.strip_suffix('Z').unwrap_or(value))
+            .parse()
+            .ok();
+    }
+    value.parse().ok()
+}
+fn build_metadata<'a>(config: &'a Config, html_title: Option<&'a str>) -> yuba::Metadata<'a> {
+    yuba::Metadata {
+        title: config.title.as_deref().or(html_title),
+        authors: &config.authors,
+        description: config.description.as_deref(),
+        keywords: &config.keywords,
+        language: config.lang.as_deref(),
+        creator: config.creator.as_deref(),
+        producer: config.producer.as_deref(),
+        created: config.creation_date.as_deref().and_then(parse_datetime),
+        ..Default::default()
+    }
+}
+mod target;
+pub(crate) use target::Checked;
+pub(crate) use target::Target;
+
+pub(crate) struct Output<'a, T>(
+    pub crate::PdfSettings,
+    pub T,
+    pub Option<&'a [u8]>,
+    pub Option<crate::SvgGlyphRenderer>,
+);
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_document(
+    config: &Config,
+    geometry: &crate::pagination_layout::PaginationGeometryTable,
+    drawables: &Drawables,
+    gcpm: &GcpmContext,
+    running_store: &RunningElementStore,
+    font_data: &[Arc<Vec<u8>>],
+    system_fonts: bool,
+    string_set_by_node: &HashMap<usize, Vec<(String, String)>>,
+    html_title: Option<String>,
+    output: Output<'_, impl Target>,
+    anchor_map: Option<&AnchorMap>,
+    implicit_href_by_page: &BTreeMap<usize, String>,
+) -> Result<()> {
+    let Output(settings, out, profile, glyph_renderer) = output;
+    if config.effective_tagging() && !settings.enable_tagging {
+        return Err(crate::Error::Other(
+            "PDF tagging is requested but PDF settings disable tagging".into(),
+        ));
+    }
+    if config.pdf_ua {
+        settings.check_ua_options()?;
+    }
+    let (mut doc, finish) = out.start(settings)?;
+    let mut images = crate::surface::ImageRefs::default();
+    doc.set_svg_glyph_renderer(glyph_renderer);
+    fulgur_pdf::apply_cmyk(&mut doc, profile)?;
     let mut bookmark_collector = if config.effective_bookmarks() {
         Some(crate::draw_primitives::BookmarkCollector::new())
     } else {
@@ -57,11 +125,18 @@ pub fn render_v2(
     };
 
     let mut tag_collector = if config.effective_tagging() {
-        Some(crate::draw_primitives::TagCollector::new())
+        let mut collector = crate::draw_primitives::TagCollector::new();
+        collector.native.inline = drawables.inline_tags.clone();
+        Some(collector)
     } else {
         None
     };
 
+    let root = if config.effective_tagging() {
+        Some(doc.tag(None, yuba::Tag::new(yuba::Role::Document))?)
+    } else {
+        None
+    };
     let page_count = crate::pagination_layout::implied_page_count(geometry).max(1) as usize;
 
     // Pre-pass: register `id` anchors for `href="#..."` resolution.
@@ -123,10 +198,9 @@ pub fn render_v2(
     // margin box — the paint order would otherwise let the visible text
     // and the clickable URI disagree. Margin-box occurrences are emitted
     // unclipped so `@page @bottom-*` anchors remain clickable.
+    let mut anchors = dest_registry.names_by_page();
     let mut body_link_collector = crate::draw_primitives::LinkCollector::new();
     let mut margin_link_collector = crate::draw_primitives::LinkCollector::new();
-
-    let mut link_annot_ids: BTreeMap<usize, Vec<krilla::tagging::Identifier>> = BTreeMap::new();
 
     // Build the GCPM margin-box renderer once. Reused across pages so
     // measure / layout / render caches survive between pages and the
@@ -137,6 +211,7 @@ pub fn render_v2(
         running_store,
         font_data,
         system_fonts,
+        drawables.copied_fonts.clone(),
         geometry,
         string_set_by_node,
         page_count,
@@ -195,21 +270,16 @@ pub fn render_v2(
             config,
             drawables.root_dir_rtl,
         );
-        let settings = krilla::page::PageSettings::from_wh(page_size.width, page_size.height)
-            .ok_or_else(|| Error::PdfGeneration("Invalid page dimensions".into()))?;
         let content_area = resolved_content_area(page_size, resolved_margin);
-        let mut page = document.start_page_with(settings);
         if let Some(c) = bookmark_collector.as_mut() {
             c.set_current_page(page_idx);
         }
         body_link_collector.set_current_page(page_idx);
         margin_link_collector.set_current_page(page_idx);
-        let page_has_margin_box_paint;
-        {
-            let mut surface = page.surface();
+        let mut paint = |surface: &mut dyn crate::surface::Surface<'_>| {
             {
                 let mut canvas = crate::draw_primitives::Canvas {
-                    surface: &mut surface,
+                    surface,
                     bookmark_collector: bookmark_collector.as_mut(),
                     link_collector: Some(&mut body_link_collector),
                     tag_collector: tag_collector.as_mut(),
@@ -299,8 +369,9 @@ pub fn render_v2(
             // Margin-box links go into their own collector so their
             // occurrences do not get clipped to the body content area
             // (they live in the margin strips by design).
+            surface.start_margins();
             let mut margin_canvas = crate::draw_primitives::Canvas {
-                surface: &mut surface,
+                surface,
                 bookmark_collector: None,
                 link_collector: Some(&mut margin_link_collector),
                 tag_collector: None,
@@ -318,68 +389,85 @@ pub fn render_v2(
                 page_content_width,
                 anchor_map,
             );
-            page_has_margin_box_paint = any_margin_box_painted;
-        }
-        // Body occurrences are clipped to the content area rect ONLY
-        // when at least one `@page` margin box actually painted on
-        // this page — that's the only scenario where a later-painted
-        // margin box could visually cover a body link and leave the
-        // click target out of sync with the visible text. When no
-        // margin box painted, nothing overlays the body layer, and
-        // clipping would drop visible body-drawn page furniture
-        // (`position: fixed; bottom: 0` page numbers, `margin-top`
-        // overflow into the strip, etc.) making it unclickable
-        // without any security benefit. `content_area` is the same
-        // rect the body background clamp and the margin-box renderer
-        // used earlier this iteration — see `resolved_content_area`.
-        let raw_body_page = body_link_collector.take_page(page_idx);
-        let body_per_page = if page_has_margin_box_paint {
-            crate::link::clip_body_occurrences_to_content_area(raw_body_page, &content_area)
-        } else {
-            raw_body_page
+            let page_has_margin_box_paint = any_margin_box_painted;
+            // Body occurrences are clipped to the content area rect ONLY
+            // when at least one `@page` margin box actually painted on
+            // this page — that's the only scenario where a later-painted
+            // margin box could visually cover a body link and leave the
+            // click target out of sync with the visible text. When no
+            // margin box painted, nothing overlays the body layer, and
+            // clipping would drop visible body-drawn page furniture
+            // (`position: fixed; bottom: 0` page numbers, `margin-top`
+            // overflow into the strip, etc.) making it unclickable
+            // without any security benefit. `content_area` is the same
+            // rect the body background clamp and the margin-box renderer
+            // used earlier this iteration — see `resolved_content_area`.
+            let raw_body_page = body_link_collector.take_page(page_idx);
+            let body_per_page = if page_has_margin_box_paint {
+                crate::link::clip_body_occurrences_to_content_area(raw_body_page, &content_area)
+            } else {
+                raw_body_page
+            };
+            let margin_per_page = margin_link_collector.take_page(page_idx);
+            (body_per_page, margin_per_page)
         };
-        let margin_per_page = margin_link_collector.take_page(page_idx);
-        // Only span_ptrs that are wired into the struct tree via
-        // ParagraphRunItem::LinkContent entries should use add_tagged_annotation;
-        // others fall back to add_annotation so that Krilla's invariant
-        // (every tagged annotation appears in the tag tree) is not violated for
-        // link types not yet wired (e.g. InlineBox links).
-        let wired_ptrs = tag_collector.as_ref().map(|tc| tc.wired_link_span_ptrs());
-        for (ptr, id) in crate::link::emit_link_annotations(
+        let h = page_size.height;
+        let mut page = doc.start_page(page_size.width, h)?;
+        let mut target = crate::surface::Native::new(
             &mut page,
-            &body_per_page,
-            &dest_registry,
-            wired_ptrs.as_ref(),
-        ) {
-            link_annot_ids.entry(ptr).or_default().push(id);
+            &mut images,
+            page_size.width,
+            h,
+            config.effective_tagging(),
+        )?;
+        let (body, margin) = paint(&mut target);
+        target.finish()?;
+        if let Some(names) = anchors.remove(&page_idx) {
+            for name in names {
+                if let Some((_, x, y)) = dest_registry.get(name) {
+                    page.destination(
+                        name,
+                        yuba::Destination::Position {
+                            x: x.to_f32(),
+                            y: h - y.to_f32(),
+                            zoom: None,
+                        },
+                    )?;
+                }
+            }
         }
-        for (ptr, id) in crate::link::emit_link_annotations(
+        crate::link::emit_native(
             &mut page,
-            &margin_per_page,
+            h,
+            settings.version,
+            body.into_iter().chain(margin),
             &dest_registry,
-            wired_ptrs.as_ref(),
-        ) {
-            link_annot_ids.entry(ptr).or_default().push(id);
+            tag_collector.as_mut().map(|tc| &mut tc.native),
+        )?;
+        let id = page.finish_with(|_| {})?;
+        if let Some(c) = bookmark_collector.as_mut() {
+            for b in c.drain_page() {
+                doc.bookmark(
+                    i32::from(b.level),
+                    b.label,
+                    false,
+                    id,
+                    yuba::Destination::Position {
+                        x: 0.,
+                        y: h - b.y_pt.to_f32(),
+                        zoom: None,
+                    },
+                )?;
+            }
         }
+        doc.flush()?;
     }
-
-    if let Some(tc) = tag_collector {
-        let mut tree = TagTree::new().with_lang(config.lang.clone());
-        build_struct_tree(tc, drawables, &link_annot_ids, &mut tree);
-        document.set_tag_tree(tree);
+    if let (Some(tc), Some(root)) = (tag_collector, root) {
+        tc.native.finish(&mut doc, root, drawables)?;
     }
-
-    if let Some(c) = bookmark_collector {
-        let entries = c.into_entries();
-        if !entries.is_empty() {
-            document.set_outline(crate::outline::build_outline(&entries));
-        }
-    }
-
-    document.set_metadata(build_metadata(config, html_title.as_deref()));
-    document
-        .finish()
-        .map_err(|e| Error::PdfGeneration(format!("{e:?}")))
+    let metadata = build_metadata(config, html_title.as_deref());
+    finish(doc, &metadata)?;
+    Ok(())
 }
 
 /// Phase 4 v2 per-page draw dispatcher. Walks every `(node_id,
@@ -595,11 +683,12 @@ fn draw_v2_page(
             continue;
         }
 
-        // Body block bg is painted by the per-page pre-pass (paint_root_block_v2)
-        // with content_area_h clamping. Body is never a paragraph/image/svg root,
-        // so its inline children render under their own node IDs via the loop below.
-        // Skip here to avoid a double-paint of the block background.
-        if Some(node_id) == drawables.body_id && drawables.block_styles.contains_key(&node_id) {
+        // A body can itself own the paragraph (for example a page
+        // counter). Only its background has already been painted.
+        if Some(node_id) == drawables.body_id
+            && drawables.block_styles.contains_key(&node_id)
+            && !drawables.paragraphs.contains_key(&node_id)
+        {
             continue;
         }
 
@@ -927,31 +1016,43 @@ pub(crate) fn dispatch_inline_box_content(
     }
 }
 
-/// Returns `true` if any line item in `entry` is a text run or inline image
-/// with a non-`None` link. Used to decide whether to activate per-run tagging
-/// mode in `dispatch_fragment` rather than the normal paragraph-level tagging.
-fn para_has_link_runs(entry: &crate::drawables::ParagraphEntry) -> bool {
+fn needs_run_tags(
+    d: &Drawables,
+    target: Option<usize>,
+    p: &crate::drawables::ParagraphEntry,
+) -> bool {
+    target.is_some_and(|id| d.inline_tags.runs.contains_key(&id)) || has_link_or_figure(p, d)
+}
+
+/// Use per-run tagging for linked text, images and inline boxes so a
+/// paragraph mark does not suppress a nested figure, even without a link.
+fn has_link_or_figure(entry: &crate::drawables::ParagraphEntry, d: &Drawables) -> bool {
     entry.lines.iter().any(|line| {
         line.items.iter().any(|item| match item {
             crate::paragraph::LineItem::Text(run) => run.link.is_some(),
             crate::paragraph::LineItem::Image(img) => img.link.is_some(),
-            crate::paragraph::LineItem::InlineBox(_) => false,
+            crate::paragraph::LineItem::InlineBox(ib) => {
+                ib.link.is_some()
+                    || ib.node_id.is_some_and(|node| {
+                        match d.semantics.get(&node) {
+                            Some(entry) => matches!(entry.tag, crate::tagging::PdfTag::Figure),
+                            // Anonymous paragraphs can contain figures even
+                            // when there are no links in the outer paragraph.
+                            None => d.paragraphs.contains_key(&node),
+                        }
+                    })
+            }
         })
     })
 }
 
 /// The struct-tree node id that per-run link tags for `node_id` should nest
 /// under, or `None` when the node has no home in the tag tree — in which case
-/// per-run tagging MUST be skipped. Otherwise `RunRegionTracker` records a
-/// `ParagraphRunItem::LinkContent` that marks the span "wired", so
-/// `emit_link_annotations` uses `add_tagged_annotation`, but `build_struct_tree`
-/// only walks ids present in `drawables.semantics`; the annotation's OBJR never
-/// enters the StructTree and Krilla panics during serialization
-/// ("annotation identifier ... doesn't appear in the tag tree").
+/// per-run tagging is skipped to avoid dangling annotation references.
 ///
 /// A semantic `<li>` remaps to its synthetic LBody id. Any other node must
 /// itself be present in `drawables.semantics`. A CSS list item or inline root
-/// whose element has no `SemanticEntry` — `<a>`, a custom element, `<body>`,
+/// whose element has no `SemanticEntry` — `<a>`, a custom element,
 /// etc., for which `classify_element` returns `None` — yields `None` here and
 /// keeps its link annotation untagged.
 fn run_tag_target(
@@ -997,7 +1098,7 @@ fn extract_heading_title(para: &crate::drawables::ParagraphEntry) -> String {
 /// (heading whose content is per-run tagged because of an inner link) — so
 /// the same `visible` gate applies to every path that can produce a
 /// heading `/T` attribute.
-fn heading_title_of(para: &crate::drawables::ParagraphEntry) -> Option<String> {
+pub(crate) fn heading_title_of(para: &crate::drawables::ParagraphEntry) -> Option<String> {
     if !para.visible {
         return None;
     }
@@ -1005,7 +1106,7 @@ fn heading_title_of(para: &crate::drawables::ParagraphEntry) -> Option<String> {
     (!title.is_empty()).then_some(title)
 }
 
-/// Start a Krilla tagged content sequence for a paragraph-bearing node when
+/// Start a marked content sequence for a paragraph-bearing node when
 /// tagging is enabled and the node has a P / H / Span semantic entry.
 ///
 /// Returns `Some((tag, id))` on success so that `finish_tagged` can close it.
@@ -1015,8 +1116,7 @@ fn heading_title_of(para: &crate::drawables::ParagraphEntry) -> Option<String> {
 /// second call before `end_tagged`), OR the canvas is already inside an
 /// outer marked-content sequence (`canvas.in_marked_content == true`). The
 /// last case fires when a tagged inline-root block dispatches an inline-box
-/// whose content would itself want a P/Span/LBody tag; nested opens would
-/// panic in Krilla (`can't start marked content twice`), so the inner tag is
+/// whose descendants reuse the outer mark. The inner tag is
 /// dropped and its sub-tree renders as a graceful, untagged extension of the
 /// outer sequence. Link annotations under the skipped tag still land in the
 /// PDF via `emit_link_annotations`'s unwired-fallback path (`add_annotation`).
@@ -1024,23 +1124,25 @@ fn try_start_tagged(
     canvas: &mut crate::draw_primitives::Canvas<'_, '_>,
     node_id: usize,
     drawables: &Drawables,
-) -> Option<(
-    usize, // record_id (TagCollector.record() に渡す NodeId)
-    crate::tagging::PdfTag,
-    krilla::tagging::Identifier,
-    Option<String>,
-)> {
+) -> Option<PaintTag> {
     canvas.tag_collector.as_ref()?;
     if canvas.in_marked_content {
         return None;
     }
+    if drawables.decorative_svgs.contains(&node_id) {
+        canvas.surface.begin_layout_artifact();
+        canvas.in_marked_content = true;
+        return Some(PaintTag::Artifact);
+    }
     let semantic = drawables.semantics.get(&node_id)?;
     let result = match &semantic.tag {
-        crate::tagging::PdfTag::P | crate::tagging::PdfTag::Span => {
-            use krilla::tagging::{ContentTag, SpanTag};
-            let id = canvas
-                .surface
-                .start_tagged(ContentTag::Span(SpanTag::empty()));
+        crate::tagging::PdfTag::P
+        | crate::tagging::PdfTag::Th { .. }
+        | crate::tagging::PdfTag::Td
+        | crate::tagging::PdfTag::Div
+        | crate::tagging::PdfTag::Span
+        | crate::tagging::PdfTag::Figure => {
+            let id = canvas.surface.begin_span()?;
             Some((node_id, semantic.tag.clone(), id, None))
         }
         crate::tagging::PdfTag::H { .. } => {
@@ -1048,19 +1150,13 @@ fn try_start_tagged(
                 .paragraphs
                 .get(&node_id)
                 .and_then(heading_title_of);
-            use krilla::tagging::{ContentTag, SpanTag};
-            let id = canvas
-                .surface
-                .start_tagged(ContentTag::Span(SpanTag::empty()));
+            let id = canvas.surface.begin_span()?;
             Some((node_id, semantic.tag.clone(), id, heading_title))
         }
         crate::tagging::PdfTag::Li => {
             // inline-root li: コンテンツを lbody_id で記録（LBody 配下に収める）
             let &lbody_id = drawables.li_lbody_ids.get(&node_id)?;
-            use krilla::tagging::{ContentTag, SpanTag};
-            let id = canvas
-                .surface
-                .start_tagged(ContentTag::Span(SpanTag::empty()));
+            let id = canvas.surface.begin_span()?;
             Some((lbody_id, crate::tagging::PdfTag::LBody, id, None))
         }
         _ => None,
@@ -1068,7 +1164,17 @@ fn try_start_tagged(
     if result.is_some() {
         canvas.in_marked_content = true;
     }
-    result
+    result.map(|(node, tag, mark, title)| PaintTag::Structure(node, tag, mark, title))
+}
+
+enum PaintTag {
+    Artifact,
+    Structure(
+        usize,
+        crate::tagging::PdfTag,
+        crate::surface::Mark,
+        Option<String>,
+    ),
 }
 
 /// Close a tagged content sequence opened by `try_start_tagged` and record
@@ -1081,23 +1187,18 @@ fn try_start_tagged(
 /// same `canvas`. `try_start_tagged` returns `None` when `tag_collector` is
 /// absent, so if `tag_info` is `Some`, `canvas.tag_collector` is guaranteed
 /// to be `Some` as well.
-fn finish_tagged(
-    canvas: &mut crate::draw_primitives::Canvas<'_, '_>,
-    tag_info: Option<(
-        usize, // record_id
-        crate::tagging::PdfTag,
-        krilla::tagging::Identifier,
-        Option<String>,
-    )>,
-) {
-    if let Some((record_id, tag, id, heading_title)) = tag_info {
-        canvas.surface.end_tagged();
-        canvas.in_marked_content = false;
+fn finish_tagged(canvas: &mut crate::draw_primitives::Canvas<'_, '_>, tag_info: Option<PaintTag>) {
+    let Some(info) = tag_info else {
+        return;
+    };
+    canvas.surface.end_span();
+    canvas.in_marked_content = false;
+    if let PaintTag::Structure(record_id, tag, id, heading_title) = info {
         canvas
             .tag_collector
             .as_mut()
             .expect("tag_collector is Some when tag_info is Some")
-            .record(record_id, tag, id, heading_title);
+            .record_mark(record_id, tag, id, heading_title);
     }
 }
 
@@ -1163,7 +1264,11 @@ pub(crate) fn dispatch_fragment(
     // Block + inner content (paragraph / image / svg) sharing the
     // same node_id: combine into one `draw_with_opacity` group. See
     // `draw_block_with_inner_content` for the v1 mirror.
-    if let Some(block) = drawables.block_styles.get(&node_id) {
+    if let Some(block) = drawables
+        .block_styles
+        .get(&node_id)
+        .filter(|_| Some(node_id) != drawables.body_id)
+    {
         // Suppress the inline-paragraph branch of
         // `draw_block_with_inner_content` when paragraph_slices owns
         // this NodeId (Case A: container is itself the inline root, so
@@ -1180,13 +1285,18 @@ pub(crate) fn dispatch_fragment(
         if para_for_block.is_some() || img_for_block.is_some() || svg_for_block.is_some() {
             let run_tag_node_id = run_tag_target(drawables, node_id);
             let use_run_tagging = para_for_block
-                .map(|p| canvas.tag_collector.is_some() && para_has_link_runs(p))
+                .map(|p| {
+                    canvas.tag_collector.is_some() && needs_run_tags(drawables, run_tag_node_id, p)
+                })
                 .unwrap_or(false)
                 && run_tag_node_id.is_some();
             let tag_info = if use_run_tagging {
                 canvas.link_run_node_id = run_tag_node_id;
                 None
-            } else if para_for_block.is_some() {
+            } else if para_for_block.is_some()
+                || img_for_block.is_some_and(|i| i.visible)
+                || svg_for_block.is_some_and(|s| s.visible)
+            {
                 try_start_tagged(canvas, node_id, drawables)
             } else {
                 None
@@ -1228,11 +1338,15 @@ pub(crate) fn dispatch_fragment(
         draw_block_v2(canvas, block, x_pt, y_pt, frag, is_split);
     }
     if let Some(img) = drawables.images.get(&node_id) {
-        draw_image_v2(canvas, img, x_pt, y_pt);
+        paint_figure(canvas, node_id, drawables, img.visible, |canvas| {
+            draw_image_v2(canvas, img, x_pt, y_pt)
+        });
         return;
     }
     if let Some(svg) = drawables.svgs.get(&node_id) {
-        draw_svg_v2(canvas, svg, x_pt, y_pt);
+        paint_figure(canvas, node_id, drawables, svg.visible, |canvas| {
+            draw_svg_v2(canvas, svg, x_pt, y_pt)
+        });
         return;
     }
     if has_paragraph_slices {
@@ -1249,8 +1363,9 @@ pub(crate) fn dispatch_fragment(
     }
     if let Some(para) = drawables.paragraphs.get(&node_id) {
         let run_tag_node_id = run_tag_target(drawables, node_id);
-        let use_run_tagging =
-            canvas.tag_collector.is_some() && para_has_link_runs(para) && run_tag_node_id.is_some();
+        let use_run_tagging = canvas.tag_collector.is_some()
+            && needs_run_tags(drawables, run_tag_node_id, para)
+            && run_tag_node_id.is_some();
         let tag_info = if use_run_tagging {
             canvas.link_run_node_id = run_tag_node_id;
             None
@@ -1409,7 +1524,7 @@ fn paint_multicol_paragraph_slices(
         && drawables
             .paragraphs
             .get(&source_node_id)
-            .is_some_and(para_has_link_runs)
+            .is_some_and(|p| needs_run_tags(drawables, run_tag_node_id, p))
         && run_tag_node_id.is_some();
     if use_run_tagging {
         canvas.link_run_node_id = run_tag_node_id;
@@ -1537,7 +1652,7 @@ fn draw_under_transform(
     if let Some(lc) = canvas.link_collector.as_deref_mut() {
         lc.push_transform(full);
     }
-    canvas.surface.push_transform(&full.to_krilla());
+    canvas.surface.transform(full);
 
     // Dispatch the wrapper's own payload first (the same NodeId
     // carries both the transform and its inner content), before
@@ -1812,7 +1927,7 @@ fn draw_under_transform(
 /// draw_with_opacity(canvas, opacity, |c| {
 ///     bg + border + shadow at (x, y, total_w, total_h);
 ///     if let Some(clip) = compute_overflow_clip_path(...) {
-///         c.surface.push_clip_path(&clip, FillRule::default());
+///         c.surface.clip(&clip, FillRule::default());
 ///         for child in children { child.draw(c, x + child.x, y + child.y, ..); }
 ///         c.surface.pop();
 ///     }
@@ -1941,7 +2056,7 @@ fn draw_under_clip(
             ) {
             canvas
                 .surface
-                .push_clip_path(&clip_path, &krilla::paint::FillRule::default());
+                .clip(&clip_path, yuba::paint::FillRule::NonZero);
             true
         } else {
             false
@@ -1955,7 +2070,7 @@ fn draw_under_clip(
         if let Some(p) = para_for_block {
             let run_tag_node_id = run_tag_target(drawables, node_id);
             let use_run_tagging = canvas.tag_collector.is_some()
-                && para_has_link_runs(p)
+                && needs_run_tags(drawables, run_tag_node_id, p)
                 && run_tag_node_id.is_some();
             let tag_info = if use_run_tagging {
                 canvas.link_run_node_id = run_tag_node_id;
@@ -1982,10 +2097,14 @@ fn draw_under_clip(
             }
         }
         if let Some(i) = img_for_block {
-            draw_image_inner_paint(canvas, i, inner_x, inner_y);
+            paint_figure(canvas, node_id, drawables, i.visible, |canvas| {
+                draw_image_inner_paint(canvas, i, inner_x, inner_y)
+            });
         }
         if let Some(s) = svg_for_block {
-            draw_svg_inner_paint(canvas, s, inner_x, inner_y);
+            paint_figure(canvas, node_id, drawables, s.visible, |canvas| {
+                draw_svg_inner_paint(canvas, s, inner_x, inner_y)
+            });
         }
 
         // Strict descendants — each at its own fragment's coords.
@@ -2228,7 +2347,7 @@ fn draw_under_opacity(
         // re-use `dispatch_fragment` because it already handles the
         // shared-node_id case via `draw_block_with_inner_content`,
         // which itself opens a `draw_with_opacity(block.opacity, ..)`
-        // wrap. That nested wrap is harmless: krilla composes nested
+        // wrap. That nested wrap is harmless: PDF composes nested
         // opacity groups by multiplication (0.4 × 1.0 = 0.4, since the
         // inner block-with-inner-content uses the SAME opacity),
         // matching the v1 chain `draw_with_opacity(0.4) → child draws`
@@ -2329,7 +2448,7 @@ fn draw_under_opacity(
             if let Some(p) = para_for_block {
                 let run_tag_node_id = run_tag_target(drawables, node_id);
                 let use_run_tagging = canvas.tag_collector.is_some()
-                    && para_has_link_runs(p)
+                    && needs_run_tags(drawables, run_tag_node_id, p)
                     && run_tag_node_id.is_some();
                 let tag_info = if use_run_tagging {
                     canvas.link_run_node_id = run_tag_node_id;
@@ -2356,10 +2475,14 @@ fn draw_under_opacity(
                 }
             }
             if let Some(i) = img_for_block {
-                draw_image_inner_paint(canvas, i, inner_x, inner_y);
+                paint_figure(canvas, node_id, drawables, i.visible, |canvas| {
+                    draw_image_inner_paint(canvas, i, inner_x, inner_y)
+                });
             }
             if let Some(s) = svg_for_block {
-                draw_svg_inner_paint(canvas, s, inner_x, inner_y);
+                paint_figure(canvas, node_id, drawables, s.visible, |canvas| {
+                    draw_svg_inner_paint(canvas, s, inner_x, inner_y)
+                });
             }
         }
 
@@ -2598,48 +2721,44 @@ fn paint_multicol_rule_for_page(
                 y_top.to_f32(),
                 rule_x.to_f32(),
                 y_bot.to_f32(),
-                stroke.clone(),
+                stroke,
             );
         }
     }
-    canvas.surface.set_stroke(None);
 }
 
-/// Build the krilla stroke for the configured column-rule spec.
-/// Returns `None` when the rule is invisible (style `None` or
-/// non-positive width).
+/// Build a stroke for a visible column rule.
 fn build_multicol_stroke(
     rule: &crate::column_css::ColumnRuleSpec,
-) -> Option<krilla::paint::Stroke> {
+) -> Option<crate::stroke::Stroke> {
     use crate::column_css::ColumnRuleStyle;
-    use crate::draw_primitives::{alpha_to_opacity, colored_stroke};
-
-    if rule.width <= crate::units::Pt::ZERO || rule.style == ColumnRuleStyle::None {
+    let w = rule.width.to_f32();
+    if w <= 0. {
         return None;
     }
-    let opacity = alpha_to_opacity(rule.color[3]);
-    let base = colored_stroke(&rule.color, rule.width.to_f32(), opacity);
-    let w = rule.width.to_f32();
-    let stroke = match rule.style {
+    let line = crate::stroke::Stroke::new(rule.color, w);
+    Some(match rule.style {
         ColumnRuleStyle::None => return None,
-        ColumnRuleStyle::Solid => base,
-        ColumnRuleStyle::Dashed => krilla::paint::Stroke {
-            dash: Some(krilla::paint::StrokeDash {
-                array: vec![w * 3.0, w * 2.0],
-                offset: 0.0,
-            }),
-            ..base
-        },
-        ColumnRuleStyle::Dotted => krilla::paint::Stroke {
-            line_cap: krilla::paint::LineCap::Round,
-            dash: Some(krilla::paint::StrokeDash {
-                array: vec![0.0, w * 2.0],
-                offset: 0.0,
-            }),
-            ..base
-        },
-    };
-    Some(stroke)
+        ColumnRuleStyle::Solid => line,
+        ColumnRuleStyle::Dashed => line.dashed(3. * w, 2. * w),
+        ColumnRuleStyle::Dotted => line.dotted(),
+    })
+}
+
+/// Keep the figure's marked sequence inside any surrounding clip or opacity
+/// group. Hidden figures must not create empty marked content.
+fn paint_figure(
+    canvas: &mut crate::draw_primitives::Canvas<'_, '_>,
+    node_id: usize,
+    drawables: &Drawables,
+    visible: bool,
+    draw: impl FnOnce(&mut crate::draw_primitives::Canvas<'_, '_>),
+) {
+    if visible {
+        let tag = try_start_tagged(canvas, node_id, drawables);
+        draw(canvas);
+        finish_tagged(canvas, tag);
+    }
 }
 
 /// v2 image draw. Mirrors `image::ImageRender::draw` but operates on
@@ -2673,29 +2792,11 @@ fn draw_image_inner_paint(
     if !entry.visible {
         return;
     }
-    let Some(image) = decode_image_for_v2(entry) else {
-        return;
-    };
-    let Some(size) = krilla::geom::Size::from_wh(entry.width.to_f32(), entry.height.to_f32())
-    else {
-        return;
-    };
-    let transform = krilla::geom::Transform::from_translate(x, y);
-    canvas.surface.push_transform(&transform);
-    canvas.surface.draw_image(image, size);
-    canvas.surface.pop();
-}
-
-fn decode_image_for_v2(entry: &crate::drawables::ImageEntry) -> Option<krilla::image::Image> {
-    use crate::image::ImageFormat;
-    use krilla::image::Image;
-    let data: krilla::Data = entry.image_data.clone().into();
-    let image_result = match entry.format {
-        ImageFormat::Png => Image::from_png(data, true),
-        ImageFormat::Jpeg => Image::from_jpeg(data, true),
-        ImageFormat::Gif => Image::from_gif(data, true),
-    };
-    image_result.ok()
+    canvas.surface.image(
+        &entry.image_data,
+        entry.format,
+        [x, y, entry.width.to_f32(), entry.height.to_f32()],
+    );
 }
 
 /// v2 SVG draw. Mirrors `svg::SvgRender::draw`.
@@ -2720,20 +2821,12 @@ fn draw_svg_inner_paint(
     x: f32,
     y: f32,
 ) {
-    use krilla_svg::{SurfaceExt, SvgSettings};
-    if !entry.visible {
-        return;
+    if entry.visible {
+        canvas.surface.svg(
+            &entry.tree,
+            [x, y, entry.width.to_f32(), entry.height.to_f32()],
+        );
     }
-    let Some(size) = krilla::geom::Size::from_wh(entry.width.to_f32(), entry.height.to_f32())
-    else {
-        return;
-    };
-    let transform = krilla::geom::Transform::from_translate(x, y);
-    canvas.surface.push_transform(&transform);
-    let _ = canvas
-        .surface
-        .draw_svg(&entry.tree, size, SvgSettings::default());
-    canvas.surface.pop();
 }
 
 /// Block draw: emits background / border / box-shadow for the
@@ -3017,7 +3110,7 @@ fn draw_under_clip_table(
         ) {
             canvas
                 .surface
-                .push_clip_path(&clip_path, &krilla::paint::FillRule::default());
+                .clip(&clip_path, yuba::paint::FillRule::NonZero);
             true
         } else {
             false
@@ -3297,7 +3390,7 @@ fn draw_list_item_with_block(
         if let Some(p) = paragraph {
             let run_tag_node_id = run_tag_target(drawables, node_id);
             let use_run_tagging = canvas.tag_collector.is_some()
-                && para_has_link_runs(p)
+                && needs_run_tags(drawables, run_tag_node_id, p)
                 && run_tag_node_id.is_some();
             let tag_info = if use_run_tagging {
                 canvas.link_run_node_id = run_tag_node_id;
@@ -3362,7 +3455,7 @@ fn draw_list_item_marker(
 /// When `canvas.in_marked_content` is already set (a nested tagged marker
 /// inside an outer marked-content sequence — e.g. a `<ul><li>...</li></ul>`
 /// dispatched from a tagged block's inline-box), the Lbl tag is skipped so
-/// Krilla's non-nestable `start_tagged` does not panic. The marker glyphs
+/// marked content does not nest. The marker glyphs
 /// / image still paint; only the structural Lbl association is dropped for
 /// the nested case (graceful degradation).
 fn draw_list_item_marker_tagged(
@@ -3378,26 +3471,25 @@ fn draw_list_item_marker_tagged(
         .as_ref()
         .and_then(|_| drawables.li_lbl_ids.get(&node_id).copied());
     let can_open_marker_tag = lbl_id.is_some() && !canvas.in_marked_content;
-    let marker_tag_id = can_open_marker_tag.then(|| {
-        let id = canvas
-            .surface
-            .start_tagged(krilla::tagging::ContentTag::Span(
-                krilla::tagging::SpanTag::empty(),
-            ));
+    let marker_tag_id = if can_open_marker_tag {
+        canvas.surface.begin_span()
+    } else {
+        None
+    };
+    if marker_tag_id.is_some() {
         canvas.in_marked_content = true;
-        id
-    });
+    }
 
     draw_list_item_marker(canvas, li, x, y);
 
     if let (Some(lid), Some(id)) = (lbl_id, marker_tag_id) {
-        canvas.surface.end_tagged();
+        canvas.surface.end_span();
         canvas.in_marked_content = false;
         canvas
             .tag_collector
             .as_mut()
             .expect("tag_collector is Some because marker_tag_id was issued from it")
-            .record(lid, crate::tagging::PdfTag::Lbl, id, None);
+            .record_mark(lid, crate::tagging::PdfTag::Lbl, id, None);
     }
 }
 
@@ -3557,75 +3649,6 @@ fn paragraph_lines_for_page(
     Some(sliced)
 }
 
-/// Build krilla Metadata from Config.
-fn build_metadata(config: &Config, html_title: Option<&str>) -> krilla::metadata::Metadata {
-    let mut metadata = krilla::metadata::Metadata::new();
-    let effective_title = config.title.as_deref().or(html_title);
-    if let Some(title) = effective_title {
-        metadata = metadata.title(title.to_string());
-    }
-    if !config.authors.is_empty() {
-        metadata = metadata.authors(config.authors.clone());
-    }
-    if let Some(ref description) = config.description {
-        metadata = metadata.description(description.clone());
-    }
-    if !config.keywords.is_empty() {
-        metadata = metadata.keywords(config.keywords.clone());
-    }
-    if let Some(ref lang) = config.lang {
-        metadata = metadata.language(lang.clone());
-    }
-    if let Some(ref creator) = config.creator {
-        metadata = metadata.creator(creator.clone());
-    }
-    if let Some(ref producer) = config.producer {
-        metadata = metadata.producer(producer.clone());
-    }
-    if let Some(ref date_str) = config.creation_date {
-        if let Some(dt) = parse_datetime(date_str) {
-            metadata = metadata.creation_date(dt);
-        }
-    }
-    metadata
-}
-
-/// Parse an ISO 8601 date string into a krilla DateTime.
-/// Supports: "YYYY", "YYYY-MM", "YYYY-MM-DD", "YYYY-MM-DDThh:mm:ss".
-/// Returns None if any component fails to parse.
-fn parse_datetime(s: &str) -> Option<krilla::metadata::DateTime> {
-    let parts: Vec<&str> = s.splitn(2, 'T').collect();
-    let date_tokens: Vec<&str> = parts[0].split('-').collect();
-    let year: u16 = date_tokens.first()?.parse().ok()?;
-    let mut dt = krilla::metadata::DateTime::new(year);
-    if let Some(month_str) = date_tokens.get(1) {
-        let month: u8 = month_str.parse().ok()?;
-        dt = dt.month(month);
-    }
-    if let Some(day_str) = date_tokens.get(2) {
-        let day: u8 = day_str.parse().ok()?;
-        dt = dt.day(day);
-    }
-    if let Some(time_str) = parts.get(1) {
-        // Strip trailing 'Z' for UTC
-        let time_str = time_str.trim_end_matches('Z');
-        let time_tokens: Vec<&str> = time_str.split(':').collect();
-        if let Some(hour_str) = time_tokens.first() {
-            let hour: u8 = hour_str.parse().ok()?;
-            dt = dt.hour(hour);
-        }
-        if let Some(minute_str) = time_tokens.get(1) {
-            let minute: u8 = minute_str.parse().ok()?;
-            dt = dt.minute(minute);
-        }
-        if let Some(second_str) = time_tokens.get(2) {
-            let second: u8 = second_str.parse().ok()?;
-            dt = dt.second(second);
-        }
-    }
-    Some(dt)
-}
-
 /// Cached max-content width and rendered `Drawables` for margin boxes.
 /// Measure cache: (html, page_height as bits) → max-content width.
 /// Render cache: (html, final_width as bits, final_height as bits) →
@@ -3643,6 +3666,126 @@ fn width_key(w: f32) -> u32 {
     w.to_bits()
 }
 
+/// Inserts into a margin-box cache, clearing it first when it already holds
+/// [`crate::MAX_MARGIN_BOX_CACHE_ENTRIES`] entries. Clearing (rather than
+/// evicting one entry) keeps the cache free of extra key copies and is
+/// deterministic; it only costs a re-parse, never output.
+fn insert_bounded<K: std::hash::Hash + Eq, V>(cache: &mut HashMap<K, V>, key: K, value: V) {
+    if cache.len() >= crate::MAX_MARGIN_BOX_CACHE_ENTRIES {
+        cache.clear();
+    }
+    cache.insert(key, value);
+}
+
+/// Budget charge for one margin-box cache miss: the stylesheet and content
+/// it parses plus the fixed per-document overhead.
+fn margin_box_miss_cost(stylesheet_len: usize, html_len: usize) -> usize {
+    stylesheet_len
+        .saturating_add(html_len)
+        .saturating_add(crate::MARGIN_BOX_MISS_OVERHEAD_BYTES)
+}
+
+/// Remaining bytes of margin-box HTML that may still be parsed in this
+/// render. See [`crate::MAX_MARGIN_BOX_LAYOUT_BYTES`].
+#[derive(Debug)]
+struct MarginBoxLayoutBudget {
+    remaining: usize,
+}
+
+impl MarginBoxLayoutBudget {
+    fn new(bytes: usize) -> Self {
+        Self { remaining: bytes }
+    }
+
+    /// Charges `bytes` and returns `true`, or returns `false` and spends the
+    /// remainder when `bytes` does not fit. Spending the remainder on a
+    /// refusal means no later, smaller miss is parsed either: once the
+    /// budget runs out, margin-box parsing stops for the rest of the render.
+    fn try_charge(&mut self, bytes: usize) -> bool {
+        if bytes <= self.remaining {
+            self.remaining -= bytes;
+            true
+        } else {
+            self.remaining = 0;
+            false
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test-only override of [`crate::MAX_MARGIN_BOX_LAYOUT_BYTES`] for
+    /// renderers built on this thread, so tests can exhaust the budget
+    /// without parsing hundreds of megabytes.
+    static MARGIN_BOX_LAYOUT_BUDGET_OVERRIDE: std::cell::Cell<Option<usize>> =
+        const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test-only switch that hands margin boxes the unfiltered stylesheet,
+    /// so tests can prove the filter does not change any output.
+    static MARGIN_CSS_FILTER_DISABLED: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
+
+/// The stylesheet embedded in every margin-box document: the document
+/// stylesheet without the rules no margin-box element can match (see
+/// [`crate::gcpm::margin_css`]). Shrinking it cuts the per-miss parse cost
+/// that [`crate::MAX_MARGIN_BOX_LAYOUT_BYTES`] charges.
+fn margin_stylesheet(gcpm: &GcpmContext, running_store: &RunningElementStore) -> String {
+    #[cfg(test)]
+    if MARGIN_CSS_FILTER_DISABLED.with(|d| d.get()) {
+        return gcpm.cleaned_css.clone();
+    }
+    let vocab = crate::gcpm::margin_css::MarginVocabulary::new(running_store.htmls());
+    crate::gcpm::margin_css::filter_margin_css(&gcpm.cleaned_css, &vocab)
+}
+
+fn margin_box_layout_budget_bytes() -> usize {
+    #[cfg(test)]
+    if let Some(bytes) = MARGIN_BOX_LAYOUT_BUDGET_OVERRIDE.with(|o| o.get()) {
+        return bytes;
+    }
+    crate::MAX_MARGIN_BOX_LAYOUT_BYTES
+}
+
+/// Paints one laid-out margin box at `rect`.
+fn paint_margin_box(
+    canvas: &mut Canvas<'_, '_>,
+    rect: &MarginBoxRect,
+    drawables: &Drawables,
+    geometry: &crate::pagination_layout::PaginationGeometryTable,
+) {
+    if let Some(root_id) = drawables.root_id {
+        if let Some(root_block) = drawables.block_styles.get(&root_id) {
+            paint_root_block_v2(canvas, root_block, rect.x.to_f32(), rect.y.to_f32(), None);
+        }
+    }
+    // `body_offset_pt` is (0, 0) here because the wrapper HTML fixes
+    // `body { margin: 0; padding: 0; }` via an inline style, which
+    // takes higher specificity than `self.margin_css`. No adjustment
+    // needed unlike `render_v2`.
+    let (txd, cd, owd) = build_page_skip_sets(drawables);
+    // Margin-box content is always single-page (page 0).
+    let page_nodes: Vec<usize> = geometry
+        .iter()
+        .filter_map(|(&id, g)| g.fragments.iter().any(|f| f.page_index == 0).then_some(id))
+        .collect();
+    draw_v2_page(
+        canvas,
+        0,
+        rect.x.to_f32(),
+        rect.y.to_f32(),
+        geometry,
+        drawables,
+        &txd,
+        &cd,
+        &owd,
+        &page_nodes,
+    );
+}
+
 /// Per-page state and caches required to render `@page` margin boxes
 /// (`@top-center`, `@bottom-center`, `@left-middle`, etc.). Built once
 /// per render and reused across pages so measure / layout passes for
@@ -3655,12 +3798,18 @@ pub(crate) struct MarginBoxRenderer<'a> {
     pub running_store: &'a RunningElementStore,
     pub font_data: &'a [Arc<Vec<u8>>],
     pub system_fonts: bool,
+    /// Font buffers shared with the body and between margin boxes.
+    copied_fonts: Vec<Arc<Vec<u8>>>,
+    /// Carries only the limit on referenced names from one box to the next.
+    link_cache: crate::convert::LinkCache,
     pub margin_css: String,
     pub string_set_states: Vec<BTreeMap<String, crate::pagination_layout::StringSetPageState>>,
     pub running_states: Vec<BTreeMap<String, crate::pagination_layout::PageRunningState>>,
     pub measure_cache: MeasureCache,
     pub height_cache: HashMap<(String, u32, u32), crate::units::Pt>,
     pub render_cache: RenderCache,
+    /// Bytes of margin-box HTML still allowed to be parsed on cache misses.
+    layout_budget: MarginBoxLayoutBudget,
     /// fulgur-qgy7: per-page implicit `href` for
     /// `target-*(attr(href), ...)` evaluated inside `@page` margin
     /// boxes. Built once per render pass by `engine::Engine::layout_to_drawables`.
@@ -3681,6 +3830,7 @@ impl<'a> MarginBoxRenderer<'a> {
         running_store: &'a RunningElementStore,
         font_data: &'a [Arc<Vec<u8>>],
         system_fonts: bool,
+        copied_fonts: Vec<Arc<Vec<u8>>>,
         pagination_geometry: &crate::pagination_layout::PaginationGeometryTable,
         string_set_by_node: &HashMap<usize, Vec<(String, String)>>,
         total_pages: usize,
@@ -3708,14 +3858,24 @@ impl<'a> MarginBoxRenderer<'a> {
             running_store,
             font_data,
             system_fonts,
-            margin_css: strip_display_none(&gcpm.cleaned_css),
+            copied_fonts,
+            link_cache: Default::default(),
+            margin_css: strip_display_none(&margin_stylesheet(gcpm, running_store)),
             string_set_states,
             running_states,
             measure_cache: HashMap::new(),
             height_cache: HashMap::new(),
             render_cache: HashMap::new(),
+            layout_budget: MarginBoxLayoutBudget::new(margin_box_layout_budget_bytes()),
             implicit_href_by_page,
         }
+    }
+
+    /// Charges one cache-miss parse of `html` (plus the margin stylesheet
+    /// it is wrapped with) against the per-render layout budget.
+    fn charge_layout(&mut self, html: &str) -> bool {
+        let bytes = margin_box_miss_cost(self.margin_css.len(), html.len());
+        self.layout_budget.try_charge(bytes)
     }
 
     /// Render every margin box that applies to `page_idx` onto
@@ -3817,7 +3977,8 @@ impl<'a> MarginBoxRenderer<'a> {
                 anchor_map,
                 implicit_href,
             );
-            if !content_html.is_empty() {
+            if !content_html.is_empty() && content_html.len() <= crate::MAX_MARGIN_BOX_CONTENT_BYTES
+            {
                 let html = if rule.declarations.is_empty() {
                     content_html
                 } else {
@@ -3827,30 +3988,49 @@ impl<'a> MarginBoxRenderer<'a> {
                         content_html
                     )
                 };
-                resolved_htmls.insert(pos, html);
+                // Over-long content is not drawn; see
+                // `MAX_MARGIN_BOX_CONTENT_BYTES`.
+                if html.len() <= crate::MAX_MARGIN_BOX_CONTENT_BYTES {
+                    resolved_htmls.insert(pos, html);
+                }
             }
         }
 
-        // Stage 1a: measure max-content width for top / bottom boxes.
+        // Stage 1: measure each box — max-content width for top / bottom
+        // boxes, max-content height for left / right ones. Sizes are kept
+        // per page in `sizes` (not re-read from the caches in stage 2),
+        // because `insert_bounded` may clear a cache between two boxes of
+        // the same page. Every cache miss is charged against the layout
+        // budget; a box whose measurement does not fit is not drawn.
+        let mut sizes: BTreeMap<MarginBoxPosition, crate::units::Pt> = BTreeMap::new();
+        let mut over_budget: Vec<MarginBoxPosition> = Vec::new();
         for (&pos, html) in &resolved_htmls {
-            if !pos.edge().is_some_and(|e| e.is_horizontal()) {
+            let Some(edge) = pos.edge() else {
                 continue;
-            }
-            // Cache key includes `content_width` because `@page :first` /
-            // `:left` / `:right` can override margins per page, changing
-            // the available viewport width that Blitz lays the
-            // `display: inline-block` measure document at. Pre-Phase-4
-            // v1 had a single global `content_width` so two-tuple keys
-            // were complete; the v2 port made `content_width` a
-            // per-page parameter and a stale cache entry could
-            // misalign margin boxes on pages with overridden margins
-            // (PR #309 Devin).
-            let measure_key = (
-                html.clone(),
-                width_key(page_size.height),
-                width_key(content_width),
-            );
-            self.measure_cache.entry(measure_key).or_insert_with(|| {
+            };
+            if edge.is_horizontal() {
+                // Cache key includes `content_width` because `@page :first` /
+                // `:left` / `:right` can override margins per page, changing
+                // the available viewport width that Blitz lays the
+                // `display: inline-block` measure document at. Pre-Phase-4
+                // v1 had a single global `content_width` so two-tuple keys
+                // were complete; the v2 port made `content_width` a
+                // per-page parameter and a stale cache entry could
+                // misalign margin boxes on pages with overridden margins
+                // (PR #309 Devin).
+                let measure_key = (
+                    html.clone(),
+                    width_key(page_size.height),
+                    width_key(content_width),
+                );
+                if let Some(&size) = self.measure_cache.get(&measure_key) {
+                    sizes.insert(pos, size);
+                    continue;
+                }
+                if !self.charge_layout(html) {
+                    over_budget.push(pos);
+                    continue;
+                }
                 let measure_html = format!(
                     "<html><head><style>{}</style></head><body style=\"margin:0;padding:0;\"><div style=\"display:inline-block\">{}</div></body></html>",
                     self.margin_css, html
@@ -3862,30 +4042,35 @@ impl<'a> MarginBoxRenderer<'a> {
                     self.font_data,
                     self.system_fonts,
                 );
-                get_body_child_dimension(&measure_doc, true)
-            });
-        }
-
-        // Stage 1b: measure max-content height for left / right boxes.
-        for (&pos, html) in &resolved_htmls {
-            let fixed_width = match pos.edge() {
-                Some(Edge::Left) => resolved_margin.left,
-                Some(Edge::Right) => resolved_margin.right,
-                _ => continue,
-            };
-            // Include `page_size.height` in the key so a `@page :first`
-            // (or other matched-page selector) that overrides the page
-            // SIZE — not just margins — gets a fresh measurement on
-            // the second page. Mirrors `measure_cache`'s key (which
-            // already records `page_size.height`); without this, two
-            // pages with the same fixed margin width but different
-            // page heights would share a stale entry. (PR #309 Devin)
-            let hc_key = (
-                html.clone(),
-                width_key(fixed_width),
-                width_key(page_size.height),
-            );
-            self.height_cache.entry(hc_key).or_insert_with(|| {
+                let size = get_body_child_dimension(&measure_doc, true);
+                insert_bounded(&mut self.measure_cache, measure_key, size);
+                sizes.insert(pos, size);
+            } else {
+                let fixed_width = if edge == Edge::Left {
+                    resolved_margin.left
+                } else {
+                    resolved_margin.right
+                };
+                // Include `page_size.height` in the key so a `@page :first`
+                // (or other matched-page selector) that overrides the page
+                // SIZE — not just margins — gets a fresh measurement on
+                // the second page. Mirrors `measure_cache`'s key (which
+                // already records `page_size.height`); without this, two
+                // pages with the same fixed margin width but different
+                // page heights would share a stale entry. (PR #309 Devin)
+                let hc_key = (
+                    html.clone(),
+                    width_key(fixed_width),
+                    width_key(page_size.height),
+                );
+                if let Some(&size) = self.height_cache.get(&hc_key) {
+                    sizes.insert(pos, size);
+                    continue;
+                }
+                if !self.charge_layout(html) {
+                    over_budget.push(pos);
+                    continue;
+                }
                 let measure_html = format!(
                     "<html><head><style>{}</style></head><body style=\"margin:0;padding:0;\"><div>{}</div></body></html>",
                     self.margin_css, html
@@ -3897,42 +4082,21 @@ impl<'a> MarginBoxRenderer<'a> {
                     self.font_data,
                     self.system_fonts,
                 );
-                get_body_child_dimension(&measure_doc, false)
-            });
+                let size = get_body_child_dimension(&measure_doc, false);
+                insert_bounded(&mut self.height_cache, hc_key, size);
+                sizes.insert(pos, size);
+            }
+        }
+        for pos in &over_budget {
+            resolved_htmls.remove(pos);
         }
 
         // Stage 2: distribute each edge's boxes against the page rect.
         let mut edge_defined: BTreeMap<Edge, BTreeMap<MarginBoxPosition, crate::units::Pt>> =
             BTreeMap::new();
-        for (&pos, html) in &resolved_htmls {
-            let edge = match pos.edge() {
-                Some(e) => e,
-                None => continue,
-            };
-            let size = if edge.is_horizontal() {
-                self.measure_cache
-                    .get(&(
-                        html.clone(),
-                        width_key(page_size.height),
-                        width_key(content_width),
-                    ))
-                    .copied()
-            } else {
-                let fixed_width = if edge == Edge::Left {
-                    resolved_margin.left
-                } else {
-                    resolved_margin.right
-                };
-                self.height_cache
-                    .get(&(
-                        html.clone(),
-                        width_key(fixed_width),
-                        width_key(page_size.height),
-                    ))
-                    .copied()
-            };
-            if let Some(s) = size {
-                edge_defined.entry(edge).or_default().insert(pos, s);
+        for (&pos, &size) in &sizes {
+            if let Some(edge) = pos.edge() {
+                edge_defined.entry(edge).or_default().insert(pos, size);
             }
         }
         let mut all_rects: HashMap<MarginBoxPosition, MarginBoxRect> = HashMap::new();
@@ -3945,7 +4109,9 @@ impl<'a> MarginBoxRenderer<'a> {
             ));
         }
 
-        // Stage 3: render at the confirmed rect.
+        // Stage 3: render at the confirmed rect. A render miss that does
+        // not fit the layout budget leaves its box undrawn.
+        let mut undrawn = 0usize;
         for (&pos, html) in &resolved_htmls {
             let rect = all_rects
                 .get(&pos)
@@ -3957,81 +4123,56 @@ impl<'a> MarginBoxRenderer<'a> {
                 width_key(rect.width.to_f32()),
                 width_key(rect.height.to_f32()),
             );
-            if !self.render_cache.contains_key(&cache_key) {
-                let render_html = format!(
-                    "<html><head><style>{}</style></head><body style=\"margin:0;padding:0;\">{}</body></html>",
-                    self.margin_css, html
-                );
-                let mut render_doc = crate::blitz_adapter::parse_and_layout(
-                    &render_html,
-                    rect.width.in_px(),
-                    rect.height.in_px(),
-                    self.font_data,
-                    self.system_fonts,
-                );
-                let empty_column_styles = crate::column_css::ColumnStyleTable::new();
-                let geometry = crate::pagination_layout::run_pass_with_break_styles(
-                    &mut render_doc,
-                    rect.height.in_px(),
-                    &empty_column_styles,
-                );
-                let dummy_store = RunningElementStore::new();
-                let mut dummy_ctx = crate::convert::ConvertContext {
-                    running_store: &dummy_store,
-                    assets: None,
-                    font_cache: HashMap::new(),
-                    string_set_by_node: HashMap::new(),
-                    counter_ops_by_node: HashMap::new(),
-                    bookmark_by_node: HashMap::new(),
-                    column_styles: crate::column_css::ColumnStyleTable::new(),
-                    multicol_geometry: crate::multicol_layout::MulticolGeometryTable::new(),
-                    pagination_geometry: geometry,
-                    link_cache: Default::default(),
-                    viewport_size_px: None,
-                };
-                let drawables = crate::convert::dom_to_drawables(&render_doc, &mut dummy_ctx);
-                let geometry = dummy_ctx.pagination_geometry;
-                self.render_cache
-                    .insert(cache_key.clone(), (drawables, geometry));
-            }
-
             if let Some((drawables, geometry)) = self.render_cache.get(&cache_key) {
-                if let Some(root_id) = drawables.root_id {
-                    if let Some(root_block) = drawables.block_styles.get(&root_id) {
-                        paint_root_block_v2(
-                            canvas,
-                            root_block,
-                            rect.x.to_f32(),
-                            rect.y.to_f32(),
-                            None,
-                        );
-                    }
-                }
-                // `body_offset_pt` is (0, 0) here because the wrapper HTML fixes
-                // `body { margin: 0; padding: 0; }` via an inline style, which
-                // takes higher specificity than `self.margin_css`. No adjustment
-                // needed unlike `render_v2`.
-                let (txd, cd, owd) = build_page_skip_sets(drawables);
-                // Margin-box content is always single-page (page 0).
-                let page_nodes: Vec<usize> = geometry
-                    .iter()
-                    .filter_map(|(&id, g)| {
-                        g.fragments.iter().any(|f| f.page_index == 0).then_some(id)
-                    })
-                    .collect();
-                draw_v2_page(
-                    canvas,
-                    0,
-                    rect.x.to_f32(),
-                    rect.y.to_f32(),
-                    geometry,
-                    drawables,
-                    &txd,
-                    &cd,
-                    &owd,
-                    &page_nodes,
-                );
+                paint_margin_box(canvas, &rect, drawables, geometry);
+                continue;
             }
+            if !self.charge_layout(html) {
+                undrawn += 1;
+                continue;
+            }
+            let render_html = format!(
+                "<html><head><style>{}</style></head><body style=\"margin:0;padding:0;\">{}</body></html>",
+                self.margin_css, html
+            );
+            let mut render_doc = crate::blitz_adapter::parse_and_layout(
+                &render_html,
+                rect.width.in_px(),
+                rect.height.in_px(),
+                self.font_data,
+                self.system_fonts,
+            );
+            let empty_column_styles = crate::column_css::ColumnStyleTable::new();
+            let geometry = crate::pagination_layout::run_pass_with_break_styles(
+                &mut render_doc,
+                rect.height.in_px(),
+                &empty_column_styles,
+            );
+            let dummy_store = RunningElementStore::new();
+            let mut dummy_ctx = crate::convert::ConvertContext {
+                running_store: &dummy_store,
+                assets: None,
+                font_cache: crate::convert::FontCache::with_copied(
+                    self.font_data,
+                    std::mem::take(&mut self.copied_fonts),
+                ),
+                string_set_by_node: HashMap::new(),
+                counter_ops_by_node: HashMap::new(),
+                bookmark_by_node: HashMap::new(),
+                column_styles: crate::column_css::ColumnStyleTable::new(),
+                multicol_geometry: crate::multicol_layout::MulticolGeometryTable::new(),
+                pagination_geometry: geometry,
+                capture_inline: false,
+                link_cache: std::mem::take(&mut self.link_cache),
+                viewport_size_px: None,
+            };
+            let drawables = crate::convert::dom_to_drawables(&render_doc, &mut dummy_ctx);
+            let geometry = dummy_ctx.pagination_geometry;
+            self.copied_fonts = dummy_ctx.font_cache.into_copied();
+            self.link_cache = dummy_ctx.link_cache;
+            self.link_cache.clear_nodes();
+            paint_margin_box(canvas, &rect, &drawables, &geometry);
+            insert_bounded(&mut self.render_cache, cache_key, (drawables, geometry));
         }
         // Body-link clip gate: `true` iff at least one effective margin
         // box on this page produced non-empty content, i.e. something
@@ -4039,8 +4180,8 @@ impl<'a> MarginBoxRenderer<'a> {
         // the caller must NOT clip body annotations that landed in a
         // margin strip — nothing covers them, so dropping the click
         // target would leave visible body-drawn page furniture
-        // unclickable.
-        !resolved_htmls.is_empty()
+        // unclickable. Boxes left undrawn by the layout budget do not count.
+        resolved_htmls.len() > undrawn
     }
 }
 
@@ -4098,165 +4239,229 @@ fn strip_display_none(css: &str) -> String {
     css.replace("display: none", "").replace("display:none", "")
 }
 
-/// Build a hierarchical [`TagTree`] from [`TagCollector`] entries and
-/// the `semantics` map in [`Drawables`].
-///
-/// The flat approach used before fulgur-izp.5 created one top-level
-/// [`TagGroup`] per tagged NodeId. This function instead uses
-/// [`crate::tagging::SemanticEntry::parent`] to nest groups, so that
-/// `<section><h1>…</h1></section>` produces a Div group containing an
-/// Hn group rather than two sibling groups.
-fn build_struct_tree(
-    tc: crate::draw_primitives::TagCollector,
-    drawables: &Drawables,
-    link_annot_ids: &BTreeMap<usize, Vec<Identifier>>,
-    tree: &mut TagTree,
-) {
-    let mut identifiers: BTreeMap<crate::drawables::NodeId, Vec<Identifier>> = BTreeMap::new();
-    let mut heading_titles: BTreeMap<crate::drawables::NodeId, String> = BTreeMap::new();
-    // `into_parts` returns `entries` and `run_entries` together so neither
-    // field needs to be borrowed before the other is moved.
-    let (tc_entries, run_entries) = tc.into_parts();
-    for (node_id, _tag, id, heading_title) in tc_entries {
-        identifiers.entry(node_id).or_default().push(id);
-        if let Some(title) = heading_title {
-            heading_titles.entry(node_id).or_insert(title);
-        }
-    }
-    // Nodes that use per-run tagging (run_entries) bypass try_start_tagged and
-    // therefore never record a heading_title through tc_entries. Backfill their
-    // titles here so <h1><a href>…</a></h1> still gets the /T attribute.
-    // `heading_title_of` filters out invisible headings so the tag tree does
-    // not leak `visibility: hidden` content that the paint path suppressed.
-    for &node_id in run_entries.keys() {
-        if heading_titles.contains_key(&node_id) {
-            continue;
-        }
-        if let Some(entry) = drawables.semantics.get(&node_id) {
-            if matches!(entry.tag, crate::tagging::PdfTag::H { .. }) {
-                if let Some(title) = drawables
-                    .paragraphs
-                    .get(&node_id)
-                    .and_then(heading_title_of)
-                {
-                    heading_titles.insert(node_id, title);
-                }
-            }
-        }
-    }
-
-    let mut children_map: BTreeMap<crate::drawables::NodeId, Vec<crate::drawables::NodeId>> =
-        BTreeMap::new();
-    for (&node_id, entry) in &drawables.semantics {
-        if let Some(parent_id) = entry.parent {
-            children_map.entry(parent_id).or_default().push(node_id);
-        }
-    }
-
-    let roots: Vec<crate::drawables::NodeId> = drawables
-        .semantics
-        .iter()
-        .filter(|(_, e)| e.parent.is_none())
-        .map(|(&id, _)| id)
-        .collect();
-
-    for root_id in roots {
-        let group = build_tag_group(
-            root_id,
-            drawables,
-            &identifiers,
-            &heading_titles,
-            &children_map,
-            &run_entries,
-            link_annot_ids,
-        );
-        tree.push(Node::Group(group));
-    }
-}
-
-fn build_tag_group(
-    node_id: crate::drawables::NodeId,
-    drawables: &Drawables,
-    identifiers: &BTreeMap<crate::drawables::NodeId, Vec<Identifier>>,
-    heading_titles: &BTreeMap<crate::drawables::NodeId, String>,
-    children_map: &BTreeMap<crate::drawables::NodeId, Vec<crate::drawables::NodeId>>,
-    run_entries: &BTreeMap<crate::drawables::NodeId, Vec<crate::draw_primitives::ParagraphRunItem>>,
-    link_annot_ids: &BTreeMap<usize, Vec<Identifier>>,
-) -> TagGroup {
-    let entry = &drawables.semantics[&node_id]; // invariant: node_id always derived from drawables.semantics
-    let title = heading_titles.get(&node_id).cloned();
-    let mut group = TagGroup::new(crate::tagging::pdf_tag_to_krilla_tag(
-        &entry.tag,
-        title,
-        entry.alt_text.clone(),
-    ));
-
-    // Paragraphs with per-run link tagging use run_entries instead of the
-    // single identifiers path.
-    if let Some(run_items) = run_entries.get(&node_id) {
-        let mut i = 0;
-        while i < run_items.len() {
-            use crate::draw_primitives::ParagraphRunItem;
-            match &run_items[i] {
-                ParagraphRunItem::Content(id) => {
-                    group.push(Node::Leaf(*id));
-                    i += 1;
-                }
-                ParagraphRunItem::LinkContent { span_ptr, .. } => {
-                    let ptr = *span_ptr;
-                    let mut link_group = TagGroup::new(crate::tagging::pdf_tag_to_krilla_tag(
-                        &crate::tagging::PdfTag::Link,
-                        None,
-                        None,
-                    ));
-                    // Collect all consecutive items with the same span_ptr.
-                    while let Some(ParagraphRunItem::LinkContent {
-                        span_ptr: p,
-                        identifier: id,
-                    }) = run_items.get(i)
-                        && *p == ptr
-                    {
-                        link_group.push(Node::Leaf(*id));
-                        i += 1;
-                    }
-                    // Annotation identifiers (OBJR) follow content identifiers.
-                    // A cross-page link produces one identifier per page.
-                    if let Some(annot_ids) = link_annot_ids.get(&ptr) {
-                        for &annot_id in annot_ids {
-                            link_group.push(Node::Leaf(annot_id));
-                        }
-                    }
-                    group.push(Node::Group(link_group));
-                }
-            }
-        }
-    } else if let Some(ids) = identifiers.get(&node_id) {
-        for &id in ids {
-            group.push(Node::Leaf(id));
-        }
-    }
-
-    if let Some(children) = children_map.get(&node_id) {
-        for &child_id in children {
-            let child = build_tag_group(
-                child_id,
-                drawables,
-                identifiers,
-                heading_titles,
-                children_map,
-                run_entries,
-                link_annot_ids,
-            );
-            group.push(Node::Group(child));
-        }
-    }
-
-    group
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // --- margin-box layout budget / bounded caches ---
+
+    #[test]
+    fn margin_box_layout_budget_charges_until_spent() {
+        let mut budget = MarginBoxLayoutBudget::new(100);
+        assert!(budget.try_charge(40));
+        assert!(budget.try_charge(60));
+        assert!(!budget.try_charge(1), "a spent budget must refuse");
+    }
+
+    #[test]
+    fn margin_box_layout_budget_stays_spent_after_a_refusal() {
+        // A refusal spends the remainder, so a later smaller miss cannot
+        // slip through: past the cap no further margin box is parsed.
+        let mut budget = MarginBoxLayoutBudget::new(100);
+        assert!(!budget.try_charge(101));
+        assert!(!budget.try_charge(1));
+    }
+
+    #[test]
+    fn tiny_margin_box_misses_still_spend_the_budget() {
+        // A narrowed-away stylesheet and a bare page number cost almost no
+        // bytes, but each miss still pays the fixed overhead, so the number
+        // of misses one render can make is bounded.
+        let mut budget = MarginBoxLayoutBudget::new(crate::MAX_MARGIN_BOX_LAYOUT_BYTES);
+        let cost = margin_box_miss_cost(0, 2);
+        let mut misses = 0usize;
+        while budget.try_charge(cost) {
+            misses += 1;
+        }
+        assert_eq!(misses, crate::MAX_MARGIN_BOX_LAYOUT_BYTES / cost);
+        assert!(misses < 70_000, "{misses} misses allowed");
+        // A 10 000-page document with two numbered margin boxes (measure +
+        // render each, small stylesheet) fits.
+        assert!(40_000 * margin_box_miss_cost(2 * 1024, 64) <= crate::MAX_MARGIN_BOX_LAYOUT_BYTES);
+    }
+
+    #[test]
+    fn insert_bounded_clears_a_full_cache() {
+        let mut cache: HashMap<usize, usize> = HashMap::new();
+        for i in 0..crate::MAX_MARGIN_BOX_CACHE_ENTRIES {
+            insert_bounded(&mut cache, i, i);
+        }
+        assert_eq!(cache.len(), crate::MAX_MARGIN_BOX_CACHE_ENTRIES);
+        insert_bounded(&mut cache, usize::MAX, 0);
+        assert_eq!(cache.len(), 1, "a full cache is cleared before inserting");
+        assert_eq!(cache.get(&usize::MAX), Some(&0));
+    }
+
+    #[test]
+    fn insert_bounded_keeps_retention_constant_across_many_pages() {
+        let mut cache: HashMap<String, usize> = HashMap::new();
+        for page in 0..10_000 {
+            insert_bounded(&mut cache, format!("Page {page}"), page);
+            assert!(cache.len() <= crate::MAX_MARGIN_BOX_CACHE_ENTRIES);
+        }
+    }
+
+    fn margin_box_doc(pages: usize, margin_css: &str, extra_css: &str, body_extra: &str) -> String {
+        format!(
+            "<!DOCTYPE html><html><head><style>\
+             @page {{ size: A6; margin: 15mm; {margin_css} }}\
+             .p {{ break-after: page; }} {extra_css}\
+             </style></head><body>{body_extra}{}</body></html>",
+            "<div class=\"p\">body</div>".repeat(pages)
+        )
+    }
+
+    fn render_with_margin_budget(html: &str, budget: Option<usize>) -> Vec<u8> {
+        MARGIN_BOX_LAYOUT_BUDGET_OVERRIDE.with(|o| o.set(budget));
+        let pdf = render_html(html);
+        MARGIN_BOX_LAYOUT_BUDGET_OVERRIDE.with(|o| o.set(None));
+        pdf
+    }
+
+    #[test]
+    fn spent_margin_box_budget_draws_no_margin_boxes() {
+        // With no budget, a per-page-numbered margin box is never parsed,
+        // so the PDF is the same as the document without the margin box.
+        let with_box = margin_box_doc(
+            3,
+            "@top-center { content: \"Page \" counter(page); }",
+            "",
+            "",
+        );
+        let without_box = margin_box_doc(3, "", "", "");
+        let starved = render_with_margin_budget(&with_box, Some(0));
+        assert_eq!(starved, render_with_margin_budget(&without_box, Some(0)));
+        assert_ne!(
+            starved,
+            render_with_margin_budget(&with_box, None),
+            "the default budget must still draw the margin box"
+        );
+    }
+
+    #[test]
+    fn margin_box_budget_bounds_running_element_replay() {
+        // A running element is substituted into the margin box before the
+        // budget is charged, so a large header paired with counter(page)
+        // stops being re-parsed once the budget is spent.
+        let header = format!("<div class=\"hdr\">{}</div>", "word ".repeat(2000));
+        let html = margin_box_doc(
+            6,
+            "@top-center { content: element(hdr) \" \" counter(page); }",
+            ".hdr { position: running(hdr); }",
+            &header,
+        );
+        // Enough for the first page's misses only.
+        let partial = render_with_margin_budget(&html, Some(40 * 1024));
+        let full = render_with_margin_budget(&html, None);
+        let none = render_with_margin_budget(&html, Some(0));
+        assert_ne!(partial, full, "later pages must lose the margin box");
+        assert_ne!(partial, none, "the first page must keep the margin box");
+    }
+
+    #[test]
+    fn repeated_margin_box_content_is_unaffected_by_cache_clearing() {
+        // More distinct margin-box contents than cache entries: every page
+        // must still draw its box (clearing evicts, never drops), so the
+        // result matches a render whose caches never fill.
+        let html = margin_box_doc(
+            crate::MAX_MARGIN_BOX_CACHE_ENTRIES + 8,
+            "@top-center { content: \"Page \" counter(page); }\
+             @bottom-center { content: \"Fixed footer\"; }",
+            "",
+            "",
+        );
+        let pdf = render_with_margin_budget(&html, None);
+        let starved = render_with_margin_budget(&html, Some(0));
+        assert_ne!(pdf, starved);
+        // Deterministic across runs (cache clearing is deterministic).
+        assert_eq!(pdf, render_with_margin_budget(&html, None));
+    }
+
+    #[test]
+    fn margin_box_content_at_the_cap_is_drawn_and_past_it_is_not() {
+        // A plain string literal resolves to itself (no wrapper without
+        // declarations), so the literal length is the resolved HTML length.
+        let doc = |len: usize| {
+            margin_box_doc(
+                1,
+                &format!("@top-center {{ content: \"{}\"; }}", "x".repeat(len)),
+                "",
+                "",
+            )
+        };
+        let without_box = render_with_margin_budget(&margin_box_doc(1, "", "", ""), None);
+        let at_cap = render_with_margin_budget(&doc(crate::MAX_MARGIN_BOX_CONTENT_BYTES), None);
+        let past_cap =
+            render_with_margin_budget(&doc(crate::MAX_MARGIN_BOX_CONTENT_BYTES + 1), None);
+        assert_ne!(at_cap, without_box, "content at the cap must be drawn");
+        assert_eq!(
+            past_cap, without_box,
+            "content past the cap must not be drawn"
+        );
+    }
+
+    #[test]
+    fn margin_css_filter_does_not_change_output() {
+        // A document exercising what the filter must keep: running-element
+        // class / id / descendant / child rules (in mixed case), wrapper and
+        // universal rules, custom properties, @media, @layer and @font-face,
+        // plus plenty of rules that cannot match a margin box.
+        let css = r#"
+            :root { --accent: #c00; }
+            @layer base { body { font-size: 9pt } .absent-layer { color: blue } }
+            @font-face { font-family: Missing; src: url(missing.ttf); }
+            * { line-height: 1.2 }
+            BODY { color: #333 }
+            .hdr { position: running(hdr); color: var(--accent); }
+            #HDR-ID em { font-style: normal; text-decoration: underline }
+            .Hdr > strong { letter-spacing: 2pt }
+            .chapter .hdr em { color: green }
+            @media print { .hdr { font-weight: bold } .absent-media { color: red } }
+            .absent-1, .absent-2 { color: red } #absent-3 { margin: 4pt }
+            table td.absent-4 { padding: 9pt } article p { margin: 1em }
+            @page { @top-center { content: element(hdr) " " counter(page); }
+                    @bottom-right { content: "p. " counter(page); } }
+        "#;
+        let html = format!(
+            "<!DOCTYPE html><html><head><style>{css} .p {{ break-after: page; }}</style>\
+             </head><body><div class=\"hdr\" id=\"hdr-id\">Report <em>2026</em> \
+             <strong>Draft</strong></div><article><p>x</p></article>{}</body></html>",
+            "<div class=\"p\">body</div>".repeat(3)
+        );
+        let filtered = render_html(&html);
+        MARGIN_CSS_FILTER_DISABLED.with(|d| d.set(true));
+        let unfiltered = render_html(&html);
+        MARGIN_CSS_FILTER_DISABLED.with(|d| d.set(false));
+        assert_eq!(filtered, unfiltered);
+
+        // Not vacuous: the margin boxes are drawn, and the filter does drop
+        // the unmatchable rules of this stylesheet.
+        assert_ne!(filtered, render_with_margin_budget(&html, Some(0)));
+        let vocab = crate::gcpm::margin_css::MarginVocabulary::new([
+            "<div class=\"hdr\" id=\"hdr-id\">Report <em>2026</em> <strong>Draft</strong></div>",
+        ]);
+        let kept = crate::gcpm::margin_css::filter_margin_css(css, &vocab);
+        for gone in [
+            "absent-layer",
+            "absent-media",
+            "absent-1",
+            "absent-3",
+            "absent-4",
+            "article",
+        ] {
+            assert!(!kept.contains(gone), "{gone} should be filtered out");
+        }
+        for stays in [
+            ":root",
+            "@font-face",
+            "BODY",
+            "#HDR-ID em",
+            ".Hdr > strong",
+            ".chapter .hdr em",
+        ] {
+            assert!(kept.contains(stays), "{stays} should be kept");
+        }
+    }
 
     // --- escape_attr ---
 
@@ -4440,8 +4645,6 @@ mod tests {
 
     // --- build_tag_group: LinkContent branch ---
 
-    use crate::draw_primitives::run_tag_tests::make_identifier;
-
     /// Build a minimal [`Drawables`] with a single semantic paragraph node.
     fn drawables_with_para(node_id: crate::drawables::NodeId) -> Drawables {
         let mut d = Drawables::new();
@@ -4454,104 +4657,6 @@ mod tests {
             },
         );
         d
-    }
-
-    #[test]
-    fn build_tag_group_link_content_creates_nested_link_group() {
-        // Paragraph node_id = 1 has one non-link run and one link run (ptr=99).
-        let node_id: crate::drawables::NodeId = 1;
-        let content_id = make_identifier();
-        let link_id = make_identifier();
-        let annot_id = make_identifier();
-
-        let mut run_entries: BTreeMap<
-            crate::drawables::NodeId,
-            Vec<crate::draw_primitives::ParagraphRunItem>,
-        > = BTreeMap::new();
-        run_entries.insert(
-            node_id,
-            vec![
-                crate::draw_primitives::ParagraphRunItem::Content(content_id),
-                crate::draw_primitives::ParagraphRunItem::LinkContent {
-                    span_ptr: 99,
-                    identifier: link_id,
-                },
-            ],
-        );
-
-        let mut link_annot_ids: BTreeMap<usize, Vec<Identifier>> = BTreeMap::new();
-        link_annot_ids.entry(99).or_default().push(annot_id);
-
-        let drawables = drawables_with_para(node_id);
-        let identifiers: BTreeMap<crate::drawables::NodeId, Vec<Identifier>> = BTreeMap::new();
-        let heading_titles: BTreeMap<crate::drawables::NodeId, String> = BTreeMap::new();
-        let children_map: BTreeMap<crate::drawables::NodeId, Vec<crate::drawables::NodeId>> =
-            BTreeMap::new();
-
-        let group = build_tag_group(
-            node_id,
-            &drawables,
-            &identifiers,
-            &heading_titles,
-            &children_map,
-            &run_entries,
-            &link_annot_ids,
-        );
-
-        // The group should have two children: one Leaf (Content) and one Group (Link).
-        assert_eq!(group.children.len(), 2, "expected Leaf + Group(Link)");
-        // Second child should be a Group (the Link TagGroup).
-        assert!(
-            matches!(group.children[1], Node::Group(_)),
-            "second child should be a Link Group"
-        );
-    }
-
-    #[test]
-    fn build_tag_group_link_content_no_annot_id_still_builds_group() {
-        // Same as above but no annotation identifier in link_annot_ids.
-        let node_id: crate::drawables::NodeId = 2;
-        let link_id = make_identifier();
-
-        let mut run_entries: BTreeMap<
-            crate::drawables::NodeId,
-            Vec<crate::draw_primitives::ParagraphRunItem>,
-        > = BTreeMap::new();
-        run_entries.insert(
-            node_id,
-            vec![crate::draw_primitives::ParagraphRunItem::LinkContent {
-                span_ptr: 77,
-                identifier: link_id,
-            }],
-        );
-
-        let link_annot_ids: BTreeMap<usize, Vec<Identifier>> = BTreeMap::new(); // empty — no OBJR
-
-        let drawables = drawables_with_para(node_id);
-        let identifiers: BTreeMap<crate::drawables::NodeId, Vec<Identifier>> = BTreeMap::new();
-        let heading_titles: BTreeMap<crate::drawables::NodeId, String> = BTreeMap::new();
-        let children_map: BTreeMap<crate::drawables::NodeId, Vec<crate::drawables::NodeId>> =
-            BTreeMap::new();
-
-        let group = build_tag_group(
-            node_id,
-            &drawables,
-            &identifiers,
-            &heading_titles,
-            &children_map,
-            &run_entries,
-            &link_annot_ids,
-        );
-
-        assert_eq!(
-            group.children.len(),
-            1,
-            "link without OBJR should still produce one Link Group"
-        );
-        assert!(
-            matches!(group.children[0], Node::Group(_)),
-            "child should be a Link Group"
-        );
     }
 
     // --- para_has_link_runs ---
@@ -4604,7 +4709,7 @@ mod tests {
     #[test]
     fn para_has_link_runs_empty_paragraph_returns_false() {
         let para = make_para(vec![]);
-        assert!(!para_has_link_runs(&para));
+        assert!(!has_link_or_figure(&para, &Drawables::new()));
     }
 
     #[test]
@@ -4612,7 +4717,7 @@ mod tests {
         let run = make_glyph_run("hello", None);
         let line = make_shaped_line(vec![crate::paragraph::LineItem::Text(run)]);
         let para = make_para(vec![line]);
-        assert!(!para_has_link_runs(&para));
+        assert!(!has_link_or_figure(&para, &Drawables::new()));
     }
 
     #[test]
@@ -4626,7 +4731,7 @@ mod tests {
         let run = make_glyph_run("click me", Some(span));
         let line = make_shaped_line(vec![crate::paragraph::LineItem::Text(run)]);
         let para = make_para(vec![line]);
-        assert!(para_has_link_runs(&para));
+        assert!(has_link_or_figure(&para, &Drawables::new()));
     }
 
     #[test]
@@ -4643,7 +4748,7 @@ mod tests {
         };
         let line = make_shaped_line(vec![crate::paragraph::LineItem::InlineBox(item)]);
         let para = make_para(vec![line]);
-        assert!(!para_has_link_runs(&para));
+        assert!(!has_link_or_figure(&para, &Drawables::new()));
     }
 
     /// Build a paragraph carrying one inline box with the given node id.
@@ -4762,7 +4867,7 @@ mod tests {
         };
         let line = make_shaped_line(vec![crate::paragraph::LineItem::Image(img)]);
         let para = make_para(vec![line]);
-        assert!(para_has_link_runs(&para));
+        assert!(has_link_or_figure(&para, &Drawables::new()));
     }
 
     #[test]
@@ -4781,7 +4886,7 @@ mod tests {
         };
         let line = make_shaped_line(vec![crate::paragraph::LineItem::Image(img)]);
         let para = make_para(vec![line]);
-        assert!(!para_has_link_runs(&para));
+        assert!(!has_link_or_figure(&para, &Drawables::new()));
     }
 
     #[test]
@@ -4800,7 +4905,7 @@ mod tests {
             Some(span),
         ))]);
         let para = make_para(vec![plain_line, link_line]);
-        assert!(para_has_link_runs(&para));
+        assert!(has_link_or_figure(&para, &Drawables::new()));
     }
 
     // --- run_tag_target ---
@@ -5369,264 +5474,16 @@ mod tests {
         );
     }
 
-    // --- build_struct_tree ---
-
-    fn make_p_semantic_entry(parent: Option<usize>) -> crate::tagging::SemanticEntry {
-        crate::tagging::SemanticEntry {
-            tag: crate::tagging::PdfTag::P,
-            parent,
-            alt_text: None,
-        }
-    }
-
-    fn make_h1_semantic_entry(parent: Option<usize>) -> crate::tagging::SemanticEntry {
-        crate::tagging::SemanticEntry {
-            tag: crate::tagging::PdfTag::H { level: 1 },
-            parent,
-            alt_text: None,
-        }
-    }
-
     #[test]
-    fn build_struct_tree_empty_inputs_yields_empty_tree() {
-        let tc = crate::draw_primitives::TagCollector::new();
-        let d = Drawables::new();
-        let link_annot_ids: BTreeMap<usize, Vec<Identifier>> = BTreeMap::new();
-        let mut tree = TagTree::new();
-        build_struct_tree(tc, &d, &link_annot_ids, &mut tree);
-        assert!(
-            tree.children.is_empty(),
-            "empty inputs should produce no tree nodes"
-        );
-    }
-
-    #[test]
-    fn build_struct_tree_single_p_node_produces_one_root_group() {
-        let node_id: usize = 1;
-        let id = make_identifier();
-        let mut tc = crate::draw_primitives::TagCollector::new();
-        tc.record(node_id, crate::tagging::PdfTag::P, id, None);
-        let mut d = Drawables::new();
-        d.semantics.insert(node_id, make_p_semantic_entry(None));
-        let link_annot_ids: BTreeMap<usize, Vec<Identifier>> = BTreeMap::new();
-        let mut tree = TagTree::new();
-        build_struct_tree(tc, &d, &link_annot_ids, &mut tree);
-        assert_eq!(tree.children.len(), 1, "one semantic root → one Group");
-        assert!(matches!(tree.children[0], Node::Group(_)));
-    }
-
-    #[test]
-    fn build_struct_tree_tc_entry_heading_title_is_forwarded() {
-        // An H2 node recorded via tc.record with an explicit heading_title should
-        // result in a single root Group in the tree (title is opaque to test code,
-        // so we only verify the structure).
-        let node_id: usize = 10;
-        let id = make_identifier();
-        let mut tc = crate::draw_primitives::TagCollector::new();
-        tc.record(
-            node_id,
-            crate::tagging::PdfTag::H { level: 2 },
-            id,
-            Some("Section title".to_string()),
-        );
-        let mut d = Drawables::new();
-        d.semantics.insert(node_id, make_h1_semantic_entry(None));
-        let link_annot_ids: BTreeMap<usize, Vec<Identifier>> = BTreeMap::new();
-        let mut tree = TagTree::new();
-        build_struct_tree(tc, &d, &link_annot_ids, &mut tree);
-        assert_eq!(tree.children.len(), 1, "one root Group");
-        assert!(matches!(tree.children[0], Node::Group(_)));
-    }
-
-    #[test]
-    fn build_struct_tree_run_entry_h_tag_backfills_title_from_paragraph() {
-        // Node uses per-run tagging (tc.record_run, not tc.record), so
-        // heading_titles starts empty. The backfill loop in build_struct_tree
-        // should detect the H tag + non-empty paragraph text and insert the title.
-        let node_id: usize = 20;
-        let id = make_identifier();
-        let mut tc = crate::draw_primitives::TagCollector::new();
-        tc.record_run(
-            node_id,
-            crate::draw_primitives::ParagraphRunItem::Content(id),
-        );
-        let mut d = Drawables::new();
-        d.semantics.insert(node_id, make_h1_semantic_entry(None));
-        let text_line = make_shaped_line(vec![crate::paragraph::LineItem::Text(make_glyph_run(
-            "Intro", None,
-        ))]);
-        d.paragraphs.insert(node_id, make_para(vec![text_line]));
-        let link_annot_ids: BTreeMap<usize, Vec<Identifier>> = BTreeMap::new();
-        let mut tree = TagTree::new();
-        build_struct_tree(tc, &d, &link_annot_ids, &mut tree);
-        assert_eq!(tree.children.len(), 1, "one root Group from run_entries");
-        assert!(matches!(tree.children[0], Node::Group(_)));
-    }
-
-    #[test]
-    fn build_struct_tree_child_semantic_is_nested_under_parent() {
-        // parent_id has no parent (root); child_id has parent = parent_id.
-        // After build_struct_tree only parent_id appears at the tree root,
-        // with child_id nested one level deeper.
-        let parent_id: usize = 1;
-        let child_id: usize = 2;
-        let parent_tc_id = make_identifier();
-        let child_tc_id = make_identifier();
-        let mut tc = crate::draw_primitives::TagCollector::new();
-        tc.record(parent_id, crate::tagging::PdfTag::P, parent_tc_id, None);
-        tc.record(child_id, crate::tagging::PdfTag::Span, child_tc_id, None);
-        let mut d = Drawables::new();
-        d.semantics.insert(parent_id, make_p_semantic_entry(None));
-        d.semantics.insert(
-            child_id,
-            crate::tagging::SemanticEntry {
-                tag: crate::tagging::PdfTag::Span,
-                parent: Some(parent_id),
-                alt_text: None,
-            },
-        );
-        let link_annot_ids: BTreeMap<usize, Vec<Identifier>> = BTreeMap::new();
-        let mut tree = TagTree::new();
-        build_struct_tree(tc, &d, &link_annot_ids, &mut tree);
-        assert_eq!(tree.children.len(), 1, "only parent_id at root level");
-        // parent group: Leaf(parent_tc_id) + Group(child). Use a matches! guard
-        // to inspect the inner structure without a let-else panic arm that would
-        // be unreachable in a passing test and flagged by coverage tools.
-        assert!(
-            matches!(
-                &tree.children[0],
-                Node::Group(g)
-                    if g.children.len() == 2 && matches!(g.children[1], Node::Group(_))
-            ),
-            "root Group should contain Leaf + nested child Group"
-        );
-    }
-
-    // --- build_metadata ---
-    //
-    // krilla::metadata::Metadata fields are pub(crate), so we use Debug formatting
-    // to assert field values where meaningful behavior needs verification.
-
-    #[test]
-    fn build_metadata_default_config_does_not_panic() {
-        // Config::default() has producer=Some("fulgur") — exercises the producer
-        // branch. All other optional fields are None / empty, so their branches
-        // are skipped without panicking.
-        let config = Config::default();
-        let meta = build_metadata(&config, None);
-        let debug = format!("{meta:?}");
-        assert!(
-            debug.contains("\"fulgur\""),
-            "default producer should appear in metadata"
-        );
-    }
-
-    #[test]
-    fn build_metadata_config_title_overrides_html_title() {
-        // config.title is Some → effective_title = Some("Config Title"), html_title ignored.
+    fn metadata_falls_back_to_html_and_omits_invalid_dates() {
         let config = Config {
-            title: Some("Config Title".to_string()),
+            creation_date: Some("not-a-date".into()),
             ..Default::default()
         };
         let meta = build_metadata(&config, Some("HTML Title"));
-        let debug = format!("{meta:?}");
-        assert!(
-            debug.contains("\"Config Title\""),
-            "config.title should take priority"
-        );
-        assert!(
-            !debug.contains("\"HTML Title\""),
-            "html_title should be ignored when config.title is set"
-        );
-    }
-
-    #[test]
-    fn build_metadata_html_title_fallback_when_config_title_none() {
-        // config.title is None → effective_title = html_title via .or().
-        let config = Config::default();
-        let meta = build_metadata(&config, Some("HTML Title"));
-        let debug = format!("{meta:?}");
-        assert!(
-            debug.contains("\"HTML Title\""),
-            "html_title should be used as fallback when config.title is None"
-        );
-    }
-
-    #[test]
-    fn build_metadata_with_authors() {
-        let config = Config {
-            authors: vec!["Alice".to_string(), "Bob".to_string()],
-            ..Default::default()
-        };
-        let _ = build_metadata(&config, None);
-    }
-
-    #[test]
-    fn build_metadata_with_description() {
-        let config = Config {
-            description: Some("A test document.".to_string()),
-            ..Default::default()
-        };
-        let _ = build_metadata(&config, None);
-    }
-
-    #[test]
-    fn build_metadata_with_keywords() {
-        let config = Config {
-            keywords: vec!["rust".to_string(), "pdf".to_string()],
-            ..Default::default()
-        };
-        let _ = build_metadata(&config, None);
-    }
-
-    #[test]
-    fn build_metadata_with_lang() {
-        let config = Config {
-            lang: Some("ja".to_string()),
-            ..Default::default()
-        };
-        let _ = build_metadata(&config, None);
-    }
-
-    #[test]
-    fn build_metadata_with_creator() {
-        let config = Config {
-            creator: Some("FulgurTest".to_string()),
-            ..Default::default()
-        };
-        let _ = build_metadata(&config, None);
-    }
-
-    #[test]
-    fn build_metadata_with_valid_creation_date() {
-        // Exercises the `if let Some(dt) = parse_datetime(date_str)` true branch.
-        // Debug output shows `creation_date: Some(...)` when the date is valid.
-        let config = Config {
-            creation_date: Some("2026-05-12T10:30:00".to_string()),
-            ..Default::default()
-        };
-        let meta = build_metadata(&config, None);
-        let debug = format!("{meta:?}");
-        assert!(
-            debug.contains("creation_date: Some"),
-            "valid ISO-8601 date should be parsed and set: {debug}"
-        );
-    }
-
-    #[test]
-    fn build_metadata_with_invalid_creation_date_does_not_set_date() {
-        // parse_datetime returns None → the inner `if let Some(dt)` arm is skipped,
-        // leaving creation_date unset on the Metadata struct.
-        let config = Config {
-            creation_date: Some("not-a-date".to_string()),
-            ..Default::default()
-        };
-        let meta = build_metadata(&config, None);
-        let debug = format!("{meta:?}");
-        assert!(
-            debug.contains("creation_date: None"),
-            "invalid date should leave creation_date as None: {debug}"
-        );
+        assert_eq!(meta.title, Some("HTML Title"));
+        assert_eq!(meta.producer, Some("fulgur"));
+        assert_eq!(meta.created, None);
     }
 
     #[test]
@@ -5642,7 +5499,15 @@ mod tests {
             creation_date: Some("2026-01-01".to_string()),
             ..Default::default()
         };
-        let _ = build_metadata(&config, None);
+        let meta = build_metadata(&config, Some("HTML Title"));
+        assert_eq!(meta.title, Some("Full Test Title"));
+        assert_eq!(meta.authors, ["Author A"]);
+        assert_eq!(meta.description, Some("Full description."));
+        assert_eq!(meta.keywords, ["key1", "key2"]);
+        assert_eq!(meta.language, Some("en"));
+        assert_eq!(meta.creator, Some("Creator App"));
+        assert_eq!(meta.producer, Some("Fulgur PDF"));
+        assert_eq!(meta.created.unwrap().components(), (2026, 1, 1, 0, 0, 0));
     }
 
     // --- paragraph_lines_for_page: inline-image computed_y rebasing ---
@@ -5692,63 +5557,6 @@ mod tests {
     }
 
     // --- build_struct_tree: H run_entry with missing / empty paragraph ---
-
-    #[test]
-    fn build_struct_tree_run_entry_h_no_paragraph_no_backfill() {
-        // H node uses per-run tagging but has NO paragraph in drawables.
-        // The backfill loop's `if let Some(para)` arm yields None → silent skip.
-        let node_id: usize = 40;
-        let id = make_identifier();
-        let mut tc = crate::draw_primitives::TagCollector::new();
-        tc.record_run(
-            node_id,
-            crate::draw_primitives::ParagraphRunItem::Content(id),
-        );
-        let mut d = Drawables::new();
-        d.semantics.insert(node_id, make_h1_semantic_entry(None));
-        let link_annot_ids: BTreeMap<usize, Vec<Identifier>> = BTreeMap::new();
-        let mut tree = TagTree::new();
-        build_struct_tree(tc, &d, &link_annot_ids, &mut tree);
-        assert_eq!(tree.children.len(), 1);
-        assert!(matches!(tree.children[0], Node::Group(_)));
-    }
-
-    #[test]
-    fn build_struct_tree_run_entry_h_empty_title_no_backfill() {
-        // H node uses per-run tagging; paragraph exists but contains only an
-        // InlineBox (no Text runs). extract_heading_title returns "" →
-        // `if !title.is_empty()` is false → heading_titles entry is NOT inserted.
-        let node_id: usize = 41;
-        let id = make_identifier();
-        let mut tc = crate::draw_primitives::TagCollector::new();
-        tc.record_run(
-            node_id,
-            crate::draw_primitives::ParagraphRunItem::Content(id),
-        );
-        let mut d = Drawables::new();
-        d.semantics.insert(node_id, make_h1_semantic_entry(None));
-        let ib = crate::paragraph::InlineBoxItem {
-            node_id: None,
-            width: 50.0_f32.as_pt(),
-            height: 20.0_f32.as_pt(),
-            x_offset: crate::units::Pt::ZERO,
-            computed_y: crate::units::Pt::ZERO,
-            link: None,
-            opacity: 1.0,
-            visible: true,
-        };
-        let line = crate::paragraph::ShapedLine {
-            height: 16.0_f32.as_pt(),
-            baseline: 12.0_f32.as_pt(),
-            items: vec![crate::paragraph::LineItem::InlineBox(ib)],
-        };
-        d.paragraphs.insert(node_id, make_para(vec![line]));
-        let link_annot_ids: BTreeMap<usize, Vec<Identifier>> = BTreeMap::new();
-        let mut tree = TagTree::new();
-        build_struct_tree(tc, &d, &link_annot_ids, &mut tree);
-        assert_eq!(tree.children.len(), 1);
-        assert!(matches!(tree.children[0], Node::Group(_)));
-    }
 
     // --- build_page_skip_sets: table overflow_clip with empty descendants ---
 
@@ -5816,11 +5624,7 @@ mod tests {
         let rule = rule_spec(3.0, crate::column_css::ColumnRuleStyle::Solid);
         let stroke = build_multicol_stroke(&rule).expect("solid rule should return Some");
         assert!(stroke.dash.is_none(), "solid rule should have no dash");
-        assert_eq!(
-            stroke.line_cap,
-            krilla::paint::LineCap::Butt,
-            "solid default cap is Butt"
-        );
+        assert!(!stroke.round, "solid default cap is Butt");
         assert!(
             (stroke.width - 3.0).abs() < 0.001,
             "width should match rule.width"
@@ -5833,8 +5637,7 @@ mod tests {
         let rule = rule_spec(w, crate::column_css::ColumnRuleStyle::Dashed);
         let stroke = build_multicol_stroke(&rule).expect("dashed rule should return Some");
         let dash = stroke.dash.expect("dashed rule should have a dash");
-        assert_eq!(dash.array, vec![w * 3.0, w * 2.0], "dash array is [3w, 2w]");
-        assert!((dash.offset - 0.0).abs() < 0.001, "dash offset should be 0");
+        assert_eq!(dash, [w * 3.0, w * 2.0], "dash array is [3w, 2w]");
     }
 
     #[test]
@@ -5842,100 +5645,14 @@ mod tests {
         let w = 2.0_f32;
         let rule = rule_spec(w, crate::column_css::ColumnRuleStyle::Dotted);
         let stroke = build_multicol_stroke(&rule).expect("dotted rule should return Some");
-        assert_eq!(
-            stroke.line_cap,
-            krilla::paint::LineCap::Round,
-            "dotted cap is Round"
-        );
+        assert!(stroke.round, "dotted cap is Round");
         let dash = stroke.dash.expect("dotted rule should have a dash");
-        assert_eq!(dash.array, vec![0.0, w * 2.0], "dash array is [0, 2w]");
-        assert!((dash.offset - 0.0).abs() < 0.001, "dash offset should be 0");
+        assert_eq!(dash, [0.0, w * 2.0], "dash array is [0, 2w]");
     }
 
     // --- build_struct_tree: missing branches ---
 
-    #[test]
-    fn build_struct_tree_run_entry_p_tag_skips_heading_backfill() {
-        // A node in run_entries with PdfTag::P (not H).
-        // The backfill loop's `if matches!(entry.tag, PdfTag::H { .. })` is false → skip.
-        // The tree should still build correctly via build_tag_group's run_entries branch.
-        let node_id: usize = 50;
-        let id = make_identifier();
-        let mut tc = crate::draw_primitives::TagCollector::new();
-        tc.record_run(
-            node_id,
-            crate::draw_primitives::ParagraphRunItem::Content(id),
-        );
-        let mut d = Drawables::new();
-        d.semantics.insert(node_id, make_p_semantic_entry(None));
-        let link_annot_ids: BTreeMap<usize, Vec<Identifier>> = BTreeMap::new();
-        let mut tree = TagTree::new();
-        build_struct_tree(tc, &d, &link_annot_ids, &mut tree);
-        assert_eq!(tree.children.len(), 1, "one root Group");
-        assert!(matches!(tree.children[0], Node::Group(_)));
-    }
-
-    #[test]
-    fn build_struct_tree_run_entry_h_already_in_heading_titles_continues() {
-        // A node appears in both tc_entries (populating heading_titles) AND run_entries.
-        // The backfill loop's `if heading_titles.contains_key(&node_id) { continue; }` fires.
-        let node_id: usize = 60;
-        let tc_id = make_identifier();
-        let run_id = make_identifier();
-        let mut tc = crate::draw_primitives::TagCollector::new();
-        tc.record(
-            node_id,
-            crate::tagging::PdfTag::H { level: 1 },
-            tc_id,
-            Some("Pre-existing title".to_string()),
-        );
-        tc.record_run(
-            node_id,
-            crate::draw_primitives::ParagraphRunItem::Content(run_id),
-        );
-        let mut d = Drawables::new();
-        d.semantics.insert(node_id, make_h1_semantic_entry(None));
-        let text_line = make_shaped_line(vec![crate::paragraph::LineItem::Text(make_glyph_run(
-            "Different title",
-            None,
-        ))]);
-        d.paragraphs.insert(node_id, make_para(vec![text_line]));
-        let link_annot_ids: BTreeMap<usize, Vec<Identifier>> = BTreeMap::new();
-        let mut tree = TagTree::new();
-        build_struct_tree(tc, &d, &link_annot_ids, &mut tree);
-        assert_eq!(tree.children.len(), 1, "one root Group");
-        assert!(matches!(tree.children[0], Node::Group(_)));
-    }
-
     // --- decode_image_for_v2: Jpeg and Gif format branches ---
-
-    fn make_image_entry(
-        format: crate::image::ImageFormat,
-        data: Vec<u8>,
-    ) -> crate::drawables::ImageEntry {
-        crate::drawables::ImageEntry {
-            image_data: Arc::new(data),
-            format,
-            width: 10.0_f32.as_pt(),
-            height: 10.0_f32.as_pt(),
-            opacity: 1.0,
-            visible: true,
-        }
-    }
-
-    #[test]
-    fn decode_image_for_v2_jpeg_invalid_data_returns_none() {
-        let entry = make_image_entry(crate::image::ImageFormat::Jpeg, vec![0xFF, 0xD8, 0xFF]);
-        let result = decode_image_for_v2(&entry);
-        assert!(result.is_none(), "invalid JPEG bytes should return None");
-    }
-
-    #[test]
-    fn decode_image_for_v2_gif_invalid_data_returns_none() {
-        let entry = make_image_entry(crate::image::ImageFormat::Gif, b"GIF89a".to_vec());
-        let result = decode_image_for_v2(&entry);
-        assert!(result.is_none(), "invalid GIF bytes should return None");
-    }
 
     // --- MarginBoxRenderer::new: non-empty GCPM mapping branches ---
 
@@ -5963,6 +5680,7 @@ mod tests {
             &store,
             &[],
             false,
+            Vec::new(),
             &geom,
             &HashMap::new(),
             1,
@@ -5989,6 +5707,7 @@ mod tests {
             &store,
             &[],
             false,
+            Vec::new(),
             &geom,
             &HashMap::new(),
             1,
@@ -6431,7 +6150,7 @@ mod tests {
     #[test]
     fn render_smoke_png_image_decode_success() {
         // Exercises decode_image_for_v2's Png branch with valid data, ensuring
-        // ImageFormat::to_krilla_image returns Ok and draw_image_inner_paint fires.
+        // The image decodes successfully and draw_image_inner_paint fires.
         let mut bundle = crate::asset::AssetBundle::default();
         bundle.add_image("red.png", RED_1X1_PNG.to_vec());
         let pdf = crate::engine::Engine::builder()
@@ -6473,15 +6192,19 @@ mod tests {
     // --- PDF/UA mode (Validator::UA1) ---
 
     #[test]
+    #[cfg(feature = "verapdf")]
+    #[ignore = "requires veraPDF"]
     fn render_smoke_pdf_ua_mode() {
-        // Exercises the Validator::UA1 configuration branch in render_v2:
-        // Configuration::new_with_validator(Validator::UA1) when config.pdf_ua = true.
-        // pdf_ua implies both enable_tagging and effective_bookmarks.
-        // PDF/UA-1 requires a document title (NoDocumentTitle validation).
-        let pdf = crate::engine::Engine::builder()
+        let builder = crate::engine::Engine::builder()
             .pdf_ua(true)
             .lang("en")
-            .title("PDF/UA Test Document")
+            .title("PDF/UA Test Document");
+
+        let builder = builder.verapdf(
+            std::env::var_os("VERAPDF").unwrap_or_else(|| "verapdf".into()),
+            None,
+        );
+        let pdf = builder
             .build()
             .render(
                 r#"<!doctype html><html><body>
@@ -6627,11 +6350,7 @@ mod tests {
             ..Default::default()
         };
         let meta = build_metadata(&config, None);
-        let debug = format!("{meta:?}");
-        assert!(
-            debug.contains("producer: None"),
-            "producer:None should leave the metadata producer field unset: {debug}"
-        );
+        assert_eq!(meta.producer, None);
     }
 
     // --- multi-page document with tall content (is_split paths) ---
@@ -7382,7 +7101,7 @@ mod tests {
         // When a tagged <p> sequence is open (`in_marked_content = true`),
         // any nested dispatch_fragment call for an inline-block span inside
         // the paragraph also calls try_start_tagged — which returns None at
-        // line 1000 to prevent a Krilla `can't start marked content twice` panic.
+        // this point to keep the outer mark.
         let pdf = render_html_tagged(
             r#"<!doctype html><html><body>
             <p>Outer text

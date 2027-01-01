@@ -1,6 +1,6 @@
 [package]
 name = "fulgur-ruby"
-version = "0.44.0"
+version = "0.49.0"
 # rb_sys cross-gem-action は `directory: crates/fulgur-ruby` のみをコンテナに
 # マウントするため、この Cargo.toml は workspace root 不在でも cargo metadata
 # を解決できる必要がある。したがって workspace 継承 (`.workspace = true`) は
@@ -21,7 +21,7 @@ crate-type = ["cdylib", "rlib"]
 ruby-api = ["dep:magnus", "dep:rb-sys"]
 
 [dependencies]
-fulgur = { path = "../fulgur" }
+fulgur = { path = "../fulgur", default-features = false }
 base64 = "0.23"
 magnus = { version = "0.9", optional = true }
 rb-sys = { version = "0.9", optional = true }

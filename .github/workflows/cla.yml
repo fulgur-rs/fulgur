@@ -24,7 +24,7 @@ jobs:
 
     steps:
       - name: CLA Assistant
-        uses: fulgur-rs/cla-assistant-lite@a4b4fee802dfbe0bbad78557fdcf78b31c1006d7 # fulgur-rs fork of v2.6.1 with Node 24 runtime
+        uses: fulgur-rs/cla-assistant-lite@node24
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:

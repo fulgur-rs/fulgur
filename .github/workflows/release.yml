@@ -52,58 +52,48 @@ jobs:
     strategy:
       matrix:
         include:
+          # The GNU binaries run on this Ubuntu's glibc and later, so keep the
+          # version fixed. Its mold is too old; use Rust's default linker.
           - target: x86_64-unknown-linux-gnu
-            os: ubuntu-latest
+            os: ubuntu-22.04
             archive: tar.gz
-            rustflags: "-C link-arg=-fuse-ld=mold"
-            install-mold: true
+            rustflags: ""
           - target: x86_64-unknown-linux-musl
             os: ubuntu-latest
             archive: tar.gz
             rustflags: ""
-            install-mold: false
           - target: aarch64-unknown-linux-gnu
-            os: ubuntu-24.04-arm
+            os: ubuntu-22.04-arm
             archive: tar.gz
-            rustflags: "-C link-arg=-fuse-ld=mold"
-            install-mold: true
+            rustflags: ""
           - target: aarch64-apple-darwin
             os: macos-latest
             archive: tar.gz
             rustflags: ""
-            install-mold: false
           - target: x86_64-apple-darwin
             os: macos-latest
             archive: tar.gz
             rustflags: ""
-            install-mold: false
           - target: x86_64-pc-windows-msvc
             os: windows-latest
             archive: zip
             rustflags: "-C linker=lld-link"
-            install-mold: false
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+      - uses: actions/checkout@v7.0.0
         with:
           ref: "v${{ needs.setup.outputs.version }}"
           # Read-only checkout (build binaries / publish npm from artifacts);
           # no push happens here, so don't leave the token in .git/config.
           persist-credentials: false
 
-      - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8  # stable
-        with:
-          # SHA pin drops the `@stable` ref, so name the channel explicitly —
-          # the action infers the toolchain from the ref name otherwise.
-          toolchain: stable
-          targets: ${{ matrix.target }}
+      - run: |
+          rustup toolchain install
+          rustup target add ${{ matrix.target }}
 
-      - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4  # v2.9.1
+      - uses: Swatinem/rust-cache@v2.9.1
         with:
-          shared-key: ${{ matrix.target }}-release
-
-      - name: Install mold
-        if: matrix.install-mold
-        run: sudo apt-get update && sudo apt-get install -y mold
+          # The action's key does not distinguish Ubuntu versions.
+          shared-key: ${{ matrix.target }}-${{ matrix.os }}-release
 
       - name: Configure linker
         if: matrix.rustflags != ''
@@ -116,6 +106,10 @@ jobs:
 
       - name: Build CLI for GitHub Release and npm
         run: cargo build --locked --release --bin fulgur -p fulgur-cli --target ${{ matrix.target }} --features raikiri
+
+      - name: Check glibc and CPU requirements
+        if: endsWith(matrix.target, '-linux-gnu')
+        run: python3 scripts/release/check_linux_compat.py "target/${{ matrix.target }}/release/fulgur"
 
       - name: Package (unix)
         if: matrix.archive == 'tar.gz'
@@ -143,12 +137,12 @@ jobs:
           New-Item -ItemType Directory -Force npm-bin
           Copy-Item "target/${{ matrix.target }}/release/fulgur.exe" "npm-bin/fulgur.exe"
 
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+      - uses: actions/upload-artifact@v7.0.1
         with:
           name: npm-${{ matrix.target }}
           path: npm-bin/
 
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+      - uses: actions/upload-artifact@v7.0.1
         with:
           name: fulgur-${{ matrix.target }}
           path: fulgur-v${{ needs.setup.outputs.version }}-${{ matrix.target }}.*
@@ -172,7 +166,7 @@ jobs:
       # the checkout to the tag that fired this workflow (release-plz just
       # created it), so we read the exact CHANGELOG that shipped in the
       # release commit. Sparse-checkout keeps the tree minimal.
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+      - uses: actions/checkout@v7.0.0
         with:
           ref: "v${{ needs.setup.outputs.version }}"
           persist-credentials: false
@@ -180,7 +174,7 @@ jobs:
             CHANGELOG.md
           sparse-checkout-cone-mode: false
 
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
+      - uses: actions/download-artifact@v8.0.1
         with:
           path: artifacts
           pattern: 'fulgur-*'
@@ -192,7 +186,7 @@ jobs:
       # 手順は docs/RELEASE_SETUP.md を参照。
       - name: Generate App token for release publish
         id: app-token
-        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1  # v3.2.0
+        uses: actions/create-github-app-token@v3.2.0
         with:
           app-id: ${{ secrets.RELEASE_APP_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
@@ -276,20 +270,20 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+      - uses: actions/checkout@v7.0.0
         with:
           ref: "v${{ needs.setup.outputs.version }}"
           # Read-only checkout (build binaries / publish npm from artifacts);
           # no push happens here, so don't leave the token in .git/config.
           persist-credentials: false
 
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020  # v7.0.0
+      - uses: actions/setup-node@v7.0.0
         with:
           node-version: '24'
           registry-url: 'https://registry.npmjs.org'
 
       - name: Download all npm artifacts
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
+        uses: actions/download-artifact@v8.0.1
         with:
           pattern: npm-*
           path: npm-artifacts

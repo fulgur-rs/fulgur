@@ -65,7 +65,7 @@ pub(super) fn try_convert(
             pseudo::build_inline_pseudo_image(p, content_box.width, content_box.height, ctx.assets)
         })
         .map(|mut img| {
-            pseudo::attach_link_to_inline_image(&mut img, doc, node.id);
+            pseudo::attach_link_to_inline_image(&mut img, doc, node.id, &mut ctx.link_cache);
             img
         });
     let after_inline = node
@@ -76,7 +76,7 @@ pub(super) fn try_convert(
             pseudo::build_inline_pseudo_image(p, content_box.width, content_box.height, ctx.assets)
         })
         .map(|mut img| {
-            pseudo::attach_link_to_inline_image(&mut img, doc, node.id);
+            pseudo::attach_link_to_inline_image(&mut img, doc, node.id, &mut ctx.link_cache);
             img
         });
 
@@ -275,12 +275,9 @@ pub(super) fn recalculate_paragraph_line_boxes(lines: &mut [ShapedLine]) {
     }
 }
 
-/// Walk up from `start_id` to find the closest `<a href>` ancestor and
-/// build a `LinkSpan`.
-pub(super) fn resolve_enclosing_anchor(
-    doc: &BaseDocument,
-    start_id: usize,
-) -> Option<(usize, LinkSpan)> {
+/// Walk up from `start_id` to find the closest `<a>` ancestor. Returns `None`
+/// if it has no destination.
+pub(super) fn enclosing_anchor(doc: &BaseDocument, start_id: usize) -> Option<usize> {
     let mut cur = Some(start_id);
     let mut depth: usize = 0;
     while let Some(id) = cur {
@@ -288,26 +285,52 @@ pub(super) fn resolve_enclosing_anchor(
             return None;
         }
         let node = doc.get_node(id)?;
-        if let NodeData::Element(el) = &node.data {
-            if el.name.local.as_ref() == "a" {
-                let href = crate::blitz_adapter::get_attr(el, "href")?.trim();
-                if href.is_empty() {
-                    return None;
-                }
-                let target = if let Some(frag) = href.strip_prefix('#') {
-                    LinkTarget::Internal(Arc::new(frag.to_string()))
-                } else {
-                    LinkTarget::External(Arc::new(href.to_string()))
-                };
-                let alt = crate::blitz_adapter::element_text(doc, id);
-                let alt_text = if alt.is_empty() { None } else { Some(alt) };
-                return Some((id, LinkSpan { target, alt_text }));
-            }
+        if let NodeData::Element(el) = &node.data
+            && el.name.local.as_ref() == "a"
+        {
+            let href = crate::blitz_adapter::get_attr(el, "href")?;
+            return (!href.trim().is_empty()).then_some(id);
         }
         cur = node.parent;
         depth += 1;
     }
     None
+}
+
+/// Build the `LinkSpan` of an anchor found by [`enclosing_anchor`]. This reads
+/// the whole link for its name, so do it once per anchor.
+pub(super) fn link_span(
+    doc: &BaseDocument,
+    anchor_id: usize,
+    names: &crate::blitz_adapter::ReferencedNames,
+) -> Option<LinkSpan> {
+    let el = doc.get_node(anchor_id)?.element_data()?;
+    let href = crate::blitz_adapter::get_attr(el, "href")?.trim();
+    let target = if let Some(frag) = href.strip_prefix('#') {
+        LinkTarget::Internal(Arc::new(frag.to_string()))
+    } else {
+        LinkTarget::External(Arc::new(href.to_string()))
+    };
+    let alt_text = crate::blitz_adapter::explicit_name(doc, el, names)
+        .or_else(|| crate::blitz_adapter::link_text(doc, anchor_id, names))
+        .or_else(|| {
+            get_attr(el, "title")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        });
+    Some(LinkSpan { target, alt_text })
+}
+
+/// Resolve the closest link around `start_id` without a cache.
+#[cfg(test)]
+fn resolve_enclosing_anchor(
+    doc: &BaseDocument,
+    start_id: usize,
+    names: &crate::blitz_adapter::ReferencedNames,
+) -> Option<(usize, LinkSpan)> {
+    let id = enclosing_anchor(doc, start_id)?;
+    Some((id, link_span(doc, id, names)?))
 }
 
 /// CSS 2.1 §10.8.1: return the offset from an inline-block's top edge to
@@ -475,7 +498,7 @@ pub(super) fn extract_paragraph(
                     let run = glyph_run.run();
                     let font_ref = run.font();
                     let font_index = font_ref.index;
-                    let font_arc = ctx.get_or_insert_font(font_ref);
+                    let font_arc = ctx.font_cache.resolve(font_ref);
                     let font_size_parley = run.font_size();
                     let font_size = font_size_parley.as_px().in_pt();
 
@@ -500,7 +523,7 @@ pub(super) fn extract_paragraph(
                     let mut annotated = run
                         .visual_clusters()
                         .flat_map(|cluster| {
-                            let r = cluster.text_range();
+                            let r = cluster_source_range(&cluster);
                             cluster.glyphs().map(move |g| (r.clone(), g))
                         })
                         .skip(glyph_start);
@@ -528,6 +551,14 @@ pub(super) fn extract_paragraph(
                     }
 
                     if !glyphs.is_empty() {
+                        if ctx.capture_inline {
+                            Arc::make_mut(&mut out.inline_tags).capture(
+                                doc,
+                                node.id,
+                                brush.id,
+                                glyphs[0].text_range.start,
+                            );
+                        }
                         let run_text = Arc::clone(&text);
                         let run_x_offset = glyph_run.offset().as_px().in_pt();
                         items.push(LineItem::Text(ShapedGlyphRun {
@@ -545,11 +576,43 @@ pub(super) fn extract_paragraph(
                 }
                 parley::PositionedLayoutItem::InlineBox(positioned) => {
                     let node_id = positioned.id as usize;
+                    // Parley reserves the margin box. Blitz has already
+                    // resolved both margins in the unrounded border box.
+                    // Paragraph dispatch adds the container inset itself.
+                    let mut x = positioned.x;
+                    let mut width = positioned.width;
+                    let mut top = positioned.y;
+                    let mut height = positioned.height;
                     if let Some(box_node) = doc.get_node(node_id) {
-                        if positioned::is_absolutely_positioned(box_node)
-                            && is_pseudo_node(doc, box_node)
+                        if ctx.capture_inline
+                            && let Some(parent) = box_node.parent
                         {
-                            continue;
+                            Arc::make_mut(&mut out.inline_tags)
+                                .capture_box(doc, node.id, node_id, parent);
+                        }
+                        if positioned::is_absolutely_positioned(box_node) {
+                            if is_pseudo_node(doc, box_node) {
+                                continue;
+                            }
+                        } else {
+                            let container = &node.unrounded_layout;
+                            let layout = &box_node.unrounded_layout;
+                            // Avoid subtracting insets from an already correct
+                            // Parley coordinate when the leading margin is zero.
+                            let margin = box_node.style.margin;
+                            let zero = taffy::LengthPercentageAuto::length(0.);
+                            if margin.left != zero {
+                                x = layout.location.x
+                                    - container.padding.left
+                                    - container.border.left;
+                            }
+                            if margin.top != zero {
+                                top = layout.location.y
+                                    - container.padding.top
+                                    - container.border.top;
+                            }
+                            width = layout.size.width;
+                            height = layout.size.height;
                         }
                     }
                     // Mark before recursing so we can compute the inline-box
@@ -573,16 +636,19 @@ pub(super) fn extract_paragraph(
                         .insert(node_id, descendants);
 
                     let link = ctx.link_cache.lookup(doc, node_id);
-                    let height = positioned.height.as_px().in_pt();
+                    let height = height.as_px().in_pt();
                     // Read baseline from `out` (Drawables). The Drawables-aware
                     // lookup queries `out.paragraphs[node_id]` (and
                     // `block_styles[node_id]` for top-inset) directly.
-                    let baseline_shift =
-                        inline_box_baseline_offset_from_drawables(doc, out, node_id)
-                            .map(|bo| height - bo)
-                            .unwrap_or(crate::units::Pt::ZERO);
-                    let computed_y =
-                        positioned.y.as_px().in_pt() - accumulated_line_top + baseline_shift;
+                    // A content baseline is measured from the border box.
+                    // Without one, align the bottom margin edge and offset
+                    // the painted box by the resolved top margin.
+                    let computed_y = inline_box_baseline_offset_from_drawables(doc, out, node_id)
+                        .map(|bo| {
+                            positioned.y.as_px().in_pt() - accumulated_line_top
+                                + (positioned.height.as_px().in_pt() - bo)
+                        })
+                        .unwrap_or_else(|| top.as_px().in_pt() - accumulated_line_top);
                     let visible = doc
                         .get_node(node_id)
                         .map(super::style::extract_opacity_visible)
@@ -590,9 +656,9 @@ pub(super) fn extract_paragraph(
                         .unwrap_or(true);
                     items.push(LineItem::InlineBox(InlineBoxItem {
                         node_id: content,
-                        width: positioned.width.as_px().in_pt(),
+                        width: width.as_px().in_pt(),
                         height,
-                        x_offset: positioned.x.as_px().in_pt(),
+                        x_offset: x.as_px().in_pt(),
                         computed_y,
                         link,
                         opacity: 1.0,
@@ -1146,7 +1212,7 @@ mod tests {
         let doc = parse_doc("<html><body><div><span>text</span></div></body></html>");
         let span_id = find_tag(&doc, "span");
         assert!(
-            super::resolve_enclosing_anchor(doc.deref(), span_id).is_none(),
+            super::resolve_enclosing_anchor(doc.deref(), span_id, &Default::default()).is_none(),
             "no <a> ancestor must return None"
         );
     }
@@ -1157,7 +1223,7 @@ mod tests {
             r#"<html><body><a href="https://example.com"><span>link</span></a></body></html>"#,
         );
         let span_id = find_tag(&doc, "span");
-        let result = super::resolve_enclosing_anchor(doc.deref(), span_id);
+        let result = super::resolve_enclosing_anchor(doc.deref(), span_id, &Default::default());
         assert!(result.is_some(), "external href must produce Some");
         let (_anchor_id, link_span) = result.unwrap();
         match &link_span.target {
@@ -1173,7 +1239,7 @@ mod tests {
         let doc =
             parse_doc(r##"<html><body><a href="#section"><span>link</span></a></body></html>"##);
         let span_id = find_tag(&doc, "span");
-        let result = super::resolve_enclosing_anchor(doc.deref(), span_id);
+        let result = super::resolve_enclosing_anchor(doc.deref(), span_id, &Default::default());
         assert!(result.is_some(), "fragment href must produce Some");
         match &result.unwrap().1.target {
             LinkTarget::Internal(frag) => {
@@ -1188,7 +1254,7 @@ mod tests {
         let doc = parse_doc(r#"<html><body><a href=""><span>link</span></a></body></html>"#);
         let span_id = find_tag(&doc, "span");
         assert!(
-            super::resolve_enclosing_anchor(doc.deref(), span_id).is_none(),
+            super::resolve_enclosing_anchor(doc.deref(), span_id, &Default::default()).is_none(),
             "empty href must return None"
         );
     }
@@ -1198,7 +1264,7 @@ mod tests {
         let doc = parse_doc(r#"<html><body><a><span>no href</span></a></body></html>"#);
         let span_id = find_tag(&doc, "span");
         assert!(
-            super::resolve_enclosing_anchor(doc.deref(), span_id).is_none(),
+            super::resolve_enclosing_anchor(doc.deref(), span_id, &Default::default()).is_none(),
             "<a> with no href attr → None"
         );
     }
@@ -1208,7 +1274,7 @@ mod tests {
         let doc =
             parse_doc(r#"<html><body><a href="https://example.com">Click here</a></body></html>"#);
         let a_id = find_tag(&doc, "a");
-        let result = super::resolve_enclosing_anchor(doc.deref(), a_id);
+        let result = super::resolve_enclosing_anchor(doc.deref(), a_id, &Default::default());
         let (_, span) = result.expect("anchor finds itself");
         assert!(
             span.alt_text.is_some(),
@@ -1226,7 +1292,7 @@ mod tests {
             r#"<html><body><a href="https://example.com"><div><p><span>deep</span></p></div></a></body></html>"#,
         );
         let span_id = find_tag(&doc, "span");
-        let result = super::resolve_enclosing_anchor(doc.deref(), span_id);
+        let result = super::resolve_enclosing_anchor(doc.deref(), span_id, &Default::default());
         let (_, span) = result.expect("anchor found via multi-level walk");
         match &span.target {
             LinkTarget::External(url) => {
@@ -1242,7 +1308,8 @@ mod tests {
             parse_doc(r#"<html><body><a href="https://x.com"><span>x</span></a></body></html>"#);
         let span_id = find_tag(&doc, "span");
         let anchor_id = find_tag(&doc, "a");
-        let (returned_id, _) = super::resolve_enclosing_anchor(doc.deref(), span_id).unwrap();
+        let (returned_id, _) =
+            super::resolve_enclosing_anchor(doc.deref(), span_id, &Default::default()).unwrap();
         assert_eq!(
             returned_id, anchor_id,
             "returned id must be the <a> node's id, not the span's"

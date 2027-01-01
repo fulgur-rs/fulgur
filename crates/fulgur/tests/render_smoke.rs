@@ -14,30 +14,11 @@ use std::path::PathBuf;
 use fulgur::{AssetBundle, Engine};
 use tempfile::tempdir;
 
-/// Count `/Type /Page` objects (excluding the `/Type /Pages` page-tree
-/// root) directly from raw PDF bytes. Robust to whatever delimiter
-/// krilla emits after `/Type /Page` — unlike a fixed `"/Type /Page\n"`
-/// string match, which silently miscounts if the trailing byte ever
-/// changes. Mirrors the `page_count` helper used by the other
-/// pagination integration tests.
-fn page_count(pdf: &[u8]) -> usize {
-    let prefix = b"/Type /Page";
-    let mut count = 0;
-    let mut i = 0;
-    while i + prefix.len() < pdf.len() {
-        if &pdf[i..i + prefix.len()] == prefix {
-            // `/Type /Pages` (the tree root) has an alphanumeric next
-            // byte (`s`); a real page object is followed by a delimiter.
-            if !pdf[i + prefix.len()].is_ascii_alphanumeric() {
-                count += 1;
-            }
-            i += prefix.len();
-        } else {
-            i += 1;
-        }
-    }
-    count
-}
+mod support;
+use support::{
+    outline_titles, page_count,
+    structure::{check_document, child, table_attribute},
+};
 
 /// Concatenate every `ShapedGlyphRun` string across a paragraph's shaped
 /// lines — enough to identify a paragraph by its text content in the flat
@@ -105,7 +86,10 @@ fn tagged_render_with_noto(html: &str) -> Vec<u8> {
         .add_font_file(&font_path)
         .unwrap_or_else(|e| panic!("failed to load Noto Sans from {}: {e}", font_path.display()));
     assets.add_css("body { font-family: 'Noto Sans', sans-serif; }");
+    // Keep list markers on the bundled, embeddable font too. Platform
+    // fallbacks may prohibit the subset needed by the PDF writer.
     Engine::builder()
+        .system_fonts(false)
         .tagged(true)
         .lang("en")
         .assets(assets)
@@ -126,11 +110,7 @@ fn tagged_render_with_noto(html: &str) -> Vec<u8> {
 /// `Some("[pdftotext ...]")` with the underlying diagnostic embedded,
 /// so the caller's `assert!(text.contains(...))` fires with the error
 /// visible in the panic message instead of silently skipping.
-/// pdftotext walks the font's ToUnicode CMap to recover Unicode from
-/// CID-encoded TJ strings, which lopdf 0.40 cannot do — this is the
-/// replacement for the old ActualText hex grep, which was only viable
-/// while the now-fixed `text_range = 0..text_len` bug triggered
-/// Krilla's whole-paragraph ActualText path.
+/// Poppler resolves CID text through the embedded ToUnicode map.
 fn extract_pdf_text(pdf: &[u8]) -> Option<String> {
     let dir = tempdir().expect("tempdir");
     let path = dir.path().join("extract.pdf");
@@ -1122,11 +1102,7 @@ fn render_v2_smoke_paragraph_multi_fragment_slice() {
     let engine = fulgur::engine::Engine::builder().build();
     let pdf = engine.render(&html).expect("v2 render");
     assert!(!pdf.is_empty());
-    // Multi-page sanity check: multiple `Type /Page` entries (one per
-    // page object) — without slicing, only the first fragment would
-    // emit any glyphs.
-    let pdf_str = String::from_utf8_lossy(&pdf);
-    let page_count = pdf_str.matches("/Type /Page\n").count();
+    let page_count = page_count(&pdf);
     assert!(
         page_count >= 2,
         "expected multi-page output, got {page_count} pages"
@@ -1276,8 +1252,7 @@ fn render_v2_smoke_split_block_uses_per_slice_height() {
     assert!(!pdf.is_empty());
     // Sanity: must produce a multi-page PDF (the box straddles page
     // bottom).
-    let pdf_str = String::from_utf8_lossy(&pdf);
-    let page_count = pdf_str.matches("/Type /Page\n").count();
+    let page_count = page_count(&pdf);
     assert!(
         page_count >= 2,
         "expected multi-page output for split block, got {page_count}",
@@ -1348,8 +1323,7 @@ fn render_v2_smoke_body_opacity_multi_page_content_survives() {
     assert!(!pdf.is_empty());
     // Sanity: must be multi-page (filler 800pt + tail 132pt > A4
     // content height of ~842pt).
-    let pdf_str = String::from_utf8_lossy(&pdf);
-    let page_count = pdf_str.matches("/Type /Page\n").count();
+    let page_count = page_count(&pdf);
     assert!(
         page_count >= 2,
         "expected multi-page output for body-opacity test, got {page_count}",
@@ -1413,8 +1387,7 @@ fn render_v2_smoke_split_opacity_block_uses_per_slice_height() {
     let pdf = engine.render(html).expect("v2 render");
     assert!(!pdf.is_empty());
     // Multi-page sanity.
-    let pdf_str = String::from_utf8_lossy(&pdf);
-    let page_count = pdf_str.matches("/Type /Page\n").count();
+    let page_count = page_count(&pdf);
     assert!(
         page_count >= 2,
         "expected multi-page output for split-opacity test, got {page_count}",
@@ -1450,8 +1423,7 @@ fn render_v2_smoke_split_overflow_clip_block_uses_per_slice_height() {
     assert!(!pdf.is_empty());
     // Multi-page sanity (filler 600pt + clip 300pt + 12pt margin
     // = 912pt > A4 ~842pt content height).
-    let pdf_str = String::from_utf8_lossy(&pdf);
-    let page_count = pdf_str.matches("/Type /Page\n").count();
+    let page_count = page_count(&pdf);
     assert!(
         page_count >= 2,
         "expected multi-page output for split-overflow-clip test, got {page_count}",
@@ -1488,8 +1460,7 @@ fn render_v2_smoke_html_opacity_multi_page_content_survives() {
     let pdf = engine.render(html).expect("v2 render");
     assert!(!pdf.is_empty());
     // Multi-page sanity.
-    let pdf_str = String::from_utf8_lossy(&pdf);
-    let page_count = pdf_str.matches("/Type /Page\n").count();
+    let page_count = page_count(&pdf);
     assert!(
         page_count >= 2,
         "expected multi-page output for html-opacity test, got {page_count}",
@@ -1695,59 +1666,8 @@ fn nested_clipped_inline_blocks_do_not_amplify_output() {
     }
 }
 
-/// Count the `rg` (non-stroking RGB) operators selecting pure red in one
-/// decoded content stream.
-fn count_red_in_content(bytes: &[u8]) -> usize {
-    let Ok(content) = lopdf::content::Content::decode(bytes) else {
-        return 0;
-    };
-    content
-        .operations
-        .iter()
-        .filter(|op| op.operator == "rg" && op.operands.len() == 3)
-        .filter(|op| {
-            let channels: Vec<f32> = op
-                .operands
-                .iter()
-                .filter_map(|o| match o {
-                    lopdf::Object::Integer(i) => Some(*i as f32),
-                    lopdf::Object::Real(f) => Some(*f),
-                    _ => None,
-                })
-                .collect();
-            channels.len() == 3 && channels[0] > 0.9 && channels[1] < 0.1 && channels[2] < 0.1
-        })
-        .count()
-}
-
-/// Count pure-red fills across page content streams *and* form XObjects.
-///
-/// The XObject sweep is required for the opacity scope: `draw_with_opacity`
-/// paints into a transparency group, which krilla emits as a separate
-/// `/Subtype /Form` stream rather than inline in the page content.
-fn count_red_fill_ops(pdf: &[u8]) -> usize {
-    let doc = lopdf::Document::load_mem(pdf).expect("PDF must parse");
-    let mut count = 0;
-    for (_, page_id) in doc.get_pages() {
-        let bytes = doc.get_page_content(page_id);
-        count += count_red_in_content(&bytes);
-    }
-    for obj in doc.objects.values() {
-        let lopdf::Object::Stream(stream) = obj else {
-            continue;
-        };
-        let is_form = matches!(
-            stream.dict.get(b"Subtype").and_then(lopdf::Object::as_name),
-            Ok(b"Form")
-        );
-        if !is_form {
-            continue;
-        }
-        if let Ok(bytes) = stream.decompressed_content() {
-            count += count_red_in_content(&bytes);
-        }
-    }
-    count
+fn count_red_fill_ops(pdf: Vec<u8>) -> usize {
+    support::content_stream::page_ops(pdf).count_fills([255, 0, 0])
 }
 
 /// Regression: the inline-box subtree paints exactly once under *every*
@@ -1758,7 +1678,7 @@ fn count_red_fill_ops(pdf: &[u8]) -> usize {
 /// duplicate that stays a constant factor — the opacity wrapper, and a
 /// `<table>` with `overflow:hidden` around a cell's inline-block — is
 /// invisible to a rate test. Counting the red fill operator pins the
-/// invariant directly: one leaf, one `1 0 0 rg`.
+/// invariant directly: one leaf, one red fill.
 ///
 /// Before the fix the `overflow:hidden` table emitted the leaf twice
 /// (once from the cell's paragraph draw, once from
@@ -1775,7 +1695,7 @@ fn inline_box_subtree_paints_once_under_every_scope() {
             .build()
             .render(&nested_inline_blocks(1, scope))
             .expect("render");
-        let reds = count_red_fill_ops(&pdf);
+        let reds = count_red_fill_ops(pdf);
         assert_eq!(
             reds, 1,
             "inline-block leaf under `{scope}` painted {reds} times, expected 1 \
@@ -1809,7 +1729,7 @@ fn inline_box_under_block_scope_paints_exactly_once() {
             r#"<span style="display:inline-block;width:20px;height:20px;background:#ff0000"></span>"#,
         );
         let pdf = Engine::builder().build().render(&html).expect("render");
-        let reds = count_red_fill_ops(&pdf);
+        let reds = count_red_fill_ops(pdf);
         assert_eq!(
             reds, 1,
             "inline box inside a paragraph under block scope `{scope}` painted \
@@ -1852,7 +1772,7 @@ fn block_child_of_scoped_inline_block_still_paints() {
                  </div></body></html>"
             );
             let pdf = Engine::builder().build().render(&html).expect("render");
-            let reds = count_red_fill_ops(&pdf);
+            let reds = count_red_fill_ops(pdf);
             assert_eq!(
                 reds, 1,
                 "block child of an inline-block under scope `{scope}` \
@@ -1888,7 +1808,7 @@ fn inline_box_in_clipped_table_cell_paints_once() {
              </body></html>",
         );
         let pdf = Engine::builder().build().render(&html).expect("render");
-        let reds = count_red_fill_ops(&pdf);
+        let reds = count_red_fill_ops(pdf);
         assert_eq!(
             reds, 1,
             "inline-block leaf inside an `overflow:hidden` table painted {reds} times, \
@@ -1951,6 +1871,27 @@ fn render_v2_smoke_margin_box_renderer() {
     let engine = Engine::builder().build();
     let pdf = engine.render(html).expect("v2 render");
     assert!(!pdf.is_empty());
+}
+
+#[test]
+fn render_v2_smoke_margin_box_caches_past_entry_cap() {
+    // More pages than `MAX_MARGIN_BOX_CACHE_ENTRIES` (32) with per-page
+    // and fixed margin boxes on every edge kind, so the bounded measure /
+    // height / render caches fill and clear mid-render.
+    let pages = "<div class=\"p\">body</div>".repeat(48);
+    let html = format!(
+        r##"<!DOCTYPE html><html><head><style>
+        @page {{
+            size: A6; margin: 15mm;
+            @top-center {{ content: "Page " counter(page) " of " counter(pages); }}
+            @bottom-center {{ content: "Fixed footer"; }}
+            @left-middle {{ content: counter(page); }}
+        }}
+        .p {{ break-after: page; }}
+    </style></head><body>{pages}</body></html>"##
+    );
+    let pdf = Engine::builder().build().render(&html).expect("v2 render");
+    assert!(pdf.starts_with(b"%PDF"));
 }
 
 // ── PR #290 codecov patch coverage uplift ─────────────────────────────────
@@ -2539,7 +2480,7 @@ fn multicol_inline_root_split_emits_paragraph_slices_case_a() {
 /// runs at TWO distinct x positions corresponding to col 0 and col 1.
 ///
 /// Implementation note: we use `fulgur::inspect()` (which already
-/// implements CTM / text-matrix tracking via lopdf) on a tempfile-
+/// implements CTM / text-matrix tracking in the inspector) on a tempfile-
 /// written PDF, rather than re-implementing PDF text-stream parsing
 /// inline. Asserting at least two distinct `text_items[i].x` cluster
 /// values is sufficient to prove the slice override fired — before
@@ -2837,7 +2778,7 @@ fn multicol_with_inline_box_paragraph_falls_back_to_atomic() {
 ///    case is exercised — without this, the test is vacuous because
 ///    `paint_multicol_paragraph_slices`'s split branch is never
 ///    reached).
-/// 3. The PDF parses cleanly via `lopdf`.
+/// 3. The PDF parses cleanly with recovery disabled.
 /// 4. No `Tm` operator on any page lands outside the vertical visible
 ///    area (the bounds sweep — primary regression signal).
 #[test]
@@ -2879,12 +2820,9 @@ fn multicol_inline_root_split_skips_slices_outside_current_page() {
         "fixture must produce paragraph_slices to exercise Fix 4",
     );
 
-    let dir = tempdir().expect("tempdir");
-    let path = dir.path().join("multicol-multipage.pdf");
-    std::fs::write(&path, &pdf).expect("write pdf");
-
-    let doc = lopdf::Document::load(&path).expect("PDF must parse");
-    let pages = doc.get_pages();
+    let ops = support::content_stream::page_ops(pdf);
+    let pages = &ops.page_matrices;
+    assert!(!ops.matrix_ys.is_empty(), "expected positioned text");
     assert!(
         pages.len() >= 2,
         "fixture must produce a multi-page document to exercise Fix 4 \
@@ -2906,10 +2844,10 @@ fn multicol_inline_root_split_skips_slices_outside_current_page() {
     // a 100pt page, that produced Tm y operands far above the page
     // top (e.g. y > 100 = above the page). The strict bound below
     // catches that drift.
-    const PAGE_HEIGHT_PT: f32 = 100.0;
+    const PAGE_HEIGHT_PT: f64 = 100.0;
     // Slack above page top: a glyph baseline sits up to ~font_size
     // above the line top in Y-up space; 16pt font + safety = 25pt.
-    const Y_TOP_SLACK: f32 = 25.0;
+    const Y_TOP_SLACK: f64 = 25.0;
     let y_max = PAGE_HEIGHT_PT + Y_TOP_SLACK;
     let y_min = -Y_TOP_SLACK;
 
@@ -2929,24 +2867,13 @@ fn multicol_inline_root_split_skips_slices_outside_current_page() {
     // Verified by reverting Fix 4 (`consumed = 0` and
     // `needs_partition = false`) on Linux 2026-05-03: the sweep fails
     // with "page 2: Tm at y=126.1, outside [-25, 125]".
-    for (&page_num, &page_id) in &pages {
-        let bytes = doc.get_page_content(page_id);
-        let content =
-            lopdf::content::Content::decode(&bytes).expect("page content stream decodable");
-        for op in &content.operations {
-            if op.operator == "Tm" && op.operands.len() >= 6 {
-                let y = match &op.operands[5] {
-                    lopdf::Object::Integer(i) => *i as f32,
-                    lopdf::Object::Real(f) => *f,
-                    _ => continue,
-                };
-                assert!(
-                    y >= y_min && y <= y_max,
-                    "page {page_num}: Tm operator placed text at y={y:.1}, \
-                     outside the visible page area [{y_min:.0}, {y_max:.0}] \
-                     (page height {PAGE_HEIGHT_PT}pt) — Fix 4 regressed",
-                );
-            }
+    for (index, range) in pages.iter().enumerate() {
+        let page_num = index + 1;
+        for &y in &ops.matrix_ys[range.clone()] {
+            assert!(
+                (y_min..=y_max).contains(&y),
+                "page {page_num}: Tm at y={y:.1} outside [{y_min:.0}, {y_max:.0}]"
+            );
         }
     }
 }
@@ -2958,12 +2885,10 @@ fn tagged_render_produces_pdf() {
         .build()
         .render("<html><body><p>hello tagged</p></body></html>")
         .expect("render tagged");
-    assert!(!pdf.is_empty());
-    let s = String::from_utf8_lossy(&pdf);
-    assert!(
-        s.contains("/StructTreeRoot"),
-        "tagged PDF must have StructTreeRoot"
-    );
+    check_document(pdf, |doc| {
+        child(doc, 0, b"/P")?;
+        Ok(())
+    });
 }
 
 #[test]
@@ -2982,16 +2907,21 @@ fn tagged_pdf_headings_and_paragraphs_produce_struct_tree() {
         .render(html)
         .expect("render tagged headings");
 
-    assert!(!pdf.is_empty());
-    let s = String::from_utf8_lossy(&pdf);
-    assert!(
-        s.contains("/StructTreeRoot"),
-        "tagged PDF must contain /StructTreeRoot"
-    );
+    check_document(pdf, |doc| {
+        for (index, role, title) in [(0, b"/H1", "Heading One"), (2, b"/H2", "Heading Two")] {
+            let heading = child(doc, index, role)?;
+            assert_eq!(
+                heading.try_get_key(b"/T")?.try_get_utf8_value()?,
+                title.as_bytes()
+            );
+            child(doc, index + 1, b"/P")?;
+        }
+        Ok(())
+    });
 }
 
 #[test]
-fn tagged_pdf_multipage_does_not_panic() {
+fn tagged_pdf_multipage_preserves_reading_order() -> Result<(), Box<dyn std::error::Error>> {
     let mut html = String::from("<!DOCTYPE html><html><body>");
     for i in 0..40 {
         html.push_str(&format!("<h2>Section {i}</h2><p>Content line for section {i}. This is a longer paragraph to ensure we get multi-page output from the renderer.</p>"));
@@ -3004,19 +2934,26 @@ fn tagged_pdf_multipage_does_not_panic() {
         .render(&html)
         .expect("render multi-page tagged");
 
-    assert!(!pdf.is_empty());
-    let s = String::from_utf8_lossy(&pdf);
-    assert!(s.contains("/StructTreeRoot"));
-
-    let dir = tempdir().expect("tempdir");
-    let path = dir.path().join("tagged-multipage.pdf");
-    std::fs::write(&path, &pdf).expect("write pdf");
-    let doc = lopdf::Document::load(&path).expect("PDF must parse");
+    let mut pdf = support::open_pdf(pdf);
     assert!(
-        doc.get_pages().len() >= 2,
-        "fixture must produce a multi-page document; got {} page(s)",
-        doc.get_pages().len()
+        flpdf::PageDocumentHelper::new(&mut pdf)
+            .get_all_pages()?
+            .len()
+            >= 2
     );
+    let root = pdf.root_handle()?.try_get_key(b"/StructTreeRoot")?;
+    let doc = support::structure::document(&root)?;
+    assert_eq!(doc.try_get_key(b"/K")?.try_get_array_n_items()?, 80);
+    for i in 0..40 {
+        let heading = child(&doc, i * 2, b"/H2")?;
+        assert_eq!(
+            heading.try_get_key(b"/T")?.try_get_utf8_value()?,
+            format!("Section {i}").as_bytes()
+        );
+        child(&doc, i * 2 + 1, b"/P")?;
+    }
+    assert!(!pdf.any_warnings());
+    Ok(())
 }
 
 #[test]
@@ -3026,36 +2963,59 @@ fn untagged_pdf_has_no_struct_tree_root() {
         .render("<html><body><h1>Hello</h1><p>World</p></body></html>")
         .expect("render untagged");
 
-    let s = String::from_utf8_lossy(&pdf);
+    let mut pdf = support::open_pdf(pdf);
     assert!(
-        !s.contains("/StructTreeRoot"),
-        "untagged PDF must not contain /StructTreeRoot"
+        pdf.root_handle()
+            .unwrap()
+            .try_get_key(b"/StructTreeRoot")
+            .unwrap()
+            .is_null()
     );
+    assert!(!pdf.any_warnings());
+}
+
+#[cfg(feature = "blitz-verapdf")]
+fn ua_builder() -> fulgur::EngineBuilder {
+    let builder = Engine::builder().pdf_ua(true);
+
+    builder.verapdf(
+        std::env::var_os("VERAPDF").unwrap_or_else(|| "verapdf".into()),
+        None,
+    )
 }
 
 #[test]
+#[cfg(feature = "blitz-verapdf")]
+#[ignore = "requires veraPDF"]
 fn pdf_ua_without_title_returns_error() {
-    // pdf_ua=true requires a document title (PDF/UA-1 §7.1).
-    // Neither config.title nor HTML <title> is provided → krilla
-    // emits ValidationError::NoDocumentTitle → Err.
-    let result = Engine::builder()
-        .pdf_ua(true)
+    // A missing verifier or font must not satisfy this test.
+    let error = ua_builder()
         .lang("en")
         .build()
-        .render("<html><body><h1>Hello</h1><p>World</p></body></html>");
+        .render("<html><body><h1>Hello</h1><p>World</p></body></html>")
+        .unwrap_err();
+    let fulgur::Error::Io(error) = error else {
+        panic!("expected a PDF/UA rejection, got {error}");
+    };
+    let rejected = error
+        .get_ref()
+        .and_then(|e| e.downcast_ref::<fulgur::validation::Rejected>())
+        .unwrap_or_else(|| panic!("expected validation diagnostics, got {error}"));
     assert!(
-        result.is_err(),
-        "pdf_ua without title must return Err (NoDocumentTitle)"
+        rejected
+            .0
+            .iter()
+            .any(|d| d.rule == "yuba.title" && d.profile == fulgur::validation::Profile::Ua1),
+        "{rejected:?}"
     );
 }
 
 #[test]
+#[cfg(feature = "blitz-verapdf")]
+#[ignore = "requires veraPDF"]
 fn pdf_ua_without_language_returns_error() {
-    // PDF/UA-1 requires a document language. Neither config.lang nor
-    // <html lang> is provided, and Krilla does not validate this, so the
-    // engine rejects the render itself.
-    let error = Engine::builder()
-        .pdf_ua(true)
+    // Neither the configuration nor the HTML supplies a language.
+    let error = ua_builder()
         .title("T")
         .build()
         .render("<html><body><p>World</p></body></html>")
@@ -3064,8 +3024,10 @@ fn pdf_ua_without_language_returns_error() {
 }
 
 #[test]
+#[cfg(feature = "blitz-verapdf")]
+#[ignore = "requires veraPDF"]
 fn pdf_ua_treats_a_blank_language_as_unset() {
-    let engine = Engine::builder().pdf_ua(true).title("T").lang(" ").build();
+    let engine = ua_builder().title("T").lang(" ").build();
     let error = engine
         .render("<html><body><p>World</p></body></html>")
         .unwrap_err();
@@ -3077,9 +3039,10 @@ fn pdf_ua_treats_a_blank_language_as_unset() {
 }
 
 #[test]
+#[cfg(feature = "blitz-verapdf")]
+#[ignore = "requires veraPDF"]
 fn pdf_ua_takes_the_language_from_html_lang() {
-    let pdf = Engine::builder()
-        .pdf_ua(true)
+    let pdf = ua_builder()
         .title("T")
         .build()
         // ASCII text: CJK glyphs would need a font that not every CI host
@@ -3090,22 +3053,17 @@ fn pdf_ua_takes_the_language_from_html_lang() {
 }
 
 #[test]
+#[cfg(feature = "blitz-verapdf")]
+#[ignore = "requires veraPDF"]
 fn pdf_ua_with_html_title_succeeds() {
-    // PDF/UA-1 smoke: <title> in HTML head provides the document title,
-    // satisfying krilla's UA1 requirement without explicit config.title.
-    // lang + outline (h1 → bookmark) complete the required metadata.
-    //
-    // Manual full validation: veraPDF (https://verapdf.org):
-    //   java -jar verapdf.jar --flavour ua1 output.pdf
-    // CI relies on krilla's own UA1 validator (build-time check).
+    // The HTML title supplies the metadata required by PDF/UA-1.
     let html = r#"<!DOCTYPE html>
 <html lang="en">
 <head><title>Test Document</title></head>
 <body><h1>Hello</h1><p>World</p></body>
 </html>"#;
 
-    let pdf = Engine::builder()
-        .pdf_ua(true)
+    let pdf = ua_builder()
         .lang("en")
         .build()
         .render(html)
@@ -3128,6 +3086,8 @@ fn pdf_ua_with_html_title_succeeds() {
 }
 
 #[test]
+#[cfg(feature = "blitz-verapdf")]
+#[ignore = "requires veraPDF"]
 fn pdf_ua_with_explicit_title_succeeds() {
     // config.title takes priority over HTML <title>.
     let html = r#"<!DOCTYPE html>
@@ -3136,8 +3096,7 @@ fn pdf_ua_with_explicit_title_succeeds() {
 <body><h1>Hello</h1><p>World</p></body>
 </html>"#;
 
-    let pdf = Engine::builder()
-        .pdf_ua(true)
+    let pdf = ua_builder()
         .title("Explicit Title")
         .lang("en")
         .build()
@@ -3168,9 +3127,6 @@ fn html_title_appears_in_untagged_pdf_metadata() {
 
 #[test]
 fn tagged_struct_tree_reflects_dom_nesting() {
-    // Smoke test: /Div appears in the PDF StructTree bytes (font-agnostic).
-    // Deep structural verification (that /Div nests /Hn and /P as children
-    // rather than siblings) is tracked in fulgur-izp.5 follow-up.
     let html = r#"<!DOCTYPE html><html lang="en">
 <head><style>body{margin:0}</style></head>
 <body><section><h1>Title</h1><p>Body.</p></section></body></html>"#;
@@ -3182,11 +3138,13 @@ fn tagged_struct_tree_reflects_dom_nesting() {
         .render(html)
         .expect("render");
 
-    let s = String::from_utf8_lossy(&pdf);
-    assert!(
-        s.contains("/Div"),
-        "StructTree must contain /Div for <section>"
-    );
+    check_document(pdf, |doc| {
+        let section = child(doc, 0, b"/Sect")?;
+        let title = child(&section, 0, b"/H1")?;
+        assert_eq!(title.try_get_key(b"/T")?.try_get_utf8_value()?, b"Title");
+        child(&section, 1, b"/P")?;
+        Ok(())
+    });
 }
 
 #[test]
@@ -3213,28 +3171,29 @@ fn tagged_pdf_is_deterministic() {
 
 #[test]
 fn tagged_figure_alt_text_appears_in_pdf() {
-    // 1x1 GIF の data URI（外部ファイル不要）
     let html = r#"<!DOCTYPE html><html lang="en">
 <head><style>body{margin:0}</style></head>
-<body><img src="data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==" alt="fulgur logo"></body>
+<body><img src="figure.png" alt="ふるぐるのロゴ"></body>
 </html>"#;
 
     let pdf = Engine::builder()
+        .assets(support::structure::figure_assets())
         .tagged(true)
         .lang("en")
         .build()
         .render(html)
         .expect("render");
 
-    let s = String::from_utf8_lossy(&pdf);
-    assert!(
-        s.contains("/Alt"),
-        "PDF StructTree must contain /Alt for <img alt=...>"
-    );
-    assert!(
-        s.contains("fulgur logo"),
-        "PDF must embed the alt text value in the /Alt entry"
-    );
+    check_document(pdf, |doc| {
+        let paragraph = child(doc, 0, b"/P")?;
+        let figure = child(&paragraph, 0, b"/Figure")?;
+        assert!(!figure.try_get_key(b"/K")?.is_null());
+        assert_eq!(
+            figure.try_get_key(b"/Alt")?.try_get_utf8_value()?,
+            "ふるぐるのロゴ".as_bytes()
+        );
+        Ok(())
+    });
 }
 
 #[test]
@@ -3249,14 +3208,19 @@ fn tagged_table_basic_structure() {
         </table>
     </body></html>"#;
     let pdf = tagged_render_with_noto(html);
-    let s = String::from_utf8_lossy(&pdf);
-    assert!(s.contains("/StructTreeRoot"), "must have StructTreeRoot");
-    assert!(s.contains("/Table"), "must have /Table tag");
-    assert!(s.contains("/THead"), "must have /THead tag");
-    assert!(s.contains("/TBody"), "must have /TBody tag");
-    assert!(s.contains("/TH"), "must have /TH tag");
-    assert!(s.contains("/TD"), "must have /TD tag");
-    assert!(s.contains("/TR"), "must have /TR tag");
+    check_document(pdf, |doc| {
+        let table = child(doc, 0, b"/Table")?;
+        let head = child(&table, 0, b"/THead")?;
+        let row = child(&head, 0, b"/TR")?;
+        let body = child(&table, 1, b"/TBody")?;
+        for i in 0..2 {
+            child(&row, i, b"/TH")?;
+            let data = child(&body, i, b"/TR")?;
+            child(&data, 0, b"/TD")?;
+            child(&data, 1, b"/TD")?;
+        }
+        Ok(())
+    });
 }
 
 #[test]
@@ -3269,10 +3233,15 @@ fn tagged_table_thead_tbody_tfoot_distinction() {
         </table>
     </body></html>"#;
     let pdf = tagged_render_with_noto(html);
-    let s = String::from_utf8_lossy(&pdf);
-    assert!(s.contains("/THead"), "must have /THead");
-    assert!(s.contains("/TBody"), "must have /TBody");
-    assert!(s.contains("/TFoot"), "must have /TFoot");
+    check_document(pdf, |doc| {
+        let table = child(doc, 0, b"/Table")?;
+        for (index, role) in [(0, b"/THead"), (1, b"/TBody"), (2, b"/TFoot")] {
+            let group = child(&table, index, role)?;
+            let row = child(&group, 0, b"/TR")?;
+            child(&row, 0, if index == 0 { b"/TH" } else { b"/TD" })?;
+        }
+        Ok(())
+    });
 }
 
 #[test]
@@ -3286,13 +3255,17 @@ fn tagged_th_scope_attribute_preserved() {
         </table>
     </body></html>"#;
     let pdf = tagged_render_with_noto(html);
-    let s = String::from_utf8_lossy(&pdf);
-    // Krilla writes /Scope /Column and /Scope /Row in the PDF stream
-    assert!(
-        s.contains("/Column"),
-        "must have Column scope for col-scoped TH"
-    );
-    assert!(s.contains("/Row"), "must have Row scope for row-scoped TH");
+    check_document(pdf, |doc| {
+        let table = child(doc, 0, b"/Table")?;
+        let body = child(&table, 0, b"/TBody")?;
+        let row = child(&body, 0, b"/TR")?;
+        for (index, scope) in [(0, "/Column"), (1, "/Row")] {
+            let header = child(&row, index, b"/TH")?;
+            let actual = table_attribute(&header, b"/Scope")?.expect("TH scope");
+            assert_eq!(actual.try_get_name()?, scope.as_bytes());
+        }
+        Ok(())
+    });
 }
 
 #[test]
@@ -3360,7 +3333,7 @@ fn tagged_pdf_image_link_does_not_panic() {
 #[test]
 fn tagged_pdf_inline_box_after_link_does_not_panic() {
     // Regression: InlineBox was not closing the per-run tag region before
-    // dispatching, causing a non-nestable start_tagged panic in Krilla.
+    // dispatching the inline box, leaving overlapping marked content.
     let html = r##"<!DOCTYPE html><html lang="en"><body>
         <p><a href="#x">link text</a><span style="display:inline-block">box</span></p>
     </body></html>"##;
@@ -3615,70 +3588,6 @@ fn content_url_resolves_image_when_base_path_set() {
     );
 }
 
-fn outline_titles(pdf_bytes: &[u8]) -> Vec<String> {
-    let doc = lopdf::Document::load_mem(pdf_bytes).expect("load_mem");
-    let catalog_id = doc
-        .trailer
-        .get(b"Root")
-        .expect("Root")
-        .as_reference()
-        .expect("Root ref");
-    let catalog = doc
-        .get_object(catalog_id)
-        .expect("catalog")
-        .as_dict()
-        .expect("catalog dict");
-    let outlines_id = match catalog.get(b"Outlines") {
-        Ok(v) => v.as_reference().expect("Outlines ref"),
-        Err(_) => return Vec::new(),
-    };
-    let outlines = doc
-        .get_object(outlines_id)
-        .expect("outlines")
-        .as_dict()
-        .expect("outlines dict");
-
-    fn decode_title(s: &[u8]) -> String {
-        // PDF text strings: UTF-16BE with BOM, or fall back to UTF-8 lossy.
-        // (krilla always emits BOM-prefixed UTF-16BE for outline titles, so
-        // the else branch is defensive — never hit in practice.)
-        // Mirrors `crates/fulgur/src/inspect.rs::decode_pdf_string`; kept
-        // local because that helper is crate-private and not visible from
-        // an integration test crate.
-        if s.starts_with(&[0xFE, 0xFF]) {
-            let chars: Vec<u16> = s[2..]
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|&c| u16::from_be_bytes(c))
-                .collect();
-            String::from_utf16_lossy(&chars)
-        } else {
-            String::from_utf8_lossy(s).into_owned()
-        }
-    }
-
-    let mut out = Vec::new();
-    let mut cur = outlines
-        .get(b"First")
-        .ok()
-        .and_then(|v| v.as_reference().ok());
-    while let Some(id) = cur {
-        let dict = doc
-            .get_object(id)
-            .expect("outline node")
-            .as_dict()
-            .expect("outline dict");
-        if let Ok(title) = dict.get(b"Title")
-            && let Ok(s) = title.as_str()
-        {
-            out.push(decode_title(s));
-        }
-        cur = dict.get(b"Next").ok().and_then(|v| v.as_reference().ok());
-    }
-    out
-}
-
 #[test]
 fn bookmark_label_counter_appears_in_outline() {
     let html = r#"<!doctype html><html><head><style>
@@ -3691,7 +3600,7 @@ fn bookmark_label_counter_appears_in_outline() {
         .build()
         .render(html)
         .expect("render");
-    let titles = outline_titles(&pdf);
+    let titles = outline_titles(pdf);
     assert!(
         titles.iter().any(|t| t == "1. Intro"),
         "outline should contain '1. Intro', got: {titles:?}"
@@ -3714,7 +3623,7 @@ fn bookmark_label_string_appears_in_outline() {
         .build()
         .render(html)
         .expect("render");
-    let titles = outline_titles(&pdf);
+    let titles = outline_titles(pdf);
     assert_eq!(titles, vec!["Alpha".to_string(), "Beta".to_string()]);
 }
 
@@ -3762,7 +3671,7 @@ fn bookmark_specificity_wins_across_assetbundle_and_link_sources() {
         .expect("render");
     assert!(!pdf.is_empty(), "PDF must be non-empty");
 
-    let titles = outline_titles(&pdf);
+    let titles = outline_titles(pdf);
     assert_eq!(
         titles,
         vec!["FROM_LINK_ID".to_string()],
@@ -3875,7 +3784,7 @@ fn string_set_snapshot_bounded_render_does_not_blow_up() {
         !pdf.is_empty(),
         "adversarial string-set doc should still render"
     );
-    let titles = outline_titles(&pdf);
+    let titles = outline_titles(pdf);
     assert!(
         titles.iter().any(|t| t == &big),
         "the heading's string(title) label must still resolve"
@@ -3943,15 +3852,8 @@ fn render_table_pagebreak_does_not_scale_quadratically() {
 /// chapter headings (each on a fresh page via `page-break-before`),
 /// pass 2 renders the TOC links with their resolved page numbers.
 ///
-/// Krilla emits CID-encoded TJ strings, so neither raw byte search for
-/// "(p.2)" nor `fulgur::inspect::inspect` (which lacks ToUnicode CMap
-/// parsing on the lopdf 0.40 stack — see MEMORY) recovers Unicode text
-/// from the content stream. What Krilla DOES write in human-readable
-/// form is the `/Span << /ActualText <FEFF…> >>` marker (PDF tagging
-/// for accessibility): the bracketed hex is UTF-16BE of the
-/// post-resolution text. We assert against that — pass 2 must produce
-/// "(p.2)" and "(p.3)" in some ActualText payload, otherwise the
-/// orchestration didn't fire.
+/// Check the extracted link labels so the test covers both counter
+/// resolution and text mapping in the generated document.
 #[test]
 fn target_counter_in_toc_renders_page_number() {
     let html = r##"
@@ -5620,8 +5522,10 @@ fn render_batch_returns_one_pdf_per_input() {
 /// A batch mixing titled and untitled HTML must return Ok for the titled item
 /// even when adjacent items fail.
 #[test]
+#[cfg(feature = "blitz-verapdf")]
+#[ignore = "requires veraPDF"]
 fn render_batch_failure_does_not_abort_siblings() {
-    let engine = Engine::builder().pdf_ua(true).lang("en").build();
+    let engine = ua_builder().lang("en").build();
     // item 0: no <title> → Err (NoDocumentTitle)
     // item 1: has <title>  → Ok
     // item 2: no <title> → Err
@@ -5862,18 +5766,9 @@ fn test_tagged_css_list_item_with_link_does_not_panic() {
     assert!(!pdf.is_empty(), "PDF should be non-empty");
 }
 
-/// Guard for every per-run tagging sink: a link run whose owning element has
-/// no `SemanticEntry` must not be wired into the struct tree. `classify_element`
-/// returns `None` for `<a>`, custom elements and `<body>`, so a link-bearing
-/// element that is itself the paragraph / inline-root node (rather than a child
-/// of a `<p>` / `<div>`) has neither an LBody id nor a semantic entry. Wiring
-/// the link span under such a node marks it "wired" while its content never
-/// enters the tag tree, so Krilla panics in `serialize` ("annotation identifier
-/// ... doesn't appear in the tag tree"). Every rendering path — `dispatch_fragment`
-/// block / paragraph, multicol slices, `draw_under_clip`, list item — routes the
-/// per-run node through `run_tag_target`, which returns `None` for these and
-/// keeps the link annotation untagged. Reported by Codex Review on #592 across
-/// two rounds (list item, then the clipped / block paths).
+/// Link runs without a semantic owner used to reference missing structure
+/// elements during serialization. Exercise each dispatch path and verify
+/// that its link annotation still reaches the page.
 #[test]
 fn test_tagged_semanticless_link_runs_do_not_panic() {
     // Each body is a link-bearing element with no semantic entry that is itself
@@ -5898,7 +5793,14 @@ fn test_tagged_semanticless_link_runs_do_not_panic() {
             .build()
             .render(&format!("<html><body>{body}</body></html>"))
             .unwrap_or_else(|e| panic!("tagged render must not fail for {body:?}: {e:?}"));
-        assert!(!pdf.is_empty(), "PDF should be non-empty for {body:?}");
+        let links = support::links::read(pdf);
+        assert!(!links.is_empty(), "missing link for {body:?}");
+        for link in links {
+            assert_eq!(
+                link.target,
+                support::links::Target::Uri("https://example.com".into())
+            );
+        }
     }
 }
 
@@ -5908,10 +5810,7 @@ fn test_tagged_semanticless_link_runs_do_not_panic() {
 /// attribute. CSS 2 §11.2 + WAI-ARIA specify that `visibility: hidden`
 /// excludes the subtree from the accessibility tree (Chromium / Firefox
 /// agreement); tagged PDF is the paged counterpart of that a11y tree so
-/// the same subtree exclusion applies. `pdf_tag_to_krilla_tag` carries
-/// exactly two free-text attributes (heading title, figure alt) — every
-/// other `PdfTag` variant is an enum or nothing — so gating these two
-/// closes the class completely.
+/// the same subtree exclusion applies.
 ///
 /// Covers all three sinks:
 /// - `try_start_tagged` H arm (heading `/T`, normal paragraph tagging)
@@ -5939,9 +5838,7 @@ fn test_tagged_hidden_heading_omits_title_attribute() {
         format!(
             r#"<h3 style="visibility:hidden"><a href="https://example.com">{sentinel}</a></h3>"#
         ),
-        // Hidden image alt: `Tag::Figure` carries the alt text through
-        // its `/Alt` attribute — the other free-text sink in
-        // `pdf_tag_to_krilla_tag`.
+        // Hidden images must omit the figure's alternative text.
         format!(r#"<img src="{png_data_url}" alt="{sentinel}" style="visibility:hidden">"#),
         format!(r#"<img src="{png_data_url}" alt="{sentinel}" style="visibility:collapse">"#),
     ];
@@ -6032,13 +5929,8 @@ fn test_render_html_huge_page_name_is_bounded() {
 
 #[test]
 fn tagged_li_with_inline_block_child_does_not_panic() {
-    // Security regression (fulgur-z28x): a tagged inline-root list item that
-    // contains an inline-block child used to hit Krilla's non-nestable
-    // start_tagged assertion. `draw_list_item_with_block` opens an LBody
-    // marked-content sequence around the paragraph draw; the paragraph then
-    // dispatches the inline-block via `dispatch_inline_box_content`, which
-    // reaches `dispatch_fragment` and calls `try_start_tagged` again while
-    // the outer LBody MCS is still active — Krilla panics.
+    // fulgur-z28x: dispatching the inline block must respect the enclosing
+    // list body's marked-content sequence.
     let html = r#"<!DOCTYPE html><html><body>
         <ul>
           <li>outer <span style="display:inline-block">inline block</span> after</li>
@@ -6080,7 +5972,7 @@ fn tagged_li_with_linked_inline_block_child_does_not_panic() {
     // opens a second MCS while the outer LBody sequence is still active. The
     // full PDF must round-trip: not just past `start_tagged`, but through
     // serialization — an unwired tagged annotation would panic later in
-    // krilla's tag-tree consistency check.
+    // the structure tree consistency check.
     let html = r#"<!DOCTYPE html><html><body>
         <ul>
           <li>outer <span style="display:inline-block"><a href="https://example.test/">linked</a></span> after</li>
@@ -6101,7 +5993,7 @@ fn tagged_p_with_nested_list_in_inline_block_does_not_panic() {
     // Security regression (fulgur-z28x): a tagged `<p>` opens a P MCS, then
     // dispatches an inline-block containing `<ul><li>`. Rendering the nested
     // `<li>` reaches `draw_list_item_marker_tagged` while the outer P MCS is
-    // still active — Krilla's marker-tag `start_tagged` would panic on that
+    // still active. Opening another marker tag would panic on that
     // second open without the `in_marked_content` guard.
     let html = r#"<!DOCTYPE html><html><body>
         <p>outer <span style="display:inline-block"><ul><li>nested</li></ul></span> after</p>
@@ -6289,7 +6181,7 @@ fn many_color_stops(n: usize) -> String {
 /// `compute_tile_positions_slow` `MAX_TILES = 10_000` cap truncates
 /// mid-row. The truncated (non-rectangular) grid defeats
 /// `try_uniform_grid`, so the per-tile fallback fires with up to 10_000
-/// `draw_linear_gradient` calls, each rebuilding a krilla stop vector
+/// `draw_linear_gradient` calls, each rebuilding a gradient stop vector
 /// bounded by `MAX_GRADIENT_STOPS = 256`. Fix: fold the leading
 /// complete-row rectangle into a single Tiling Pattern (see
 /// `split_truncated_grid` in `background.rs`); only the trailing
@@ -6417,9 +6309,7 @@ body{{background-size:0.001px 0.001px;background-repeat:repeat;height:1130px;
 /// whose rect intersects that strip.
 #[test]
 fn body_link_positioned_into_bottom_margin_strip_is_dropped() {
-    // A4 with 60pt top/bottom margins. Content-area bottom (Y-up) is
-    // 782 → 842 (60pt strip). The `.push` anchor gets margin-top: 750pt,
-    // sending its Y-up rect below 782 (into the bottom-margin strip).
+    // On this A4 page the bottom margin occupies y=0..60 in PDF coordinates.
     let html = r#"<!doctype html><html><head><style>
 @page {
   size: A4;
@@ -6436,26 +6326,10 @@ a { display: block; margin-top: 750pt; font-size: 12pt; }
         .build()
         .render(html)
         .expect("render must succeed");
-    assert!(pdf.starts_with(b"%PDF"));
-
-    let text = String::from_utf8_lossy(&pdf);
-    let rects = regex_lite_link_rects(&text);
-    // Every /Rect that survives must lie inside the content area
-    // (Y-up ury >= 60pt).
-    for cap in &rects {
-        let (llx, lly, urx, ury) = *cap;
-        assert!(
-            ury >= 60.0,
-            "body link annotation leaked into bottom margin strip: \
-             /Rect [{llx} {lly} {urx} {ury}] — top edge (Y-up ury) \
-             must be >= 60pt (content-area bottom in Y-up)"
-        );
+    for link in support::links::read(pdf) {
+        assert!(link.rect.lly >= 60., "link overlaps the footer: {link:?}");
     }
-    // Positive control for the scanner: without this, a hypothetical
-    // break in `regex_lite_link_rects` (returning an empty vec) would
-    // let the ury loop pass vacuously and hide a real regression.
-    // A companion render with an anchor plainly inside the content
-    // area must produce at least one /Rect the same scanner can find.
+    // Ensure an in-content link survives the same annotation walk.
     let legit_html = r#"<!doctype html><html><head><style>
 @page { size: A4; margin: 60pt 40pt 60pt 40pt; }
 body { margin: 0; padding: 20pt; font-size: 12pt; }
@@ -6466,21 +6340,14 @@ body { margin: 0; padding: 20pt; font-size: 12pt; }
         .build()
         .render(legit_html)
         .expect("positive-control render must succeed");
-    let legit_text = String::from_utf8_lossy(&legit_pdf);
-    let legit_rects = regex_lite_link_rects(&legit_text);
-    assert!(
-        !legit_rects.is_empty(),
-        "scanner returned no /Rect entries for a plainly in-content link; \
-         the primary loop above would pass vacuously if the scanner \
-         itself broke, so guard against that here."
-    );
-    for cap in legit_rects {
-        let (llx, lly, urx, ury) = cap;
-        assert!(
-            ury >= 60.0,
-            "positive-control link ended up in a margin strip: \
-             /Rect [{llx} {lly} {urx} {ury}]"
+    let links = support::links::read(legit_pdf);
+    assert!(!links.is_empty());
+    for link in links {
+        assert_eq!(
+            link.target,
+            support::links::Target::Uri("https://example.com/in-content".into())
         );
+        assert!(link.rect.lly >= 60., "{link:?}");
     }
 }
 
@@ -6510,70 +6377,26 @@ a { display: block; margin-top: 750pt; font-size: 12pt; }
         .build()
         .render(html)
         .expect("render must succeed");
-    let text = String::from_utf8_lossy(&pdf);
-    let rects = regex_lite_link_rects(&text);
-    // The annotation MUST reach the PDF — a page with no margin box
-    // never overpaints body content, so dropping the annotation would
-    // leave the visible link unclickable.
+    let links = support::links::read(pdf);
     assert!(
-        !rects.is_empty(),
-        "body link in a margin strip on a page with no margin box was \
-         dropped; nothing paints on top of it, so the annotation must \
-         survive"
+        !links.is_empty(),
+        "expected a clickable body link below the content area"
     );
-    // Sanity: the annotation should be in the bottom margin strip
-    // (Y-up ury < 60), matching the visible text position.
-    let (_, _, _, ury) = rects[0];
-    assert!(
-        ury < 60.0,
-        "positive-control render did not put the anchor in the bottom \
-         margin strip as expected; rects = {rects:?}"
-    );
-}
-
-/// Parse `/Subtype /Link ... /Rect [llx lly urx ury]` from a raw PDF
-/// text stream. Returns `(llx, lly, urx, ury)` tuples in PDF-native
-/// Y-up coordinates. Used by the security regression test above so
-/// no new dependency (`regex`, `pdf-extract`) is pulled in just for
-/// one assertion — the raw content stream shape is stable enough for
-/// a bespoke scan.
-fn regex_lite_link_rects(text: &str) -> Vec<(f32, f32, f32, f32)> {
-    let mut out = Vec::new();
-    let mut i = 0;
-    while let Some(link_off) = text[i..].find("/Subtype /Link") {
-        let start = i + link_off;
-        // Look ahead for /Rect [ ... ] within the next ~512 bytes.
-        // `text` came from `String::from_utf8_lossy` over raw PDF
-        // bytes, so it is valid UTF-8, but `start + 512` can still
-        // land in the middle of a multi-byte code point (e.g.
-        // metadata strings containing non-ASCII). Round down to the
-        // nearest char boundary so `text[start..window_end]` cannot
-        // panic on such inputs.
-        let mut window_end = (start + 512).min(text.len());
-        while window_end > start && !text.is_char_boundary(window_end) {
-            window_end -= 1;
-        }
-        if let Some(rect_off) = text[start..window_end].find("/Rect [") {
-            let after = start + rect_off + "/Rect [".len();
-            if let Some(close) = text[after..window_end].find(']') {
-                let body = &text[after..after + close];
-                let nums: Vec<f32> = body
-                    .split_whitespace()
-                    .filter_map(|s| s.parse::<f32>().ok())
-                    .collect();
-                if nums.len() == 4 {
-                    out.push((nums[0], nums[1], nums[2], nums[3]));
-                }
-            }
-        }
-        i = start + "/Subtype /Link".len();
+    for link in links {
+        assert_eq!(
+            link.target,
+            support::links::Target::Uri("https://example.com/target".into())
+        );
+        assert!(
+            link.rect.ury < 60.,
+            "expected a link in the bottom margin: {link:?}"
+        );
     }
-    out
 }
 
 /// `Engine::render` must reject non-finite / non-positive page size and
 /// collapsing margins before they reach Blitz layout, instead of silently
-/// producing a saturated viewport or a krilla PDF-generation error deep in
+/// producing a saturated viewport or a PDF generation error deep in
 /// the pipeline. Exercised through the real `Engine::builder()` entry point
 /// (not a direct `Config::validate` unit call) so the render path itself is
 /// covered for codecov patch attribution — see CLAUDE.md "Coverage scope".
@@ -6965,4 +6788,57 @@ fn test_render_non_srgb_color_spaces_smoke() {
         .render(html)
         .expect("render non-sRGB colour spaces");
     assert!(!pdf.is_empty());
+}
+
+#[test]
+fn page_count_ignores_page_tokens_in_metadata() {
+    let pdf = Engine::builder()
+        .title("Example /Type /Page entry")
+        .build()
+        .render("<!doctype html><p>One page</p>")
+        .unwrap();
+    assert_eq!(page_count(&pdf), 1);
+}
+
+#[test]
+fn red_fills_follow_form_calls_and_skip_unused_resources() -> flpdf::Result<()> {
+    use flpdf::ObjectHandle as Obj;
+    let mut pdf = support::open_pdf(Engine::builder().build().render("<p>Fixture</p>").unwrap());
+    let page = &flpdf::PageDocumentHelper::new(&mut pdf).get_all_pages()?[0];
+    let form = |body: &[u8]| -> flpdf::Result<Obj> {
+        let obj = pdf.new_stream_with_data(body.to_vec().into())?;
+        let dict = obj.try_get_stream_dict()?;
+        dict.replace_key(b"/Type", Obj::name(b"XObject".to_vec()))?;
+        dict.replace_key(b"/Subtype", Obj::name(b"Form".to_vec()))?;
+        dict.replace_key(
+            b"/BBox",
+            Obj::array([0, 0, 20, 20].map(Obj::integer).to_vec()),
+        )?;
+        Ok(obj)
+    };
+    let red = b"1 0 0 rg 1 1 10 10 re f";
+    let leaf = form(red)?;
+    let unused = form(red)?;
+    let pair = form(b"/Leaf Do /Leaf Do")?;
+    let resources =
+        |entries| Obj::dictionary(vec![(b"/XObject".to_vec(), Obj::dictionary(entries))]);
+    pair.try_get_stream_dict()?
+        .replace_key(b"/Resources", resources(vec![(b"/Leaf".to_vec(), leaf)]))?;
+    page.replace_key(
+        b"/Resources",
+        resources(vec![
+            (b"/Pair".to_vec(), pair),
+            (b"/Unused".to_vec(), unused),
+        ]),
+    )?;
+    page.replace_key(
+        b"/Contents",
+        pdf.new_stream_with_data(b"/Pair Do /Pair Do /Pair Do 1 0 0 rg".to_vec().into())?,
+    )?;
+    let mut writer = flpdf::PdfWriter::new(&mut pdf);
+    writer.set_output_memory()?;
+    writer.write()?;
+    let bytes = writer.get_buffer()?;
+    assert_eq!(count_red_fill_ops(bytes), 6);
+    Ok(())
 }

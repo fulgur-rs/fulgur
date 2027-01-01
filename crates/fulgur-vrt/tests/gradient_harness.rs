@@ -579,8 +579,7 @@ fn repeating_linear_gradient_matches_explicit_expansion() {
 /// 等価な明示展開と同一の PDF を生成することを確認する (fulgur-12z0)。
 ///
 /// 戦略: linear と同じく test/ref を fulgur で並走させ、ピクセル等価を見る。
-/// radial 側は krilla の SpreadMethod::Pad しかサポートしないため、stop の
-/// 周期展開で repeating semantics を表現する実装になっている。
+/// 四隅は中心から約 141.4px。参照画像は半径 150px まで 6 周期を明示する。
 #[test]
 fn repeating_radial_gradient_matches_explicit_expansion() {
     // 200×200 box, circle 100px at center: rx = 100 CSS px
@@ -595,9 +594,10 @@ fn repeating_radial_gradient_matches_explicit_expansion() {
         "VRT ref: explicitly expanded radial-gradient",
         200,
         200,
-        "radial-gradient(circle 100px at center, \
+        "radial-gradient(circle 150px at center, \
          #e53935 0px, #1e88e5 25px, #e53935 25px, #1e88e5 50px, \
-         #e53935 50px, #1e88e5 75px, #e53935 75px, #1e88e5 100px)",
+         #e53935 50px, #1e88e5 75px, #e53935 75px, #1e88e5 100px, \
+         #e53935 100px, #1e88e5 125px, #e53935 125px, #1e88e5 150px)",
     );
 
     let tol = Tolerance {
@@ -613,19 +613,13 @@ fn repeating_radial_gradient_matches_explicit_expansion() {
         tol,
     );
 
-    // Sentinel: 中心 CSS (100, 100) は r=0 で red、半径 25px の点
-    // (CSS (125, 100)) は周期境界の red hard edge (周期 1 の終端 blue 25px と
-    // 周期 2 の始端 red 25px が並ぶので、後者を採用するのが renormalize の
-    // p0==p1 ハンドリング。) → 視覚上は red 平坦域の始端。
+    // Sample one CSS pixel to either side of the antialiased discontinuity.
+    // The two interpolation fractions are 24/25 and 1/25. At (190,190)
+    // the radius is 90*sqrt(2), over five periods from the center.
     assert_pixel_color(&test_img, 100, 100, (0xe5, 0x39, 0x35), 12, "radial center");
-    assert_pixel_color(
-        &test_img,
-        125,
-        100,
-        (0xe5, 0x39, 0x35),
-        12,
-        "radial period boundary at 25px",
-    );
+    assert_pixel_color(&test_img, 124, 100, (38, 133, 222), 12, "before first ring");
+    assert_pixel_color(&test_img, 126, 100, (221, 60, 60), 12, "after first ring");
+    assert_pixel_color(&test_img, 190, 190, (211, 64, 69), 12, "sixth ring");
 }
 
 /// `linear-gradient(90deg, #e53935 0%, #1e88e5 200%)` の renormalize 動作確認。

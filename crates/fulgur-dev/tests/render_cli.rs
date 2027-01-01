@@ -396,11 +396,32 @@ fn dev_assets_css_and_fonts() {
             );
             let pdf = load_pdf(&output);
             assert_eq!(media_box(&pdf, 1), [0.0, 0.0, 250.0, 350.0]);
-            let text = pdf.extract_text(&[1]).unwrap();
-            assert!(
-                text.contains("Hello bundled font"),
-                "{engine}, {font:?}: {text:?}"
-            );
+            // lopdf's extract_text inserts a space after every TJ array.
+            // Decode the actual strings with the bundled font's ToUnicode map
+            // so an extra or missing space in the PDF still fails this test.
+            let page = pdf.get_pages()[&1];
+            let fonts = pdf.get_page_fonts(page).unwrap();
+            assert_eq!(fonts.len(), 1);
+            let encoding = fonts
+                .values()
+                .next()
+                .unwrap()
+                .get_font_encoding(&pdf)
+                .unwrap();
+            let mut text = String::new();
+            for op in pdf.get_and_decode_page_content(page).unwrap().operations {
+                let operands = match op.operator.as_str() {
+                    "Tj" => op.operands.as_slice(),
+                    "TJ" => op.operands[0].as_array().unwrap().as_slice(),
+                    _ => continue,
+                };
+                for item in operands {
+                    if let Ok(bytes) = item.as_str() {
+                        encoding.write_to_string(bytes, &mut text).unwrap();
+                    }
+                }
+            }
+            assert_eq!(text, "Hello bundled font", "{engine}, {font:?}");
         }
     }
 }
@@ -617,33 +638,26 @@ fn stream_requires_raikiri() {
 }
 
 #[test]
-fn dev_tagged_and_pdf_ua_create_structure_tree() {
+fn dev_tagged_creates_structure_tree() {
+    check_structure_tree(&[OsStr::new("--tagged")]);
+}
+
+fn check_structure_tree(args: &[&OsStr]) {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("input.html");
     let output = dir.path().join("output.pdf");
     std::fs::write(&input, "<h1>Heading</h1><p>Body</p>").unwrap();
     for engine in ["blitz", "raikiri"] {
-        for args in [
-            vec![OsStr::new("--tagged")],
-            vec![
-                OsStr::new("--pdf-ua"),
-                OsStr::new("--title"),
-                OsStr::new("Report"),
-                OsStr::new("--language"),
-                OsStr::new("en"),
-            ],
-        ] {
-            let result = run_with_args(&input, &output, Some(engine), dir.path(), &args);
-            assert!(
-                result.status.success(),
-                "{engine} {args:?}: {}",
-                String::from_utf8_lossy(&result.stderr)
-            );
-            assert!(
-                load_pdf(&output).catalog().unwrap().has(b"StructTreeRoot"),
-                "{engine} {args:?}"
-            );
-        }
+        let result = run_with_args(&input, &output, Some(engine), dir.path(), args);
+        assert!(
+            result.status.success(),
+            "{engine} {args:?}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert!(
+            load_pdf(&output).catalog().unwrap().has(b"StructTreeRoot"),
+            "{engine} {args:?}"
+        );
     }
 }
 
@@ -716,8 +730,9 @@ fn invalid_render_inputs_never_write_a_pdf() {
     for (args, input) in [
         (&["--stdin", "--data", "-"][..], ""),
         (&["doc.html", "--data", "-"], "invalid"),
-        (&["--stdin", "--stream"], ""),
-        (&["doc.html", "--stream", "-d", "-"], ""),
+        (&["--stdin", "--stream", "--data", "-"], ""),
+        (&["doc.html", "--stream", "-d", "-"], "invalid"),
+        (&["doc.html", "--template-fuel", "20"], ""),
         (&["--stdin", "doc.html"], ""),
     ] {
         let result = pipe_render(dir.path(), "raikiri", args, input);
@@ -768,7 +783,11 @@ fn template_assets_resolve_beside_the_input_symlink() {
     std::os::unix::fs::symlink(source, job.join("doc.html")).unwrap();
     std::fs::write(job.join("page.css"), "@page {size:200pt 300pt; margin:0}").unwrap();
     for engine in ["blitz", "raikiri"] {
-        for args in [&["job/doc.html"][..], &["job/doc.html", "--data", "-"]] {
+        let mut cases = vec![&["job/doc.html"][..], &["job/doc.html", "--data", "-"]];
+        if engine == "raikiri" {
+            cases.push(&["job/doc.html", "--data", "-", "--stream"]);
+        }
+        for args in cases {
             let out = pipe_render(
                 dir.path(),
                 engine,
@@ -872,4 +891,137 @@ fn no_system_fonts_allows_graphics_without_a_font_argument() {
     assert!(!out.status.success());
     assert!(out.stdout.is_empty());
     assert!(String::from_utf8_lossy(&out.stderr).contains("bundle a matching font"));
+}
+
+#[test]
+#[ignore = "requires veraPDF"]
+fn verified_output_for_both_layout_engines() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("input.html");
+    let output = dir.path().join("output.pdf");
+    std::fs::write(
+        &input,
+        "<html lang=en><title>Report</title><h1>Heading</h1><p>Body</p>",
+    )
+    .unwrap();
+    let verifier = std::env::var_os("VERAPDF").unwrap_or_else(|| "verapdf".into());
+    for engine in ["blitz", "raikiri"] {
+        let result = run_with_args(
+            &input,
+            &output,
+            Some(engine),
+            dir.path(),
+            &[OsStr::new("--pdf-ua"), OsStr::new("--verapdf"), &verifier],
+        );
+        assert!(
+            result.status.success(),
+            "{engine}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert!(load_pdf(&output).catalog().unwrap().has(b"StructTreeRoot"));
+        assert!(
+            std::fs::read(&output)
+                .unwrap()
+                .windows(12)
+                .any(|w| w == b"pdfuaid:part")
+        );
+    }
+}
+
+#[test]
+fn verification_failure_preserves_destination() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("input.html");
+    let output = dir.path().join("output.pdf");
+    std::fs::write(
+        &input,
+        "<html lang=en><title>Report</title><h1>Heading</h1>",
+    )
+    .unwrap();
+    std::fs::write(&output, "keep").unwrap();
+    for (engine, stream) in [("blitz", false), ("raikiri", false), ("raikiri", true)] {
+        let mut args = vec![
+            OsStr::new("--pdf-ua"),
+            OsStr::new("--verapdf"),
+            dir.path().as_os_str(),
+        ];
+        if stream {
+            args.push(OsStr::new("--stream"));
+        }
+        let result = run_with_args(&input, &output, Some(engine), dir.path(), &args);
+        assert!(!result.status.success());
+        assert!(!String::from_utf8_lossy(&result.stderr).contains("unexpected argument"));
+        assert_eq!(std::fs::read(&output).unwrap(), b"keep");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+}
+
+#[test]
+fn streaming_ua_requires_an_explicit_verifier_before_opening_input() {
+    for engine in ["blitz", "raikiri"] {
+        for stream in [true, false] {
+            if stream && engine == "blitz" {
+                continue;
+            }
+            let result = command()
+                .args([
+                    "render",
+                    "absent.html",
+                    "--pdf-ua",
+                    "--engine",
+                    engine,
+                    "-o",
+                    "-",
+                ])
+                .args(stream.then_some("--stream"))
+                .output()
+                .unwrap();
+            assert!(!result.status.success());
+            assert!(result.stdout.is_empty());
+            assert!(String::from_utf8_lossy(&result.stderr).contains("--verapdf"));
+        }
+    }
+}
+
+#[path = "../../fulgur-cli/tests/support/ua_verifier.rs"]
+mod ua_verifier;
+
+#[test]
+fn ordinary_output_does_not_validate() {
+    ua_verifier::ordinary_output(env!("CARGO_BIN_EXE_fulgur-dev"), &["blitz", "raikiri"]);
+}
+
+#[path = "../../fulgur-cli/tests/support/template_output.rs"]
+mod template_output;
+
+#[test]
+fn streaming_template_delivers_page_content_before_late_expansion_failure()
+-> Result<(), Box<dyn std::error::Error>> {
+    template_output::check(env!("CARGO_BIN_EXE_fulgur-dev"))
+}
+
+#[test]
+fn template_fuel_preserves_existing_file_on_both_engines() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("live.html");
+    let dest = dir.path().join("result.pdf");
+    std::fs::write(&dest, b"previous").unwrap();
+    std::fs::write(&input, "{% for i in range(100) %}{{ i }}{% endfor %}").unwrap();
+    std::fs::write(dir.path().join("data.json"), "{}").unwrap();
+    for (engine, stream) in [("blitz", false), ("raikiri", false), ("raikiri", true)] {
+        let mut args = vec![
+            OsStr::new("-d"),
+            OsStr::new("data.json"),
+            OsStr::new("--template-fuel"),
+            OsStr::new("20"),
+        ];
+        if stream {
+            args.push(OsStr::new("--stream"));
+        }
+        let result = run_with_args(&input, &dest, Some(engine), dir.path(), &args);
+        assert!(!result.status.success());
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert!(error.contains("ran out of fuel"), "{error}");
+        assert_eq!(std::fs::read(&dest).unwrap(), b"previous");
+    }
 }

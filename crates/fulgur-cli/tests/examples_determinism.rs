@@ -1,6 +1,7 @@
 //! Integration test that asserts every bundled example renders to a
-//! byte-identical PDF across repeated invocations when the pinned
-//! `FONTCONFIG_FILE` from `examples/.fontconfig/fonts.conf` is used.
+//! byte-identical PDF across repeated invocations with bundled fonts.
+//! Linux uses the pinned `FONTCONFIG_FILE`. Other systems load the faces
+//! through the CLI and set their CSS family names explicitly.
 //!
 //! This is the regression harness for `fulgur-a8s` — the determinism
 //! caveat around Blitz's global `fontdb` / Parley's system font
@@ -49,18 +50,37 @@ fn render_example(example_dir: &Path, out_path: &Path) {
     let fulgur_bin = PathBuf::from(env!("CARGO_BIN_EXE_fulgur"));
 
     let mut cmd = Command::new(&fulgur_bin);
-    cmd.current_dir(&root)
+    // Older Fontconfig resolves ../.fonts from the working directory.
+    cmd.current_dir(example_dir)
         .env("FONTCONFIG_FILE", &fontconfig)
         .arg("render")
         .arg(&html);
 
-    // Match mise/update-examples.yml behavior for images: register
-    // every local image as an asset keyed by its filename. Keep the
-    // extension set in sync with the shell scripts in mise.toml,
-    // update-examples.yml, and release-prepare.yml — drift here would
-    // cause the committed-PDF match check to fail spuriously when a
-    // new image format is introduced in one place but not the other.
-    //
+    // CoreText and DirectWrite ignore FONTCONFIG_FILE. Name the same
+    // bundled faces explicitly so generic families (especially monospace)
+    // cannot select a platform font that prohibits PDF subsetting.
+    if !cfg!(target_os = "linux") {
+        for name in [
+            "NotoSans-Regular.ttf",
+            "NotoSans-Bold.ttf",
+            "NotoSans-Italic.ttf",
+            "NotoSans-BoldItalic.ttf",
+            "NotoSansMono-Regular.ttf",
+        ] {
+            let font = root.join("examples/.fonts").join(name);
+            assert!(font.is_file(), "missing font: {}", font.display());
+            cmd.arg("--font").arg(font);
+        }
+        let css = out_path.with_extension("css");
+        std::fs::write(
+            &css,
+            "body { font-family: 'Noto Sans' !important; } code, pre { font-family: 'Noto Sans Mono' !important; }",
+        )
+        .unwrap();
+        cmd.arg("--css").arg(css);
+    }
+
+    // Register images by filename, matching mise.toml and update-examples.yml.
     // `std::fs::read_dir()` does not guarantee any particular
     // enumeration order (per the stdlib docs), so we collect and
     // sort by path before passing `--image` flags. This keeps the
@@ -72,7 +92,10 @@ fn render_example(example_dir: &Path, out_path: &Path) {
         .filter_map(|entry| {
             let path = entry.ok()?.path();
             let ext = path.extension().and_then(|e| e.to_str())?;
-            if matches!(ext.to_ascii_lowercase().as_str(), "png" | "jpg" | "gif") {
+            if matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "png" | "jpg" | "gif" | "svg"
+            ) {
                 Some(path)
             } else {
                 None
@@ -104,9 +127,9 @@ fn assert_example_deterministic(example_name: &str) {
     let root = repo_root();
     let example_dir = root.join("examples").join(example_name);
 
-    let tmp = tempdir();
-    let out_a = tmp.join(format!("{example_name}-a.pdf"));
-    let out_b = tmp.join(format!("{example_name}-b.pdf"));
+    let tmp = tempfile::tempdir().unwrap();
+    let out_a = tmp.path().join(format!("{example_name}-a.pdf"));
+    let out_b = tmp.path().join(format!("{example_name}-b.pdf"));
 
     render_example(&example_dir, &out_a);
     render_example(&example_dir, &out_b);
@@ -125,24 +148,14 @@ fn assert_example_deterministic(example_name: &str) {
         "{example_name}: PDFs differ byte-by-byte between runs — determinism broken"
     );
     assert!(a.starts_with(b"%PDF"), "{example_name}: not a valid PDF");
-}
-
-/// Minimal tempdir helper — we avoid pulling in a `tempfile` dev-dep
-/// just for this test. PID + nanoseconds is plenty for uniqueness
-/// across parallel cargo-test workers.
-fn tempdir() -> PathBuf {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let dir = std::env::temp_dir().join(format!(
-        "fulgur-examples-det-{}-{}",
-        std::process::id(),
-        nanos
-    ));
-    std::fs::create_dir_all(&dir).expect("mkdir tempdir");
-    dir
+    if example_name == "link-stylesheet" {
+        // Check both generic families, even if a platform fallback happens
+        // to produce the same bytes on consecutive invocations.
+        let pdf = String::from_utf8_lossy(&a);
+        for face in ["NotoSans-Regular", "NotoSansMono-Regular"] {
+            assert!(pdf.contains(face), "missing bundled face {face}");
+        }
+    }
 }
 
 #[test]
@@ -219,30 +232,85 @@ fn pseudo_content_url_example_is_deterministic() {
 #[cfg(target_os = "linux")]
 #[test]
 fn committed_svg_matches_rendered() {
-    let root = repo_root();
-    let committed = root.join("examples/svg/index.pdf");
+    assert_committed_example("svg");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn committed_list_style_image_matches_rendered() {
+    assert_committed_example("list-style-image");
+}
+
+#[cfg(target_os = "linux")]
+fn assert_committed_example(name: &str) {
+    let dir = repo_root().join("examples").join(name);
+    let committed = dir.join("index.pdf");
     assert!(
         committed.exists(),
         "committed PDF missing: {}",
         committed.display()
     );
 
-    let tmp = tempdir();
-    let out = tmp.join("svg-rendered.pdf");
-    render_example(&root.join("examples/svg"), &out);
+    let tmp = tempfile::tempdir().unwrap();
+    let out = tmp.path().join("rendered.pdf");
+    render_example(&dir, &out);
 
     let rendered = std::fs::read(&out).expect("read rendered");
     let on_disk = std::fs::read(&committed).expect("read committed");
     assert_eq!(
         rendered.len(),
         on_disk.len(),
-        "examples/svg/index.pdf is stale — run `mise run update-examples` \
+        "examples/{name}/index.pdf is stale — run `mise run update-examples` \
          to regenerate ({} bytes expected, {} bytes committed)",
         rendered.len(),
         on_disk.len()
     );
     assert!(
         rendered == on_disk,
-        "examples/svg/index.pdf is stale — run `mise run update-examples`"
+        "examples/{name}/index.pdf is stale — run `mise run update-examples`"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn inline_svg_chart_labels_are_selectable() {
+    let tmp = tempfile::tempdir().unwrap();
+    let out = tmp.path().join("chart-labels.pdf");
+    render_example(&repo_root().join("examples/svg"), &out);
+    // The chart lives inside a Form XObject. Use a reader that descends
+    // into placed forms when extracting text.
+    let result = Command::new("pdftotext")
+        .arg(&out)
+        .arg("-")
+        .output()
+        .unwrap();
+    assert!(result.status.success());
+    let text = String::from_utf8(result.stdout).unwrap();
+    for label in ["Q1", "Q2", "Q3", "Q4"] {
+        assert_eq!(text.matches(label).count(), 1, "{text}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn committed_template_matches_rendered() {
+    let root = repo_root();
+    let tmp = tempfile::tempdir().unwrap();
+    let output = tmp.path().join("invoice.pdf");
+    let status = Command::new(env!("CARGO_BIN_EXE_fulgur"))
+        .current_dir(root.join("examples/template"))
+        .env(
+            "FONTCONFIG_FILE",
+            root.join("examples/.fontconfig/fonts.conf"),
+        )
+        .args(["render", "template.html", "--data", "data.json", "-o"])
+        .arg(&output)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert!(
+        std::fs::read(output).unwrap()
+            == std::fs::read(root.join("examples/template/output.pdf")).unwrap(),
+        "examples/template/output.pdf is stale — run mise run update-examples"
     );
 }

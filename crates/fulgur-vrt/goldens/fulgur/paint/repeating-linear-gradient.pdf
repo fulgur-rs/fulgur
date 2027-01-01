@@ -1,21 +1,11 @@
 %PDF-1.7
 %ÄÄÄÄ
-
-1 0 obj
-<<
-  /Type /Pages
-  /Count 1
-  /Kids [12 0 R]
->>
-endobj
-
 2 0 obj
 <<
   /FunctionType 2
-  /Range [0 1 0 1 0 1]
+  /Domain [0 1]
   /C0 [0.8980392 0.22352941 0.20784314]
   /C1 [0.11764706 0.53333336 0.8980392]
-  /Domain [0 1]
   /N 1
 >>
 endobj
@@ -23,10 +13,9 @@ endobj
 3 0 obj
 <<
   /FunctionType 2
-  /Range [0 1 0 1 0 1]
-  /C0 [0.11764706 0.53333336 0.8980392]
-  /C1 [0.8980392 0.22352941 0.20784314]
   /Domain [0 1]
+  /C0 [0.8980392 0.22352941 0.20784314]
+  /C1 [0.11764706 0.53333336 0.8980392]
   /N 1
 >>
 endobj
@@ -34,10 +23,9 @@ endobj
 4 0 obj
 <<
   /FunctionType 2
-  /Range [0 1 0 1 0 1]
+  /Domain [0 1]
   /C0 [0.8980392 0.22352941 0.20784314]
   /C1 [0.11764706 0.53333336 0.8980392]
-  /Domain [0 1]
   /N 1
 >>
 endobj
@@ -45,157 +33,110 @@ endobj
 5 0 obj
 <<
   /FunctionType 2
-  /Range [0 1 0 1 0 1]
-  /C0 [0.11764706 0.53333336 0.8980392]
-  /C1 [0.8980392 0.22352941 0.20784314]
   /Domain [0 1]
+  /C0 [0.8980392 0.22352941 0.20784314]
+  /C1 [0.11764706 0.53333336 0.8980392]
   /N 1
 >>
 endobj
 
 6 0 obj
 <<
-  /FunctionType 2
-  /Range [0 1 0 1 0 1]
-  /C0 [0.8980392 0.22352941 0.20784314]
-  /C1 [0.11764706 0.53333336 0.8980392]
+  /FunctionType 3
   /Domain [0 1]
-  /N 1
+  /Functions [2 0 R 3 0 R 4 0 R 5 0 R]
+  /Bounds [0.25 0.5 0.75]
+  /Encode [0 1 0 1 0 1 0 1]
 >>
 endobj
 
 7 0 obj
 <<
-  /FunctionType 2
-  /Range [0 1 0 1 0 1]
-  /C0 [0.11764706 0.53333336 0.8980392]
-  /C1 [0.8980392 0.22352941 0.20784314]
-  /Domain [0 1]
-  /N 1
->>
-endobj
-
-8 0 obj
-<<
-  /FunctionType 2
-  /Range [0 1 0 1 0 1]
-  /C0 [0.8980392 0.22352941 0.20784314]
-  /C1 [0.11764706 0.53333336 0.8980392]
-  /Domain [0 1]
-  /N 1
->>
-endobj
-
-9 0 obj
-<<
-  /FunctionType 3
-  /Domain [0 1]
-  /Range [0 1 0 1 0 1]
-  /Functions [2 0 R 3 0 R 4 0 R 5 0 R 6 0 R 7 0 R 8 0 R]
-  /Bounds [0.25 0.25 0.5 0.5 0.75 0.75]
-  /Encode [0 1 0 1 0 1 0 1 0 1 0 1 0 1]
+  /ShadingType 2
+  /Function 6 0 R
+  /Coords [24 95.99999 324 96.00001]
+  /Extend [true true]
+  /ColorSpace /DeviceRGB
 >>
 endobj
 
 10 0 obj
 <<
-  /ShadingType 2
-  /ColorSpace /DeviceRGB
-  /AntiAlias false
-  /Function 9 0 R
-  /Coords [24 95.99999 324 96.00001]
-  /Extend [true true]
+  /Length 127
+  /Filter /FlateDecode
+>>
+stream
+xúçéA
+1E˜ˇˇéMMg⁄c.<Ä†]tÑ—˚É§q‹…á‰Ax¸¨leï!^¨ZûwÿuA*:LâÅmC)ë·≥+nòµ®ªuÛò¨≈‹/nzT◊N≠ÉåôÕN<zïΩÊ≥ø¸ø|<◊âØäŸÛMõ3‰
+endstream
+endobj
+
+8 0 obj
+<<
+  /Type /Page
+  /Parent 9 0 R
+  /MediaBox [0 0 595.28 841.89]
+  /Contents 10 0 R
+  /Resources <<
+    /Shading <<
+      /Sh7 7 0 R
+    >>
+  >>
 >>
 endobj
 
 11 0 obj
-<<
-  /Type /Pattern
-  /PatternType 2
-  /Shading 10 0 R
-  /Matrix [1 0 0 -1 0 841.89]
->>
-endobj
-
-12 0 obj
-<<
-  /Type /Page
-  /Resources <<
-    /ProcSet [/PDF /Text /ImageC /ImageB]
-    /Pattern <<
-      /p0 11 0 R
-    >>
-  >>
-  /MediaBox [0 0 595.28 841.89]
-  /Parent 1 0 R
-  /Contents 13 0 R
->>
-endobj
-
-13 0 obj
-<<
-  /Length 146
-  /Filter /FlateDecode
->>
-stream
-xúÖéÀ¬ E˜˜+ÊlÅÚ¸ªrmà⁄˚¯ˇò)V‹√bŒÊ‰Œê$H–âá◊≤ÛÅbÜ$>À¸ñaÇÓú!AÈ@%à˜úp«à˘ØKÈ&S∫Ÿº5¸ôÖ<úJìóéÔ2Ü“¨j¯Ê	î_m˙Ûu€nK°∏¢
-Zc·ÂΩ˜Z“˙Í≠PÎå/ˆ·>
-endstream
-endobj
-
-14 0 obj
 <<
   /Title <FEFF005600520054003A00200072006500700065006100740069006E0067002D006C0069006E006500610072002D006700720061006400690065006E0074002000720065006421920062006C00750065002C00200070006500720069006F00640020003200350025>
   /Producer (fulgur)
 >>
 endobj
 
-15 0 obj
+9 0 obj
 <<
-  /Length 957
-  /Type /Metadata
-  /Subtype /XML
+  /Type /Pages
+  /Kids [8 0 R]
+  /Count 1
 >>
-stream
-<?xpacket begin="Ôªø" id="W5M0MpCehiHzreSzNTczkc9d"?><x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="xmp-writer"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/"  xmlns:xmpMM="http://ns.adobe.com/xap/1.0/mm/"  xmlns:xmpTPg="http://ns.adobe.com/xap/1.0/t/pg/"  xmlns:pdf="http://ns.adobe.com/pdf/1.3/" ><dc:title><rdf:Alt><rdf:li xml:lang="x-default">VRT: repeating-linear-gradient red‚Üíblue, period 25%</rdf:li></rdf:Alt></dc:title><pdf:Producer>fulgur</pdf:Producer><dc:language><rdf:Bag><rdf:li>en</rdf:li></rdf:Bag></dc:language><xmpTPg:NPages>1</xmpTPg:NPages><dc:format>application/pdf</dc:format><xmpMM:InstanceID>r5tnPRENVpdWFcVaZXFoBw==</xmpMM:InstanceID><xmpMM:DocumentID>r5tnPRENVpdWFcVaZXFoBw==</xmpMM:DocumentID><xmpMM:RenditionClass>proof</xmpMM:RenditionClass><pdf:PDFVersion>1.7</pdf:PDFVersion></rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end="r"?>
-endstream
 endobj
 
-16 0 obj
+1 0 obj
 <<
   /Type /Catalog
-  /Pages 1 0 R
-  /Metadata 15 0 R
+  /Pages 9 0 R
+  /Metadata 12 0 R
   /Lang (en)
 >>
 endobj
 
-xref
-0 17
-0000000000 65535 f
-0000000016 00000 n
-0000000081 00000 n
-0000000247 00000 n
-0000000413 00000 n
-0000000579 00000 n
-0000000745 00000 n
-0000000911 00000 n
-0000001077 00000 n
-0000001243 00000 n
-0000001459 00000 n
-0000001620 00000 n
-0000001725 00000 n
-0000001932 00000 n
-0000002156 00000 n
-0000002420 00000 n
-0000003466 00000 n
-trailer
+12 0 obj
 <<
-  /Size 17
-  /Root 16 0 R
-  /Info 14 0 R
-  /ID [(r5tnPRENVpdWFcVaZXFoBw==) (r5tnPRENVpdWFcVaZXFoBw==)]
+  /Length 999
+  /Type /Metadata
+  /Subtype /XML
 >>
+stream
+<?xpacket begin="Ôªø" id="W5M0MpCehiHzreSzNTczkc9d"?><x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="xmp-writer"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/"  xmlns:xmpMM="http://ns.adobe.com/xap/1.0/mm/"  xmlns:xmpTPg="http://ns.adobe.com/xap/1.0/t/pg/"  xmlns:pdf="http://ns.adobe.com/pdf/1.3/" ><dc:title><rdf:Alt><rdf:li xml:lang="x-default">VRT: repeating-linear-gradient red‚Üíblue, period 25%</rdf:li></rdf:Alt></dc:title><dc:language><rdf:Bag><rdf:li>en</rdf:li></rdf:Bag></dc:language><pdf:Producer>fulgur</pdf:Producer><xmpTPg:NPages>1</xmpTPg:NPages><dc:format>application/pdf</dc:format><xmpMM:RenditionClass>proof</xmpMM:RenditionClass><pdf:PDFVersion>1.7</pdf:PDFVersion><xmpMM:InstanceID>urn:uuid:4d911fee-b4d4-8ca4-a0d2-5c8efd686c7d</xmpMM:InstanceID><xmpMM:DocumentID>urn:uuid:4d911fee-b4d4-8ca4-a0d2-5c8efd686c7d</xmpMM:DocumentID></rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end="r"?>
+endstream
+endobj
+
+xref
+0 13
+0000000000 65535 f
+0000001574 00000 n
+0000000015 00000 n
+0000000158 00000 n
+0000000301 00000 n
+0000000444 00000 n
+0000000587 00000 n
+0000000736 00000 n
+0000001082 00000 n
+0000001510 00000 n
+0000000877 00000 n
+0000001246 00000 n
+0000001660 00000 n
+trailer
+<< /Size 13 /Root 1 0 R /Info 11 0 R >>
 startxref
-3553
+2748
 %%EOF

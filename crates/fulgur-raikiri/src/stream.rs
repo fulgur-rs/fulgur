@@ -1,36 +1,99 @@
 //! Streaming rendering: pages are painted as Raikiri finalizes them, while
 //! the input is still being read.
 //!
-//! A page delivered before the end of the input does not know two things:
-//! the number of pages, which `counter(pages)` shows in its margin boxes,
-//! and the destinations of its links to anchors of the document. Such a page
-//! is painted without its margin boxes and its internal links. When the
-//! layout ends, they are drawn on an extra page of the same size, which
-//! [`crate::merge`] then lays under the original page and removes.
+//! Deferred forms and annotations resolve page counts and destinations at
+//! completion. Only a private buffer may stage speculative table pages.
 
 mod fixed_table;
+pub(super) mod output;
 
 use crate::bookmarks::{BookmarkCollector, OutlineBuilder};
+use crate::images::layout_error;
 use crate::paint::navigation::PageLink;
-use crate::paint::{
-    Destinations, LinkTargets, Painter, RootSpace, document_lang, html_title, margin_boxes,
-};
-use crate::tagging::Tags;
+use crate::paint::{LinkTargets, RootSpace, document_lang, html_title, margin_boxes};
 use crate::{RenderOptions, Source, bookmarks, metadata, page_defaults, with_resources};
 use fulgur_core::{Config, Error, Result};
 use raikiri_html::{
     LayoutConfig, MarginBox, PageSink, PaintRect, RenderResources, StreamPage, StreamStatus,
     StreamSummary, StreamingLayout,
 };
-use raikiri_traits::{ConsumerPropertyEvent, ConsumerPropertyObserver};
-use std::cell::RefCell;
-use std::collections::BTreeMap;
-use std::io::Read;
+use raikiri_traits::ConsumerPropertyEvent;
+use std::cell::Cell;
+use std::io::Write;
 use std::path::Path;
 use std::rc::Rc;
 
 /// Input bytes handed to the layout at a time.
 const READ_CHUNK: usize = 64 * 1024;
+const FIRST_CHUNK: usize = 1024;
+
+// Cover a 64 KiB prefix arriving in 4 KiB pipe reads. Bound the number
+// of additional cascades even if a reader returns one byte at a time.
+const PREFIX_READS: usize = READ_CHUNK / 4096;
+
+/// A producer can pause after a long header and a separate body read.
+/// Prompt layout on short reads through the first KiB and for a bounded
+/// number of further reads within the initial layout chunk. Reserve extra
+/// prompts for possible tags after a fragmented comment or inline asset.
+/// Only Raikiri decides whether any pages are final.
+pub(super) fn feed_reader(mut input: impl std::io::Read, dest: &mut dyn Write) -> Result<()> {
+    let mut buf = vec![0; READ_CHUNK];
+    let mut received = 0u64;
+    let mut prompts = PREFIX_READS;
+    let mut tag_prompts = PREFIX_READS;
+    let mut saw_open = false;
+    loop {
+        match input.read(&mut buf) {
+            Ok(0) => return Ok(()),
+            Ok(n) => {
+                let bytes = buf.get(..n).ok_or_else(|| {
+                    std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid HTML read count")
+                })?;
+                dest.write_all(bytes)?;
+                let before = received;
+                received = received.saturating_add(n as u64);
+                // A cascade may copy the growing document. Refill only on
+                // doubling to keep total snapshot work linear even for a
+                // reader returning a single '>' at a time.
+                if received >= READ_CHUNK as u64
+                    && received.leading_zeros() != before.leading_zeros()
+                {
+                    prompts = PREFIX_READS;
+                }
+                // Exact initial boundaries already trigger layout in Feed.
+                if received == FIRST_CHUNK as u64 || received == READ_CHUNK as u64 {
+                    continue;
+                }
+                if before < FIRST_CHUNK as u64 {
+                    dest.flush()?;
+                } else if prompts > 0 && (before < READ_CHUNK as u64 || bytes.contains(&b'>')) {
+                    prompts -= 1;
+                    if prompts == 0 && received < READ_CHUNK as u64 {
+                        // A tag may start on the last ordinary prompt.
+                        saw_open =
+                            bytes.iter().rev().find(|&&b| b == b'<' || b == b'>') == Some(&b'<');
+                    }
+                    dest.flush()?;
+                } else if before < READ_CHUNK as u64 && tag_prompts > 0 {
+                    // A lone '>' in a comment should not spend the reserve.
+                    // A tag may span reads, or the next one may already start
+                    // after the last '>'. This only schedules layout.
+                    if let Some(end) = bytes.iter().rposition(|&b| b == b'>') {
+                        if saw_open || bytes[..end].contains(&b'<') {
+                            tag_prompts -= 1;
+                            dest.flush()?;
+                        }
+                        saw_open = bytes[end + 1..].contains(&b'<');
+                    } else {
+                        saw_open |= bytes.contains(&b'<');
+                    }
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e.into()),
+        }
+    }
+}
 
 #[cfg(test)]
 thread_local! {
@@ -45,14 +108,12 @@ thread_local! {
 /// these differences, which keep delivered pages final: `<style>` elements
 /// inside `<body>` are ignored, as is a `position: fixed` element that
 /// starts after the first page was delivered. A heading whose element has
-/// no fragment of its own gets no bookmark. On a page whose margin boxes
-/// show the page count, a margin box that shows a running element draws
-/// that element's text instead.
+/// no fragment of its own gets no bookmark.
 ///
 /// # Errors
 /// Returns the errors of [`crate::render_with_options`], and an error when
-/// the config asks for tagged PDF or PDF/UA, which need the whole document
-/// before the first page.
+/// the config asks for PDF/UA, which requires validation
+/// before delivery.
 pub fn render_streaming(
     input: &Path,
     config: &Config,
@@ -64,9 +125,9 @@ pub fn render_streaming(
 
 pub(super) fn validate_stream(config: &Config) -> Result<()> {
     crate::validate_render(config)?;
-    if config.effective_tagging() {
+    if config.pdf_ua {
         return Err(Error::Other(
-            "tagged PDF and PDF/UA are not supported with streaming".into(),
+            "PDF/UA is not supported with streaming".into(),
         ));
     }
     Ok(())
@@ -77,436 +138,187 @@ pub(super) fn render_prepared(
     config: &Config,
     renderer: &crate::Renderer<'_>,
 ) -> Result<Vec<u8>> {
+    render_generated(Source::File(input), config, renderer, |out| {
+        feed_reader(std::fs::File::open(input)?, out)
+    })
+}
+
+pub(super) fn render_generated(
+    source: Source<'_>,
+    config: &Config,
+    renderer: &crate::Renderer<'_>,
+    produce: impl FnOnce(&mut dyn Write) -> Result<()>,
+) -> Result<Vec<u8>> {
+    let settings = renderer.pdf_settings(config)?;
+    if config.effective_tagging() {
+        // A tag tree cannot be rewound along with tentative table bytes.
+        let mut pdf = Vec::new();
+        output::render(
+            source,
+            config,
+            renderer,
+            settings,
+            &mut pdf as &mut dyn Write,
+            produce,
+        )?;
+        return Ok(pdf);
+    }
+    output::render(source, config, renderer, settings, Vec::new(), produce)
+}
+
+#[derive(Default)]
+struct Delivery {
+    first_page: Cell<bool>,
+    failure: Cell<Option<Error>>,
+}
+
+fn drive<T>(
+    resources: &RenderResources<'_>,
+    config: &Config,
+    renderer: &crate::Renderer<'_>,
+    sink: impl PageSink<Output = Result<T>>,
+    delivery: Rc<Delivery>,
+    produce: impl FnOnce(&mut dyn Write) -> Result<()>,
+) -> Result<T> {
+    let registrations = if config.effective_bookmarks() {
+        bookmarks::registrations()
+    } else {
+        Vec::new()
+    };
+    let defaults = page_defaults(config);
     let options = &renderer.options;
-    with_resources(
-        Source::File(input),
-        config,
-        renderer,
-        |resources, document_url| {
-            let failure = Rc::new(RefCell::new(None));
-            let registrations = if config.effective_bookmarks() {
-                bookmarks::registrations()
-            } else {
-                Vec::new()
-            };
-            let sink = PdfSink {
-                resources,
-                config,
-                settings: renderer.pdf_settings(config)?,
-                painter: None,
-                lang: None,
-                document_url,
-                outline: config.effective_bookmarks().then(OutlineBuilder::default),
-                pages: Vec::new(),
-                failure: Rc::clone(&failure),
-            };
-            let mut stream = StreamingLayout::new(
-                resources,
-                page_defaults(config),
-                LayoutConfig::default(),
-                sink,
-            )
-            .consumer_properties(&registrations)
-            .svg_rendering(options.svg_rendering)
-            .svg_raster_scale(options.svg_raster_scale);
-            let mut file = std::fs::File::open(input)?;
-            let mut buffer = vec![0; READ_CHUNK];
-            loop {
-                let read = file.read(&mut buffer)?;
-                if read == 0 {
-                    break;
-                }
-                if let Err(error) = stream.feed(&buffer[..read]) {
-                    return Err(failure.take().unwrap_or_else(|| layout_error(error)));
-                }
-            }
-            match stream.finish() {
-                Ok(StreamStatus::Completed(result)) => result,
-                Ok(_) => Err(Error::Layout(
-                    "Raikiri layout was aborted or did not complete".into(),
-                )),
-                Err(error) => Err(failure.take().unwrap_or_else(|| layout_error(error))),
-            }
-        },
-    )
-}
-
-fn layout_error(error: raikiri_traits::RenderError) -> Error {
-    Error::Layout(error.to_string())
-}
-
-/// What a delivered page still needs once the layout ends.
-struct PendingPage {
-    page_box: PaintRect,
-    /// Whether its margin boxes were left out for showing the page count.
-    margin_boxes: bool,
-    internal_links: Vec<PageLink>,
-    /// The space the page draws its content in, which moves the destinations
-    /// of links to its anchors.
-    space: RootSpace,
-}
-
-struct PdfSink<'a, 'u> {
-    resources: &'a RenderResources<'a>,
-    config: &'u Config,
-    settings: krilla::SerializeSettings,
-    /// Started with the first page, whose `<head>` gives the metadata and
-    /// the base URL of images.
-    painter: Option<Painter<'a>>,
-    lang: Option<String>,
-    document_url: &'u url::Url,
-    outline: Option<OutlineBuilder>,
-    pages: Vec<PendingPage>,
-    /// A painting error, kept because the sink can only report IO errors.
-    failure: Rc<RefCell<Option<Error>>>,
-}
-
-impl<'a> PdfSink<'a, '_> {
-    /// Start the PDF with the metadata of `page`, the first page, and with
-    /// images resolving against `base`.
-    fn start(&mut self, page: Option<&raikiri_html::Page<'_>>, base: url::Url) -> Result<()> {
-        self.lang = document_lang(self.config, page);
-        let mut painter = Painter::new(
-            self.resources,
-            self.settings.clone(),
-            base,
-            Tags::disabled(),
-        );
-        painter.set_metadata(metadata::build(
-            self.config,
-            page.and_then(html_title),
-            self.lang.clone(),
-        )?);
-        self.painter = Some(painter);
-        Ok(())
+    let layout_config = renderer.layout_config(config, LayoutConfig::default());
+    let remaining = layout_config.limits.max_input_bytes;
+    let mut stream = StreamingLayout::new(resources, defaults, layout_config, sink)
+        .consumer_properties(&registrations)
+        .svg_rendering(options.svg_rendering)
+        .svg_raster_scale(options.svg_raster_scale);
+    let mut feed = Feed {
+        stream: &mut stream,
+        delivery: &delivery,
+        error: None,
+        pending: Vec::new(),
+        forwarded: 0,
+        remaining,
+    };
+    // On failure discard any partial chunk without a second write on drop.
+    let result = produce(&mut feed).and_then(|()| feed.forward_pending().map_err(Error::from));
+    if let Some(error) = feed.error.take() {
+        return Err(delivery
+            .failure
+            .take()
+            .unwrap_or_else(|| layout_error(error)));
     }
-
-    fn paint(&mut self, page: StreamPage<'_>, events: Vec<ConsumerPropertyEvent>) -> Result<()> {
-        let index = page.index();
-        let base_url = page.base_url();
-        let page = page.page();
-        if self.painter.is_none() {
-            let base = base_url.unwrap_or(self.document_url).clone();
-            self.start(Some(&page), base)?;
-        }
-        let painter = self.painter.as_mut().expect("started above");
-        let margin_boxes = margin_boxes(&page);
-        let deferred = margin_boxes
-            .iter()
-            .any(|margin_box| !margin_box.deferred.is_empty());
-        let shown: &[MarginBox] = if deferred { &[] } else { &margin_boxes };
-        let targets = LinkTargets {
-            base_url,
-            document_url: self.document_url,
-            anchors: None,
-        };
-        let internal_links = painter.page(&page, shown, &targets)?;
-        if let Some(outline) = &mut self.outline {
-            outline.add_page(&page);
-            let mut collector = BookmarkCollector::default();
-            for event in events {
-                collector.observe_event(event)?;
-            }
-            outline.add_headings(&page, collector);
-        }
-        debug_assert_eq!(self.pages.len(), index as usize);
-        self.pages.push(PendingPage {
-            page_box: page.geometry().page_box,
-            margin_boxes: deferred,
-            internal_links,
-            space: RootSpace::of_page(&page),
-        });
-        Ok(())
+    result?;
+    match stream.finish() {
+        Ok(StreamStatus::Completed(result)) => result,
+        Ok(_) => Err(Error::Layout(
+            "Raikiri layout was aborted or did not complete".into(),
+        )),
+        Err(error) => Err(delivery
+            .failure
+            .take()
+            .unwrap_or_else(|| layout_error(error))),
     }
+}
 
-    fn finish(mut self, summary: StreamSummary) -> Result<Vec<u8>> {
-        #[cfg(feature = "streaming-diagnostics")]
-        eprintln!("{:?}", summary.diagnostics);
-        if self.painter.is_none() {
-            self.start(None, self.document_url.clone())?;
+/// Coalesce short producer writes, but deliver a complete layout chunk
+/// immediately. Waiting for the next write can deadlock a pipe producer
+/// that needs the first page before supplying more input.
+struct Feed<'s, 'r, 'a, S: PageSink> {
+    delivery: &'s Delivery,
+    stream: &'s mut StreamingLayout<'r, 'a, S>,
+    pending: Vec<u8>,
+    forwarded: u64,
+    remaining: Option<u64>,
+    /// The layout error that failed a write, which the writer can only
+    /// report as an IO error.
+    error: Option<raikiri_traits::RenderError>,
+}
+
+impl<S: PageSink> Write for Feed<'_, '_, '_, S> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if let Some(error) = &self.error {
+            return Err(std::io::Error::other(error.to_string()));
         }
-        let mut painter = self.painter.take().expect("started above");
-        let open = match self.outline.take() {
-            Some(outline) => {
-                let outline = outline.finish();
-                painter.set_outline(outline.outline);
-                outline.open
-            }
-            None => Vec::new(),
-        };
-        let mut margin_boxes: BTreeMap<_, _> =
-            summary.page_count_margin_boxes.into_iter().collect();
-        let mut extra_pages = Vec::new();
-        let spaces: Vec<RootSpace> = self.pages.iter().map(|page| page.space).collect();
-        let destinations = Destinations {
-            anchors: &summary.anchors,
-            spaces: &spaces,
-        };
-        for (index, page) in self.pages.iter().enumerate() {
-            let boxes = if page.margin_boxes {
-                margin_boxes.remove(&(index as u32)).unwrap_or_default()
-            } else {
-                Vec::new()
-            };
-            let resolves = page
-                .internal_links
-                .iter()
-                .any(|link| link.annotation(Some(destinations)).is_some());
-            if boxes.is_empty() && !resolves {
-                continue;
-            }
-            painter.margin_page(page.page_box, &boxes, &page.internal_links, destinations)?;
-            extra_pages.push(index as u32);
-        }
-        let rotations = painter.take_rotations();
-        let pdf = painter.finish(self.lang)?;
-        // Before the merge, which writes object streams and a cross-reference
-        // stream that this in-place rewrite does not handle.
-        let pdf = bookmarks::apply_open_state(pdf, &open)?;
-        // The extra pages come after the delivered ones, so merging them
-        // leaves the page indices of the rotations as they are.
-        let pdf = if extra_pages.is_empty() {
-            pdf
+        // Keep the 64 KiB boundaries even after a small initial feed or
+        // explicit flush. A pipe producer may pause at either boundary.
+        let boundary = if self.forwarded < FIRST_CHUNK as u64 {
+            FIRST_CHUNK
         } else {
-            crate::merge::merge_extra_pages(pdf, &extra_pages, &self.settings)?
+            READ_CHUNK
         };
-        rotations.apply(pdf, self.settings.ascii_compatible)
+        let size = boundary - (self.forwarded % READ_CHUNK as u64) as usize;
+        let mut len = buf.len().min(size - self.pending.len());
+        // Forward the first excess byte immediately so Raikiri reports the
+        // limit to the producer even when a short write leaves space.
+        let excess = self.remaining.as_mut().is_some_and(|left| {
+            if *left < len as u64 {
+                len = *left as usize + 1;
+                true
+            } else {
+                *left -= len as u64;
+                false
+            }
+        });
+        let bytes = if self.pending.is_empty() && (len == size || excess) {
+            &buf[..len]
+        } else {
+            if len == 0 {
+                return Ok(0);
+            }
+            if self.pending.capacity() < size {
+                self.pending.reserve_exact(size - self.pending.len());
+            }
+            self.pending.extend_from_slice(&buf[..len]);
+            if self.pending.len() < size && !excess {
+                return Ok(len);
+            }
+            &self.pending
+        };
+        self.forwarded += bytes.len() as u64;
+        let result = self.stream.feed(bytes);
+        self.pending.clear();
+        self.record(result)?;
+        Ok(len)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.forward_pending()?;
+        // Only prompt the first page. If the normal checkpoint already
+        // delivered it, keep later pages on the usual layout schedule.
+        if self.delivery.first_page.get() {
+            return Ok(());
+        }
+        let result = self.stream.flush_pages();
+        self.record(result)
     }
 }
 
-impl PageSink for PdfSink<'_, '_> {
-    type Output = Result<Vec<u8>>;
+impl<S: PageSink> Feed<'_, '_, '_, S> {
+    fn forward_pending(&mut self) -> std::io::Result<()> {
+        if let Some(error) = &self.error {
+            return Err(std::io::Error::other(error.to_string()));
+        }
+        if self.pending.is_empty() {
+            return Ok(());
+        }
+        self.forwarded += self.pending.len() as u64;
+        let result = self.stream.feed(&self.pending);
+        self.pending.clear();
+        self.record(result)
+    }
 
-    fn page(
+    fn record(
         &mut self,
-        page: StreamPage<'_>,
-        events: Vec<ConsumerPropertyEvent>,
+        result: std::result::Result<(), raikiri_traits::RenderError>,
     ) -> std::io::Result<()> {
-        self.paint(page, events).map_err(|error| {
+        result.map_err(|error| {
             let io = std::io::Error::other(error.to_string());
-            *self.failure.borrow_mut() = Some(error);
+            self.error = Some(error);
             io
         })
     }
-
-    fn accepts_fixed_table_pages(&self) -> bool {
-        true
-    }
-
-    fn validates_wrapped_cells(&self) -> bool {
-        true
-    }
-
-    fn validates_fixed_table_sample_ranges(&self) -> bool {
-        true
-    }
-
-    fn stage_table_page(&mut self, page: StreamPage<'_>) -> std::io::Result<bool> {
-        self.page(page, Vec::new())?;
-        Ok(true)
-    }
-
-    fn wants_table_sample(&self) -> bool {
-        true
-    }
-
-    fn wants_direct_table(&self) -> bool {
-        true
-    }
-
-    fn stage_direct_table(
-        &mut self,
-        sample: &raikiri_html::DocumentLayout,
-        rows: &mut raikiri_html::TableTextRows<'_>,
-        page_limit: u32,
-    ) -> std::io::Result<Option<u32>> {
-        let count = fixed_table::variable::stage(self, sample, rows, page_limit, true)?;
-        #[cfg(test)]
-        if count.is_some() {
-            DIRECT_TABLES.set(DIRECT_TABLES.get() + 1);
-        }
-        Ok(count)
-    }
-
-    fn stage_variable_table(
-        &mut self,
-        sample: &raikiri_html::DocumentLayout,
-        rows: &mut raikiri_html::TableTextRows<'_>,
-        page_limit: u32,
-    ) -> std::io::Result<Option<u32>> {
-        fixed_table::variable::stage(self, sample, rows, page_limit, false)
-    }
-
-    fn stage_table_sample(
-        &mut self,
-        sample: &raikiri_html::DocumentLayout,
-        ending: &raikiri_html::DocumentLayout,
-        rows: &mut raikiri_html::TableTextRows<'_>,
-    ) -> std::io::Result<Option<u32>> {
-        if sample.page(0).is_some_and(|page| {
-            page.fragments().any(|fragment| {
-                let node = fragment.node();
-                page.dom().local_name(node) == Some("table")
-                    && page.computed(node).is_some_and(|style| {
-                        style.table_layout == raikiri_style::property::TableLayoutValue::Fixed
-                    })
-            })
-        }) {
-            return fixed_table::stage(self, sample, ending, rows);
-        }
-        use raikiri_dom::{Document, StandaloneAlign};
-        use raikiri_html::RunSource;
-        use rayon::prelude::*;
-        let initial = raikiri_html::computed::ComputedValues::initial();
-        let fonts = self.resources.inline_engine_fonts();
-        let mut queue = std::collections::VecDeque::new();
-        let mut consumed = 0usize;
-        let mut index = 0u32;
-        let last = ending.page(1).unwrap();
-        let pages = [sample.page(0).unwrap(), sample.page(1).unwrap(), last];
-        // Both table paths must validate the same cell styles before replacing runs.
-        let frames = pages
-            .each_ref()
-            .map(|page| fixed_table::frame(page, &initial));
-        let [Some(first), Some(middle), Some(final_page)] = &frames else {
-            return Ok(None);
-        };
-        while consumed < rows.row_count() {
-            let (page, frame) = if index == 0 {
-                (pages[0], first)
-            } else if rows.row_count() - consumed == final_page.count {
-                (pages[2], final_page)
-            } else {
-                (pages[1], middle)
-            };
-            let count = frame.count;
-            let originals = &frame.originals;
-            let slots = &frame.slots;
-            if count == 0 || count > rows.row_count() - consumed {
-                return Ok(None);
-            }
-            while queue.len() < count {
-                let batch = rows.read_batch()?;
-                if batch.is_empty() {
-                    return Ok(None);
-                }
-                queue.extend(batch);
-            }
-            let columns = queue.front().map(Vec::len).unwrap_or(0);
-            if columns == 0 || queue.iter().take(count).any(|row| row.len() != columns) {
-                return Ok(None);
-            }
-            let cells: Vec<_> = queue.drain(..count).flatten().collect();
-            if cells.iter().any(|cell| {
-                let text = cell.text.as_bytes();
-                text.is_empty()
-                    || text.first() == Some(&b' ')
-                    || text.last() == Some(&b' ')
-                    || !text.iter().all(|byte| (0x20..=0x7e).contains(byte))
-                    || text.windows(2).any(|pair| pair == b"  ")
-            }) {
-                return Ok(None);
-            }
-            if slots.len() != cells.len() {
-                return Ok(None);
-            }
-            let shaped: Option<Vec<_>> = cells
-                .par_iter()
-                .zip(slots)
-                .with_min_len(24)
-                .map_init(
-                    || {
-                        let mut doc = Document::new();
-                        doc.set_font_collection(fonts.clone());
-                        doc
-                    },
-                    |doc, (cell, slot)| {
-                        let shape = doc.shape_standalone_text(
-                            &cell.text,
-                            &slot.style,
-                            Some(slot.width),
-                            StandaloneAlign::Start,
-                        )?;
-                        (shape.lines().len() == 1 && shape.width() <= slot.width).then_some(shape)
-                    },
-                )
-                .collect();
-            let Some(shaped) = shaped else {
-                return Ok(None);
-            };
-            let mut runs = originals.clone();
-            for (slot, shape) in slots.iter().zip(&shaped) {
-                let old = &originals[slot.index];
-                let RunSource::Text(node) = old.source else {
-                    return Ok(None);
-                };
-                let mut replacement = Vec::new();
-                if !shape.append_cell_runs(
-                    (0.0, 0.0),
-                    old.color,
-                    old.line.root,
-                    node,
-                    &mut replacement,
-                ) || replacement.len() != 1
-                {
-                    return Ok(None);
-                }
-                let mut run = replacement.pop().unwrap();
-                if run.font.id != old.font.id
-                    || run.synthesis != old.synthesis
-                    || run.ascent != old.ascent
-                    || run.descent != old.descent
-                    || run.normalized_coords != old.normalized_coords
-                {
-                    return Ok(None);
-                }
-                run.origin = old.origin;
-                run.line = old.line;
-                runs[slot.index] = run;
-            }
-            if self.painter.is_none() {
-                self.start(Some(&page), self.document_url.clone())
-                    .map_err(std::io::Error::other)?;
-            }
-            let targets = LinkTargets {
-                base_url: Some(self.document_url),
-                document_url: self.document_url,
-                anchors: None,
-            };
-            let links = self
-                .painter
-                .as_mut()
-                .unwrap()
-                .page_with_runs(&page, &[], &targets, &runs)
-                .map_err(std::io::Error::other)?;
-            self.pages.push(PendingPage {
-                page_box: page.geometry().page_box,
-                margin_boxes: false,
-                internal_links: links,
-                space: RootSpace::of_page(&page),
-            });
-            consumed += count;
-            index += 1;
-        }
-        #[cfg(test)]
-        COMPLETED_TABLE_SAMPLES.set(COMPLETED_TABLE_SAMPLES.get() + 1);
-        Ok(Some(index))
-    }
-
-    fn discard_staged_table_pages(&mut self) {
-        self.painter = None;
-        self.lang = None;
-        self.pages.clear();
-        self.outline = self
-            .config
-            .effective_bookmarks()
-            .then(OutlineBuilder::default);
-    }
-
-    fn finish(self, summary: StreamSummary) -> std::io::Result<Self::Output> {
-        Ok(PdfSink::finish(self, summary))
-    }
 }
 
-#[cfg(test)]
-mod tests;
+type PdfSink<'a, 'u> = output::Sink<'a, 'u, Vec<u8>>;

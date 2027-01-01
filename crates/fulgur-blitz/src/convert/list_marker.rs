@@ -196,8 +196,8 @@ pub(super) fn extract_marker_lines(
                 let run = glyph_run.run();
                 let font_ref = run.font();
                 let font_index = font_ref.index;
-                let font_arc = ctx.get_or_insert_font(font_ref);
-                // Parley reports font size in CSS px; Drawables / Krilla
+                let font_arc = ctx.font_cache.resolve(font_ref);
+                // Parley reports font size in CSS px; the page drawables
                 // consume pt. See `extract_paragraph` for the matching
                 // conversion. Glyph ratios stay unitless by dividing by
                 // the original parley value.
@@ -217,7 +217,7 @@ pub(super) fn extract_marker_lines(
                 let mut annotated = run
                     .visual_clusters()
                     .flat_map(|cluster| {
-                        let r = cluster.text_range();
+                        let r = cluster_source_range(&cluster);
                         cluster.glyphs().map(move |g| (r.clone(), g))
                     })
                     .skip(glyph_start);

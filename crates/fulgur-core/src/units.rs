@@ -1,7 +1,7 @@
 //! Typed coordinate units: [`Px`] (CSS pixels) and [`Pt`] (PDF points).
 //!
 //! fulgur's pipeline mixes two coordinate spaces — CSS px (Blitz/Taffy) and
-//! PDF pt (Krilla). Historically these were bare `f32` distinguished only by
+//! PDF pt. Historically these were bare `f32` distinguished only by
 //! `_px` / `_pt` field-name suffixes, which made the classic 4/3 scale bug
 //! easy. These newtypes put the unit in the type so the compiler rejects
 //! `Px + Pt`. Both are `#[repr(transparent)]` over `f32`, so they are
@@ -16,8 +16,8 @@
 //! - Convert with [`Px::in_pt`] / [`Pt::in_px`] — the only place [`PX_TO_PT`]
 //!   is used.
 //! - Arithmetic is same-unit only; mixing units is a compile error.
-//! - Drop to raw `f32` with [`Px::to_f32`] / [`Pt::to_f32`] **only** at FFI
-//!   boundaries (resvg / tiny-skia / krilla).
+//! - Drop to raw `f32` with [`Px::to_f32`] / [`Pt::to_f32`] at the boundary
+//!   with a graphics or PDF library.
 //!
 //! Cross-unit arithmetic does not compile:
 //!
@@ -68,7 +68,7 @@ pub const PX_TO_PT: f32 = 0.75;
 #[derive(Clone, Copy, PartialEq, PartialOrd, Debug, Default)]
 pub struct Px(f32);
 
-/// A length in PDF points (Krilla space). 1 px = [`PX_TO_PT`] pt.
+/// A length in PDF points. 1 px = [`PX_TO_PT`] pt.
 #[repr(transparent)]
 #[derive(Clone, Copy, PartialEq, PartialOrd, Debug, Default)]
 pub struct Pt(f32);

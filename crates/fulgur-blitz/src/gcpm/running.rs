@@ -58,6 +58,11 @@ impl RunningElementStore {
         self.instances.get(instance_id).map(|i| i.html.as_str())
     }
 
+    /// Serialized HTML of every registered instance, in source order.
+    pub fn htmls(&self) -> impl Iterator<Item = &str> {
+        self.instances.iter().map(|i| i.html.as_str())
+    }
+
     /// Get the running name for a given instance_id.
     pub fn name_of(&self, instance_id: usize) -> Option<&str> {
         self.instances.get(instance_id).map(|i| i.name.as_str())

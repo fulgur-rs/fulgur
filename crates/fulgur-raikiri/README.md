@@ -2,12 +2,27 @@
 
 Raikiri backend for Fulgur, under development.
 
+On Linux and FreeBSD, the default `fontconfig-dlopen` feature loads Fontconfig
+at runtime so Raikiri and Blitz can share the same Fontconfig bindings.
+By default the renderer writes with Yuba. Use `Renderer::with_pdf_settings`
+and `Renderer::with_svg_glyph_renderer`. Ordinary and tagged documents
+require no validator. PDF/A and PDF/UA require a verifier.
+Enable `verapdf` to use `Renderer::with_verapdf` or supply a verifier factory
+with `Renderer::with_verifier`. Tests use flpdf to read the generated PDF.
+
 The backend accepts an HTML file path, or an HTML string with an optional base
 directory, and a `fulgur_core::Config`, and returns
 `Result<Vec<u8>>` with the PDF bytes. It reads, parses, and lays out the
-document with Raikiri, then draws the pages with Krilla: page geometry, box
+document with Raikiri, then uses Yuba to draw page geometry, box
 backgrounds and borders (including `url()` background images), text, text
-decorations, PNG/JPEG images, and inline SVG. It does not fall back to Blitz.
+decorations, PNG/JPEG images, and inline SVG. The completed layout includes styles
+at the end of the document and already knows the final page count.
+Drawing errors propagate to the caller, including in tagged documents. The renderer
+never redraws earlier content to switch PDF writers.
+
+`Renderer::render_to` and `Renderer::render_html_to` preserve complete
+layout semantics and send PDF pages directly to a forward-only writer.
+Discard partial output on error. Conformance targets require a verifier.
 
 The config's page size and margins act as defaults that the document's own
 `@page` rules override; fields the caller set explicitly (`Config::overrides`)
@@ -48,21 +63,214 @@ let pdf = fulgur_raikiri::render_html(
 ```
 
 `render_streaming` takes the same arguments and paints each page as soon as
-Raikiri finalizes it, while the input file is still being read. Pages that
-are painted before the end of the input cannot show `counter(pages)` or link
-to anchors that come later, so their margin boxes and internal links are
-drawn on an extra page once the layout ends; the extra page is then merged
-under the original page and removed. Delivered pages never change, so
+Raikiri finalizes it, while the input file is still being read.
+Readers and named pipes request the first page after each short read that
+starts in the first 1 KiB, including reads crossing that boundary.
+A long header can occupy that entire read. To reach the body, up to 16
+more reads starting within the first 64 KiB can prompt layout. Exact
+1 KiB and 64 KiB boundaries already trigger layout. Later input uses
+the regular adaptive layout schedule.
+
+Flushing the writing end of a pipe sends no layout
+request to the reader. A pipe producer that waits for a page between
+checkpoints can stall if the reader needs more input.
+
+The callback passed to `Renderer::render_generated_streaming_to` can
+call `flush()` directly on its supplied HTML writer at any input position
+to request the first page before waiting for output. Avoid flushing
+after every small write because each request can trigger layout. Open
+elements and table selection can still prevent delivery until more
+input arrives.
+Without validation, both Vec and writer output defer final page counts and
+link destinations through forward references. Delivered pages never change, so
 `<style>` elements inside `<body>` are ignored, as is a `position: fixed`
 element that starts after the first page was painted. A heading without its
 own fragment gets no bookmark. Running elements in margin boxes on pages
 that show the page count are rendered as text. The full PDF is returned in
 memory once rendering finishes.
 
+For forward-only PDF delivery use `Renderer::render_streaming_to` for paths,
+`Renderer::render_reader_streaming_to` for UTF-8 readers or
+`Renderer::render_generated_streaming_to`, or the facade methods
+`EngineExt::render_streaming_to_with` and `render_template_streaming_to_with`.
+These methods and the CLI use Yuba with deferred margin forms and annotations.
+Page counters in deferred margin forms share the document font subset
+with body text, including digits first used after the body has been written.
+Yuba writes the information dictionary and XMP directly. It can render
+horizontal and vertical text, text decorations, backgrounds, mixed border
+styles, column rules, box and text shadows, placed raster images, tiled
+raster backgrounds and rounded clips on each page.
+
+For placed raster images and raster backgrounds, the inherited CSS
+`image-rendering` property controls the PDF interpolation hint. Both
+`pixelated` and `crisp-edges` disable interpolation. The default `auto`,
+`smooth` and `high-quality` request smoothing. The PDF viewer chooses the
+scaling algorithm, so fractional zoom may differ from a browser. Vector
+paths are unaffected.
+Transformed canvas layers use the page clip. Border images reuse one image
+or gradient group across all nine slices. Uniform tile grids share a PDF
+pattern for each repeated slice.
+The writer accepts positioned glyphs directly, including sideways runs and
+translucent text. It uses ActualText for each multi-glyph cluster so that
+right-to-left runs retain their visual glyph order. Yuba's optional text
+shaper is disabled for this backend. When one line crosses a page
+boundary only its owning page contains extractable text. Other pages draw
+the clipped glyph outlines. Bitmap-only CBDT fonts such as Noto Color Emoji
+use shared PNG glyphs. Clipped copies reuse the image without repeating the
+text. Bitmap-only glyphs have no contour to stroke. The writer
+uses their intrinsic colors and the visible paint's opacity or mask.
+Solid and stroked SVG text share positioned glyphs and font subsets with HTML
+text. Stroke-first runs draw outlines under the text to avoid duplicate
+extraction. Gradient text shares the path shading resources. Patterned strokes
+use outlines, with an invisible text run for stroke-only labels.
+The writer draws solid SVG fills and strokes, transforms and single-shape clips
+directly. SVG scenes can embed raster images. When Raikiri rasterizes a
+masked SVG, the writer shares those pixels with its image pipeline.
+Linear and radial SVG fills and strokes share the CSS shading pipeline.
+Repeat and reflect use a PDF calculator function for the visible range,
+including stroke caps and joins. Repeating radial gradients with increasing
+radii support interior, tangent and exterior foci. At internal tangency,
+a function shading covers the half-plane swept by the circles. The writer combines the shapes of a clip
+with an alpha mask. Nested masks intersect through isolated groups.
+Sharp shadows use filled outlines. Blurred shadows reuse the raster image
+pipeline with interpolation disabled. The writer borrows RGBA samples from the decoded image
+and shares matching image objects across pages. CSS opacity groups use nested forms with their own
+resources. Linear and radial gradients use PDF shadings and a
+luminosity mask for variable alpha. Conic gradients use a mesh that
+pads or repeats the specified stops over one turn. Rendering can differ
+near the center and the edge. Uniform grids of five
+or more gradient tiles use a PDF tiling pattern. Smaller or irregular grids
+place tiles individually. Background layers clipped to text
+or the border ring share one outline per box. Uniform raster and SVG grids above 64 tiles use one
+pattern. Vector SVG backgrounds keep a single vector cell, including
+its gradients and opacity groups. Explicit raster rendering still uses
+pixels. Regular background grids release the coordinates
+as soon as the pattern is recorded. Irregular grids retain their axes
+and return an error if they require over 100,000 individual draws.
+On pages the writer can split individual raster draws every 1,024 tiles.
+Groups and deferred forms require one continuous stream.
+Text output is split every 1,024 glyphs without closing the text object.
+The renderer retains the current page's commands until it emits the page.
+Page references, navigation, tagging and shared font state can grow
+with the document. Discard partial output on error.
+
+Use `Renderer::with_render_limits` to pass a `RenderLimits` value to both
+the HTML parser and the layout engine. Each document gets fresh counters.
+For example, set `max_dom_nodes` to bound the node count and
+`max_cascade_output_bytes` to bound computed style data. Streaming can retain
+the input tree even after the writer has emitted a page. Size these budgets
+for the entire document. Unspecified limits follow Raikiri's defaults.
+
+For checked output, use
+`Renderer::render_checked_streaming_to` for files,
+`Renderer::render_reader_checked_streaming_to` for readers or
+`Renderer::render_generated_checked_streaming_to` for generated HTML.
+For full layout, use `Renderer::render_checked_to` for a file or
+`Renderer::render_html_checked_to` for an HTML string. These methods hold the
+layout in memory so that late styles can affect earlier pages. They write
+the PDF to a forward-only writer. `Renderer::render_checked` and
+`Renderer::render_html_checked` return the PDF bytes and diagnostics as a
+pair. Strict rejection returns an error without the PDF bytes.
+
+All checked methods take a `Validation` with a trusted verifier, a mode, an optional
+PDF/A profile and attachment readers. Set `Config::pdf_ua` for PDF/UA-1.
+The profiles select the PDF version. Checked output requires binary PDF
+and XMP. Attachments are streamed after page delivery. PDF/A-4f needs an
+embedded file. The optional `verapdf` feature provides
+`validation::VeraPdf`, which spools the candidate to a temporary file
+and invokes the supplied veraPDF executable for each profile.
+For PDF/A-1, opaque conic gradients use the path clip alone. Other
+profiles also mask the rim for antialiasing. Translucent stops retain
+their alpha and fail PDF/A-1 validation.
+
+To keep existing Vec and writer calls, configure the renderer once with
+`renderer.with_verifier(Some(PdfA::A2u), create)`. The factory returns
+a fresh trusted `validation::Verifier` for each document. This works with
+default features. With the `verapdf` feature, use
+`renderer.with_verapdf(program, Some(PdfA::A2u))` for a trusted executable.
+The six ordinary render methods then require strict validation on
+every call. For PDF/UA-1 alone, pass `None` and enable `Config::pdf_ua`.
+A PDF/A profile in serialization settings carries over to checked output.
+Conflicting profiles or missing targets fail before any PDF bytes are sent.
+If the verifier fails, discard partial output. There is no unchecked retry.
+Methods with `checked` in their name use the explicit `Validation` argument
+instead of the renderer's verifier factory.
+
+With the `verapdf` feature, the following example returns a validated
+PDF/A-2u document from a completed layout.
+
+```rust
+use fulgur_core::Config;
+use fulgur_raikiri::{RenderOptions, Renderer, Validation};
+use fulgur_raikiri::validation::{Mode, PdfA, VeraPdf};
+
+fn report(html: &str, program: &std::path::Path) -> fulgur_core::Result<Vec<u8>> {
+    let renderer = Renderer::new(RenderOptions::default())?;
+    let check = Validation {
+        archive: Some(PdfA::A2u),
+        mode: Mode::Strict,
+        verifier: VeraPdf::new(program)?,
+        attachments: vec![],
+    };
+    let (pdf, _) = renderer.render_html_checked(html, None, &Config::default(), check)?;
+    Ok(pdf)
+}
+```
+
+Only the final metadata and index wait for verification. In strict mode,
+rejection leaves an incomplete PDF. Report mode finishes the PDF without
+conformance declarations and returns diagnostics. Verifier failures are
+errors in both modes. Discard all partial output on error. Authors still
+need to check reading order and the accuracy of text alternatives.
+
 Use `fulgur render input.html --engine raikiri --stream -o output.pdf` in a
 Raikiri-enabled CLI or `EngineExt::render_streaming_with` in the Rust facade.
-The CLI requires a file and rejects `--stdin`, `--data`, `--tagged` and
-`--pdf-ua` in this mode.
+Add `--data data.json` to send MiniJinja output directly to layout.
+In Rust, use `engine.render_template_streaming_to_with(Backend::Raikiri, &mut output)?`
+to write to a sink or `EngineExt::render_template_streaming_with` to collect
+the PDF in a byte vector. Other HTML producers can use
+`Renderer::render_generated_streaming` with a writer callback.
+Add `--tagged` to include the structure tree. Use `--stdin` in place of
+the input path to read from a pipe and resolve assets from the working directory.
+With `--data`, the CLI first reads the full template and JSON into memory.
+A template read from stdin has the name `template.html`, so a link such as
+`template.html#end` targets the current document.
+Page content can reach stdout while MiniJinja is still expanding the template.
+A later template error can leave a partial PDF on the pipe. Check the exit
+status before using the result.
+To validate the stream against PDF/UA-1,
+add `--pdf-ua --verapdf /path/to/verapdf`. To validate against PDF/A,
+use `--pdf-a 2u --verapdf /path/to/verapdf` or another supported profile.
+Omit `--stream` to validate after full layout, including late styles.
+PDF/A-2 and PDF/A-3 allow both flags. Use `--attach FILE` to associate
+data files with PDF/A-3 or PDF/A-4f. Validation is strict. A failed
+check reports the rule on stderr and preserves the previous output file.
+When streaming to stdout, discard partial output on any failure.
+
+Both tagged streaming APIs use Yuba. They emit page content and local
+marked-content IDs as layout advances. After the final page, the renderer
+orders content by source node and generated text position, attaches link
+annotations, and writes the structure tree. Metadata for structure elements,
+link names, and unresolved parent references grows with the number of
+elements and marked sequences. Text runs and drawing operations are released
+after each page. Only nodes encountered in the layout windows contribute to
+the structure. Images use the first available name from `aria-labelledby`,
+`aria-label`, and `alt`, in that order. An empty `alt` with no resolved
+ARIA name marks a decorative image. An accessible name that references a
+later window can fall back to the text available when the heading, link
+or image first appears.
+For PDF 1.6 and later, HTML `headers` tokens reference tagged `th` cells
+in the same table, including later pages. Repeated tokens, self references
+and missing targets are skipped. The PDF uses generated identifiers.
+Earlier versions retain cell scope and spans without explicit header links.
+A visible HTML `<caption>` becomes a `Caption` child of its `Table` in source
+order, including when CSS places the caption below the table.
+An HTML `<figure>` groups its contents in a `Div` across page breaks.
+A `<figcaption>` becomes a `Caption` in source order. Each nondecorative
+image retains its own `Figure` tag and accessible name.
+
+Unsupported drawing operations or settings produce an error. Discard partial
+output on failure. PDF/UA streaming requires a verifier.
 
 Raikiri comes from its crates.io releases (`raikiri-html`, `raikiri-net`,
 `raikiri-traits`). The `raikiri` feature of `fulgur` and
@@ -76,27 +284,59 @@ language, creator, producer, and creation date. The development CLI exposes
 Raikiri validates dates in `YYYY`, `YYYY-MM`, `YYYY-MM-DD`, or
 `YYYY-MM-DDThh:mm:ss` (optional `Z`) form, including calendar validity.
 An omitted creation date does not insert the current time.
+Yuba derives XMP instance and document IDs incrementally from the serialized
+objects and metadata. Buffer flushes do not affect the IDs.
 
-Tagged PDF (`Config::enable_tagging`) builds the structure tree from the DOM with the
-same HTML mapping as the Blitz backend (`fulgur_core::tagging`): headings with
+Tagged PDF (`Config::enable_tagging`) builds the structure tree from the DOM.
+The shared HTML mapping in `fulgur_core::tagging` covers headings with
 their text as title, paragraphs, generic containers as `Div`, lists with
 `Lbl`/`LBody` items, tables with header scope, images as `Figure` with their
 `alt`, and `<a href>` as `Link` holding its content and its tagged link
-annotation. Text, images and list markers are marked content of their element,
-in document order; text outside any classified element gets its own `P`.
+annotation. Raikiri also maps `<q>` to `Quote` and `<code>` to `Code`.
+From PDF 1.5, a nonblank `title` on `<abbr>` or `<acronym>` supplies the
+expanded form (`/E`) on a `Span`. Text extraction keeps the abbreviation.
+In PDF 2.0, `<strong>` and `<em>` use the standard `Strong` and `Em` roles.
+In PDF 1.x their text stays in the enclosing element unless a language
+override needs a separate tag. A nonempty `lang` on an otherwise unclassified wrapper creates a `Span` for inline text
+or a `Div` for block content. Each language override applies to its own subtree.
+From PDF 1.5, a word written with `<ruby>` groups its base text in one
+`RB` and its direct `<rt>` readings in one `RT` under a single `Ruby`.
+For example, `<ruby>東<rt>とう</rt>京<rt>きょう</rt></ruby>` gives the
+base 東京 and the reading とうきょう. Visible fallback parentheses use
+`RP`. Incomplete pairs use ordinary spans. PDF 1.4 keeps the original
+inline content without ruby roles.
+Text, images and list markers belong to their element in document order.
+Text outside any classified element gets its own `P`.
 Backgrounds, borders, text decorations, column rules and margin boxes
-(`Header`/`Footer` for the top and bottom boxes) are artifacts, as are the
+are artifacts, as are the
 repeated copies of table headers and `position: fixed` boxes after the page
-that first shows them. `Config::pdf_ua` adds Krilla's PDF/UA-1 validation and
-implies tagging and bookmarks. It takes the title and language from `Config`,
-falling back to `<title>` and `<html lang>`; rendering fails when no language
-is available.
+that first shows them. Yuba keeps the paint of running headers and footers
+as an artifact while associating their link annotations with the original
+anchor across pages. Configure a verifier for `Config::pdf_ua`.
+PDF/UA enables tagging and bookmarks. The title and language come from
+`Config`, falling back to `<title>` and `<html lang>`. Strict validation
+fails when the document has no language.
 
-Raikiri PDF links use all quads supplied by the page API. Fragment links use
+The streaming writer emits external links when their page is committed.
+Tagged links reserve their structure element at that point. Repeated
+fragments share the reservation across pages. The structure tree places
+the annotation references after the link content. Internal links keep
+their positions in the annotation array until their targets are known.
+
+For horizontal inline links containing only text and line breaks, the writer
+uses the positioned text width when it can match each line to a page
+fragment. Single-line links include resolved horizontal padding and borders.
+Links with unresolved padding or horizontal decorations split across lines
+keep their layout regions, as do transformed text, nested elements, images
+and running elements. PDF 1.4 and 1.5 use one rectangular annotation per
+region. PDF 1.6 and later can group multiple regions in one annotation using
+`QuadPoints`. All regions of a tagged link share one logical `Link` element.
+
+Fragment links use
 rendered anchors (including percent-encoded names and the first duplicate
 anchor); missing targets are omitted. Other links are resolved against the
-document base URL. Destinations and link rectangles convert CSS px to pt,
-with the PDF coordinate transform applied once by Krilla.
+document base URL. The writer converts destinations and link rectangles from CSS pixels to
+PDF points in the page coordinate system.
 
 `--bookmarks` enables heading outlines. Raikiri receives resolved level and
 label values through render-local consumer callbacks, then builds destinations
@@ -117,7 +357,7 @@ Raikiri pages use paint order with one text event per paragraph line from the
 page's positioned runs. Source text, generated content and ellipses share their
 ancestor opacity groups, which composite overlapping descendants once. Rounded
 and axis-aware clips retain the existing geometry. Duplicate, unknown or missing
-line events and unknown run sources use legacy rendering for the entire page.
+line events and unknown run sources use fragment order for the entire page.
 A non-atomic inline element with opacity below one is its own group: its inline
 boxes, text, atomic inlines and nested groups composite together after the rest
 of its paragraph, and Raikiri tells which group draws each run. An element with
@@ -143,9 +383,18 @@ Ordinary PNG/JPEG images use the layout-resolved URL, intrinsic dimensions,
 same cached pixels without fetching resources, and clips the object to its
 content box and active ancestor overflow while sharing opacity groups.
 Relative local URLs retain the input-directory boundary and resource limits.
-Unavailable images produce an explicit resolver fallback and are omitted;
-repeated sources share one PDF image resource. PNG list markers reuse the same
-cache at Raikiri's outside or inline atomic placement, with first-fragment
+The painter shares parsed CSS background and border URLs within each drawing
+surface and releases them when that surface closes. Raikiri 0.0.18 has two
+separate document-wide limits.
+CSS image preloading allows 256 requests. The replaced-image resolver
+accepts up to 256 sources within a 128 MiB budget that includes URL keys,
+RGBA pixels and SVG source bytes. Distinct URLs can exhaust either limit
+even when the decoded pixels would match an earlier image. Exceeding these
+limits returns a layout error. CSS warnings can arrive at the end of layout,
+so discard all partial output on error. Missing or malformed optional
+images still use the layout fallback. Repeated sources share one PDF image
+resource. PNG list markers reuse the same cache at Raikiri's outside or
+inline atomic placement, with first-fragment
 ownership, ancestor clipping, and item opacity. Missing marker sources retain
 text fallback, and explicit `::marker` content takes priority. Image bundle URLs
 remain unsupported.
@@ -157,11 +406,9 @@ a mask. Its viewport uses Raikiri's resolved content box, including border,
 padding, fixed repeats, and page cuts. SVG text is set in the faces the page was
 laid out with, so it follows the same bundled-font and system-font options as
 the HTML text and shares its embedded fonts. Resolved root font sizes and
-complete family candidate lists preserve relative sizing and fallback. An SVG
-that uses what the scene leaves out (masks and patterns), that goes over a
-budget of the scene, or that strokes text under a transform that is not a
-rotation and a uniform scale, is drawn from its parsed tree through Krilla SVG
-instead.
+complete family candidate lists preserve relative sizing and fallback. When Raikiri supplies raster pixels instead of a vector
+scene, the writer clips the image to the same viewport and uses the
+configured SVG raster scale.
 Parent and SVG-root
 opacity composite once while explicit inherited descendant opacity is retained.
 Source preparation preserves selector matches before rewriting the root viewport

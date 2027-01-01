@@ -3,21 +3,27 @@ use crate::config::{Config, ConfigBuilder, Margin, PageSize};
 use crate::convert::ConvertContext;
 use crate::error::Result;
 use crate::units::F32Units;
-use krilla::SerializeSettings;
+use crate::{PdfSettings, validation::Profile};
 use std::collections::{BTreeMap, HashMap};
 use std::ops::DerefMut;
 use std::path::{Path, PathBuf};
 
+struct Output {
+    pdf: PdfSettings,
+    required: Option<Profile>,
+}
 /// Reusable PDF generation engine.
 pub struct Engine {
     config: Config,
     assets: Option<AssetBundle>,
     base_path: Option<PathBuf>,
     template: Option<(String, String)>,
-    data: Option<serde_json::Value>,
-    serialize_settings: SerializeSettings,
+    template_fuel: Option<u64>,
+    data: Option<minijinja::Value>,
+    output: Output,
+    glyph_renderer: Option<crate::SvgGlyphRenderer>,
+    verification: Option<crate::Verification<'static>>,
     system_fonts: bool,
-    custom_serialize_settings: bool,
 }
 
 /// Renderer-agnostic layout result produced by [`Engine::layout`].
@@ -80,10 +86,15 @@ impl Engine {
             assets: None,
             base_path: None,
             template: None,
+            template_fuel: None,
             data: None,
-            serialize_settings: SerializeSettings::default(),
+            output: Output {
+                pdf: Default::default(),
+                required: None,
+            },
             system_fonts: true,
-            custom_serialize_settings: false,
+            glyph_renderer: None,
+            verification: None,
         }
     }
 
@@ -109,14 +120,47 @@ impl Engine {
         self.template.is_some()
     }
 
-    /// The PDF serialization settings shared by the selected backends.
-    pub fn serialize_settings(&self) -> &SerializeSettings {
-        &self.serialize_settings
+    /// The name supplied to [EngineBuilder::template], if any.
+    pub fn template_name(&self) -> Option<&str> {
+        self.template.as_ref().map(|(name, _)| name.as_str())
     }
 
-    /// Whether [`EngineBuilder::serialize_settings`] was called explicitly.
-    pub fn has_custom_serialize_settings(&self) -> bool {
-        self.custom_serialize_settings
+    /// The selected PDF settings, including any that require verification.
+    pub fn pdf_settings(&self) -> Option<PdfSettings> {
+        Some(self.output.pdf)
+    }
+
+    /// The configured OpenType SVG glyph callback for native PDF output.
+    pub fn svg_glyph_renderer(&self) -> Option<crate::SvgGlyphRenderer> {
+        self.glyph_renderer
+    }
+
+    /// Strict validation policy used by ordinary PDF rendering methods.
+    pub fn verification(&self) -> Option<&crate::Verification<'static>> {
+        self.verification.as_ref()
+    }
+
+    fn cmyk_profile(&self) -> Option<&[u8]> {
+        Some(self.assets()?.cmyk_profile.as_ref()?.as_slice())
+    }
+
+    /// Return the PDF options that can be passed directly to a native backend.
+    ///
+    /// Returns `None` if the settings require a profile.
+    /// Use [Self::pdf_settings_for_validation] for checked output.
+    /// Document configuration, assets and [Self::verification]
+    /// still apply separately.
+    pub fn native_pdf_settings(&self) -> Option<PdfSettings> {
+        self.output.required.is_none().then_some(self.output.pdf)
+    }
+
+    /// Return the native settings and the profile a checked backend must
+    /// inherit. The verifier's own requested profile is resolved separately.
+    ///
+    /// # Errors
+    /// All current settings have a native representation.
+    pub fn pdf_settings_for_validation(&self) -> Result<(PdfSettings, Option<Profile>)> {
+        Ok((self.output.pdf, self.output.required))
     }
 
     /// Font byte-blobs registered on the [`AssetBundle`], or an empty slice
@@ -130,7 +174,7 @@ impl Engine {
     }
 
     /// Render HTML string to PDF bytes.
-    /// If an AssetBundle is set, its CSS will be injected as a <style> block.
+    /// If an AssetBundle is set, its CSS will be injected as a `<style>` block.
     /// When GCPM constructs (margin boxes, running elements) are detected in the CSS,
     /// a 2-pass rendering pipeline is used: pass 1 paginates body content, pass 2
     /// renders each page with resolved margin boxes.
@@ -143,6 +187,100 @@ impl Engine {
     /// `CounterPass::with_anchor_map` substitute real values instead of
     /// fixed-width placeholders.
     pub fn render(&self, html: &str) -> Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        self.render_to(html, &mut bytes)?;
+        Ok(bytes)
+    }
+
+    /// Lay out the complete HTML input and write each finished page to a
+    /// forward-only sink. The sink may contain a partial PDF on error.
+    /// For PDF/UA configure [EngineBuilder::verifier] or use
+    /// [Self::render_html_checked_to]. Inherited validation profiles require
+    /// a verifier. Supply CMYK data and SVG callbacks via the native APIs.
+    pub fn render_to(&self, html: &str, output: &mut dyn std::io::Write) -> Result<()> {
+        if let Some(factory) = &self.verification {
+            let (settings, targets) = self.checked_settings(factory.archive())?;
+            return self
+                .write_checked(
+                    html,
+                    output,
+                    factory.strict(targets.archive)?,
+                    settings,
+                    targets,
+                )
+                .map(drop);
+        }
+        if self.output.required.is_some() {
+            return Err(crate::Error::Other(
+                "profiled PDF output requires a verifier".into(),
+            ));
+        }
+        let pdf = self.output.pdf;
+        if self.config.pdf_ua {
+            pdf.check_ua_options()?;
+            return Err(crate::Error::Other(
+                "PDF/UA writer output requires a verifier".into(),
+            ));
+        }
+        self.render_into(
+            html,
+            crate::render::Output(pdf, output, self.cmyk_profile(), self.glyph_renderer),
+        )
+    }
+
+    /// Lay out complete HTML and verify PDF/A or PDF/UA-1 before publishing
+    /// the conformance declaration and index. Select PDF/UA via the builder.
+    /// The requested profiles determine the PDF version. Report mode returns
+    /// diagnostics with an undeclared PDF when conformance checks fail.
+    ///
+    /// # Errors
+    /// Discard partial output on layout, I/O, verifier or strict validation
+    /// errors. Use a trusted verifier that checks all requested profiles.
+    pub fn render_html_checked_to(
+        &self,
+        html: &str,
+        out: &mut dyn std::io::Write,
+        check: crate::Validation<'_, impl crate::validation::Verifier>,
+    ) -> Result<Vec<crate::validation::Diagnostic>> {
+        let (settings, targets) = self.checked_settings(check.archive)?;
+        self.write_checked(html, out, check, settings, targets)
+    }
+
+    fn write_checked(
+        &self,
+        html: &str,
+        out: &mut dyn std::io::Write,
+        check: crate::Validation<'_, impl crate::validation::Verifier>,
+        settings: PdfSettings,
+        targets: crate::validation::Targets,
+    ) -> Result<Vec<crate::validation::Diagnostic>> {
+        let mut diagnostics = Vec::new();
+        let target = crate::render::Checked {
+            out,
+            targets,
+            check,
+            diagnostics: &mut diagnostics,
+        };
+        self.render_into(
+            html,
+            crate::render::Output(settings, target, self.cmyk_profile(), self.glyph_renderer),
+        )?;
+        Ok(diagnostics)
+    }
+
+    fn checked_settings(
+        &self,
+        archive: Option<crate::validation::PdfA>,
+    ) -> Result<(PdfSettings, crate::validation::Targets)> {
+        let (pdf, inherited) = self.pdf_settings_for_validation()?;
+        pdf.checked(&self.config, inherited, archive)
+    }
+
+    fn render_into(
+        &self,
+        html: &str,
+        output: crate::render::Output<'_, impl crate::render::Target>,
+    ) -> Result<()> {
         // Pass 1: layout only. `layout_to_drawables` parses the full GCPM
         // context (AssetBundle, `<link>`-loaded stylesheets, inline `<style>`
         // blocks) and reports `needs_pass_two` based on that parsed view, so
@@ -154,7 +292,7 @@ impl Engine {
         // 2-pass loop; the final PDF serialization happens exactly once.
         let pass1 = self.layout_to_drawables(html, None)?;
         if !pass1.needs_pass_two {
-            return self.render_artifacts(pass1, None);
+            return self.render_artifacts(pass1, None, output);
         }
         // Pass 2: re-lay-out with the pass-1 AnchorMap so `target-*` resolvers
         // substitute resolved values instead of fixed-width placeholders, then
@@ -164,7 +302,7 @@ impl Engine {
             ..
         } = pass1;
         let pass2 = self.layout_to_drawables(html, Some(&anchor_map))?;
-        self.render_artifacts(pass2, Some(&anchor_map))
+        self.render_artifacts(pass2, Some(&anchor_map), output)
     }
 
     /// Run the full parse → style → layout → convert pipeline for a single
@@ -530,7 +668,7 @@ impl Engine {
                 HashMap::new()
             };
 
-        crate::blitz_adapter::resolve(&mut doc);
+        crate::blitz_adapter::resolve_with_assets(&mut doc, self.assets.as_ref());
 
         // The `@page` size / margin and resolved content box were computed
         // earlier (right after `extract_gcpm_from_inline_styles`) so the
@@ -740,13 +878,14 @@ impl Engine {
         let mut convert_ctx = ConvertContext {
             running_store: &running_store,
             assets: self.assets.as_ref(),
-            font_cache: HashMap::new(),
+            font_cache: crate::convert::FontCache::new(fonts),
             string_set_by_node,
             counter_ops_by_node: counter_ops_map,
             bookmark_by_node,
             column_styles,
             multicol_geometry,
             pagination_geometry,
+            capture_inline: self.config.effective_tagging(),
             link_cache: Default::default(),
             // Use the resolved `@page` content box so percentage-based
             // fixed/abs descendants size against the same viewport that
@@ -754,7 +893,8 @@ impl Engine {
             viewport_size_px: Some((resolved_content_width_px, resolved_content_height_px)),
         };
 
-        let drawables = crate::convert::dom_to_drawables(&doc, &mut convert_ctx);
+        let mut drawables = crate::convert::dom_to_drawables(&doc, &mut convert_ctx);
+        drawables.copied_fonts = std::mem::take(&mut convert_ctx.font_cache).into_copied();
         let html_title = crate::blitz_adapter::extract_html_title(&doc);
         let html_lang = crate::blitz_adapter::extract_html_lang(&doc);
         // Reclaim the post-convert geometry without partially moving
@@ -784,7 +924,8 @@ impl Engine {
         &self,
         artifacts: LayoutArtifacts,
         anchor_map: Option<&AnchorMap>,
-    ) -> Result<Vec<u8>> {
+        output: crate::render::Output<'_, impl crate::render::Target>,
+    ) -> Result<()> {
         let LayoutArtifacts {
             drawables,
             pagination_geometry,
@@ -798,8 +939,7 @@ impl Engine {
         } = artifacts;
 
         // The document language comes from the configuration, falling back
-        // to the root `<html lang>`. PDF/UA-1 requires one, and Krilla's
-        // validator does not check for it, so reject the render here.
+        // to the root `<html lang>`. PDF/UA-1 requires one.
         // A blank configured language counts as unset.
         let lang = self
             .config
@@ -825,7 +965,7 @@ impl Engine {
         // value `layout_to_drawables` used for parsing.
         let fonts = self.fonts();
 
-        crate::render::render_v2(
+        crate::render::render_document(
             &config,
             &pagination_geometry,
             &drawables,
@@ -835,17 +975,29 @@ impl Engine {
             self.system_fonts,
             &string_set_for_render,
             html_title,
-            self.serialize_settings.clone(),
+            output,
             anchor_map,
             &implicit_href_map,
         )
     }
 
-    /// Render an HTML string to a PDF file.
+    /// Render HTML to a file. On native targets, writer-compatible settings
+    /// stream pages to disk. New files are published by rename. Overwrites
+    /// preserve existing links and copy from private storage after rendering.
+    /// A pipe or device can receive a partial PDF on failure.
+    ///
+    /// # Errors
+    /// Propagates rendering, validation, temporary storage and output errors.
     pub fn render_file(&self, html: &str, path: impl AsRef<Path>) -> Result<()> {
-        let pdf = self.render(html)?;
-        std::fs::write(path, pdf)?;
-        Ok(())
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            fulgur_pdf::output::layout_file_output(path.as_ref(), |out| self.render_to(html, out))
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            std::fs::write(path, self.render(html)?)?;
+            Ok(())
+        }
     }
 
     /// Lay out `html` and return the renderer-agnostic per-node draw payloads
@@ -937,15 +1089,33 @@ impl Engine {
     /// This is the HTML that [`render_template`](Engine::render_template)
     /// renders. Returns an error if no template was set via the builder.
     pub fn expand_template(&self) -> Result<String> {
-        let (name, content) = self
-            .template
+        let (name, content) = self.template_source()?;
+        crate::template::render_with_fuel(name, content, self.template_data(), self.template_fuel)
+    }
+
+    /// Expand the configured template into a writer and flush it on success.
+    ///
+    /// # Errors
+    /// Returns a template error for a missing or invalid template or a failed write.
+    /// Returns an I/O error if the final flush fails.
+    pub fn expand_template_to(&self, mut output: impl std::io::Write) -> Result<()> {
+        let (name, content) = self.template_source()?;
+        let env = crate::template::environment(name, content, self.template_fuel)?;
+        env.get_template(name)?
+            .render_captured_to(self.template_data(), &mut output)?;
+        output.flush()?;
+        Ok(())
+    }
+
+    fn template_data(&self) -> minijinja::Value {
+        self.data.clone().unwrap_or_else(|| minijinja::context!())
+    }
+
+    fn template_source(&self) -> Result<(&str, &str)> {
+        self.template
             .as_ref()
-            .ok_or_else(|| crate::error::Error::Template("no template set".into()))?;
-        let data = self
-            .data
-            .as_ref()
-            .map_or_else(|| serde_json::json!({}), Clone::clone);
-        crate::template::render_template(name, content, &data)
+            .map(|(name, content)| (name.as_str(), content.as_str()))
+            .ok_or_else(|| crate::error::Error::Template("no template set".into()))
     }
 
     /// Render multiple HTML strings to PDFs, sharing this engine's parsed fonts.
@@ -955,7 +1125,7 @@ impl Engine {
     ///
     /// With the `parallel` feature enabled the items are processed concurrently
     /// via rayon's global thread pool. Callers managing many concurrent batches
-    /// should consider [`rayon::ThreadPoolBuilder`] to bound concurrency.
+    /// should consider `rayon::ThreadPoolBuilder` to bound concurrency.
     /// Without the feature items run sequentially.
     pub fn render_batch<S: AsRef<str> + Sync>(&self, htmls: &[S]) -> Vec<Result<Vec<u8>>> {
         #[cfg(feature = "parallel")]
@@ -1009,7 +1179,7 @@ impl Engine {
         let passes: Vec<Box<dyn crate::blitz_adapter::DomPass>> = Vec::new();
         crate::blitz_adapter::apply_passes(&mut doc, &passes, &ctx);
 
-        crate::blitz_adapter::resolve(&mut doc);
+        crate::blitz_adapter::resolve_with_assets(&mut doc, self.assets.as_ref());
         crate::blitz_adapter::relayout_position_fixed(
             &mut doc,
             self.config.content_width().as_pt().in_px().to_f32(),
@@ -1028,13 +1198,14 @@ impl Engine {
         let mut convert_ctx = ConvertContext {
             running_store: &running_store,
             assets: self.assets.as_ref(),
-            font_cache: HashMap::new(),
+            font_cache: crate::convert::FontCache::new(fonts),
             string_set_by_node: HashMap::new(),
             counter_ops_by_node: HashMap::new(),
             bookmark_by_node: HashMap::new(),
             column_styles,
             multicol_geometry,
             pagination_geometry,
+            capture_inline: true,
             link_cache: Default::default(),
             viewport_size_px: Some((
                 self.config.content_width().as_pt().in_px().to_f32(),
@@ -1076,7 +1247,7 @@ impl Engine {
         let passes: Vec<Box<dyn crate::blitz_adapter::DomPass>> = Vec::new();
         crate::blitz_adapter::apply_passes(&mut doc, &passes, &ctx);
 
-        crate::blitz_adapter::resolve(&mut doc);
+        crate::blitz_adapter::resolve_with_assets(&mut doc, self.assets.as_ref());
         crate::blitz_adapter::relayout_position_fixed(
             &mut doc,
             self.config.content_width().as_pt().in_px().to_f32(),
@@ -1131,13 +1302,14 @@ impl Engine {
         let mut convert_ctx = ConvertContext {
             running_store: &running_store,
             assets: self.assets.as_ref(),
-            font_cache: HashMap::new(),
+            font_cache: crate::convert::FontCache::new(fonts),
             string_set_by_node: HashMap::new(),
             counter_ops_by_node: HashMap::new(),
             bookmark_by_node: HashMap::new(),
             column_styles,
             multicol_geometry,
             pagination_geometry,
+            capture_inline: true,
             link_cache: Default::default(),
             viewport_size_px: Some((content_w_px, content_h_px)),
         };
@@ -1389,10 +1561,12 @@ pub struct EngineBuilder {
     assets: Option<AssetBundle>,
     base_path: Option<PathBuf>,
     template: Option<(String, String)>,
-    data: Option<serde_json::Value>,
-    serialize_settings: SerializeSettings,
+    template_fuel: Option<u64>,
+    data: Option<minijinja::Value>,
+    output: Output,
+    glyph_renderer: Option<crate::SvgGlyphRenderer>,
+    verification: Option<crate::Verification<'static>>,
     system_fonts: bool,
-    custom_serialize_settings: bool,
 }
 
 impl EngineBuilder {
@@ -1491,15 +1665,85 @@ impl EngineBuilder {
         self
     }
 
-    pub fn data(mut self, data: serde_json::Value) -> Self {
-        self.data = Some(data);
+    /// Limit MiniJinja work per template expansion, including streaming.
+    /// Defaults to unlimited. Exhaustion returns a template error and may
+    /// leave partial output in a writer. This does not limit PDF layout.
+    pub fn template_fuel(mut self, fuel: u64) -> Self {
+        self.template_fuel = Some(fuel);
         self
     }
 
-    pub fn serialize_settings(mut self, settings: SerializeSettings) -> Self {
-        self.serialize_settings = settings;
-        self.custom_serialize_settings = true;
+    /// Prepare JSON data once for all template expansions on this engine.
+    pub fn data(mut self, data: serde_json::Value) -> Self {
+        self.data = Some(minijinja::value::Serde(data).into());
         self
+    }
+
+    /// Parse JSON directly into the template context without an intermediate
+    /// `serde_json::Value` tree. The input string can be dropped after this call.
+    ///
+    /// # Errors
+    /// Returns a JSON error for malformed input or trailing non-whitespace.
+    pub fn data_json(mut self, json: &str) -> std::result::Result<Self, serde_json::Error> {
+        self.data = Some(serde_json::from_str(json)?);
+        Ok(self)
+    }
+
+    /// Select PDF options for all backends, clearing any required profile
+    /// set by [Self::profiled_pdf_settings]. A configured verifier still applies.
+    pub fn pdf_settings(mut self, settings: PdfSettings) -> Self {
+        self.output = Output {
+            pdf: settings,
+            required: None,
+        };
+        self
+    }
+
+    /// Require a profile for every document, including explicit checked calls.
+    /// Replaces previous PDF settings. Use [Self::verifier] for ordinary
+    /// rendering or supply a verifier to the checked rendering method.
+    /// A conflicting PDF/A request fails before output. PDF/UA-1 requires
+    /// [Self::pdf_ua] and PDF/A level A requires tagging.
+    pub fn profiled_pdf_settings(mut self, settings: PdfSettings, profile: Profile) -> Self {
+        self.output = Output {
+            pdf: settings,
+            required: Some(profile),
+        };
+        self
+    }
+
+    /// Customize OpenType SVG glyphs for native PDF output on both backends.
+    /// Return the drawn bounds in font units or `Ok(None)` to use the default
+    /// renderer. An I/O error aborts generation. See [crate::svg_glyph].
+    pub fn svg_glyph_renderer(mut self, renderer: crate::SvgGlyphRenderer) -> Self {
+        self.glyph_renderer = Some(renderer);
+        self
+    }
+
+    /// Require strict validation on ordinary Vec, writer, template and batch
+    /// output. Each document gets a fresh trusted verifier. Select PDF/A here
+    /// or inherit it from the serializer. Enable [Self::pdf_ua] for PDF/UA.
+    /// Conflicting profiles fail before verification. Failures never retry without validation.
+    /// Explicit checked methods use their own [crate::Validation] instead.
+    pub fn verifier<V: crate::validation::Verifier + 'static>(
+        mut self,
+        archive: Option<crate::validation::PdfA>,
+        create: impl Fn() -> std::io::Result<V> + Send + Sync + 'static,
+    ) -> Self {
+        self.verification = Some(crate::Verification::new(archive, create));
+        self
+    }
+
+    /// Verify each document using a trusted veraPDF executable.
+    /// The program path must be independent of the HTML input.
+    #[cfg(feature = "verapdf")]
+    pub fn verapdf(
+        self,
+        program: impl Into<PathBuf>,
+        archive: Option<crate::validation::PdfA>,
+    ) -> Self {
+        let program = program.into();
+        self.verifier(archive, move || crate::validation::VeraPdf::new(&program))
     }
 
     pub fn build(mut self) -> Engine {
@@ -1517,10 +1761,12 @@ impl EngineBuilder {
             assets: self.assets,
             base_path: self.base_path,
             template: self.template,
+            template_fuel: self.template_fuel,
             data: self.data,
-            serialize_settings: self.serialize_settings,
+            output: self.output,
             system_fonts: self.system_fonts,
-            custom_serialize_settings: self.custom_serialize_settings,
+            glyph_renderer: self.glyph_renderer,
+            verification: self.verification,
         }
     }
 }
@@ -1529,6 +1775,38 @@ impl EngineBuilder {
 mod tests {
     use super::*;
     use crate::units::F32Units;
+
+    #[test]
+    fn repeated_bundled_image_uses_intrinsic_ratio_for_each_placement() {
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbImage::new(64, 16)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let mut assets = AssetBundle::new();
+        assets.add_image("https://example.org/logo.png", png.into_inner());
+        let engine = Engine::builder().assets(assets).build();
+        let html = r#"<!doctype html><body>
+            <img src="https://example.org/logo.png" width="128">
+            <img src="https://example.org/logo.png" style="height:16px">"#;
+        // This fixture uses no generated content. Both geometry helpers
+        // must measure the same placements as the production layout.
+        for drawables in [
+            engine.layout(html).unwrap().drawables,
+            engine.build_drawables_for_testing_no_gcpm(html),
+            engine
+                .build_drawables_and_geometry_for_testing_no_gcpm(html)
+                .0,
+        ] {
+            let mut sizes: Vec<_> = drawables
+                .images
+                .values()
+                .map(|image| (image.width.to_f32(), image.height.to_f32()))
+                .collect();
+            sizes.sort_by(|a, b| a.0.total_cmp(&b.0));
+            assert_eq!(sizes, [(48., 12.), (96., 24.)]);
+        }
+        engine.render(html).unwrap();
+    }
 
     #[test]
     fn collect_pseudo_text_resolves_string_and_attr() {
@@ -1569,6 +1847,72 @@ mod tests {
     fn test_engine_builder_no_base_path() {
         let engine = Engine::builder().build();
         assert_eq!(engine.base_path(), None);
+    }
+
+    #[test]
+    fn json_template_data_matches_existing_value_api() {
+        let source = r#"{% for row in rows %}{{ row.name }} {{ row.id }} {{ row.price }} {{ row.flag }} {{ row.empty is none }}{% endfor %}{% for k in keys %}{{ k }}{% endfor %}"#;
+        let json = r#"{"rows":[{"name":"old","name":"<日本語>","id":18446744073709551615,"price":-12.5,"flag":true,"empty":null}],"keys":{"z":1,"a":2}}"#;
+        let expected = crate::template::render_template(
+            "test.html",
+            source,
+            &serde_json::from_str(json).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            expected,
+            "&lt;日本語&gt; 18446744073709551615 -12.5 True Trueaz"
+        );
+        let builder = || Engine::builder().template("test.html", source);
+        let engine = builder().data_json(json).unwrap().build();
+        let existing = builder().data(serde_json::from_str(json).unwrap()).build();
+        for _ in 0..2 {
+            for renderer in [&engine, &existing] {
+                assert_eq!(renderer.expand_template().unwrap(), expected);
+                let mut out = Vec::new();
+                renderer.expand_template_to(&mut out).unwrap();
+                assert_eq!(out, expected.as_bytes());
+            }
+        }
+    }
+
+    #[test]
+    fn json_template_data_rejects_invalid_and_trailing_input() {
+        for json in ["{", "{} false", "1e400"] {
+            assert!(Engine::builder().data_json(json).is_err(), "{json}");
+        }
+    }
+
+    #[test]
+    fn template_fuel_applies_to_both_expansion_paths() {
+        let engine = Engine::builder()
+            .template("loop.html", "{% for i in range(100) %}{{ i }}{% endfor %}")
+            .template_fuel(20)
+            .build();
+        for err in [
+            engine.expand_template().unwrap_err(),
+            engine.expand_template_to(std::io::sink()).unwrap_err(),
+        ] {
+            assert!(
+                matches!(err, crate::error::Error::Template(ref msg) if msg.contains("ran out of fuel")),
+                "{err}"
+            );
+        }
+    }
+
+    #[test]
+    fn template_fuel_resets_for_each_expansion() {
+        let engine = Engine::builder()
+            .template("test.html", "{{ title }}")
+            .data(serde_json::json!({"title": "<b>"}))
+            .template_fuel(20)
+            .build();
+        for _ in 0..20 {
+            assert_eq!(engine.expand_template().unwrap(), "&lt;b&gt;");
+            let mut out = Vec::new();
+            engine.expand_template_to(&mut out).unwrap();
+            assert_eq!(out, b"&lt;b&gt;");
+        }
     }
 
     #[test]
@@ -1975,26 +2319,55 @@ mod tests {
         assert!(results.is_empty());
     }
 
-    // ── Builder: system_fonts and serialize_settings ──────────────────────
+    // ── Builder: system_fonts ──────────────────────
 
     #[test]
     fn accessors_report_builder_defaults() {
         let engine = Engine::builder().build();
         assert!(engine.system_fonts());
         assert!(!engine.has_template());
-        assert!(!engine.has_custom_serialize_settings());
     }
 
     #[test]
-    fn accessors_report_builder_settings() {
-        let engine = Engine::builder()
-            .system_fonts(false)
-            .template("t.html", "<p>{{ x }}</p>")
-            .serialize_settings(SerializeSettings::default())
-            .build();
-        assert!(!engine.system_fonts());
-        assert!(engine.has_template());
-        assert!(engine.has_custom_serialize_settings());
+    fn bundled_font_storage_is_shared_with_yuba() {
+        use crate::paragraph::LineItem;
+        use std::sync::Arc;
+        let original = crate::test_fonts::noto_sans_regular_ttf();
+        let mut assets = AssetBundle::new();
+        assets.fonts.push(original.clone());
+        let engine = Engine::builder().assets(assets).system_fonts(false).build();
+        let layout = engine
+            .layout("<style>body{font-family:'Noto Sans'}</style><p>One</p><p>Two</p>")
+            .unwrap();
+        let mut pdf = engine.pdf_settings().unwrap().start(Vec::new()).unwrap();
+        let mut faces = Vec::new();
+        for entry in layout.drawables.paragraphs.values() {
+            for item in entry.lines.iter().flat_map(|line| &line.items) {
+                let LineItem::Text(run) = item else { continue };
+                assert!(Arc::ptr_eq(&original, &run.font_data));
+                let id = pdf
+                    .register_font(run.font_data.clone(), run.font_index, &[])
+                    .unwrap();
+                assert!(std::ptr::eq(
+                    pdf.font_bytes(id).unwrap(),
+                    original.as_slice()
+                ));
+                let mut page = pdf.start_page(200., 100.).unwrap();
+                page.set_glyph_foreground([31, 42, 99]);
+                run.draw_on_page(&mut page, [10., 75.]).unwrap();
+                assert_eq!(page.glyph_foreground(), [31, 42, 99]);
+                page.finish().unwrap();
+                faces.push(id);
+            }
+        }
+        assert!(faces.len() >= 2);
+        assert!(faces.iter().all(|id| *id == faces[0]));
+        assert_eq!(pdf.stats().fonts, 1);
+        let bytes = pdf.finish().unwrap();
+        let parsed = lopdf::Document::load_mem(&bytes).unwrap();
+        let pages: Vec<_> = parsed.get_pages().into_keys().collect();
+        let text = parsed.extract_text(&pages).unwrap();
+        assert_eq!(text.split_whitespace().collect::<Vec<_>>(), ["One", "Two"]);
     }
 
     #[test]
@@ -2003,17 +2376,6 @@ mod tests {
         // document with no explicit fonts should still render to a valid PDF.
         let pdf = Engine::builder()
             .system_fonts(false)
-            .build()
-            .render("<html><body><p>test</p></body></html>")
-            .unwrap();
-        assert!(pdf.starts_with(b"%PDF"));
-    }
-
-    #[test]
-    fn serialize_settings_builder_produces_pdf() {
-        let settings = SerializeSettings::default();
-        let pdf = Engine::builder()
-            .serialize_settings(settings)
             .build()
             .render("<html><body><p>test</p></body></html>")
             .unwrap();

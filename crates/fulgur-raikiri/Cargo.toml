@@ -1,6 +1,6 @@
 [package]
 name = "fulgur-raikiri"
-version = "0.44.0"
+version = "0.49.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -12,27 +12,40 @@ keywords = ["pdf", "html", "css", "converter"]
 categories = ["text-processing"]
 
 [features]
+default = ["fontconfig-dlopen"]
+fontconfig-dlopen = ["dep:fontique"]
+verapdf = ["yuba/verapdf"]
 streaming-diagnostics = ["raikiri-html/streaming-diagnostics"]
 # Draws `<script type="application/vnd.fulgur.chart+json">` blocks with fulgur-chart.
 chart = ["dep:fulgur-chart", "dep:raikiri-svg"]
 
+[target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
+# Both Fontique versions must use the same fontconfig-sys API when linked with Blitz.
+fontique = { version = "0.11.1", default-features = false, features = ["fontconfig-dlopen"], optional = true }
+
 [dependencies]
+bytes = "1"
+data-url = "0.3"
+bytemuck = { version = "1", features = ["derive"] }
+fulgur-pdf = { version = "0.49.0", path = "../fulgur-pdf" }
+yuba = { workspace = true, features = ["svg"] }
+pdf-writer = "0.14"
 rayon = "1"
-raikiri-dom = "0.0.17"
-raikiri-style = "0.0.17"
-krilla = { version = "0.7.0", features = ["rayon"] }
+raikiri-dom = "0.0.24"
+raikiri-style = "0.0.24"
 tiny-skia = "0.12"
+smallvec = "1"
 skrifa.workspace = true
-fulgur-core = { version = "0.44.0", path = "../fulgur-core" }
-raikiri-html = "0.0.17"
-raikiri-net = "0.0.17"
-raikiri-traits = "0.0.17"
+fulgur-core = { version = "0.49.0", path = "../fulgur-core" }
+raikiri-html = "0.0.24"
+raikiri-net = "0.0.24"
+raikiri-traits = "0.0.24"
 url = "2.5"
 percent-encoding = "2"
-flpdf = "0.10"
 tempfile = "3"
 fulgur-chart = { version = "0.13.2", optional = true }
-raikiri-svg = { version = "0.0.17", optional = true }
+raikiri-svg = { version = "0.0.24", optional = true }
 
 [dev-dependencies]
-lopdf = "0.45"
+flpdf = "0.11"
+lopdf = { version = "0.45", default-features = false }

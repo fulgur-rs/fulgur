@@ -2,8 +2,8 @@ use super::*;
 use raikiri_html::{LayoutConfig, LayoutOptions, LayoutStatus, PageDefaults, RenderResources};
 
 #[test]
-fn legacy_pages_keep_inline_svg_root_opacity() {
-    // The legacy painter has no opacity groups, so the SVG must keep its root
+fn fragment_pages_keep_inline_svg_root_opacity() {
+    // The fragment painter has no opacity groups, so the SVG must keep its root
     // opacity instead of leaving it to a PushOpacity event.
     let resources = RenderResources::new();
     let document = raikiri_html::parse_html_with_resources(
@@ -20,13 +20,13 @@ fn legacy_pages_keep_inline_svg_root_opacity() {
         panic!("expected completed layout")
     };
     let page = layout.page(0).unwrap();
-    let mut pdf = krilla::Document::new();
-    let mut pdf_page = pdf.start_page_with(PageSettings::from_wh(100.0, 100.0).unwrap());
-    let mut surface = Surface::new(pdf_page.surface());
+    let mut ops = Vec::new();
+    let size = (100.0, 100.0);
+    let mut surface = Surface::record(&mut ops);
     let mut fonts = FontCache::default();
     let mut svg = svg::SvgCache::default();
     let mut raster = raster::RasterCache::for_tests(resources.image_pixel_source_ref());
-    paint_legacy(
+    paint_fragments(
         &mut surface,
         &page,
         &page.paint_order(),
@@ -39,8 +39,7 @@ fn legacy_pages_keep_inline_svg_root_opacity() {
     )
     .unwrap();
     surface.finish();
-    pdf_page.finish();
-    let parsed = lopdf::Document::load_mem(&pdf.finish().unwrap()).unwrap();
+    let parsed = lopdf::Document::load_mem(&crate::stream::output::test_page(size, ops)).unwrap();
     assert!(
         parsed
             .objects
@@ -51,7 +50,7 @@ fn legacy_pages_keep_inline_svg_root_opacity() {
 }
 
 #[test]
-fn legacy_pages_keep_inline_svg_vectors() {
+fn fragment_pages_keep_inline_svg_vectors() {
     let resources = RenderResources::new();
     let document = raikiri_html::parse_html_with_resources(
         &b"<style>@page{size:100px 100px;margin:0}body{margin:0}svg{display:block}</style><svg width='20' height='10'><rect width='20' height='10' fill='red'/></svg>"[..],
@@ -67,13 +66,13 @@ fn legacy_pages_keep_inline_svg_vectors() {
         panic!("expected completed layout")
     };
     let page = layout.page(0).unwrap();
-    let mut pdf = krilla::Document::new();
-    let mut pdf_page = pdf.start_page_with(PageSettings::from_wh(100.0, 100.0).unwrap());
-    let mut surface = Surface::new(pdf_page.surface());
+    let mut ops = Vec::new();
+    let size = (100.0, 100.0);
+    let mut surface = Surface::record(&mut ops);
     let mut fonts = FontCache::default();
     let mut svg = svg::SvgCache::default();
     let mut raster = raster::RasterCache::for_tests(resources.image_pixel_source_ref());
-    paint_legacy(
+    paint_fragments(
         &mut surface,
         &page,
         &page.paint_order(),
@@ -86,8 +85,7 @@ fn legacy_pages_keep_inline_svg_vectors() {
     )
     .unwrap();
     surface.finish();
-    pdf_page.finish();
-    let bytes = pdf.finish().unwrap();
+    let bytes = crate::stream::output::test_page(size, ops);
     let parsed = lopdf::Document::load_mem(&bytes).unwrap();
     let page_id = *parsed.get_pages().values().next().unwrap();
     let content = lopdf::content::Content::decode(&parsed.get_page_content(page_id)).unwrap();
@@ -148,24 +146,49 @@ fn producer_fragmentainer_clip_is_applied_before_its_opacity_group() {
         PaintEvent::PopOpacity,
         PaintEvent::PopClip,
     ];
-    let mut pdf = krilla::Document::new();
-    let mut pdf_page = pdf.start_page_with(PageSettings::from_wh(100.0, 100.0).unwrap());
-    let mut surface = Surface::new(pdf_page.surface());
-    paint_ordered(
-        &mut surface,
-        &page,
-        &events,
-        &[],
-        &mut FontCache::default(),
-        &mut svg::SvgCache::default(),
-        &mut raster::RasterCache::for_tests(resources.image_pixel_source_ref()),
-        &mut crate::tagging::Tags::disabled(),
-        None,
-    )
-    .unwrap();
+    let draw = |surface: &mut Surface<'_>| {
+        paint_ordered(
+            surface,
+            &page,
+            &events,
+            &[],
+            order::plan(&events, &[], |run| page.text_run_opacity_group(run)).unwrap(),
+            &mut FontCache::default(),
+            &mut svg::SvgCache::default(),
+            &mut raster::RasterCache::for_tests(resources.image_pixel_source_ref()),
+            &mut crate::tagging::Tags::disabled(),
+            None,
+        )
+        .unwrap();
+    };
+    let mut recorded = Vec::new();
+    let mut native = Surface::record(&mut recorded);
+    draw(&mut native);
+    native.finish();
+    let ops = recorded;
+    let [
+        surface::Op::BoxClip(clip),
+        surface::Op::Opacity(alpha),
+        surface::Op::Solid(_),
+        surface::Op::Pop,
+        surface::Op::Pop,
+    ] = ops.as_slice()
+    else {
+        panic!("expected one clipped opacity group");
+    };
+    assert_eq!(alpha.get(), 0.5);
+    let mut content = pdf_writer::Content::new();
+    clip.emit(&mut content).unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&content.finish()).trim(),
+        "q\n20 20 10 10 re\nW\nn"
+    );
+    let mut ops = Vec::new();
+    let size = (100.0, 100.0);
+    let mut surface = Surface::record(&mut ops);
+    draw(&mut surface);
     surface.finish();
-    pdf_page.finish();
-    let parsed = lopdf::Document::load_mem(&pdf.finish().unwrap()).unwrap();
+    let parsed = lopdf::Document::load_mem(&crate::stream::output::test_page(size, ops)).unwrap();
     let page_id = *parsed.get_pages().values().next().unwrap();
     let content = lopdf::content::Content::decode(&parsed.get_page_content(page_id)).unwrap();
     let before_clip: Vec<_> = content
@@ -173,27 +196,19 @@ fn producer_fragmentainer_clip_is_applied_before_its_opacity_group() {
         .iter()
         .take_while(|operation| operation.operator != "W")
         .collect();
-    let vertices: Vec<_> = before_clip
-        .iter()
-        .filter(|operation| matches!(operation.operator.as_str(), "m" | "l"))
-        .map(|operation| {
-            operation
-                .operands
-                .iter()
-                .map(|value| value.as_float().unwrap())
-                .collect::<Vec<_>>()
-        })
-        .collect();
-    // PDF coordinates grow upwards from the bottom of the 100pt page.
+    let rect = before_clip.last().unwrap();
+    assert_eq!(rect.operator, "re");
     assert_eq!(
-        vertices,
-        [
-            vec![20.0, 80.0],
-            vec![30.0, 80.0],
-            vec![30.0, 70.0],
-            vec![20.0, 70.0],
-            vec![20.0, 80.0]
-        ]
+        rect.operands
+            .iter()
+            .map(|v| v.as_float().unwrap())
+            .collect::<Vec<_>>(),
+        [20., 20., 10., 10.]
+    );
+    let matrix = matrix_before(&content.operations, "W");
+    assert_eq!(
+        [matrix.sx, matrix.sy, matrix.tx, matrix.ty],
+        [1., -1., 0., 100.]
     );
     assert_eq!(
         content
@@ -240,7 +255,7 @@ fn producer_fragmentainer_clip_is_applied_before_its_opacity_group() {
 }
 
 #[test]
-fn legacy_pages_skip_the_background_given_to_the_canvas() {
+fn fragment_pages_skip_the_background_given_to_the_canvas() {
     let resources = RenderResources::new();
     let document = raikiri_html::parse_html_with_resources(
         &b"<style>@page{size:100px 100px;margin:0}body{margin:0;height:50px;background:rgb(0,128,0)}</style>"[..],
@@ -262,13 +277,13 @@ fn legacy_pages_skip_the_background_given_to_the_canvas() {
     // The body paints its own box only when it did not give its background
     // to the canvas.
     let fill_count = |canvas_owner: Option<NodeId>| {
-        let mut pdf = krilla::Document::new();
-        let mut pdf_page = pdf.start_page_with(PageSettings::from_wh(100.0, 100.0).unwrap());
-        let mut surface = Surface::new(pdf_page.surface());
+        let mut ops = Vec::new();
+        let size = (100.0, 100.0);
+        let mut surface = Surface::record(&mut ops);
         let mut fonts = FontCache::default();
         let mut svg = svg::SvgCache::default();
         let mut raster = raster::RasterCache::for_tests(resources.image_pixel_source_ref());
-        paint_legacy(
+        paint_fragments(
             &mut surface,
             &page,
             &page.paint_order(),
@@ -281,8 +296,8 @@ fn legacy_pages_skip_the_background_given_to_the_canvas() {
         )
         .unwrap();
         surface.finish();
-        pdf_page.finish();
-        let parsed = lopdf::Document::load_mem(&pdf.finish().unwrap()).unwrap();
+        let parsed =
+            lopdf::Document::load_mem(&crate::stream::output::test_page(size, ops)).unwrap();
         let id = *parsed.get_pages().get(&1).unwrap();
         lopdf::content::Content::decode(&parsed.get_page_content(id))
             .unwrap()
@@ -383,11 +398,11 @@ fn measured_cell_lines_paint_their_original_text_and_wrap_positions() {
         font_size: 10.0,
         ..Default::default()
     };
-    let mut pdf = krilla::Document::new();
-    let mut page = pdf.start_page_with(PageSettings::from_wh(100.0, 100.0).unwrap());
+    let mut ops = Vec::new();
+    let size = (100.0, 100.0);
     let mut fonts = FontCache::default();
     let mut top = 0.0;
-    draw_page(Surface::new(page.surface()), |surface| {
+    draw_page(Surface::record(&mut ops), |surface| {
         for (i, (value, lines)) in [("ii ii", 1), ("WW WW", 2)].into_iter().enumerate() {
             let text = doc
                 .shape_standalone_text(value, &style, Some(29.0), StandaloneAlign::Start)
@@ -407,8 +422,7 @@ fn measured_cell_lines_paint_their_original_text_and_wrap_positions() {
         Ok(())
     })
     .unwrap();
-    page.finish();
-    let bytes = pdf.finish().unwrap();
+    let bytes = crate::stream::output::test_page(size, ops);
     let parsed = lopdf::Document::load_mem(&bytes).unwrap();
     assert_eq!(
         parsed
@@ -456,7 +470,6 @@ fn replacement_cell_runs_keep_the_sample_page_borders_and_header() {
     let targets = LinkTargets {
         base_url: None,
         document_url: &url,
-        anchors: None,
     };
     let style = StandaloneStyle {
         font_size: 10.0,
@@ -468,12 +481,8 @@ fn replacement_cell_runs_keep_the_sample_page_borders_and_header() {
     let mut painted = 0;
     let mut sample_paths = None;
     for (name, layout) in [("sample", &sample), ("normal", &actual)] {
-        let mut pdf = Painter::new(
-            &resources,
-            Default::default(),
-            url.clone(),
-            Tags::disabled(),
-        );
+        let mut recorded = Vec::new();
+        let mut pdf = Painter::native(&resources, url.clone(), &Default::default());
         for page in layout.pages() {
             let mut runs = Vec::new();
             for original in page.text_runs() {
@@ -498,8 +507,9 @@ fn replacement_cell_runs_keep_the_sample_page_borders_and_header() {
                 }
             }
             pdf.page_with_runs(&page, &[], &targets, &runs).unwrap();
+            recorded.push((page_size(&page), std::mem::take(&mut pdf.ops)));
         }
-        let bytes = pdf.finish(None).unwrap();
+        let bytes = crate::stream::output::test_pages(recorded);
         let parsed = lopdf::Document::load_mem(&bytes).unwrap();
         let pages = parsed.get_pages().keys().copied().collect::<Vec<_>>();
         assert!(pages.len() > 2);
@@ -569,27 +579,426 @@ fn html_and_svg_use_one_pdf_font_instance() {
     let targets = LinkTargets {
         base_url: None,
         document_url: &url,
-        anchors: None,
     };
-    let mut painter = Painter::new(
-        &resources,
-        Default::default(),
-        url.clone(),
-        Tags::disabled(),
-    );
+    let mut painter = Painter::native(&resources, url.clone(), &Default::default());
     painter
         .page(&layout.page(0).unwrap(), &[], &targets)
         .unwrap();
-    assert_eq!(painter.fonts.instances.len(), 1);
+
     assert!(std::sync::Arc::ptr_eq(
-        &painter.fonts.instances.0,
-        &painter.svg.assets.fonts.0
+        &painter.state.fonts.instances.0,
+        &painter.state.svg.fonts.0
     ));
     assert!(std::sync::Arc::ptr_eq(
-        &painter.fonts.instances.0,
-        &painter.raster.scene_assets.fonts.0
+        &painter.state.fonts.instances.0,
+        &painter.state.raster.fonts.0
     ));
-    let pdf = lopdf::Document::load_mem(&painter.finish(None).unwrap()).unwrap();
+    let pdf = lopdf::Document::load_mem(&crate::stream::output::test_page(
+        page_size(&layout.page(0).unwrap()),
+        painter.into_ops().unwrap(),
+    ))
+    .unwrap();
     let text = pdf.extract_text(&[1]).unwrap();
+    assert_eq!(
+        pdf.objects
+            .values()
+            .filter(|v| v
+                .as_dict()
+                .and_then(|d| d.get(b"Subtype"))
+                .and_then(|v| v.as_name())
+                .is_ok_and(|v| v == b"Type0"))
+            .count(),
+        1
+    );
     assert!(text.contains("ABC") && text.contains("XYZ"), "{text}");
+}
+
+#[test]
+fn joined_script_slices_preserve_source_ranges_and_pen_positions() {
+    let fonts = raikiri_html::FontCollectionBuilder::new()
+        .font_bytes(
+            "Probe",
+            include_bytes!("../../../../examples/.fonts/NotoSansJP-Regular.otf").as_slice(),
+        )
+        .build()
+        .unwrap();
+    let resources = RenderResources::new().fonts(fonts);
+    let text = "商品を発送してください";
+    let html =
+        format!("<!doctype html><meta charset=utf-8><style>body{{font:10px Probe}}</style>{text}");
+    let doc = raikiri_html::parse_html_with_resources(html.as_bytes(), &resources).unwrap();
+    let LayoutStatus::Completed(layout) = raikiri_html::layout(
+        &doc,
+        Default::default(),
+        Default::default(),
+        LayoutOptions::new().resources(&resources),
+    )
+    .unwrap() else {
+        panic!("expected layout")
+    };
+    let page = layout.page(0).unwrap();
+    let url = url::Url::parse("file:///line.html").unwrap();
+    let targets = LinkTargets {
+        base_url: None,
+        document_url: &url,
+    };
+    let mut pdf = Painter::native(&resources, url.clone(), &Default::default());
+    pdf.page(&page, &[], &targets).unwrap();
+    let parsed = lopdf::Document::load_mem(&crate::stream::output::test_page(
+        page_size(&page),
+        pdf.into_ops().unwrap(),
+    ))
+    .unwrap();
+    let content = parsed.get_page_content(parsed.get_pages()[&1]);
+    let ops = lopdf::content::Content::decode(&content)
+        .unwrap()
+        .operations;
+    assert_eq!(ops.iter().filter(|op| op.operator == "BT").count(), 1);
+    assert_eq!(parsed.extract_text(&[1]).unwrap().trim(), text);
+
+    let mut original = page.text_runs();
+    assert!(original.len() > 1);
+    // Force a fractional gap between the first two slices.
+    for run in &mut original[1..] {
+        run.origin.0 += 0.375;
+    }
+    let runs: Vec<_> = original.iter().collect();
+    assert!(can_join_line(&runs));
+    let (joined, glyphs) = joined_line(&runs);
+    assert_eq!(joined, text);
+    let mut pen = runs[0].origin.0;
+    let mut glyphs = glyphs.iter();
+    for run in &runs {
+        assert!((pen - run.origin.0).abs() < 0.001);
+        for glyph in &run.glyphs {
+            let drawn = glyphs.next().unwrap();
+            assert_eq!(
+                &joined[drawn.text_range.clone()],
+                &run.text[glyph.text_range.clone()]
+            );
+            pen += drawn.x_advance * run.font_size;
+        }
+    }
+    assert!(glyphs.next().is_none());
+    let first = runs[0];
+    let second = runs[1];
+    assert!(can_join_line(&[first, second]));
+    assert!(!can_join_line(&[second, first]));
+    let mut changed = second.clone();
+    changed.owns_text = false;
+    assert!(!can_join_line(&[first, &changed]));
+    changed = second.clone();
+    changed.vertical = true;
+    assert!(!can_join_line(&[first, &changed]));
+    changed = second.clone();
+    changed.color.a = 0;
+    assert!(!can_join_line(&[first, &changed]));
+    changed = second.clone();
+    changed.text_offset += 1;
+    assert!(!can_join_line(&[first, &changed]));
+}
+
+#[test]
+fn unmapped_text_run_still_paints_via_fragment_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("input.html");
+    std::fs::write(&path, "<p>Hello</p>").unwrap();
+    let LayoutStatus::Completed(document) = crate::layout_file(
+        &path,
+        &fulgur_core::Config::default(),
+        LayoutConfig::default(),
+    )
+    .unwrap() else {
+        panic!("expected completed layout")
+    };
+    let page = document.page(0).unwrap();
+    let mut runs = page.text_runs();
+    let RunSource::Text(node) = runs[0].source else {
+        panic!("expected text")
+    };
+    // A text leaf has no paragraph box to emit a matching line event.
+    runs[0].line.root = node;
+    assert!(
+        order::plan(&page.paint_order_for_text_runs(&runs), &runs, |run| page
+            .text_run_opacity_group(run))
+        .is_none()
+    );
+
+    let mut ops = Vec::new();
+    let size = (100.0, 100.0);
+    let mut surface = Surface::record(&mut ops);
+    paint_body(
+        &mut surface,
+        &page,
+        RootSpace::Plain,
+        &mut FontCache::default(),
+        &mut svg::SvgCache::default(),
+        &mut raster::RasterCache::for_tests(None),
+        &mut Tags::disabled(),
+        None,
+        &runs,
+        &page.paint_order_for_text_runs(&runs),
+    )
+    .unwrap();
+    surface.finish();
+    let parsed = lopdf::Document::load_mem(&crate::stream::output::test_page(size, ops)).unwrap();
+    assert_eq!(parsed.extract_text(&[1]).unwrap().trim(), "Hello");
+}
+
+/// Lay out `body` in vertical-rl text set in Noto Sans JP at 20px.
+fn vertical_layout(body: &str) -> (RenderResources<'static>, raikiri_html::DocumentLayout) {
+    let fonts = raikiri_html::FontCollectionBuilder::new()
+        .font_bytes(
+            "Probe",
+            include_bytes!("../../../../examples/.fonts/NotoSansJP-Regular.otf").as_slice(),
+        )
+        .build()
+        .unwrap();
+    let resources = RenderResources::new().fonts(fonts);
+    let html = format!(
+        "<!doctype html><meta charset=utf-8><style>@page{{size:300px 300px;margin:0}}\
+         body{{margin:0;font:20px/30px Probe}}.v{{writing-mode:vertical-rl;height:280px}}\
+         </style><div class=v>{body}</div>"
+    );
+    let doc = raikiri_html::parse_html_with_resources(html.as_bytes(), &resources).unwrap();
+    let LayoutStatus::Completed(layout) = raikiri_html::layout(
+        &doc,
+        Default::default(),
+        Default::default(),
+        LayoutOptions::new().resources(&resources),
+    )
+    .unwrap() else {
+        panic!("expected layout")
+    };
+    (resources, layout)
+}
+
+#[test]
+fn vertical_glyphs_land_where_the_run_places_them() {
+    let (_, layout) = vertical_layout("吾輩は猫 ABC");
+    let page = layout.page(0).unwrap();
+    let runs = page.text_runs();
+    assert!(runs.iter().all(|run| run.vertical));
+    // Both upright and sideways glyphs are exercised.
+    assert!(runs.iter().any(|run| run.glyph_transform.is_none()));
+    assert!(runs.iter().any(|run| run.glyph_transform.is_some()));
+    for run in runs.iter().filter(|run| has_glyphs(run)) {
+        let (placement, glyphs) = vertical_pdf_glyphs(run).unwrap();
+        let turn = run.glyph_transform.unwrap_or(PaintTransform::IDENTITY);
+        assert_eq!(
+            (placement.a, placement.b, placement.c, placement.d),
+            (turn.a, turn.b, turn.c, turn.d)
+        );
+        let mut pen = run.origin.1;
+        let checked = fulgur_pdf::GlyphRun::new(
+            run.text,
+            &glyphs[..],
+            (0., 0.),
+            run.font_size,
+            u16::MAX.into(),
+        )
+        .unwrap();
+        for ((glyph, drawn), (_, positioned)) in
+            run.glyphs.iter().zip(&glyphs).zip(checked.glyphs())
+        {
+            assert_eq!(drawn.x_advance, 0.0);
+            assert_eq!(drawn.text_range, glyph.text_range);
+            assert_eq!(positioned.text, &run.text[glyph.text_range.clone()]);
+            let (x, y) = placement.apply((positioned.x, -positioned.y));
+            assert!((x - (run.origin.0 + glyph.x_offset)).abs() < 1e-3, "{x}");
+            assert!((y - (pen + glyph.y_offset)).abs() < 1e-3, "{y}");
+            pen += glyph.advance;
+        }
+    }
+}
+
+#[test]
+fn vertical_glyphs_under_a_singular_turn_are_not_drawn() {
+    let (_, layout) = vertical_layout("ABC");
+    let page = layout.page(0).unwrap();
+    let mut run = page.text_runs().remove(0);
+    run.glyph_transform = Some(PaintTransform::new(0.0, 0.0, 0.0, 0.0, 0.0, 0.0));
+    assert!(vertical_pdf_glyphs(&run).is_none());
+    // Painting such a run draws nothing and does not fail.
+    let mut ops = Vec::new();
+    let size = (100.0, 100.0);
+    let mut surface = Surface::record(&mut ops);
+    paint_glyph_run(&mut surface, &run, &mut FontCache::default());
+    surface.finish();
+    crate::stream::output::test_page(size, ops);
+}
+
+#[test]
+fn vertical_outlines_follow_the_downward_pen() {
+    let (_, layout) = vertical_layout("吾輩は猫 ABC");
+    let page = layout.page(0).unwrap();
+    let runs = page.text_runs();
+    let inked: Vec<_> = runs
+        .iter()
+        .filter(|run| !run.text.trim().is_empty())
+        .collect();
+    assert!(inked.iter().any(|run| run.glyph_transform.is_some()));
+    for run in inked {
+        let mut pen = text_clip::Pen::new();
+        text_clip::append_run(&mut pen, run, false);
+        let bounds = pen.builder.finish().unwrap().bounds();
+        // Each outline lies within one em of its glyph origin, and those
+        // origins step down the page rather than across it.
+        let em = run.font_size;
+        let mut pen = 0.0;
+        let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        for glyph in &run.glyphs {
+            let (x, y) = (
+                run.origin.0 + glyph.x_offset,
+                run.origin.1 + pen + glyph.y_offset,
+            );
+            (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+            pen += glyph.advance;
+        }
+        assert!(x1 - x0 < em, "{x0} {x1}");
+        assert!(
+            bounds.left() >= x0 - em && bounds.right() <= x1 + em,
+            "{bounds:?}"
+        );
+        assert!(
+            bounds.top() >= y0 - em && bounds.bottom() <= y1 + em,
+            "{bounds:?}"
+        );
+    }
+}
+
+#[test]
+fn sideways_outlines_turn_about_their_origin() {
+    let (_, layout) = vertical_layout("ABC");
+    let page = layout.page(0).unwrap();
+    let mut run = page
+        .text_runs()
+        .into_iter()
+        .find(|run| run.glyph_transform.is_some() && run.text.starts_with('A'))
+        .unwrap();
+    // One glyph, `A`: its outline lies above its origin and to the right
+    // of it in font space, so turned clockwise it lies to the right of the
+    // origin and below it on the page. Unturned, it would lie above.
+    run.glyphs.truncate(1);
+    let glyph = &run.glyphs[0];
+    let origin = (run.origin.0 + glyph.x_offset, run.origin.1 + glyph.y_offset);
+    let mut pen = text_clip::Pen::new();
+    text_clip::append_run(&mut pen, &run, false);
+    let bounds = pen.builder.finish().unwrap().bounds();
+    assert!(bounds.left() >= origin.0 - 0.5, "{bounds:?} {origin:?}");
+    assert!(bounds.top() >= origin.1 - 0.5, "{bounds:?} {origin:?}");
+    // The cap height lies across the column and the glyph's width down it.
+    assert!(
+        bounds.right() - origin.0 > run.font_size * 0.5,
+        "{bounds:?}"
+    );
+    assert!(
+        bounds.bottom() - origin.1 > run.font_size * 0.4,
+        "{bounds:?}"
+    );
+}
+
+#[test]
+fn vertical_text_paints_its_text_and_shadow() {
+    let (resources, layout) = vertical_layout(
+        "<p style='text-shadow:2px 2px #f00'>吾輩は猫 ABC</p>\
+         <p style='text-shadow:2px 2px 3px #00f'>名前</p>",
+    );
+    let url = url::Url::parse("file:///vertical.html").unwrap();
+    let targets = LinkTargets {
+        base_url: None,
+        document_url: &url,
+    };
+    let mut painter = Painter::native(&resources, url.clone(), &Default::default());
+    painter
+        .page(&layout.page(0).unwrap(), &[], &targets)
+        .unwrap();
+    let pdf = lopdf::Document::load_mem(&crate::stream::output::test_page(
+        page_size(&layout.page(0).unwrap()),
+        painter.into_ops().unwrap(),
+    ))
+    .unwrap();
+    let text: String = pdf
+        .extract_text(&[1])
+        .unwrap()
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    assert!(text.contains("吾輩は猫"), "{text}");
+    assert!(text.contains("ABC"), "{text}");
+    assert!(text.contains("名前"), "{text}");
+}
+
+#[test]
+fn a_vertical_run_area_stands_on_its_baseline() {
+    let (_, layout) = vertical_layout("吾輩 ABC");
+    let page = layout.page(0).unwrap();
+    let runs = page.text_runs();
+    let upright = runs
+        .iter()
+        .find(|run| run.glyph_transform.is_none())
+        .unwrap();
+    let extent = upright.ascent + upright.descent;
+    let area = run_area(upright);
+    assert_eq!(area.x, upright.origin.0 - extent / 2.0);
+    assert_eq!(area.y, upright.origin.1);
+    assert_eq!((area.width, area.height), (extent, upright.advance));
+    // Sideways Latin in vertical-rl turns clockwise on its alphabetic
+    // baseline: its ascent lies to the right of the origin.
+    let sideways = runs
+        .iter()
+        .find(|run| run.glyph_transform.is_some() && !run.text.trim().is_empty())
+        .unwrap();
+    let area = run_area(sideways);
+    assert!(
+        (area.x - (sideways.origin.0 - sideways.descent)).abs() < 1e-3,
+        "{area:?}"
+    );
+    assert!((area.width - (sideways.ascent + sideways.descent)).abs() < 1e-3);
+    assert!((area.y - sideways.origin.1).abs() < 1e-3, "{area:?}");
+    assert!((area.height - sideways.advance).abs() < 1e-3);
+}
+
+#[test]
+fn colr_cached_foreground_survives_a_mixed_run() {
+    let mut checked = CheckedGlyphs::default();
+    let red = [255, 0, 0];
+    let blue = [0, 0, 255];
+    checked.record(1, red, true);
+    // In a red run with two glyphs only the second was checked again.
+    checked.record(1, red, false);
+    checked.record(2, red, false);
+    assert!(checked.needs_check(1, blue));
+    assert!(!checked.needs_check(2, blue));
+    checked.record(1, blue, true);
+    assert!(!checked.needs_check(1, blue));
+    assert!(checked.needs_check(1, red));
+}
+
+fn page_size(page: &Page<'_>) -> (f32, f32) {
+    let b = page.geometry().page_box;
+    (b.width * PX_TO_PT, b.height * PX_TO_PT)
+}
+
+pub(super) fn matrix_before(
+    operations: &[lopdf::content::Operation],
+    operator: &str,
+) -> yuba::geom::Transform {
+    use yuba::geom::Transform;
+    let mut matrix = Transform::identity();
+    let mut stack = Vec::new();
+    for op in operations {
+        match op.operator.as_str() {
+            name if name == operator => return matrix,
+            "q" => stack.push(matrix),
+            "Q" => matrix = stack.pop().unwrap(),
+            "cm" => {
+                let [a, b, c, d, e, f]: [f32; 6] =
+                    std::array::from_fn(|i| op.operands[i].as_float().unwrap());
+                matrix = matrix.pre_concat(Transform::from_row(a, b, c, d, e, f));
+            }
+            _ => {}
+        }
+    }
+    panic!("missing {operator}")
 }

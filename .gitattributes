@@ -1,3 +1,6 @@
 
 # Use bd merge for beads JSONL files
 .beads/issues.jsonl merge=beads
+
+# ASCII PDF fixtures contain byte offsets and fixed-width CRLF xref records.
+crates/fulgur/tests/snapshots/gcpm_*.txt -text whitespace=cr-at-eol

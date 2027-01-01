@@ -1,10 +1,9 @@
 //! Box geometry: border-box rectangles with rounded corners, inset to the
 //! padding and content edges, and the PDF paths that outline them.
 
-use super::text_clip::PathSink;
-use krilla::geom::{Path, PathBuilder};
 use raikiri_html::PaintRect;
 use raikiri_html::computed::ComputedBorderRadius;
+use yuba::geom::{Path, PathBuilder};
 
 /// Lengths for the four sides of a box, in px.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -49,8 +48,13 @@ pub(super) struct Slice {
 
 impl Slice {
     /// The broken edges of `fragment`: every edge but the start of the
-    /// first fragment and the end of the last one.
+    /// first fragment and the end of the last one. A repeated fragment (a
+    /// table header or footer copy, or a fixed box painted on every page)
+    /// is a whole copy of the box on its page and has no broken edge.
     pub(super) fn of(fragment: &raikiri_html::Fragment<'_>) -> Self {
+        if fragment.repeat().is_some() {
+            return Self::default();
+        }
         Self {
             top: !fragment.is_first_fragment().unwrap_or(true),
             bottom: !fragment.is_last_fragment().unwrap_or(true),
@@ -225,7 +229,7 @@ impl RoundedRect {
     /// Append one clockwise subpath, starting at the top-left curve's end.
     /// Inner ellipses retain their radii and are cropped at opposite edges
     /// (CSS Backgrounds 3 §4.2). An empty intersection appends nothing.
-    pub(super) fn append_to<B: PathSink + ?Sized>(&self, builder: &mut B) {
+    pub(super) fn append_to(&self, builder: &mut PathBuilder) {
         if self.is_empty() {
             return;
         }
@@ -431,19 +435,19 @@ fn clip_convex_polygon(polygon: Vec<[f64; 2]>, a: [f64; 2], b: [f64; 2]) -> Vec<
 
 /// The area between `outer` and `inner`, to fill with the even-odd rule.
 /// `None` when `outer` is empty; the whole of `outer` when `inner` is.
-pub(super) fn ring(outer: &RoundedRect, inner: &RoundedRect) -> Option<Path> {
-    let mut builder = PathBuilder::new();
+pub(super) fn ring(outer: &RoundedRect, inner: &RoundedRect) -> Option<yuba::geom::Path> {
+    let mut builder = yuba::geom::PathBuilder::new();
     outer.append_to(&mut builder);
-    if !outer.is_empty() {
+    if !builder.is_empty() {
         inner.append_to(&mut builder);
     }
     builder.finish()
 }
 
 /// A closed polygon through `points`.
-pub(super) fn polygon(points: &[(f32, f32)]) -> Option<Path> {
+pub(super) fn polygon(points: &[(f32, f32)]) -> Option<yuba::geom::Path> {
     let (first, rest) = points.split_first()?;
-    let mut builder = PathBuilder::new();
+    let mut builder = yuba::geom::PathBuilder::new();
     builder.move_to(first.0, first.1);
     for point in rest {
         builder.line_to(point.0, point.1);

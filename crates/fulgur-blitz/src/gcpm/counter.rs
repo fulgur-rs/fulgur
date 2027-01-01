@@ -539,7 +539,7 @@ fn push_bounded(out: &mut String, s: &str, max_bytes: usize) -> bool {
 /// [`CounterStyle`] and join them by `separator`. Returns an empty
 /// string when `values` is empty.
 ///
-/// The materialized output is bounded by [`crate::MAX_COUNTER_CHAIN_BYTES`]:
+/// The materialized output is bounded by `crate::MAX_COUNTER_CHAIN_BYTES`:
 /// `separator` is attacker-controlled and `values` can be arbitrarily long
 /// (sibling `counter-reset` accumulation), so an uncapped join is a
 /// single-allocation DoS. Truncation is char-boundary safe.
@@ -787,7 +787,7 @@ impl CounterState {
     /// Chain of values for `name`, from outermost to innermost.
     /// Empty if no instance exists.
     ///
-    /// Clamped to [`crate::MAX_COUNTER_CHAIN_ENTRIES`] entries: the only consumer
+    /// Clamped to `crate::MAX_COUNTER_CHAIN_ENTRIES` entries: the only consumer
     /// is `format_counter_chain`, whose output is byte-capped at the same
     /// ceiling, so a longer chain cannot affect the result — and the clamp
     /// avoids a transient O(depth) clone under sibling `counter-reset`
@@ -810,7 +810,7 @@ impl CounterState {
     ///
     /// The snapshot is retained per node, so its size is bounded on two axes:
     /// each chain keeps at most its outermost entries, and the **total** across
-    /// all names is capped at [`crate::MAX_COUNTER_CHAIN_ENTRIES`] entries — a
+    /// all names is capped at `crate::MAX_COUNTER_CHAIN_ENTRIES` entries — a
     /// single node with many distinct deep counters would otherwise clone
     /// `names × depth` values. Keeping the outermost is what
     /// `format_counter_chain` consumes first; the clamp is lossless w.r.t.

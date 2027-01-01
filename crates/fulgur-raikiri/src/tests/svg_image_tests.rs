@@ -123,7 +123,7 @@ fn the_opacity_of_an_svg_img_composites_once() {
 }
 
 #[test]
-fn an_svg_background_is_vector_content_when_its_tiles_are_few() {
+fn an_svg_background_shares_one_vector_cell_for_dense_grids() {
     let url = svg_url(RED_RECT);
     let div = |css: &str| {
         render(
@@ -138,9 +138,26 @@ fn an_svg_background_is_vector_content_when_its_tiles_are_few() {
     // Four tiles of 50 x 50.
     let (pdf, _) = div("0 0 / 50px 50px repeat");
     assert!(image_widths(&pdf).is_empty());
-    // A hundred tiles repeat the drawing a hundred times; pixels are drawn by
-    // reference instead.
-    let (pdf, _) = div("0 0 / 10px 10px repeat");
+    for css in ["0 0 / 10px 10px repeat", "0 0 / 1px 1px repeat"] {
+        let (pdf, ops) = div(css);
+        assert!(image_widths(&pdf).is_empty());
+        let tiles = pdf
+            .objects
+            .values()
+            .filter_map(|obj| obj.as_stream().ok())
+            .filter(|stream| {
+                stream
+                    .dict
+                    .get(b"PatternType")
+                    .and_then(lopdf::Object::as_i64)
+                    .ok()
+                    == Some(1)
+            })
+            .count();
+        assert_eq!(tiles, 1);
+        assert_eq!(count(&ops, "scn"), 1);
+    }
+    let (pdf, _) = div("0 0 / 10px 10px repeat; --raikiri-svg-rendering:raster");
     assert!(!image_widths(&pdf).is_empty());
 }
 
@@ -195,7 +212,7 @@ fn an_svg_the_scene_builder_leaves_to_the_raster_path_is_pixels() {
 }
 
 /// Text stroked with glyphs stretched to fit a length when `stretched`:
-/// Krilla strokes text in the space the glyph is drawn in, so the painter
+/// PDF strokes text in the space the glyph is drawn in, so the painter
 /// draws such a picture as pixels instead.
 fn stroked_text(stretched: bool) -> String {
     let fit = if stretched {

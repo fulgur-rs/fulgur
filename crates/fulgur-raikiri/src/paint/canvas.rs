@@ -14,21 +14,20 @@
 //! page, and the root's `transform` moves them with the page content
 //! (CSS Transforms 1 §6) while the canvas still covers the page area.
 
-use super::raster::{RasterCache, SvgChoice};
+use super::raster::{ImageChoice, RasterCache};
 use super::shape::{Edges, RoundedRect, Slice};
 use super::surface::Surface;
 use super::{paint_background, transform};
+use crate::tagging::ArtifactType;
 use crate::tagging::{Tags, Target};
 use fulgur_core::Result;
-use krilla::num::NormalizedF32;
-use krilla::paint::FillRule;
-use krilla::tagging::ArtifactType;
 use raikiri_html::computed::{
     ComputedBackgroundAttachment, ComputedBackgroundLayer, ComputedDisplay, ComputedValues,
     ComputedVisualBox, CssColor,
 };
 use raikiri_html::{NodeId, NodeKind, Page, PaintInsets, PaintTransform, RootBox};
 use std::sync::Arc;
+use yuba::geom::NormalizedF32;
 
 /// What the root element's `transform` does to the page (CSS Transforms 1 §6).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -137,10 +136,10 @@ pub(super) fn paint_page(
     tags.mark(
         surface,
         page,
-        Target::Artifact(ArtifactType::Other),
+        Target::Artifact(ArtifactType::Layout),
         |surface| {
-            let svg = SvgChoice::of(page, owner);
-            paint(surface, raster, page, style, root, space, svg)
+            let choice = ImageChoice::of(page, owner, style);
+            paint(surface, raster, page, style, root, space, choice)
         },
     )
     .map(|()| Some(owner))
@@ -171,16 +170,9 @@ fn paint(
     style: &ComputedValues,
     root: Option<&RootBox>,
     space: RootSpace,
-    svg: SvgChoice,
+    choice: ImageChoice,
 ) -> Result<()> {
-    let geometry = page.geometry();
-    let (page_box, margins) = (geometry.page_box, geometry.margins);
-    let area = RoundedRect::rect(
-        page_box.x + margins.left,
-        page_box.y + margins.top,
-        (page_box.width - margins.left - margins.right).max(0.0),
-        (page_box.height - margins.top - margins.bottom).max(0.0),
-    );
+    let area = super::page_area(page);
     // The page area has no borders or padding of its own: every edge is
     // treated as broken so the owner's are not subtracted.
     let open = Slice {
@@ -218,7 +210,7 @@ fn paint(
         open,
         &color,
         None,
-        svg,
+        choice,
         || None,
     )?;
     images.background_color = CssColor::TRANSPARENT;
@@ -232,7 +224,7 @@ fn paint(
             open,
             &images,
             Some(&positioning),
-            svg,
+            choice,
             || None,
         )
     };
@@ -240,14 +232,14 @@ fn paint(
         RootSpace::Collapsed => Ok(()),
         RootSpace::Plain => draw(surface, raster, &area),
         RootSpace::Moved(matrix) => {
-            let (Some(inverse), Some(clip)) = (transform::inverse(matrix), area.path()) else {
+            let Some(inverse) = transform::inverse(matrix).filter(|_| !area.is_empty()) else {
                 return Ok(());
             };
             // The transform moves the layers; the part of the canvas that
             // lands on the page area is what the inverse maps it from.
             let from = transform::bounds(inverse, area.bounds());
             let painting = RoundedRect::rect(from.x, from.y, from.width, from.height);
-            surface.push_clip_path(&clip, &FillRule::NonZero);
+            surface.push_box_clip(&super::clip::Clip { shape: area });
             let painted = transform::with(surface, Some(matrix), |surface| {
                 draw(surface, raster, &painting)
             });

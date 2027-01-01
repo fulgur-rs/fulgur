@@ -3,17 +3,32 @@
 //! The input is a file path or an HTML string and the output is PDF bytes. Drawing covers page
 //! geometry, box backgrounds and borders, text, and resolved images. No other backend is used
 //! as a fallback.
+//!
+//! For an ICC-tagged local image whose encoded source is larger than its
+//! decoded RGBA buffer, the renderer may retain the original in an anonymous
+//! temporary file until the document is finished. Bundled images share the
+//! caller's buffer. The PDF output itself remains forward-only.
 
 use fulgur_core::units::F32Units;
 use fulgur_core::{AssetBundle, Config, Error, Margin, PageGeometry, PageLayout, PageSize, Result};
 pub use raikiri_html::SvgRendering;
 use raikiri_html::{
-    DocumentLayout, LayoutConfig, LayoutOptions, LayoutStatus, PageDefaults, RenderResources,
-    layout, parse_html_with_resources,
+    DocumentLayout, LayoutConfig, LayoutOptions, LayoutStatus, MediaContext, MediaType,
+    PageDefaults, RenderResources, layout, parse_html_with_resources,
 };
 use raikiri_traits::PageBox;
-use std::borrow::Cow;
+pub use raikiri_traits::RenderLimits;
 use std::path::Path;
+mod settings;
+pub use fulgur_pdf::{PdfSettings, PdfVersion};
+use settings::Settings;
+pub use stream::output::Validation;
+pub use yuba::{AssociationKind, Attachment, svg::GlyphRenderer as SvgGlyphRenderer, validation};
+
+/// Drawing types for [Renderer::with_svg_glyph_renderer].
+pub mod svg_glyph {
+    pub use yuba::{geom, paint, svg::Glyph};
+}
 
 /// Rendering resources for the Raikiri development backend.
 ///
@@ -51,8 +66,12 @@ impl Default for RenderOptions<'_> {
 /// resolver, web font layer and PDF caches.
 pub struct Renderer<'a> {
     options: RenderOptions<'a>,
+    limits: Option<RenderLimits>,
     fonts: Option<raikiri_html::RenderFonts>,
-    settings: krilla::SerializeSettings,
+    settings: Settings,
+    glyph_renderer: Option<SvgGlyphRenderer>,
+    verification: Option<stream::output::Verification<'a>>,
+    document_name: Option<&'a Path>,
 }
 
 impl<'a> Renderer<'a> {
@@ -63,57 +82,94 @@ impl<'a> Renderer<'a> {
     pub fn new(options: RenderOptions<'a>) -> Result<Self> {
         Ok(Self {
             fonts: assets::fonts(&options)?,
+            limits: None,
             settings: Default::default(),
+            glyph_renderer: None,
+            verification: None,
+            document_name: None,
             options,
         })
     }
 
-    /// Set the PDF serialization options for each document.
-    /// Rendering rejects settings incompatible with tagging or PDF/UA.
-    /// ASCII-compatible output cannot be combined with page rotation or
-    /// streaming that requires merging deferred page content.
+    /// Apply Raikiri's parsing and layout budgets to each document.
+    ///
+    /// Batch and streaming renders use the same limits, including when a
+    /// verifier is configured. Each render starts with fresh counters.
+    /// These limits do not impose a process memory cap or a PDF size limit.
+    /// Discard any partial output if a render exceeds a limit.
+    ///
+    /// ```
+    /// use fulgur_raikiri::{Renderer, RenderLimits};
+    ///
+    /// let limits = RenderLimits::builder()
+    ///     .max_dom_nodes(Some(50_000))
+    ///     .max_cascade_output_bytes(Some(128 << 20))
+    ///     .max_document_pages(Some(100))
+    ///     .build();
+    /// let renderer = Renderer::new(Default::default())?.with_render_limits(limits);
+    /// # Ok::<(), fulgur_core::Error>(())
+    /// ```
     #[must_use]
-    pub fn with_serialize_settings(mut self, settings: krilla::SerializeSettings) -> Self {
-        self.settings = settings;
+    pub fn with_render_limits(mut self, limits: RenderLimits) -> Self {
+        self.limits = Some(limits);
         self
     }
 
-    fn pdf_settings(&self, config: &Config) -> Result<krilla::SerializeSettings> {
-        use krilla::configure::{Configuration, Validator};
-        let mut settings = self.settings.clone();
-        let requested = settings.configuration;
-        if config.effective_tagging() && !settings.enable_tagging {
-            return Err(Error::Other(
-                "PDF tagging is requested but serialize settings disable tagging".into(),
-            ));
+    fn layout_config(&self, config: &Config, mut layout: LayoutConfig) -> LayoutConfig {
+        if let Some(limits) = &self.limits {
+            layout.limits = limits.clone();
         }
-        if config.pdf_ua {
-            if !settings.xmp_metadata {
-                return Err(Error::Other("PDF/UA requires XMP metadata".into()));
-            }
-            if !matches!(requested.validator(), Validator::None | Validator::UA1) {
-                return Err(Error::Other(
-                    "PDF/UA cannot be combined with a PDF/A validator".into(),
-                ));
-            }
-            settings.configuration =
-                Configuration::new_with(Validator::UA1, requested.version())
-                    .ok_or_else(|| Error::Other("PDF/UA-1 requires PDF 1.7 or earlier".into()))?;
-        } else if requested.validator() == Validator::UA1 {
-            return Err(Error::Other(
-                "the PDF/UA validator requires pdf_ua(true)".into(),
-            ));
-        } else if !config.effective_tagging()
-            && matches!(
-                requested.validator(),
-                Validator::A1_A | Validator::A2_A | Validator::A3_A
-            )
-        {
-            return Err(Error::Other(
-                "the selected PDF/A validator requires tagging".into(),
-            ));
-        }
-        Ok(settings)
+        print_layout_config(config, layout)
+    }
+
+    /// Give generated HTML a file name for same-document links. Only a
+    /// single file name with a base directory is used. The file need not
+    /// exist. File inputs always retain their own URL.
+    #[must_use]
+    pub fn with_document_name(mut self, name: &'a Path) -> Self {
+        self.document_name = (name.file_name() == Some(name.as_os_str())).then_some(name);
+        self
+    }
+
+    /// Override OpenType SVG glyphs in native batch and streaming output.
+    /// Returning `None` selects the built-in renderer for that glyph.
+    /// Use the checked streaming APIs for conformance validation.
+    ///
+    /// ```
+    /// use fulgur_raikiri::{RenderOptions, Renderer, svg_glyph::{geom, paint}};
+    /// let renderer = Renderer::new(RenderOptions::default())?
+    ///     .with_svg_glyph_renderer(|glyph, surface| {
+    ///         if glyph.id != 42 { return Ok(None); }
+    ///         let em = f32::from(glyph.units_per_em);
+    ///         let bounds = geom::Rect::from_xywh(0., -em, em, em).unwrap();
+    ///         surface.set_fill(Some(paint::Color::Rgb(0, 0, 255).into()));
+    ///         surface.draw_path(&geom::PathBuilder::from_rect(bounds))?;
+    ///         Ok(Some(bounds))
+    ///     });
+    /// # Ok::<(), fulgur_core::Error>(())
+    /// ```
+    #[must_use]
+    pub fn with_svg_glyph_renderer(mut self, renderer: SvgGlyphRenderer) -> Self {
+        self.glyph_renderer = Some(renderer);
+        self
+    }
+
+    /// Require strict veraPDF validation on every ordinary render call.
+    /// Supply a trusted executable path independent of the input document.
+    /// Select PDF/A here or in serialization settings, or enable PDF/UA
+    /// through the document config. Missing targets and conflicts are errors.
+    /// Each call uses a fresh verifier and never retries without validation.
+    /// Explicit checked methods take their own [Validation] instead.
+    /// Discard partial output after any error.
+    #[cfg(feature = "verapdf")]
+    #[must_use]
+    pub fn with_verapdf(
+        self,
+        program: impl Into<std::path::PathBuf>,
+        archive: Option<validation::PdfA>,
+    ) -> Self {
+        let program = program.into();
+        self.with_verifier(archive, move || validation::VeraPdf::new(&program))
     }
 
     /// Render a file with the prepared fonts.
@@ -121,6 +177,11 @@ impl<'a> Renderer<'a> {
     /// # Errors
     /// Returns the errors of [`render_with_options`].
     pub fn render(&self, input: &Path, config: &Config) -> Result<Vec<u8>> {
+        if let Some(check) = self.strict_validation(config)? {
+            return self
+                .render_checked(input, config, check)
+                .map(|(bytes, _)| bytes);
+        }
         validate_render(config)?;
         render_source(Source::File(input), config, self)
     }
@@ -135,8 +196,78 @@ impl<'a> Renderer<'a> {
         base_dir: Option<&Path>,
         config: &Config,
     ) -> Result<Vec<u8>> {
+        if let Some(check) = self.strict_validation(config)? {
+            return self
+                .render_html_checked(html, base_dir, config, check)
+                .map(|(bytes, _)| bytes);
+        }
         validate_render(config)?;
         render_source(Source::Html { html, base_dir }, config, self)
+    }
+
+    /// Lay out the complete file, then paint pages to a forward-only writer.
+    /// Unlike streaming input, this applies styles from the entire document.
+    ///
+    /// # Errors
+    /// Discard partial output on layout, validation or I/O errors. Conformance
+    /// targets require a configured verifier.
+    pub fn render_to(
+        &self,
+        input: &Path,
+        config: &Config,
+        out: &mut dyn std::io::Write,
+    ) -> Result<()> {
+        if let Some(check) = self.strict_validation(config)? {
+            return self.render_checked_to(input, config, out, check).map(drop);
+        }
+        self.write_source(Source::File(input), config, out)
+    }
+
+    /// Paint a complete HTML string to a forward-only writer. Relative URLs
+    /// resolve under the same base directory as in [Self::render_html].
+    ///
+    /// # Errors
+    /// See [Self::render_to]. Discard partial output on error.
+    pub fn render_html_to(
+        &self,
+        html: &str,
+        base_dir: Option<&Path>,
+        config: &Config,
+        out: &mut dyn std::io::Write,
+    ) -> Result<()> {
+        if let Some(check) = self.strict_validation(config)? {
+            return self
+                .render_html_checked_to(html, base_dir, config, out, check)
+                .map(drop);
+        }
+        self.write_source(Source::Html { html, base_dir }, config, out)
+    }
+
+    fn write_source(
+        &self,
+        source: Source<'_>,
+        config: &Config,
+        out: &mut dyn std::io::Write,
+    ) -> Result<()> {
+        validate_render(config)?;
+        let settings = self.pdf_settings(config)?;
+        let writer = stream::output::LayoutWriter {
+            settings,
+            glyph_renderer: self.glyph_renderer,
+            out,
+        };
+        with_layout(
+            source,
+            config,
+            self,
+            LayoutConfig::default(),
+            |status, resources, collector, url| {
+                let layout = completed(status)?;
+                writer
+                    .paint(&layout, resources, config, collector, url)
+                    .map(drop)
+            },
+        )
     }
 
     /// Stream a file with the prepared fonts.
@@ -144,14 +275,113 @@ impl<'a> Renderer<'a> {
     /// # Errors
     /// Returns the errors of [`render_streaming`].
     pub fn render_streaming(&self, input: &Path, config: &Config) -> Result<Vec<u8>> {
+        if let Some(check) = self.strict_validation(config)? {
+            let mut bytes = Vec::new();
+            self.render_checked_streaming_to(input, config, &mut bytes, check)?;
+            return Ok(bytes);
+        }
         stream::validate_stream(config)?;
         stream::render_prepared(input, config, self)
+    }
+
+    /// Stream final pages to a forward-only output. Discard partial output on error.
+    ///
+    /// # Errors
+    /// Propagates input, rendering and output errors.
+    pub fn render_streaming_to(
+        &self,
+        input: &Path,
+        config: &Config,
+        out: &mut dyn std::io::Write,
+    ) -> Result<()> {
+        if let Some(check) = self.strict_validation(config)? {
+            return self
+                .render_checked_streaming_to(input, config, out, check)
+                .map(|_| ());
+        }
+        stream::validate_stream(config)?;
+        let settings = self.pdf_settings(config)?;
+        let file = std::fs::File::open(input)?;
+        stream::output::render(Source::File(input), config, self, settings, out, |dest| {
+            crate::stream::feed_reader(file, dest)
+        })
+    }
+
+    /// Read UTF-8 HTML incrementally from a pipe or other forward-only reader.
+    /// Relative assets resolve against `base_dir`. Final pages can reach `out`
+    /// before the reader returns EOF. Neither side needs to seek.
+    ///
+    /// # Errors
+    /// Propagates input, rendering and output errors. Discard partial output on error.
+    pub fn render_reader_streaming_to(
+        &self,
+        input: impl std::io::Read,
+        base_dir: Option<&Path>,
+        config: &Config,
+        out: &mut dyn std::io::Write,
+    ) -> Result<()> {
+        self.render_generated_streaming_to(base_dir, config, out, |dest| {
+            crate::stream::feed_reader(input, dest)
+        })
+    }
+
+    /// Supply generated UTF-8 HTML while receiving final pages on a separate writer.
+    ///
+    /// # Errors
+    /// Propagates producer, rendering and output errors. Partial output is invalid.
+    pub fn render_generated_streaming_to(
+        &self,
+        base_dir: Option<&Path>,
+        config: &Config,
+        out: &mut dyn std::io::Write,
+        produce: impl FnOnce(&mut dyn std::io::Write) -> Result<()>,
+    ) -> Result<()> {
+        if let Some(check) = self.strict_validation(config)? {
+            return self
+                .render_generated_checked_streaming_to(base_dir, config, out, check, produce)
+                .map(|_| ());
+        }
+        stream::validate_stream(config)?;
+        stream::output::render(
+            Source::Html { html: "", base_dir },
+            config,
+            self,
+            self.pdf_settings(config)?,
+            out,
+            produce,
+        )
+    }
+
+    /// Stream generated HTML into layout, resolving assets under `base_dir`.
+    /// The producer writes UTF-8 and must propagate write errors.
+    ///
+    /// # Errors
+    /// Returns producer errors and the errors of [`render_streaming`].
+    pub fn render_generated_streaming(
+        &self,
+        base_dir: Option<&Path>,
+        config: &Config,
+        produce: impl FnOnce(&mut dyn std::io::Write) -> Result<()>,
+    ) -> Result<Vec<u8>> {
+        if let Some(check) = self.strict_validation(config)? {
+            let mut bytes = Vec::new();
+            self.render_generated_checked_streaming_to(
+                base_dir, config, &mut bytes, check, produce,
+            )?;
+            return Ok(bytes);
+        }
+        stream::validate_stream(config)?;
+        stream::render_generated(Source::Html { html: "", base_dir }, config, self, produce)
     }
 }
 
 fn validate_render(config: &Config) -> Result<()> {
     config.validate()?;
-    metadata::build(config, None, None)?;
+    config
+        .creation_date
+        .as_deref()
+        .map(metadata::timestamp)
+        .transpose()?;
     Ok(())
 }
 
@@ -280,6 +510,7 @@ fn completed(status: LayoutStatus) -> Result<DocumentLayout> {
             "Raikiri layout was aborted or did not complete".into(),
         ));
     };
+    images::check_limits(document.warnings())?;
     Ok(document)
 }
 
@@ -291,7 +522,15 @@ fn render_source(source: Source<'_>, config: &Config, renderer: &Renderer<'_>) -
         renderer,
         LayoutConfig::default(),
         |status, resources, collector, document_url| {
-            draw(status, resources, config, collector, document_url, settings)
+            draw(
+                status,
+                resources,
+                config,
+                collector,
+                document_url,
+                settings,
+                renderer.glyph_renderer,
+            )
         },
     )
 }
@@ -309,16 +548,11 @@ enum Source<'a> {
 }
 
 impl<'a> Source<'a> {
-    /// The HTML bytes.
-    fn html(self) -> Result<Cow<'a, [u8]>> {
-        Ok(match self {
-            Self::File(input) => Cow::Owned(std::fs::read(input)?),
-            Self::Html { html, .. } => Cow::Borrowed(html.as_bytes()),
-        })
-    }
-
     /// The file provider and the document URL.
-    fn files(self) -> Result<(files::BaseDirectoryProvider, url::Url)> {
+    fn files(
+        self,
+        document_name: Option<&Path>,
+    ) -> Result<(files::BaseDirectoryProvider, url::Url)> {
         match self {
             Self::File(input) => {
                 let files = files::BaseDirectoryProvider::for_input(input)?;
@@ -330,7 +564,10 @@ impl<'a> Source<'a> {
                     Some(dir) => files::BaseDirectoryProvider::for_directory(dir)?,
                     None => files::BaseDirectoryProvider::none(),
                 };
-                let document_url = files.directory_url()?;
+                let document_url = match (base_dir, document_name) {
+                    (Some(_), Some(name)) => files.document_url(name)?,
+                    _ => files.directory_url()?,
+                };
                 Ok((files, document_url))
             }
         }
@@ -340,33 +577,20 @@ impl<'a> Source<'a> {
 /// Draw a layout result as PDF bytes.
 fn draw(
     status: LayoutStatus,
-    resources: &RenderResources<'_>,
+    resources: &images::Resources<'_>,
     config: &Config,
     collector: bookmarks::BookmarkCollector,
     document_url: &url::Url,
-    settings: krilla::SerializeSettings,
+    settings: PdfSettings,
+    glyph_renderer: Option<SvgGlyphRenderer>,
 ) -> Result<Vec<u8>> {
     let document = completed(status)?;
-    let want_bookmarks = config.effective_bookmarks();
-    let bookmarks = if want_bookmarks {
-        bookmarks::outline(&document, collector)
-    } else {
-        bookmarks::BookmarkOutline::default()
-    };
-    let outline = want_bookmarks.then_some(bookmarks.outline);
-    let ascii_compatible = settings.ascii_compatible;
-    let (pdf, rotations) = paint::paint_document(
-        &document,
-        resources,
-        config,
-        outline,
-        document_url,
+    stream::output::LayoutWriter {
         settings,
-    )?;
-    rotations.apply(
-        bookmarks::apply_open_state(pdf, &bookmarks.open)?,
-        ascii_compatible,
-    )
+        glyph_renderer,
+        out: Vec::new(),
+    }
+    .paint(&document, resources, config, collector, document_url)
 }
 
 #[cfg(test)]
@@ -387,16 +611,22 @@ fn with_layout<T>(
     layout_config: LayoutConfig,
     consume: impl FnOnce(
         LayoutStatus,
-        &RenderResources<'_>,
+        &images::Resources<'_>,
         bookmarks::BookmarkCollector,
         &url::Url,
     ) -> Result<T>,
 ) -> Result<T> {
     let options = &renderer.options;
     with_resources(source, config, renderer, |resources, document_url| {
-        let html = source.html()?;
-        let document = parse_html_with_resources(html.as_ref(), resources)
-            .map_err(|error| Error::Layout(error.to_string()))?;
+        // Let the parser enforce its byte budget while reading the file.
+        let document = match source {
+            Source::File(path) => parse_html_with_resources(std::fs::File::open(path)?, resources),
+            Source::Html { html, .. } => parse_html_with_resources(html.as_bytes(), resources),
+        }
+        .map_err(|error| match error {
+            raikiri_traits::RenderError::Parse(raikiri_traits::ParseError::Io(e)) => Error::Io(e),
+            other => images::layout_error(other),
+        })?;
         let registrations = if config.effective_bookmarks() {
             bookmarks::registrations()
         } else {
@@ -410,13 +640,10 @@ fn with_layout<T>(
         if config.effective_bookmarks() {
             layout_options = layout_options.consumer_properties(&registrations, &mut collector);
         }
-        let status = layout(
-            &document,
-            page_defaults(config),
-            layout_config,
-            layout_options,
-        )
-        .map_err(|error| Error::Layout(error.to_string()))?;
+        let defaults = page_defaults(config);
+        let layout_config = renderer.layout_config(config, layout_config);
+        let status = layout(&document, defaults, layout_config, layout_options)
+            .map_err(images::layout_error)?;
         consume(status, resources, collector, document_url)
     })
 }
@@ -427,11 +654,11 @@ fn with_resources<T>(
     source: Source<'_>,
     config: &Config,
     renderer: &Renderer<'_>,
-    consume: impl FnOnce(&RenderResources<'_>, &url::Url) -> Result<T>,
+    consume: impl FnOnce(&images::Resources<'_>, &url::Url) -> Result<T>,
 ) -> Result<T> {
     let options = &renderer.options;
     let fonts = renderer.fonts.clone();
-    let (files, document_url) = source.files()?;
+    let (files, document_url) = source.files(renderer.document_name)?;
     let network = bundle::Sandbox::new(options.assets, files);
     let mut resources = RenderResources::new()
         .stylesheet(DEFAULT_FONT_STYLESHEET)
@@ -446,6 +673,9 @@ fn with_resources<T>(
         // device pixel per CSS pixel; layout, painting and streaming all build
         // their resources here, so they agree on the snapped widths.
         .border_width_device_scale(Some(1.0));
+    if let Some(limits) = &renderer.limits {
+        resources = resources.render_limits(limits.clone());
+    }
     if config.effective_bookmarks() {
         resources = resources.stylesheet(bookmarks::heading_stylesheet());
     }
@@ -457,17 +687,31 @@ fn with_resources<T>(
     if let Some(fonts) = fonts {
         resources = resources.fonts(fonts);
     }
+    let originals = images::Originals::default();
+    let pending = images::Pending::default();
     let svg_fonts = std::sync::Arc::new(resources.svg_fonts());
     #[cfg(feature = "chart")]
     let svg_fonts = std::sync::Arc::new(chart::ChartSvgFonts::new(svg_fonts));
-    let images = raikiri_net::ImageResolver::new_with_svg_fonts(network.clone(), svg_fonts);
-    let resolver = images::OptionalImages(&images);
+    let images = raikiri_net::ImageResolver::new_with_svg_fonts(
+        images::Capture(&network, &pending),
+        svg_fonts,
+    );
+    let resolver = images::OptionalImages(&images, &pending, &originals);
     let resources = resources
         .replaced_resolver(&resolver)
         .image_pixel_source(&images);
     #[cfg(feature = "chart")]
     let resources = resources.element_hook(&chart::ChartRenderer);
-    consume(&resources, &document_url)
+    consume(
+        &images::Resources {
+            inner: resources,
+            originals: &originals,
+            cmyk_profile: options
+                .assets
+                .and_then(|assets| assets.cmyk_profile.as_deref().map(Vec::as_slice)),
+        },
+        &document_url,
+    )
 }
 
 /// Fulgur's default typeface, the generic `sans-serif` family, as a
@@ -503,6 +747,33 @@ fn page_defaults(config: &Config) -> PageDefaults {
         defaults = defaults.orientation_override(raikiri_html::PageOrientation::Landscape);
     }
     defaults.build()
+}
+
+// Print queries use the selected sheet before margins or authored page rules.
+// Raikiri keeps this viewport independent of the layout's page defaults.
+fn print_layout_config(config: &Config, mut layout: LayoutConfig) -> LayoutConfig {
+    // The historical A4 and A3 page boxes use point values rounded to
+    // hundredths. Recover their nominal dimensions for queries only.
+    let size = configured_page_size(config);
+    let landscape = size.width > size.height;
+    let size = if landscape { size.landscape() } else { size };
+    let (width, height) = if size == PageSize::A4 {
+        (210.0 * 96.0 / 25.4, 297.0 * 96.0 / 25.4)
+    } else if size == PageSize::A3 {
+        (297.0 * 96.0 / 25.4, 420.0 * 96.0 / 25.4)
+    } else {
+        (
+            size.width.as_pt().in_px().to_f32(),
+            size.height.as_pt().in_px().to_f32(),
+        )
+    };
+    let (width, height) = if landscape {
+        (height, width)
+    } else {
+        (width, height)
+    };
+    layout.media_context = MediaContext::with_fractional_viewport(MediaType::Print, width, height);
+    layout
 }
 
 fn configured_page_size(config: &Config) -> fulgur_core::PageSize {
@@ -559,7 +830,6 @@ mod bookmarks;
 
 mod tagging;
 
-mod merge;
 mod orientation;
 mod stream;
 

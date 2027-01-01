@@ -29,7 +29,15 @@ check runs the launcher in Alpine. On Linux x64 GNU the default output must
 also match a CLI built without Raikiri. Check that all targets pass before
 publishing. The check is read-only and publishes nothing.
 
-Only changes to this workflow or its two smoke scripts automatically run
+The two Linux GNU binaries are built on Ubuntu 22.04 and support glibc 2.35
+and later. Both the release job and this check run
+`scripts/release/check_linux_compat.py`, which fails if a binary needs a newer
+glibc or declares that it needs a CPU above the x86-64 baseline. It reads the
+binary's metadata, so it does not detect newer instructions that the binary
+does not declare. When GitHub retires the runner,
+choose the new minimum glibc deliberately and update `MAX_GLIBC` with it.
+
+Only changes to this workflow or its check scripts automatically run
 the matrix on a PR. For changes to the release pipeline, dependencies, or
 the CLI, use the manual run when preparing a distribution candidate. The
 regular Raikiri workflow continues to test the backend on Linux.

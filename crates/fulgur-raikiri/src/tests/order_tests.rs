@@ -97,11 +97,11 @@ fn generated_and_ellipsis_preserve_visible_text() {
     for (html, expected) in [
         (
             "<style>p::before {content:'Before'} p::after {content:'After'}</style><p>Hello</p>",
-            "Before \nHello \nAfter \n",
+            "Before\nHello\nAfter\n",
         ),
         (
             "<style>p {width:40px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}</style><p>Hello World</p>",
-            "Hel \n…\n",
+            "Hel\n…\n",
         ),
     ] {
         let (_dir, path) = input(&format!(
@@ -125,7 +125,7 @@ fn generated_and_ellipsis_preserve_visible_text() {
         )
         .unwrap();
         let pdf = lopdf::Document::load_mem(&bytes).unwrap();
-        let text = pdf.extract_text(&[1]).unwrap();
+        let text = first_page_text_runs(&pdf);
         assert_eq!(text, expected);
     }
 }

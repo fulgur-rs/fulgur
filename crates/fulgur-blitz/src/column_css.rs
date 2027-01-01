@@ -14,7 +14,7 @@
 //!   `<link rel=stylesheet>` / `@import`-loaded external stylesheets are all
 //!   scanned (fulgur-s5ro) — `blitz_adapter::parse_html_with_local_resources`
 //!   drains each successfully-loaded stylesheet's raw text via
-//!   [`crate::net::FulgurNetProvider::drain_column_css_texts`], and
+//!   `crate::net::FulgurNetProvider::drain_column_css_texts`, and
 //!   `extract_column_style_table`'s DOM walk folds each one in at its
 //!   originating `<link>` element's own position, so document order is
 //!   preserved the same as for inline `<style>` blocks. One caveat: a

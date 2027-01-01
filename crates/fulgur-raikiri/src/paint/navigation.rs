@@ -1,13 +1,10 @@
-use super::{Destinations, LinkTargets, RootSpace};
+use super::{LinkTargets, RootSpace};
 use fulgur_core::units::PX_TO_PT;
-use krilla::{
-    action::{Action, LinkAction},
-    annotation::{LinkAnnotation, Target},
-    destination::XyzDestination,
-    geom::{Point, Quadrilateral, Rect},
-};
 use percent_encoding::percent_decode_str;
-use raikiri_html::{NodeId, Page, PaintRect};
+use raikiri_html::{
+    NodeId, NodeKind, Page, PaintRect, PositionedGlyphRun, computed::ComputedDisplay,
+};
+use yuba::geom::{Point, Rect};
 
 /// Where a link on a page points.
 pub(crate) enum Href {
@@ -23,14 +20,19 @@ pub(crate) enum Area {
     /// An area whose sides follow the page axes.
     Rect(Rect),
     /// An area that a rotation or skew turned off the page axes.
-    Quad(Quadrilateral),
+    Quad([Point; 4]),
 }
 
-impl From<Area> for Quadrilateral {
-    fn from(area: Area) -> Self {
-        match area {
-            Area::Rect(rect) => rect.into(),
-            Area::Quad(quad) => quad,
+impl Area {
+    pub(crate) fn corners(self) -> [Point; 4] {
+        match self {
+            Self::Rect(r) => [
+                Point::from_xy(r.left(), r.bottom()),
+                Point::from_xy(r.right(), r.bottom()),
+                Point::from_xy(r.right(), r.top()),
+                Point::from_xy(r.left(), r.top()),
+            ],
+            Self::Quad(q) => q,
         }
     }
 }
@@ -39,41 +41,9 @@ impl From<Area> for Quadrilateral {
 /// PDF page.
 pub(crate) struct PageLink {
     pub(crate) owner: NodeId,
+    pub(crate) tag: Option<std::num::NonZeroUsize>,
     pub(crate) href: Href,
     pub(crate) areas: Vec<Area>,
-}
-
-impl PageLink {
-    /// The link annotation, `None` for an internal link whose destination
-    /// `destinations` does not have (or no anchors are known yet).
-    pub(crate) fn annotation(
-        &self,
-        destinations: Option<Destinations<'_>>,
-    ) -> Option<LinkAnnotation> {
-        let target = match &self.href {
-            Href::External(uri) => Target::Action(LinkAction::new(uri.clone()).into()),
-            Href::Internal(name) => {
-                let (page, point) = destinations?.point(name)?;
-                let destination = XyzDestination::new(
-                    page,
-                    Point::from_xy(point.0 * PX_TO_PT, point.1 * PX_TO_PT),
-                );
-                Target::Action(Action::Goto(destination.into()))
-            }
-        };
-        Some(match self.areas.as_slice() {
-            [Area::Rect(rect)] => LinkAnnotation::new(*rect, target),
-            areas => LinkAnnotation::new_with_quad_points(
-                areas.iter().copied().map(Quadrilateral::from).collect(),
-                target,
-            ),
-        })
-    }
-
-    /// Whether the link waits for anchors that are not known yet.
-    pub(crate) fn is_pending(&self, destinations: Option<Destinations<'_>>) -> bool {
-        destinations.is_none() && matches!(self.href, Href::Internal(_))
-    }
 }
 
 fn href(base_url: Option<&url::Url>, document_url: &url::Url, href: &str) -> Option<Href> {
@@ -171,7 +141,7 @@ impl Placement {
             }
         }
         // QuadPoints start at the bottom-left of the area and go counter-
-        // clockwise, as krilla's rectangles do; the layout rectangle's
+        // clockwise. The layout rectangle's
         // bottom edge runs from its bottom-left to its bottom-right corner.
         // A reflection reverses the winding, so its visual bottom-left is
         // the layout rectangle's bottom-right corner.
@@ -180,9 +150,9 @@ impl Placement {
         } else {
             [c3, c2, c1, c0]
         };
-        Some(Area::Quad(Quadrilateral(
+        Some(Area::Quad(
             order.map(|(x, y)| Point::from_xy(x * PX_TO_PT, y * PX_TO_PT)),
-        )))
+        ))
     }
 
     /// `quad` cut to the clip, `None` when nothing of it is visible.
@@ -274,6 +244,184 @@ fn through(space: RootSpace, corners: [(f32, f32); 4]) -> Option<[(f32, f32); 4]
     ])
 }
 
+// An inline wrapper does not establish the percentage padding basis.
+fn link_block(page: &Page<'_>, mut id: NodeId) -> Option<NodeId> {
+    let dom = page.dom();
+    loop {
+        id = dom.parent(id)?;
+        match page.computed(id)?.display {
+            ComputedDisplay::Block => return Some(id),
+            ComputedDisplay::Inline => continue,
+            _ => return None,
+        }
+    }
+}
+
+// Scan at most once per page, and only for decorated text links. Keep
+// their fragments and containing blocks, not every painted box.
+type LinkBoxes<'a> = std::collections::HashMap<NodeId, Option<raikiri_html::Fragment<'a>>>;
+
+fn link_boxes<'a>(
+    page: &Page<'a>,
+    lines: &std::collections::HashMap<NodeId, LineExtents>,
+) -> LinkBoxes<'a> {
+    let parents: std::collections::HashSet<_> = lines
+        .keys()
+        .filter_map(|&id| link_block(page, id))
+        .collect();
+    let mut boxes = LinkBoxes::new();
+    for f in page.fragments() {
+        if lines.contains_key(&f.node()) || parents.contains(&f.node()) {
+            // Multiple placements cannot be matched by node alone.
+            boxes
+                .entry(f.node())
+                .and_modify(|entry| *entry = None)
+                .or_insert(Some(f));
+        }
+    }
+    boxes
+}
+
+// Text fragments can span the whole line box, including unrelated
+// siblings. For simple inline links match each line to the positioned
+// text and narrow only the inline axis. Keep layout geometry for boxes,
+// images, transformed text and ambiguous matches.
+#[derive(Default)]
+struct LineExtents {
+    lines: Vec<(f32, f32, f32)>,
+    vertical: bool,
+    unsupported: bool,
+}
+
+impl LineExtents {
+    fn add(&mut self, run: &PositionedGlyphRun<'_>, icon: Option<PaintRect>) {
+        if run.transform.is_some() || (!self.lines.is_empty() && self.vertical != run.vertical) {
+            self.unsupported = true;
+            return;
+        }
+        self.vertical = run.vertical;
+        let (x, y) = run.origin;
+        let (inline, block) = if run.vertical {
+            (run.inline_min(), x)
+        } else {
+            (x, y)
+        };
+        if run.advance <= 0. {
+            return;
+        }
+        let mut start = inline;
+        let mut end = inline + run.advance;
+        if let Some(rect) = icon {
+            let (pos, size) = if run.vertical {
+                (rect.y, rect.height)
+            } else {
+                (rect.x, rect.width)
+            };
+            start = start.min(pos);
+            end = end.max(pos + size);
+        }
+        if let Some((baseline, left, right)) = self.lines.last_mut()
+            && *baseline == block
+        {
+            *left = left.min(start);
+            *right = right.max(end);
+        } else {
+            self.lines.push((block, start, end));
+        }
+    }
+
+    fn narrow<'a>(
+        &self,
+        quads: &mut [[(f32, f32); 4]],
+        style: &super::ComputedValues,
+        geometry: impl FnOnce() -> Option<(raikiri_html::Fragment<'a>, Option<f32>)>,
+    ) {
+        use super::ComputedLengthPercentageOrCalc::Px;
+        use raikiri_style::ComputedPadding::Linear;
+        if self.unsupported || self.lines.len() != quads.len() {
+            return;
+        }
+        let border = super::border::widths(style);
+        let (padding, before, after) = if self.vertical {
+            (
+                (&style.padding.top, &style.padding.bottom),
+                border.top,
+                border.bottom,
+            )
+        } else {
+            (
+                (&style.padding.left, &style.padding.right),
+                border.left,
+                border.right,
+            )
+        };
+        let plain =
+            matches!(padding, (Linear(Px(0.)), Linear(Px(0.)))) && before == 0. && after == 0.;
+        let (start, end, sliced) = if plain {
+            (0., 0., None)
+        } else {
+            let Some((f, basis)) = geometry() else { return };
+            let (a, b) = match padding {
+                (Linear(Px(a)), Linear(Px(b))) => (*a, *b),
+                _ if !self.vertical && f.content_rect().is_some() => {
+                    let pad = super::padding(style, f.paint_rect(), f.content_rect());
+                    (pad.left, pad.right)
+                }
+                // Split inlines have no single content rectangle. Vertical
+                // insets in the projected rectangle can use the column width
+                // even when layout used the containing block's inline size.
+                (a, b) => {
+                    let Some(basis) = basis else { return };
+                    (a.resolve(basis), b.resolve(basis))
+                }
+            };
+            let sliced = (style.box_decoration_break
+                != raikiri_style::property::BoxDecorationBreak::Clone)
+                .then_some((
+                    f.is_first_fragment().unwrap_or(true),
+                    f.is_last_fragment().unwrap_or(true),
+                ));
+            (a.max(0.) + before, b.max(0.) + after, sliced)
+        };
+        let count = quads.len();
+        for (i, (quad, &(baseline, first, last))) in quads.iter_mut().zip(&self.lines).enumerate() {
+            let (start, end) = if let Some((first, last)) = sliced {
+                let cut = super::Slice::line_piece(style, first && i == 0, last && i + 1 == count);
+                (
+                    if cut.left { 0. } else { start },
+                    if cut.right { 0. } else { end },
+                )
+            } else {
+                (start, end)
+            };
+            let [a, b, c, d] = *quad;
+            if a.1 != b.1 || c.1 != d.1 || a.0 != d.0 || b.0 != c.0 {
+                continue;
+            }
+            let (min, max, near, far) = if self.vertical {
+                (a.1, c.1, a.0, c.0)
+            } else {
+                (a.0, c.0, a.1, c.1)
+            };
+            if near <= baseline && baseline <= far && min <= first && last <= max {
+                let first = (first - start).max(min);
+                let last = (last + end).min(max);
+                if self.vertical {
+                    quad[0].1 = first;
+                    quad[1].1 = first;
+                    quad[2].1 = last;
+                    quad[3].1 = last;
+                } else {
+                    quad[0].0 = first;
+                    quad[3].0 = first;
+                    quad[1].0 = last;
+                    quad[2].0 = last;
+                }
+            }
+        }
+    }
+}
+
 /// The links of `page` that have a target and a visible area once placed.
 /// `space` is the root element's transform, which moves the areas of a page
 /// that the painter draws through it.
@@ -282,15 +430,71 @@ pub(crate) fn links(
     placement: Placement,
     space: RootSpace,
     targets: &LinkTargets<'_>,
-) -> Vec<PageLink> {
-    let mut links = Vec::new();
-    for link in page.links() {
-        if link.target.is_empty() {
-            continue;
+    runs: &[PositionedGlyphRun<'_>],
+    events: &[raikiri_html::PaintEvent<'_>],
+) -> impl Iterator<Item = PageLink> {
+    let mut links = page.links().peekable();
+    let dom = page.dom();
+    let mut extents = std::collections::HashMap::<NodeId, LineExtents>::new();
+    if links.peek().is_some() {
+        // Pseudo-elements (including generated images) are absent from the DOM.
+        // Include their boxes only on the line on which they were painted.
+        let mut icons = std::collections::HashMap::new();
+        for event in events {
+            if let raikiri_html::PaintEvent::GeneratedBox(b) = event
+                && dom.local_name(b.owner) == Some("a")
+            {
+                icons
+                    .entry((b.owner, b.line))
+                    .and_modify(|rect: &mut PaintRect| {
+                        let right = (rect.x + rect.width).max(b.rect.x + b.rect.width);
+                        let bottom = (rect.y + rect.height).max(b.rect.y + b.rect.height);
+                        rect.x = rect.x.min(b.rect.x);
+                        rect.y = rect.y.min(b.rect.y);
+                        rect.width = right - rect.x;
+                        rect.height = bottom - rect.y;
+                    })
+                    .or_insert(b.rect);
+            }
         }
-        let Some(href) = href(targets.base_url, targets.document_url, link.target) else {
-            continue;
-        };
+        for run in runs {
+            if let Some(owner) = super::text_clip::run_element(dom, run)
+                && dom.local_name(owner) == Some("a")
+            {
+                extents
+                    .entry(owner)
+                    .or_default()
+                    .add(run, icons.get(&(owner, run.line)).copied());
+            }
+        }
+    }
+    let mut boxes = None;
+    links.filter_map(move |mut link| {
+        if let Some(extent) = extents.get(&link.owner)
+            && let Some(style) = page.computed(link.owner)
+            && style.display == ComputedDisplay::Inline
+            && dom
+                .children(link.owner)
+                .all(|n| dom.kind(n) == Some(NodeKind::Text) || dom.local_name(n) == Some("br"))
+        {
+            extent.narrow(&mut link.paint_quads, style, || {
+                let boxes = boxes.get_or_insert_with(|| link_boxes(page, &extents));
+                let f = boxes.get(&link.owner).copied().flatten()?;
+                let basis = link_block(page, link.owner).and_then(|parent| {
+                    let rect = boxes.get(&parent).copied().flatten()?.content_rect()?;
+                    Some(if extent.vertical {
+                        rect.height
+                    } else {
+                        rect.width
+                    })
+                });
+                Some((f, basis))
+            });
+        }
+        if link.target.is_empty() {
+            return None;
+        }
+        let href = href(targets.base_url, targets.document_url, link.target)?;
         // The areas where the painter draws the link's content, moved by
         // relative offsets and transforms.
         let areas: Vec<Area> = link
@@ -298,23 +502,21 @@ pub(crate) fn links(
             .iter()
             .filter_map(|corners| placement.place(through(space, *corners)?))
             .collect();
-        if !areas.is_empty() {
-            links.push(PageLink {
-                owner: link.owner,
-                href,
-                areas,
-            });
-        }
-    }
-    links
+        (!areas.is_empty()).then_some(PageLink {
+            owner: link.owner,
+            tag: None,
+            href,
+            areas,
+        })
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::{Area, Placement};
     use fulgur_core::units::PX_TO_PT;
-    use krilla::geom::{Point, Quadrilateral, Rect};
     use raikiri_html::PaintRect;
+    use yuba::geom::{Point, Rect};
 
     fn rect(x: f32, y: f32, width: f32, height: f32) -> PaintRect {
         PaintRect::new(x, y, width, height)
@@ -378,12 +580,12 @@ mod tests {
         let point = |x: f32, y: f32| Point::from_xy(x * PX_TO_PT, y * PX_TO_PT);
         assert!(
             Placement::PAGE.place(rotated)
-                == Some(Area::Quad(Quadrilateral([
+                == Some(Area::Quad([
                     point(0.0, 10.0),
                     point(10.0, 20.0),
                     point(20.0, 10.0),
                     point(10.0, 0.0),
-                ])))
+                ]))
         );
         let clipped = Placement {
             origin: (0.0, 0.0),
@@ -419,12 +621,12 @@ mod tests {
         let point = |x: f32, y: f32| Point::from_xy(x * PX_TO_PT, y * PX_TO_PT);
         assert!(
             Placement::PAGE.place(reflected)
-                == Some(Area::Quad(Quadrilateral([
+                == Some(Area::Quad([
                     point(10.0, 20.0),
                     point(20.0, 10.0),
                     point(10.0, 0.0),
                     point(0.0, 10.0),
-                ])))
+                ]))
         );
     }
 }

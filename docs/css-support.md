@@ -38,9 +38,9 @@ engine.
 | GCPM: page selectors (`:first`, `:left`, `:right`) and named pages | yes | Partial | Supported | Blitz places `:right` page margin boxes incorrectly (see [Intentional differences](#intentional-differences)). |
 | PDF bookmarks (outline from headings, `bookmark-level` / `bookmark-label`) | yes | Supported | Supported | Raikiri also honours `bookmark-state`; Blitz ignores it (see [Intentional differences](#intentional-differences)). Raikiri does not resolve page counters in bookmark labels. |
 | Links (`<a href>` annotations, internal destinations) | yes | Supported | Supported | |
-| Tagged PDF / PDF/UA-1 | yes | Supported | Supported | Both engines use the same HTML-to-structure mapping (`fulgur_core::tagging`). |
+| Tagged PDF / PDF/UA-1 | yes | Supported | Supported | Both engines map `h1`–`h6` and `role="heading"` on `div`, `p` and `span` to numbered PDF headings. A positive `aria-level` overrides the native level, capped at 6. Generic headings default to level 2. Bookmarks are configured separately. |
 | Images (`<img>`, `url()` backgrounds) | yes | Supported | Supported | Blitz: PNG / JPEG / GIF. Raikiri: PNG / JPEG verified; its image resolver also decodes GIF and WebP. |
-| SVG vector rendering (inline SVG) | yes | Supported | Supported | Raikiri draws inline SVG as PDF vector content and falls back to Krilla SVG for masks, patterns and other content outside its scene model. |
+| SVG vector rendering (inline SVG) | yes | Supported | Supported | Raikiri sends vector scenes to Yuba and embeds raster fallbacks at the scale chosen by the layout engine. |
 | Fonts (bundled TTF / OTF / TTC / WOFF2, system fallback) | yes | Supported | Supported | Both engines register every face of a TTC / OTC collection. Both start from `sans-serif` when the document sets no `font-family`. |
 | Shadows (`box-shadow`, `text-shadow`) | yes | Partial | Partial | Blitz skips `inset` box shadows, does not paint shadows on generic inline-level boxes, and does not paint `text-shadow` (see [`box-shadow`](#box-shadow-v045)). Neither engine draws shadows in page-margin boxes. |
 | `transform` | yes | Supported | Supported | |

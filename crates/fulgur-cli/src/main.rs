@@ -2,11 +2,13 @@ use clap::{Parser, Subcommand, ValueEnum};
 use fulgur::asset::AssetBundle;
 use fulgur::config::{Margin, PageSize};
 use fulgur::engine::Engine;
-use fulgur::{Backend, EngineExt};
+use fulgur::output::{buffered_output, layout_file_output, stream_file_output};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+mod attachment;
 mod plugin;
+use fulgur::validation::{PdfA, Targets};
 
 /// Layout engine selectable with `fulgur render --engine`.
 ///
@@ -18,9 +20,207 @@ enum EngineChoice {
     Raikiri,
 }
 
+#[derive(clap::Args, Clone, Copy, Default, PartialEq, Eq)]
+struct LayoutLimits {
+    /// Maximum DOM nodes for Raikiri layout, including expanded template content.
+    #[arg(long, value_name = "N")]
+    max_dom_nodes: Option<u64>,
+
+    /// Maximum bytes of CSS cascade output per Raikiri cascade run.
+    #[arg(long, value_name = "N")]
+    max_cascade_output_bytes: Option<u64>,
+}
+
+#[cfg(feature = "raikiri")]
+impl LayoutLimits {
+    fn renderer<'a>(
+        self,
+        engine: &'a Engine,
+        source: &RenderInput<'_>,
+    ) -> fulgur::Result<fulgur::raikiri::Renderer<'a>> {
+        let renderer = match source {
+            RenderInput::Template => fulgur::raikiri_template_renderer(engine)?,
+            _ => fulgur::raikiri_renderer(engine)?,
+        };
+        if self == Self::default() {
+            return Ok(renderer);
+        }
+        let mut limits = fulgur::raikiri::RenderLimits::builder();
+        if let Some(n) = self.max_dom_nodes {
+            limits = limits.max_dom_nodes(Some(n));
+        }
+        if let Some(n) = self.max_cascade_output_bytes {
+            limits = limits.max_cascade_output_bytes(Some(n));
+        }
+        Ok(renderer.with_render_limits(limits.build()))
+    }
+}
+
+// MiniJinja needs the complete template and JSON. Plain streaming HTML
+// bypasses this helper and feeds the layout engine directly.
+fn read_stdin_text() -> String {
+    std::io::read_to_string(std::io::stdin().lock()).unwrap_or_else(|error| {
+        eprintln!("Error reading stdin: {error}");
+        std::process::exit(1);
+    })
+}
+
+fn regular_pdf_resource(
+    path: &Path,
+    flag: &str,
+) -> fulgur::Result<(std::fs::File, std::fs::Metadata)> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY);
+    }
+    let reader = options.open(path)?;
+    let meta = reader.metadata()?;
+    if !meta.is_file() || meta.len() > i32::MAX as u64 {
+        return Err(fulgur::Error::Other(format!(
+            "{flag} expects a regular file of at most {} bytes: {}",
+            i32::MAX,
+            path.display()
+        )));
+    }
+    Ok((reader, meta))
+}
+
+fn read_cmyk_profile(path: &Path, limit: Option<u64>) -> fulgur::Result<Vec<u8>> {
+    use std::io::Read;
+    let (mut file, meta) = regular_pdf_resource(path, "--cmyk-profile")?;
+    if limit.is_some_and(|max| meta.len() > max) {
+        return Err(fulgur::Error::Other(
+            "CMYK ICC profile exceeds --max-cmyk-profile-bytes".into(),
+        ));
+    }
+    let mut header = [0; 128];
+    if meta.len() < 132 {
+        return Err(fulgur::Error::Other("truncated CMYK ICC profile".into()));
+    }
+    file.read_exact(&mut header)?;
+    if u64::from(u32::from_be_bytes(header[..4].try_into().unwrap())) != meta.len()
+        || &header[16..20] != b"CMYK"
+        || &header[36..40] != b"acsp"
+    {
+        return Err(fulgur::Error::Other("invalid CMYK ICC header".into()));
+    }
+    // Reserve once after validating the header. The extra byte detects a
+    // growing file without doubling the buffer at the expected length.
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(meta.len() as usize + 1)
+        .map_err(std::io::Error::other)?;
+    bytes.extend_from_slice(&header);
+    let remaining = meta.len() - header.len() as u64;
+    file.take(remaining + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 != meta.len() {
+        return Err(fulgur::Error::Other(
+            "CMYK ICC profile changed during reading".into(),
+        ));
+    }
+    Ok(bytes)
+}
+
+fn checked_render(
+    engine: &Engine,
+    source: &RenderInput<'_>,
+    (backend, stream, limits): (EngineChoice, bool, LayoutLimits),
+    program: &Path,
+    archive: Option<PdfA>,
+    attachments: &attachment::Attachments,
+    out: &mut dyn std::io::Write,
+) -> fulgur::Result<()> {
+    use fulgur::{
+        Validation,
+        validation::{Mode, VeraPdf},
+    };
+
+    let mut files = attachments.open_all()?;
+    let check = Validation {
+        archive,
+        mode: Mode::Strict,
+        verifier: VeraPdf::new(program)?,
+        attachments: files
+            .iter_mut()
+            .map(|(file, input)| (*file, input as &mut dyn std::io::Read))
+            .collect(),
+    };
+    #[cfg(not(feature = "raikiri"))]
+    let _ = (stream, limits);
+    match backend {
+        EngineChoice::Blitz => {
+            engine.render_html_checked_to(&source.blitz_html(engine)?, out, check)?;
+        }
+        #[cfg(feature = "raikiri")]
+        EngineChoice::Raikiri => {
+            let renderer = limits.renderer(engine, source)?;
+            match source {
+                RenderInput::StreamingStdin => renderer.render_reader_checked_streaming_to(
+                    std::io::stdin().lock(),
+                    engine.base_path(),
+                    engine.config(),
+                    out,
+                    check,
+                )?,
+                RenderInput::File(path) if stream => {
+                    renderer.render_checked_streaming_to(path, engine.config(), out, check)?
+                }
+                RenderInput::File(path) => {
+                    renderer.render_checked_to(path, engine.config(), out, check)?
+                }
+                RenderInput::Template if stream => renderer.render_generated_checked_streaming_to(
+                    engine.base_path(),
+                    engine.config(),
+                    out,
+                    check,
+                    |input| engine.expand_template_to(input),
+                )?,
+                RenderInput::Template => renderer.render_html_checked_to(
+                    &engine.expand_template()?,
+                    engine.base_path(),
+                    engine.config(),
+                    out,
+                    check,
+                )?,
+                RenderInput::Html(html) => renderer.render_html_checked_to(
+                    html,
+                    engine.base_path(),
+                    engine.config(),
+                    out,
+                    check,
+                )?,
+            };
+        }
+        #[cfg(not(feature = "raikiri"))]
+        EngineChoice::Raikiri => unreachable!("feature checked before rendering"),
+    }
+    Ok(())
+}
+
 enum RenderInput<'a> {
     Html(String),
-    Stream(&'a Path),
+    StreamingStdin,
+    Template,
+    File(&'a Path),
+}
+
+impl RenderInput<'_> {
+    fn blitz_html(&self, engine: &Engine) -> fulgur::Result<std::borrow::Cow<'_, str>> {
+        use std::borrow::Cow;
+        match self {
+            Self::Html(html) => Ok(Cow::Borrowed(html)),
+            Self::Template => engine.expand_template().map(Cow::Owned),
+            Self::File(path) => Err(fulgur::Error::Other(format!(
+                "direct file input {path:?} requires Raikiri"
+            ))),
+            Self::StreamingStdin => Err(fulgur::Error::Other(
+                "stdin streaming requires Raikiri".into(),
+            )),
+        }
+    }
 }
 
 /// Forwards `log::warn!` / `log::error!` from `fulgur` (e.g. the unknown
@@ -63,10 +263,28 @@ fn init_logging() {
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
+#[cfg_attr(windows, path = "stdout_windows.rs")]
 mod stdout;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use stdout::StdoutIsolator;
+
+/// A missing redirect can corrupt a PDF pipe. With file output it only
+/// affects where parser diagnostics appear.
+#[cfg(any(unix, windows))]
+fn check_stdout_isolation(to_stdout: bool, isolated: bool) -> bool {
+    if to_stdout && !isolated {
+        eprintln!(
+            "Error: failed to isolate stdout for `-o -` output. \
+             Refusing to write PDF bytes without protection — \
+             dependency output could corrupt the stream. \
+             Retry with `-o <file>` or investigate the environment \
+             (check standard handles and open file limits)."
+        );
+        return false;
+    }
+    true
+}
 
 #[derive(Parser)]
 #[command(name = "fulgur", version, about = "HTML to PDF converter")]
@@ -103,7 +321,7 @@ enum Commands {
 ")]
     Render {
         /// Input HTML file (omit for --stdin)
-        #[arg()]
+        #[arg(required_unless_present = "stdin", conflicts_with = "stdin")]
         input: Option<PathBuf>,
 
         /// Read HTML from stdin
@@ -183,14 +401,57 @@ enum Commands {
         #[arg(long = "data", short = 'd')]
         data: Option<PathBuf>,
 
+        /// MiniJinja fuel budget per template expansion (default: unlimited)
+        #[arg(long, requires = "data")]
+        template_fuel: Option<u64>,
+
         /// Layout engine (raikiri requires a build with the raikiri feature)
         #[arg(long, value_enum, default_value = "blitz")]
         engine: EngineChoice,
 
-        /// Read the HTML file incrementally and paint finalized pages (Raikiri only).
-        /// The complete PDF is written after rendering finishes.
-        #[arg(long, requires = "input", conflicts_with_all = ["stdin", "data", "tagged", "pdf_ua"])]
+        /// Stream HTML or MiniJinja output and paint finalized pages (Raikiri only).
+        /// Use -o - to receive page content as layout finalizes each page.
+        #[arg(long)]
         stream: bool,
+
+        #[command(flatten)]
+        limits: LayoutLimits,
+
+        /// PDF header version (1.4, 1.5, 1.6, 1.7 or 2.0). Defaults to 1.7
+        /// for ordinary output. Must match the selected validation profiles.
+        #[arg(long)]
+        pdf_version: Option<fulgur::PdfVersion>,
+
+        /// Compress embedded outline fonts and Unicode maps at finalization.
+        #[arg(long)]
+        pdf_compress_fonts: bool,
+
+        /// Limit PDF image deduplication entries (0 disables, default unlimited).
+        #[arg(long, value_name = "N")]
+        pdf_image_cache_limit: Option<usize>,
+
+        /// Limit entries per PDF gradient, pattern and graphics state index (0 disables, default unlimited).
+        #[arg(long, value_name = "N")]
+        pdf_paint_cache_limit: Option<usize>,
+
+        /// Default ICC profile for preserved CMYK samples in native PDF output.
+        #[arg(long, value_name = "FILE")]
+        cmyk_profile: Option<PathBuf>,
+
+        /// Maximum bytes in the file supplied with --cmyk-profile.
+        #[arg(long, value_name = "N")]
+        max_cmyk_profile_bytes: Option<u64>,
+
+        /// Development option. Run a trusted veraPDF executable for strict PDF/A and PDF/UA-1 validation.
+        #[arg(long)]
+        verapdf: Option<PathBuf>,
+
+        /// PDF/A profile (1a, 1b, 2a, 2b, 2u, 3a, 3b, 3u, 4, 4e, 4f). Level A implies tagging.
+        #[arg(long, requires = "verapdf")]
+        pdf_a: Option<PdfA>,
+
+        #[command(flatten)]
+        attachments: attachment::Attachments,
 
         /// Generate PDF bookmarks (outline) from h1-h6 headings.
         #[arg(long)]
@@ -200,7 +461,7 @@ enum Commands {
         #[arg(long)]
         tagged: bool,
 
-        /// Enable PDF/UA-1 conformance (implies --tagged and --bookmarks).
+        /// Validate PDF/UA-1 with --verapdf (implies --tagged and --bookmarks).
         #[arg(long = "pdf-ua")]
         pdf_ua: bool,
     },
@@ -432,12 +693,28 @@ fn main() {
             css_files,
             images,
             data,
+            template_fuel,
             engine: engine_choice,
             stream,
+            limits,
+            pdf_version,
+            pdf_compress_fonts,
+            pdf_image_cache_limit,
+            pdf_paint_cache_limit,
+            cmyk_profile,
+            max_cmyk_profile_bytes,
+            verapdf,
+            pdf_a,
+            attachments,
             bookmarks,
             tagged,
             pdf_ua,
         } => {
+            if pdf_ua && verapdf.is_none() {
+                let context = if stream { "--stream with " } else { "" };
+                eprintln!("Error: {context}--pdf-ua requires --verapdf <EXECUTABLE>");
+                std::process::exit(1);
+            }
             // Validate the engine choice before reading input or rendering.
             if engine_choice == EngineChoice::Raikiri && cfg!(not(feature = "raikiri")) {
                 eprintln!(
@@ -445,26 +722,56 @@ fn main() {
                 );
                 std::process::exit(1);
             }
-            let backend = match engine_choice {
-                EngineChoice::Blitz => Backend::Blitz,
-                #[cfg(feature = "raikiri")]
-                EngineChoice::Raikiri => Backend::Raikiri,
-                #[cfg(not(feature = "raikiri"))]
-                EngineChoice::Raikiri => unreachable!("rejected above"),
-            };
+            if limits != LayoutLimits::default() && engine_choice != EngineChoice::Raikiri {
+                eprintln!("Error: layout limits require --engine raikiri");
+                std::process::exit(1);
+            }
 
             if stream && engine_choice != EngineChoice::Raikiri {
                 eprintln!("Error: --stream requires --engine raikiri");
                 std::process::exit(1);
             }
 
+            let tagged = {
+                let targets = Targets {
+                    archive: pdf_a,
+                    ua1: pdf_ua,
+                };
+                if verapdf.is_some() {
+                    if pdf_a.is_none() && !pdf_ua {
+                        eprintln!("Error: --verapdf requires --pdf-a or --pdf-ua");
+                        std::process::exit(1);
+                    }
+                    let required = targets.pdf_version().unwrap_or_else(|error| {
+                        eprintln!("Error: {error}");
+                        std::process::exit(1);
+                    });
+                    if pdf_version.is_some_and(|version| version != required) {
+                        eprintln!("Error: the selected validation profile requires PDF {required}");
+                        std::process::exit(1);
+                    }
+                    if pdf_a == Some(PdfA::A4f) && attachments.attach.is_empty() {
+                        eprintln!("Error: --pdf-a 4f requires --attach FILE");
+                        std::process::exit(1);
+                    }
+                    if !attachments.attach.is_empty()
+                        && !matches!(pdf_a, Some(PdfA::A3a | PdfA::A3b | PdfA::A3u | PdfA::A4f))
+                    {
+                        eprintln!("Error: --attach requires PDF/A-3 or PDF/A-4f");
+                        std::process::exit(1);
+                    }
+                }
+                tagged || targets.requires_tagging()
+            };
+
             if stdin && data.as_ref().is_some_and(|p| p.as_os_str() == "-") {
                 eprintln!("Error: cannot use --stdin and --data - together (both read stdin)");
                 std::process::exit(1);
             }
 
-            // Streaming resolves resources directly from the file path.
-            let base_path = if stream {
+            // Keep the document URL for same-file links and relative assets.
+            let direct_file = engine_choice == EngineChoice::Raikiri && !stdin && data.is_none();
+            let base_path = if direct_file {
                 None
             } else if stdin {
                 std::env::current_dir().ok()
@@ -482,14 +789,16 @@ fn main() {
                 })
             };
 
-            let source = match (stream, stdin, input.as_deref()) {
-                (true, _, Some(path)) => RenderInput::Stream(path),
-                (false, true, _) => {
-                    let mut buf = String::new();
-                    std::io::Read::read_to_string(&mut std::io::stdin(), &mut buf)
-                        .expect("Failed to read stdin");
-                    RenderInput::Html(buf)
-                }
+            let cmyk_profile = cmyk_profile.map(|path| {
+                read_cmyk_profile(&path, max_cmyk_profile_bytes).unwrap_or_else(|e| {
+                    eprintln!("Error reading CMYK ICC profile {}: {e}", path.display());
+                    std::process::exit(1);
+                })
+            });
+            let source = match (direct_file, stdin, input.as_deref()) {
+                (true, _, Some(path)) => RenderInput::File(path),
+                (false, true, _) if stream && data.is_none() => RenderInput::StreamingStdin,
+                (false, true, _) => RenderInput::Html(read_stdin_text()),
                 (false, false, Some(path)) => {
                     RenderInput::Html(std::fs::read_to_string(path).unwrap_or_else(|e| {
                         eprintln!("Error reading {}: {e}", path.display());
@@ -502,9 +811,13 @@ fn main() {
                 }
             };
 
-            // Build assets if fonts, CSS, or images provided
-            let assets = if !fonts.is_empty() || !css_files.is_empty() || !images.is_empty() {
+            let assets = if !fonts.is_empty()
+                || !css_files.is_empty()
+                || !images.is_empty()
+                || cmyk_profile.is_some()
+            {
                 let mut bundle = AssetBundle::new();
+                bundle.cmyk_profile = cmyk_profile.map(std::sync::Arc::new);
                 for font_path in &fonts {
                     bundle.add_font_file(font_path).unwrap_or_else(|e| {
                         eprintln!("Warning: failed to load font {}: {e}", font_path.display());
@@ -538,6 +851,19 @@ fn main() {
             };
 
             let mut builder = Engine::builder();
+            if pdf_version.is_some()
+                || pdf_compress_fonts
+                || pdf_image_cache_limit.is_some()
+                || pdf_paint_cache_limit.is_some()
+            {
+                builder = builder.pdf_settings(fulgur::PdfSettings {
+                    version: pdf_version.unwrap_or_default(),
+                    compress_fonts: pdf_compress_fonts,
+                    image_cache_limit: pdf_image_cache_limit,
+                    paint_cache_limit: pdf_paint_cache_limit,
+                    ..Default::default()
+                });
+            }
             if let Some(ref s) = size {
                 builder = builder.page_size(parse_page_size(s));
             }
@@ -575,6 +901,9 @@ fn main() {
             builder = builder.bookmarks(bookmarks);
             builder = builder.tagged(tagged);
             builder = builder.pdf_ua(pdf_ua);
+            if let Some(fuel) = template_fuel {
+                builder = builder.template_fuel(fuel);
+            }
             if let Some(ref base_path) = base_path {
                 builder = builder.base_path(base_path);
             }
@@ -582,31 +911,30 @@ fn main() {
                 builder = builder.assets(assets);
             }
 
-            // Template mode: add template and data to builder
-            if let (Some(data_path), RenderInput::Html(html)) = (&data, &source) {
-                let json_str = if data_path.as_os_str() == "-" {
-                    let mut buf = String::new();
-                    std::io::Read::read_to_string(&mut std::io::stdin(), &mut buf)
-                        .expect("Failed to read JSON from stdin");
-                    buf
-                } else {
-                    std::fs::read_to_string(data_path).unwrap_or_else(|e| {
-                        eprintln!("Error reading data file {}: {e}", data_path.display());
-                        std::process::exit(1);
-                    })
-                };
-                let json_data: serde_json::Value =
-                    serde_json::from_str(&json_str).unwrap_or_else(|e| {
+            let source = match (data, source) {
+                (Some(data_path), RenderInput::Html(html)) => {
+                    let json_str = if data_path.as_os_str() == "-" {
+                        read_stdin_text()
+                    } else {
+                        std::fs::read_to_string(&data_path).unwrap_or_else(|e| {
+                            eprintln!("Error reading data file {}: {e}", data_path.display());
+                            std::process::exit(1);
+                        })
+                    };
+                    builder = builder.data_json(&json_str).unwrap_or_else(|e| {
                         eprintln!("Error parsing JSON: {e}");
                         std::process::exit(1);
                     });
-                let template_name = input
-                    .as_ref()
-                    .and_then(|p| p.file_name())
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("template.html");
-                builder = builder.template(template_name, html).data(json_data);
-            }
+                    let template_name = input
+                        .as_ref()
+                        .and_then(|p| p.file_name())
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("template.html");
+                    builder = builder.template(template_name, html);
+                    RenderInput::Template
+                }
+                (_, source) => source,
+            };
 
             let engine = builder.build();
 
@@ -615,7 +943,7 @@ fn main() {
             // parse-error recovery, and we want those on stderr where they
             // belong (a) so they don't corrupt the PDF stream in `-o -` mode,
             // and (b) so they don't pollute the user's terminal stdout in
-            // file-output mode. The isolator redirects fd 1 -> fd 2 for the
+            // file-output mode. The isolator redirects stdout to stderr for the
             // duration of the render.
             //
             // Install failure handling depends on the output mode:
@@ -626,61 +954,89 @@ fn main() {
             //   is blitz parse-error lines leaking to the user's terminal,
             //   which is UX noise but not a correctness bug.
             let to_stdout = output.as_os_str() == "-";
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             let stdout_isolator = {
                 let iso = StdoutIsolator::install();
-                if to_stdout && iso.is_none() {
-                    eprintln!(
-                        "Error: failed to isolate stdout for `-o -` output. \
-                         Refusing to write PDF bytes without protection — \
-                         dependency output could corrupt the stream. \
-                         Retry with `-o <file>` or investigate the environment \
-                         (fd 1 closed? per-process fd limit reached?)."
-                    );
+                if !check_stdout_isolation(to_stdout, iso.is_some()) {
                     std::process::exit(1);
                 }
                 iso
             };
 
-            let pdf = match source {
-                RenderInput::Stream(path) => engine.render_streaming_with(backend, path),
-                RenderInput::Html(_) if data.is_some() => engine.render_template_with(backend),
-                RenderInput::Html(html) => engine.render_html_with(backend, &html),
-            }
-            .unwrap_or_else(|e| {
+            let render = |out: &mut dyn std::io::Write| {
+                if let Some(program) = verapdf.as_ref() {
+                    return checked_render(
+                        &engine,
+                        &source,
+                        (engine_choice, stream, limits),
+                        program,
+                        pdf_a,
+                        &attachments,
+                        out,
+                    );
+                }
+                #[cfg(feature = "raikiri")]
+                if engine_choice == EngineChoice::Raikiri {
+                    let renderer = limits.renderer(&engine, &source)?;
+                    let config = engine.config();
+                    return match &source {
+                        RenderInput::StreamingStdin => renderer.render_reader_streaming_to(
+                            std::io::stdin().lock(),
+                            engine.base_path(),
+                            config,
+                            out,
+                        ),
+                        RenderInput::File(path) if stream => {
+                            renderer.render_streaming_to(path, config, out)
+                        }
+                        RenderInput::File(path) => renderer.render_to(path, config, out),
+                        RenderInput::Template if stream => renderer.render_generated_streaming_to(
+                            engine.base_path(),
+                            config,
+                            out,
+                            |input| engine.expand_template_to(input),
+                        ),
+                        RenderInput::Template => renderer.render_html_to(
+                            &engine.expand_template()?,
+                            engine.base_path(),
+                            config,
+                            out,
+                        ),
+                        RenderInput::Html(html) => {
+                            renderer.render_html_to(html, engine.base_path(), config, out)
+                        }
+                    };
+                }
+                engine.render_to(&source.blitz_html(&engine)?, out)
+            };
+            let result = if to_stdout {
+                #[cfg(any(unix, windows))]
+                let mut out = stdout_isolator.as_ref().expect("stdout isolated above");
+                #[cfg(not(any(unix, windows)))]
+                let mut out = std::io::stdout().lock();
+                buffered_output(&mut out, render)
+            } else if !stream && verapdf.is_none() {
+                layout_file_output(&output, render)
+            } else {
+                stream_file_output(&output, render)
+            };
+            if let Err(e) = result {
+                if let fulgur::Error::Io(io) = &e
+                    && let Some(rejected) = io
+                        .get_ref()
+                        .and_then(|err| err.downcast_ref::<fulgur::validation::Rejected>())
+                {
+                    for diagnostic in &rejected.0 {
+                        eprintln!(
+                            "{} rule {}: {}",
+                            diagnostic.profile, diagnostic.rule, diagnostic.message
+                        );
+                    }
+                }
                 eprintln!("Error: {e}");
                 std::process::exit(1);
-            });
-
-            if to_stdout {
-                #[cfg(unix)]
-                {
-                    // Install is verified above for `-o -` mode, so the
-                    // isolator is guaranteed to be Some here.
-                    let iso = stdout_isolator
-                        .as_ref()
-                        .expect("isolator install verified non-None for -o -");
-                    iso.write_all(&pdf).unwrap_or_else(|e| {
-                        eprintln!("Error writing to stdout: {e}");
-                        std::process::exit(1);
-                    });
-                }
-                #[cfg(not(unix))]
-                {
-                    // Non-unix build: no StdoutIsolator available. Dependency
-                    // output may interleave with the PDF bytes; the Unix path
-                    // is the supported configuration for `-o -`.
-                    use std::io::Write;
-                    std::io::stdout().write_all(&pdf).unwrap_or_else(|e| {
-                        eprintln!("Error writing to stdout: {e}");
-                        std::process::exit(1);
-                    });
-                }
-            } else {
-                std::fs::write(&output, &pdf).unwrap_or_else(|e| {
-                    eprintln!("Error writing to {}: {e}", output.display());
-                    std::process::exit(1);
-                });
+            }
+            if !to_stdout {
                 eprintln!("PDF written to {}", output.display());
             }
         }
@@ -720,10 +1076,7 @@ fn main() {
 
                 let schema = if let Some(ref data_path) = data {
                     let json_str = if data_path.as_os_str() == "-" {
-                        let mut buf = String::new();
-                        std::io::Read::read_to_string(&mut std::io::stdin(), &mut buf)
-                            .expect("Failed to read JSON from stdin");
-                        buf
+                        read_stdin_text()
                     } else {
                         std::fs::read_to_string(data_path).unwrap_or_else(|e| {
                             eprintln!("Error reading {}: {e}", data_path.display());
@@ -794,6 +1147,46 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn only_pdf_pipes_require_stdout_isolation() {
+        assert!(!check_stdout_isolation(true, false));
+        assert!(check_stdout_isolation(true, true));
+        assert!(check_stdout_isolation(false, false));
+        assert!(check_stdout_isolation(false, true));
+    }
+
+    #[test]
+    fn blitz_rejects_direct_sources_before_opening_them() {
+        let engine = Engine::builder().build();
+        for input in [
+            RenderInput::StreamingStdin,
+            RenderInput::File(Path::new("missing.html")),
+        ] {
+            assert!(matches!(
+                input.blitz_html(&engine),
+                Err(fulgur::Error::Other(message)) if message.contains("Raikiri")
+            ));
+        }
+    }
+
+    #[test]
+    fn ordinary_output_preserves_existing_file_on_late_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("before.pdf");
+        std::fs::write(&path, b"old").unwrap();
+        let error = layout_file_output(&path, |out| {
+            out.write_all(b"partial")?;
+            out.flush()?;
+            Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe).into())
+        })
+        .unwrap_err();
+        assert!(
+            matches!(error, fulgur::Error::Io(ref e) if e.kind() == std::io::ErrorKind::BrokenPipe)
+        );
+        assert_eq!(std::fs::read(path).unwrap(), b"old");
+    }
 
     fn approx(a: f32, b: f32) -> bool {
         (a - b).abs() < 0.01

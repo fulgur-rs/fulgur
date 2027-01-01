@@ -2,6 +2,113 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.49.0] - 2026-12-31
+
+<!-- release-notes:auto:begin -->
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+
+
+**Full Changelog**: https://github.com/fulgur-rs/fulgur/compare/v0.48.0...v0.49.0
+<!-- release-notes:auto:end -->
+
+## [0.48.0] - 2026-12-31
+
+<!-- release-notes:auto:begin -->
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+### Bug Fixes
+* ci(release): build Linux GNU binaries on Ubuntu 22.04 and check compatibility by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1182
+### Other Changes
+* chore: release v0.47.0 by @fulgur-release-bot[bot] in https://github.com/fulgur-rs/fulgur/pull/1175
+
+
+**Full Changelog**: https://github.com/fulgur-rs/fulgur/compare/v0.47.0...v0.48.0
+<!-- release-notes:auto:end -->
+
+## [0.47.0] - 2026-12-30
+
+<!-- release-notes:auto:begin -->
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+### Security
+* Limit accessible names copied from aria-labelledby targets by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1178
+### Features
+* feat(pdf): migrate native output to Yuba and stream finalized Raikiri pages by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1083
+* feat(pdf): Strengthen PDF structure checks, template streaming and deferred navigation [2/5] by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1147
+* feat(pdf): Preserve PDF semantics and render CSS and SVG gradients with Yuba [3/5] by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1148
+* feat(pdf): Stream reader and stdin input through Raikiri and preserve table summaries [4/5] by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1149
+* feat(pdf): Bound PDF resources and validate profile, attachment and verifier inputs [5/5] by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1150
+### Other Changes
+* Keep Japanese text selection aligned with font metrics and refresh PDF fixtures by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1151
+* Reuse accessible label IDs across completed Raikiri layouts by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1153
+* Update Yuba to remove ttf-parser from the Raikiri backend by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1154
+* Use Yuba 0.1.0 from crates.io for PDF output by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1157
+* Embed one system font subset for the body and page margin boxes by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1170
+* Avoid decoding repeated images in the Blitz PDF backend by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1173
+* Compress image samples at Flate level 2 by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1174
+* Deliver the first PDF page after fragmented HTML comments by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1159
+* Reuse Raikiri image handles across PDF pages by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1160
+* Test that streamed margins use the complete named string by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1162
+
+
+**Full Changelog**: https://github.com/fulgur-rs/fulgur/compare/v0.46.0...v0.47.0
+<!-- release-notes:auto:end -->
+
+## [0.46.0] - 2026-12-30
+
+<!-- release-notes:auto:begin -->
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+### Features
+* feat: support per-render template fuel with MiniJinja 3.1 by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1080
+### Bug Fixes
+* fix(raikiri): draw vertical text runs down the page by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1075
+* fix(raikiri): evaluate print media queries against the selected paper size by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1077
+* fix(raikiri): preserve physical sheet dimensions for print media queries by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1078
+* fix(raikiri): clip page content and paint resolved collapsed cell borders by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1079
+* fix(raikiri): paint whole borders on repeated table headers and footers by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1102
+* fix(cli): report stdin read errors without panicking by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1143
+* fix(blitz): resolve bundled image dimensions before layout by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1142
+* fix(cli): keep parser diagnostics out of Windows PDF pipes by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1144
+* fix(raikiri): keep repeating gradients accurate at distant stops by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1145
+### Documentation
+* docs: repair the public Rust API references for core and Blitz by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1146
+### Other Changes
+* chore: release v0.45.0 by @fulgur-release-bot[bot] in https://github.com/fulgur-rs/fulgur/pull/1053
+* perf(blitz): reuse the last Krilla font across shaped runs by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1072
+* feat(raikiri): stream MiniJinja output into layout with --stream --data by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1071
+* Update Raikiri to 0.0.22 and Shodo to 0.0.63 by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1163
+* Pin the development toolchain to Rust 1.101.0 by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1166
+* Update Raikiri to 0.0.23 and Shodo to 0.0.69 for alternating page sizes by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1169
+
+
+**Full Changelog**: https://github.com/fulgur-rs/fulgur/compare/v0.45.0...v0.46.0
+<!-- release-notes:auto:end -->
+
+## [0.45.0] - 2026-12-21
+
+<!-- release-notes:auto:begin -->
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+### Bug Fixes
+* fix(gcpm): bound margin-box layout work and cache retention by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1066
+### Other Changes
+* chore: release v0.44.0 by @fulgur-release-bot[bot] in https://github.com/fulgur-rs/fulgur/pull/1048
+* perf(raikiri): project table lines directly with per-chunk fallback by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1052
+* ci: verify Raikiri CLI distributions outside the regular PR matrix by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1054
+* build(release): enable Raikiri in the shared npm and GitHub CLI binaries by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1055
+* build(release): strip symbols from distributed CLI binaries by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1056
+* perf(fonts): reuse the backends’ WOFF2 decoder for bundled fonts by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1057
+* feat(cli): stream HTML files through the Raikiri backend by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1059
+* perf(raikiri): draw compatible script runs as one PDF text object by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1062
+* perf(raikiri): use 0.0.17 for table pagination and streaming by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1067
+* perf(raikiri): reuse validated text assignments when painting pages by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1070
+
+
+**Full Changelog**: https://github.com/fulgur-rs/fulgur/compare/v0.44.0...v0.45.0
+<!-- release-notes:auto:end -->
+
 ## [0.44.0] - 2026-12-20
 
 <!-- release-notes:auto:begin -->

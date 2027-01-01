@@ -1,79 +1,71 @@
 %PDF-1.7
 %€€€€
-
-1 0 obj
+4 0 obj
 <<
-  /Type /Pages
-  /Count 1
-  /Kids [2 0 R]
+  /Length 141
+  /Filter /FlateDecode
 >>
+stream
+xœ]Î¹Ã0@ÑSp¼tpÏ NaöşE@YN«á+ˆ/îÀHHøˆÑŒSs|vØRóFê‚”D4‹©6S6<VPB%ìÀm`ğ€Îù†,#Æ\‹U*H)ëxÁë‹cv9kæ’j>ƒÓ£·¨©–ã¬/äw^&›¡¹\Ş.ÖÜùë._6C
+endstream
 endobj
 
 2 0 obj
 <<
   /Type /Page
-  /Resources <<
-    /ProcSet [/PDF /Text /ImageC /ImageB]
-  >>
+  /Parent 3 0 R
   /MediaBox [0 0 595.28 841.89]
-  /Parent 1 0 R
-  /Contents 3 0 R
+  /Contents 4 0 R
+  /Resources <<>>
 >>
 endobj
 
-3 0 obj
-<<
-  /Length 143
-  /Filter /FlateDecode
->>
-stream
-xœÏ;Ã €áİ§ğŠüìcô•šaHî?TÒL•Ââo°øå		}¸qòÀWJN‚”D4KwRuS6ÜPB%lÀ>°D‡Îù7<aûW`®Å*¤”u¼Î³»/À!GÂBRÍGezúÂ’©–û?ÈuH&›¿7ÈåôzzæÎûQÑ=W
-endstream
-endobj
-
-4 0 obj
+5 0 obj
 <<
   /Title (VRT fixture: layout/flex-row)
   /Producer (fulgur)
 >>
 endobj
 
-5 0 obj
+3 0 obj
 <<
-  /Length 932
-  /Type /Metadata
-  /Subtype /XML
+  /Type /Pages
+  /Kids [2 0 R]
+  /Count 1
 >>
-stream
-<?xpacket begin="ï»¿" id="W5M0MpCehiHzreSzNTczkc9d"?><x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="xmp-writer"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/"  xmlns:xmpMM="http://ns.adobe.com/xap/1.0/mm/"  xmlns:xmpTPg="http://ns.adobe.com/xap/1.0/t/pg/"  xmlns:pdf="http://ns.adobe.com/pdf/1.3/" ><dc:title><rdf:Alt><rdf:li xml:lang="x-default">VRT fixture: layout/flex-row</rdf:li></rdf:Alt></dc:title><pdf:Producer>fulgur</pdf:Producer><dc:language><rdf:Bag><rdf:li>en</rdf:li></rdf:Bag></dc:language><xmpTPg:NPages>1</xmpTPg:NPages><dc:format>application/pdf</dc:format><xmpMM:InstanceID>Ue9xOjrF9bXcixuoVX5cQw==</xmpMM:InstanceID><xmpMM:DocumentID>Ue9xOjrF9bXcixuoVX5cQw==</xmpMM:DocumentID><xmpMM:RenditionClass>proof</xmpMM:RenditionClass><pdf:PDFVersion>1.7</pdf:PDFVersion></rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end="r"?>
-endstream
+endobj
+
+1 0 obj
+<<
+  /Type /Catalog
+  /Pages 3 0 R
+  /Metadata 6 0 R
+  /Lang (en)
+>>
 endobj
 
 6 0 obj
 <<
-  /Type /Catalog
-  /Pages 1 0 R
-  /Metadata 5 0 R
-  /Lang (en)
+  /Length 974
+  /Type /Metadata
+  /Subtype /XML
 >>
+stream
+<?xpacket begin="ï»¿" id="W5M0MpCehiHzreSzNTczkc9d"?><x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="xmp-writer"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/"  xmlns:xmpMM="http://ns.adobe.com/xap/1.0/mm/"  xmlns:xmpTPg="http://ns.adobe.com/xap/1.0/t/pg/"  xmlns:pdf="http://ns.adobe.com/pdf/1.3/" ><dc:title><rdf:Alt><rdf:li xml:lang="x-default">VRT fixture: layout/flex-row</rdf:li></rdf:Alt></dc:title><dc:language><rdf:Bag><rdf:li>en</rdf:li></rdf:Bag></dc:language><pdf:Producer>fulgur</pdf:Producer><xmpTPg:NPages>1</xmpTPg:NPages><dc:format>application/pdf</dc:format><xmpMM:RenditionClass>proof</xmpMM:RenditionClass><pdf:PDFVersion>1.7</pdf:PDFVersion><xmpMM:InstanceID>urn:uuid:9bb58ec3-c868-82cb-a64d-11aa36a73c40</xmpMM:InstanceID><xmpMM:DocumentID>urn:uuid:9bb58ec3-c868-82cb-a64d-11aa36a73c40</xmpMM:DocumentID></rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end="r"?>
+endstream
 endobj
 
 xref
 0 7
 0000000000 65535 f
-0000000016 00000 n
-0000000080 00000 n
-0000000245 00000 n
-0000000465 00000 n
-0000000548 00000 n
-0000001568 00000 n
+0000000500 00000 n
+0000000233 00000 n
+0000000436 00000 n
+0000000015 00000 n
+0000000353 00000 n
+0000000585 00000 n
 trailer
-<<
-  /Size 7
-  /Root 6 0 R
-  /Info 4 0 R
-  /ID [(Ue9xOjrF9bXcixuoVX5cQw==) (Ue9xOjrF9bXcixuoVX5cQw==)]
->>
+<< /Size 7 /Root 1 0 R /Info 5 0 R >>
 startxref
-1653
+1647
 %%EOF
