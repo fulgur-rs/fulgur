@@ -17,6 +17,7 @@ path = "src/main.rs"
 
 [features]
 raikiri = ["fulgur/verapdf"]
+chart = ["fulgur/chart"]
 
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["std"] }

@@ -689,14 +689,19 @@ fn with_resources<T>(
     }
     let originals = images::Originals::default();
     let pending = images::Pending::default();
+    let svg_fonts = std::sync::Arc::new(resources.svg_fonts());
+    #[cfg(feature = "chart")]
+    let svg_fonts = std::sync::Arc::new(chart::ChartSvgFonts::new(svg_fonts));
     let images = raikiri_net::ImageResolver::new_with_svg_fonts(
         images::Capture(&network, &pending),
-        std::sync::Arc::new(resources.svg_fonts()),
+        svg_fonts,
     );
     let resolver = images::OptionalImages(&images, &pending, &originals);
     let resources = resources
         .replaced_resolver(&resolver)
         .image_pixel_source(&images);
+    #[cfg(feature = "chart")]
+    let resources = resources.element_hook(&chart::ChartRenderer);
     consume(
         &images::Resources {
             inner: resources,
@@ -811,6 +816,8 @@ fn important(set: bool) -> &'static str {
 mod tests;
 
 mod bundle;
+#[cfg(feature = "chart")]
+mod chart;
 mod files;
 mod images;
 mod paint;
