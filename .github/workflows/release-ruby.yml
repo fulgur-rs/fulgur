@@ -123,6 +123,8 @@ jobs:
           docker build -t fulgur-cross - <<'DOCKERFILE'
           FROM ghcr.io/rake-compiler/rake-compiler-dock-image:1.13.0-mri-${{ matrix.platform }} AS rubies
           FROM rbsys/${{ matrix.platform }}:0.9.128
+          # Stylo generates CSS properties with Python during the Rust build.
+          RUN python3 --version || (apt-get update && apt-get install -y --no-install-recommends python3)
           COPY --from=rubies /usr/local/rake-compiler/ /usr/local/rake-compiler/
           DOCKERFILE
       - uses: oxidize-rb/actions/cross-gem@v1.5.0
