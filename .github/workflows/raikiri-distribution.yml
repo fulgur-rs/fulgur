@@ -25,7 +25,7 @@ jobs:
     outputs:
       matrix: ${{ steps.release.outputs.matrix }}
     steps:
-      - uses: actions/checkout@v7.0.0
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
       - name: Read the production build matrix
@@ -54,18 +54,18 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v7.0.0
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
       - run: |
           rustup toolchain install
           rustup target add ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@v2.9.1
+      - uses: Swatinem/rust-cache@v2.9.3
         with:
           # The action's key does not distinguish Ubuntu versions.
           shared-key: ${{ matrix.target }}-${{ matrix.os }}-release
           save-if: "false"
-      - uses: actions/setup-node@v7.0.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: '24'
           architecture: ${{ startsWith(matrix.target, 'aarch64') && 'arm64' || 'x64' }}
