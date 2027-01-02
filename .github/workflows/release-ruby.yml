@@ -40,17 +40,14 @@ jobs:
           if-no-files-found: error
 
   smoke-test-source-gem:
-    # source gem は precompiled 非対応プラットフォームの fallback。
-    # required_ruby_version >= 3.1.0 の下端 (3.1) と 3.4 で native extension の
-    # build/install を検証する。precompiled gem は 3.1〜3.4 しか同梱しないため、
-    # Ruby 4.0 の利用者は必ず source gem を compile する (#990) ので 4.0 も確認する。
+    # Check the source fallback on the oldest supported Ruby and recent releases.
     name: Smoke test (source gem / Ruby ${{ matrix.ruby }})
     needs: [build-source-gem]
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        ruby: ["3.1", "3.4", "4.0"]
+        ruby: ["3.1", "3.4", "4.0", "4.1"]
     steps:
       - uses: oxidize-rb/actions/setup-ruby-and-rust@v1.5.0
         with:
@@ -114,31 +111,48 @@ jobs:
       # oxidize-rb/actions/cross-gem@v1 は `gem install rb_sys` を host 上で
       # 直接実行するので、user-writable な gem directory を持つ Ruby が必要。
       # 事前に ruby/setup-ruby で runner owned の Ruby を入れておく。
-      - uses: ruby/setup-ruby@v1.327.0
+      - uses: ruby/setup-ruby@v1.353.0
         with:
           ruby-version: "3.3"
           bundler-cache: true
           working-directory: crates/fulgur-ruby
-      # rb_sys version は crates/fulgur-ruby/Gemfile.lock で pin している
-      # (fulgur-jdt3)。action は Gemfile.lock を読んでホスト側 rb_sys version を
-      # 解決し、`tag:` で指定した container image と一致させる必要がある。
-      # 両者がずれると container 内 rake-compiler が一部 Ruby 用 rbconfig を持たず
-      # fat gem 生成が崩れる (3.2/3.3/3.4 用 rbconfig 不在 → 3.1 用 .so のみ入った
-      # gem が `required_ruby_version: >= 3.1, < 3.2.dev` で出力され、Ruby 3.2+ で
-      # install 不能。v0.7.0 で実際に発生)。
-      # rb_sys upgrade 時は Gemfile.lock (`bundle update rb_sys`) と下記 `tag:` を
-      # 同じ version に揃えて更新すること。
+      # rb_sys 0.9.128 (Gemfile.lock) uses rake-compiler-dock 1.12, which
+      # lacks Ruby 4.1. Replace its cross Rubies until rb_sys ships 1.13.
+      - name: Add Ruby 4.1 cross toolchains
+        run: |
+          docker build -t fulgur-cross - <<'DOCKERFILE'
+          FROM ghcr.io/rake-compiler/rake-compiler-dock-image:1.13.0-mri-${{ matrix.platform }} AS rubies
+          FROM rbsys/${{ matrix.platform }}:0.9.128
+          # Stylo generates CSS properties with Python during the Rust build.
+          RUN python3 --version || (apt-get update && apt-get install -y --no-install-recommends python3)
+          COPY --from=rubies /usr/local/rake-compiler/ /usr/local/rake-compiler/
+          DOCKERFILE
       - uses: oxidize-rb/actions/cross-gem@v1.5.0
+        env:
+          RCD_IMAGE: fulgur-cross
+          # Match the patch versions in the 1.13.0 image. The host resolver
+          # only knows 1.12.0, so pass RUBY_CC_VERSION directly.
+          RUBY_CC_VERSION: "4.1.0:4.0.7:3.4.11:3.3.12:3.2.11:3.1.7"
         with:
           platform: ${{ matrix.platform }}
-          ruby-versions: "3.1,3.2,3.3,3.4"
           working-directory: crates/fulgur-ruby
-          tag: "0.9.127"
           # Each rb-sys image supplies its own Rust target triple.
           pre-script: >-
             rustup toolchain install --no-self-update &&
             rustup target add "${RUST_TARGET:?}" &&
             rustc --version && cargo --version
+      - name: Verify precompiled Ruby versions
+        working-directory: crates/fulgur-ruby
+        run: |
+          ruby -rrubygems/package -e '
+            abort "expected one platform gem" unless ARGV.size == 1
+            spec = Gem::Package.new(ARGV.first).spec
+            %w[3.1 3.2 3.3 3.4 4.0 4.1].each do |version|
+              abort "unsupported Ruby #{version}" unless spec.required_ruby_version.satisfied_by?(Gem::Version.new(version))
+              base = "lib/fulgur/#{version}/fulgur"
+              abort "missing Ruby #{version} extension" unless spec.files.include?("#{base}.so") || spec.files.include?("#{base}.bundle")
+            end
+          ' pkg/*.gem
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: cross-gem-${{ matrix.platform }}
@@ -158,6 +172,12 @@ jobs:
           - platform: x86_64-linux
             runner: ubuntu-latest
             ruby: "3.4"
+          - platform: x86_64-linux
+            runner: ubuntu-latest
+            ruby: "4.0"
+          - platform: x86_64-linux
+            runner: ubuntu-latest
+            ruby: "4.1"
           - platform: aarch64-linux
             runner: ubuntu-24.04-arm
             ruby: "3.3"
@@ -171,7 +191,7 @@ jobs:
           # のコメント参照)。
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: ruby/setup-ruby@v1.327.0
+      - uses: ruby/setup-ruby@v1.353.0
         with:
           ruby-version: ${{ matrix.ruby }}
       - uses: actions/download-artifact@v8.0.2
@@ -291,7 +311,7 @@ jobs:
     permissions:
       id-token: write
     steps:
-      - uses: ruby/setup-ruby@v1.327.0
+      - uses: ruby/setup-ruby@v1.353.0
         with:
           ruby-version: "3.3"
       - uses: actions/download-artifact@v8.0.2
