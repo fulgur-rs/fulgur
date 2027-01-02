@@ -2,6 +2,18 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.50.0] - 2027-01-02
+
+<!-- release-notes:auto:begin -->
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+### Bug Fixes
+* fix(ruby): ship precompiled gems for Ruby 4.0 and 4.1 by @mitsuru in https://github.com/fulgur-rs/fulgur/pull/1193
+
+
+**Full Changelog**: https://github.com/fulgur-rs/fulgur/compare/v0.49.0...v0.50.0
+<!-- release-notes:auto:end -->
+
 ## [0.49.0] - 2026-12-31
 
 <!-- release-notes:auto:begin -->
