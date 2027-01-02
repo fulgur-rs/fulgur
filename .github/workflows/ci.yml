@@ -69,8 +69,8 @@ jobs:
             exit 1
           fi
           check_head
-      - uses: actions/checkout@v7.0.0
-      - uses: actions/setup-python@v7.0.0
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.1.0
         with:
           python-version: '3.12'
       - run: pip install pytest
@@ -174,11 +174,11 @@ jobs:
         run: echo "RUSTFLAGS=-C linker=lld-link" >> $GITHUB_ENV
       - name: Install cargo-llvm-cov
         if: matrix.coverage
-        uses: taiki-e/install-action@v2.91.5
+        uses: taiki-e/install-action@v2.91.9
         with:
           tool: cargo-llvm-cov
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@v2.91.5
+        uses: taiki-e/install-action@v2.91.9
         with:
           tool: nextest
       # NOTE: fulgur-wpt integration tests (wpt_css_page, wpt_lists)
@@ -215,7 +215,7 @@ jobs:
           if-no-files-found: error
       - name: Upload coverage to Codecov
         if: matrix.coverage
-        uses: codecov/codecov-action@v7.1.1
+        uses: codecov/codecov-action@v7.2.0
         with:
           files: lcov.info
           use_oidc: true

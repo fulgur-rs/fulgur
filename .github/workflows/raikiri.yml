@@ -154,11 +154,11 @@ jobs:
       - name: Configure mold linker
         run: echo "RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> $GITHUB_ENV
       - name: Install cargo-llvm-cov
-        uses: taiki-e/install-action@v2.91.5
+        uses: taiki-e/install-action@v2.91.9
         with:
           tool: cargo-llvm-cov
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@v2.91.5
+        uses: taiki-e/install-action@v2.91.9
         with:
           tool: nextest
       - name: Test development backend comparison script
@@ -199,7 +199,7 @@ jobs:
           YUBA_TEST_FONT="$YUBA_CJK_FONT" cargo llvm-cov nextest -p fulgur-blitz --lib --test native_writer --test positioned_text --profile ci --no-report --run-ignored only
           cargo llvm-cov report --lcov --output-path lcov.info
       - name: Upload coverage to Codecov
-        uses: codecov/codecov-action@v7.1.1
+        uses: codecov/codecov-action@v7.2.0
         with:
           files: lcov.info
           flags: raikiri
