@@ -105,3 +105,9 @@ PASS  css/css-images/tiled-conic-gradients.html              # fulgur-m92h: back
 FAIL  css/css-break/overflowed-block-with-no-room-after-000.html  # fulgur-2s7p.1: page 1 diff: 7370/891662 pixels exceed tol (max_ch=255)
 FAIL  css/css-break/overflowed-block-with-no-room-after-001.html  # fulgur-2s7p.1: primary相当 (nested zero-gap wrapper div が fulgur repro と同型); page 1 diff: 7370/891662 pixels exceed tol (max_ch=255)
 FAIL  css/css-break/overflowed-block-with-room-after-000.html  # fulgur-2s7p.1: 非ゼロギャップの対照ケース (本来 break point が存在すべき); page 1 diff: 7599/891662 pixels exceed tol (max_ch=255)
+
+# PR #1012: ページをまたぐボーダー付きブロックの下ボーダーが最終行を隠さないこと (regression net)。
+PASS  css/css-break/flexbox/single-line-row-flex-fragmentation-045-print.html
+PASS  css/css-break/flexbox/single-line-row-flex-fragmentation-046-print.html
+PASS  css/css-break/flexbox/single-line-column-flex-fragmentation-065-print.html
+PASS  css/css-break/flexbox/single-line-column-flex-fragmentation-066-print.html
